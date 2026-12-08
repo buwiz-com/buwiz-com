@@ -26,8 +26,14 @@ The hero's Download button is picked from `User-Agent` on the server.
 
 The installers are in the R2 bucket served at `DOWNLOADS_URL`. Each app has
 its own folder:
-- the release CI uploads `{app}/releases/v{version}/{file}`, with that version's `manifest.json`;
+- the release automation uploads `{app}/releases/v{version}/{file}`, with that version's `manifest.json`;
 - the owner releases a version by copying its manifest to `{app}/latest.json`.
+
+For eBIRForms, run the **Publish eBIRForms downloads** workflow for the tag
+with `make_latest` off to copy the installers and immutable versioned manifest;
+then run it again for the same tag with `make_latest` on, which copies the same
+manifest to `ebirforms/latest.json`. Before that copy it requires the macOS
+universal DMG, Windows x64 EXE and Linux x64 deb to be present.
 
 While an app has no `{app}/latest.json`, the root `latest.json` is read
 instead.

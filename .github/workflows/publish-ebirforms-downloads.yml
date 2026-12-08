@@ -1,0 +1,63 @@
+name: Publish eBIRForms downloads
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: eBIRForms release tag to copy, exactly vMAJOR.MINOR.PATCH
+        required: true
+        type: string
+      make_latest:
+        description: Copy this version's manifest to ebirforms/latest.json
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-ebirforms-downloads
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Require downloads bucket settings
+        shell: bash
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID || vars.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+        run: |
+          if [ -z "$R2_ACCOUNT_ID" ]; then
+            echo "R2_ACCOUNT_ID is not set (Settings, Secrets and variables, Actions, Variables)"
+            exit 1
+          fi
+          if [ -z "$R2_ACCESS_KEY_ID" ]; then
+            echo "Missing required secret: R2_ACCESS_KEY_ID"
+            exit 1
+          fi
+          if [ -z "$R2_SECRET_ACCESS_KEY" ]; then
+            echo "Missing required secret: R2_SECRET_ACCESS_KEY"
+            exit 1
+          fi
+
+      - name: Copy installers to the downloads bucket
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID || vars.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_MAKE_LATEST: ${{ inputs.make_latest }}
+        run: |
+          args=(--tag "$INPUT_TAG" --require macos,windows,linux)
+          if [ "$INPUT_MAKE_LATEST" = "true" ]; then
+            args+=(--make-latest)
+          fi
+          python3 scripts/publish_ebirforms_downloads.py "${args[@]}"

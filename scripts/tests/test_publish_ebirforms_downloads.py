@@ -1,0 +1,321 @@
+"""Tests for copying release installers to the downloads bucket."""
+
+from __future__ import annotations
+
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import subprocess
+import unittest
+from unittest.mock import patch
+
+SCRIPT_PATH = Path(__file__).resolve().parents[1] / "publish_ebirforms_downloads.py"
+SPEC = importlib.util.spec_from_file_location("publish_ebirforms_downloads", SCRIPT_PATH)
+publisher = importlib.util.module_from_spec(SPEC)
+assert SPEC.loader is not None
+SPEC.loader.exec_module(publisher)
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+WORKFLOW_PATH = REPO_ROOT / ".github/workflows/publish-ebirforms-downloads.yml"
+
+
+def sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def completed(args: list[str], returncode: int = 0, stdout: str = "", stderr: str = "") -> subprocess.CompletedProcess[str]:
+    return subprocess.CompletedProcess(args, returncode, stdout, stderr)
+
+
+def fixture_files() -> dict[str, bytes]:
+    names = [
+        "eBIRForms-macOS-universal-0.2.0.dmg",
+        "eBIRForms-Windows-x64-0.2.0-Setup.exe",
+        "eBIRForms-Windows-x64-0.2.0.msi",
+        "eBIRForms-Linux-arm64-0.2.0.deb",
+        "eBIRForms-Linux-arm64-0.2.0.rpm",
+        "eBIRForms-Linux-arm64-0.2.0.tar.gz",
+        "eBIRForms-Linux-x64-0.2.0.deb",
+        "eBIRForms-Linux-x64-0.2.0.rpm",
+        "eBIRForms-Linux-x64-0.2.0.tar.gz",
+        "install-linux.sh",
+        "eBIRForms-Windows-x64-0.2.0.msix",
+        "eBIRForms-0.2.0-linux-x86_64.tar.gz",
+        "eBIRForms-0.2.0-windows-x86_64.zip",
+        "eBIRForms-Linux-x64-0.2.0.pkg.tar.zst",
+        "ebirforms-bin.PKGBUILD",
+        "latest.json",
+        "latest.json.sig",
+    ]
+    return {name: ("bytes of " + name).encode() for name in names}
+
+
+def checksum_texts(files: dict[str, bytes]) -> dict[str, bytes]:
+    def lines(names: list[str]) -> bytes:
+        return "".join(f"{sha256(files[name])}  {name}\n" for name in names).encode()
+
+    return {
+        "SHA256SUMS-linux-arm64.txt": lines([
+            "eBIRForms-Linux-arm64-0.2.0.deb",
+            "eBIRForms-Linux-arm64-0.2.0.rpm",
+            "eBIRForms-Linux-arm64-0.2.0.tar.gz",
+        ]),
+        "SHA256SUMS-linux-x64.txt": lines([
+            "eBIRForms-Linux-x64-0.2.0.deb",
+            "eBIRForms-Linux-x64-0.2.0.rpm",
+            "eBIRForms-Linux-x64-0.2.0.tar.gz",
+            "install-linux.sh",
+        ]),
+        "SHA256SUMS-windows-x64.txt": lines([
+            "eBIRForms-Windows-x64-0.2.0-Setup.exe",
+            "eBIRForms-Windows-x64-0.2.0.msi",
+        ]),
+        "eBIRForms-macOS-universal-0.2.0.dmg.sha256": (
+            f"{sha256(files['eBIRForms-macOS-universal-0.2.0.dmg'])}  eBIRForms-macOS-universal-0.2.0.dmg\n"
+        ).encode(),
+    }
+
+
+class FakeCommands:
+    def __init__(self, mutate_release=None, existing: dict[str, bytes] | None = None) -> None:
+        self.files = fixture_files()
+        self.files.update(checksum_texts(self.files))
+        self.release = {
+            "tag_name": "v0.2.0",
+            "draft": False,
+            "prerelease": False,
+            "published_at": "2026-01-02T03:04:05Z",
+            "assets": [{"name": name} for name in sorted(self.files)],
+        }
+        if mutate_release is not None:
+            mutate_release(self.release)
+        self.objects = dict(existing or {})
+        self.calls: list[list[str]] = []
+        self.puts: list[dict[str, object]] = []
+
+    def __call__(self, args: list[str], check: bool = True) -> subprocess.CompletedProcess[str]:
+        args = list(args)
+        self.calls.append(args)
+        if args[:2] == ["gh", "api"]:
+            return completed(args, stdout=json.dumps(self.release))
+        if args[:3] == ["gh", "release", "download"]:
+            name = args[args.index("--pattern") + 1]
+            folder = Path(args[args.index("--dir") + 1])
+            data = self.files.get(name)
+            if data is None:
+                return completed(args, 1, stderr="asset not found")
+            (folder / name).write_bytes(data)
+            return completed(args)
+        if args and args[0] == "aws":
+            operation = args[4]
+            key = args[args.index("--key") + 1] if "--key" in args else ""
+            if operation == "head-object":
+                if key in self.objects:
+                    return completed(args)
+                return completed(args, 255, stderr="An error occurred (404) when calling the HeadObject operation: Not Found")
+            if operation == "get-object":
+                output = Path(args[-1])
+                if key not in self.objects:
+                    return completed(args, 255, stderr="NoSuchKey")
+                output.write_bytes(self.objects[key])
+                return completed(args)
+            if operation == "put-object":
+                body = Path(args[args.index("--body") + 1])
+                record: dict[str, object] = {
+                    "key": key,
+                    "bytes": body.read_bytes(),
+                    "cache_control": args[args.index("--cache-control") + 1] if "--cache-control" in args else None,
+                    "content_type": args[args.index("--content-type") + 1],
+                }
+                self.puts.append(record)
+                self.objects[key] = body.read_bytes()
+                return completed(args)
+        raise AssertionError(f"unexpected command: {args}")
+
+    def aws_calls(self) -> list[list[str]]:
+        return [call for call in self.calls if call and call[0] == "aws"]
+
+
+def run_publish(fake: FakeCommands, *, dry_run: bool = True, make_latest: bool = False, require: str = ""):
+    env = {}
+    if not dry_run:
+        env = {
+            "R2_ACCOUNT_ID": "account",
+            "R2_ACCESS_KEY_ID": "access",
+            "R2_SECRET_ACCESS_KEY": "secret",
+        }
+    with patch.dict(os.environ, env, clear=True), patch.object(publisher, "execute", fake):
+        return publisher.publish_downloads("v0.2.0", "owner/repo", make_latest=make_latest, dry_run=dry_run, require=require)
+
+
+class PublishDownloadsTests(unittest.TestCase):
+    def test_asset_selection_and_manifest_shape(self) -> None:
+        result = run_publish(FakeCommands())
+        files = result["manifest"]["files"]
+        names = [entry["file"] for entry in files]
+        self.assertEqual(
+            names,
+            [
+                "eBIRForms-Linux-arm64-0.2.0.deb",
+                "eBIRForms-Linux-arm64-0.2.0.rpm",
+                "eBIRForms-Linux-arm64-0.2.0.tar.gz",
+                "eBIRForms-Linux-x64-0.2.0.deb",
+                "eBIRForms-Linux-x64-0.2.0.rpm",
+                "eBIRForms-Linux-x64-0.2.0.tar.gz",
+                "eBIRForms-Windows-x64-0.2.0-Setup.exe",
+                "eBIRForms-Windows-x64-0.2.0.msi",
+                "eBIRForms-macOS-universal-0.2.0.dmg",
+                "install-linux.sh",
+            ],
+        )
+        forbidden = {
+            "eBIRForms-Windows-x64-0.2.0.msix",
+            "eBIRForms-0.2.0-linux-x86_64.tar.gz",
+            "eBIRForms-0.2.0-windows-x86_64.zip",
+            "eBIRForms-Linux-x64-0.2.0.pkg.tar.zst",
+            "ebirforms-bin.PKGBUILD",
+            "latest.json",
+            "latest.json.sig",
+            "SHA256SUMS-linux-arm64.txt",
+            "SHA256SUMS-linux-x64.txt",
+            "SHA256SUMS-windows-x64.txt",
+            "eBIRForms-macOS-universal-0.2.0.dmg.sha256",
+        }
+        self.assertTrue(forbidden.isdisjoint(names))
+        self.assertEqual(result["manifest"]["version"], "0.2.0")
+        self.assertEqual(result["manifest"]["published_at"], "2026-01-02T03:04:05Z")
+        for entry in files:
+            self.assertEqual(list(entry), ["platform", "arch", "kind", "file", "size", "sha256"])
+            self.assertEqual(entry["size"], len(("bytes of " + entry["file"]).encode()))
+            self.assertRegex(entry["sha256"], r"^[0-9a-f]{64}$")
+        by_name = {entry["file"]: entry for entry in files}
+        self.assertEqual(by_name["eBIRForms-macOS-universal-0.2.0.dmg"]["platform"], "macos")
+        self.assertEqual(by_name["eBIRForms-macOS-universal-0.2.0.dmg"]["kind"], "dmg")
+        self.assertEqual(by_name["eBIRForms-Windows-x64-0.2.0-Setup.exe"]["kind"], "exe")
+        self.assertEqual(by_name["eBIRForms-Linux-x64-0.2.0.tar.gz"]["kind"], "targz")
+        self.assertEqual(by_name["install-linux.sh"]["arch"], "universal")
+        self.assertEqual(by_name["install-linux.sh"]["kind"], "sh")
+
+    def test_dry_run_uploads_nothing_and_does_not_make_latest(self) -> None:
+        fake = FakeCommands()
+        result = run_publish(fake, dry_run=True)
+        self.assertEqual(fake.aws_calls(), [])
+        self.assertNotIn("ebirforms/latest.json", result["planned_keys"])
+        self.assertEqual(result["uploaded_keys"], [])
+
+    def test_unusable_checksum_file_stops_before_uploads(self) -> None:
+        fake = FakeCommands()
+        fake.files["SHA256SUMS-windows-x64.txt"] = b"not a checksum file\n"
+        with self.assertRaisesRegex(publisher.PublishError, "no usable SHA-256 entries"):
+            run_publish(fake, dry_run=True)
+        self.assertEqual(fake.aws_calls(), [])
+
+    def test_hash_mismatch_stops_before_uploads(self) -> None:
+        fake = FakeCommands()
+        name = "eBIRForms-Windows-x64-0.2.0.msi"
+        fake.files[name] = b"tampered installer"
+        with self.assertRaisesRegex(publisher.PublishError, "SHA-256 mismatch"):
+            run_publish(fake, dry_run=True)
+        self.assertEqual(fake.aws_calls(), [])
+
+    def test_immutable_overwrite_refusal_stops_before_any_put(self) -> None:
+        key = "ebirforms/releases/v0.2.0/eBIRForms-Linux-arm64-0.2.0.deb"
+        fake = FakeCommands(existing={key: b"different bytes already in R2"})
+        with self.assertRaisesRegex(publisher.PublishError, "refusing to overwrite immutable R2 object"):
+            run_publish(fake, dry_run=False)
+        self.assertEqual(fake.puts, [])
+
+    def test_make_latest_only_with_flag_and_manifest_is_last_versioned_upload(self) -> None:
+        plain_fake = FakeCommands()
+        plain = run_publish(plain_fake, dry_run=False, make_latest=False)
+        self.assertNotIn("ebirforms/latest.json", plain["planned_keys"])
+        self.assertNotIn("ebirforms/latest.json", [put["key"] for put in plain_fake.puts])
+
+        latest_fake = FakeCommands()
+        latest = run_publish(latest_fake, dry_run=False, make_latest=True)
+        self.assertIn("ebirforms/latest.json", latest["planned_keys"])
+        put_keys = [put["key"] for put in latest_fake.puts]
+        manifest_key = "ebirforms/releases/v0.2.0/manifest.json"
+        self.assertIn(manifest_key, put_keys)
+        self.assertIn("ebirforms/latest.json", put_keys)
+        self.assertLess(put_keys.index(manifest_key), put_keys.index("ebirforms/latest.json"))
+        installer_positions = [
+            put_keys.index(key) for key in put_keys
+            if key.startswith("ebirforms/releases/v0.2.0/") and key != manifest_key
+        ]
+        self.assertTrue(installer_positions)
+        self.assertLess(max(installer_positions), put_keys.index(manifest_key))
+        latest_put = next(put for put in latest_fake.puts if put["key"] == "ebirforms/latest.json")
+        self.assertEqual(latest_put["cache_control"], "max-age=60")
+        self.assertEqual(latest_put["content_type"], "application/json")
+        manifest_put = next(put for put in latest_fake.puts if put["key"] == manifest_key)
+        self.assertEqual(latest_put["bytes"], manifest_put["bytes"])
+
+    def test_tag_draft_prerelease_and_file_name_refusals(self) -> None:
+        for tag in ("0.2.0", "v0.2", "v0.2.0-rc1", "v0.2.0.1"):
+            with self.assertRaisesRegex(publisher.PublishError, "vMAJOR.MINOR.PATCH"):
+                publisher.validate_tag(tag)
+        for name in ("../evil", "bad/name", "space name.exe", ""):
+            with self.assertRaisesRegex(publisher.PublishError, "plain safe name"):
+                publisher.validate_plain_file_name(name)
+        for field in ("draft", "prerelease"):
+            def mutate(release, field=field):
+                release[field] = True
+            with self.assertRaisesRegex(publisher.PublishError, field):
+                run_publish(FakeCommands(mutate_release=mutate), dry_run=True)
+
+    def test_account_id_and_r2_secret_refusals_are_exact(self) -> None:
+        fake = FakeCommands()
+        with patch.dict(os.environ, {}, clear=True), patch.object(publisher, "execute", fake):
+            with self.assertRaises(publisher.PublishError) as raised:
+                publisher.publish_downloads("v0.2.0", "owner/repo", dry_run=False)
+            self.assertEqual(str(raised.exception), publisher.R2_ACCOUNT_MESSAGE)
+        with patch.dict(os.environ, {"R2_ACCOUNT_ID": "account"}, clear=True), patch.object(publisher, "execute", fake):
+            with self.assertRaisesRegex(publisher.PublishError, "Missing required secret: R2_ACCESS_KEY_ID"):
+                publisher.publish_downloads("v0.2.0", "owner/repo", dry_run=False)
+
+    def test_make_latest_requires_each_requested_platform_default_installer(self) -> None:
+        def without_macos(release):
+            release["assets"] = [
+                asset for asset in release["assets"]
+                if asset["name"] != "eBIRForms-macOS-universal-0.2.0.dmg"
+            ]
+        fake = FakeCommands(mutate_release=without_macos)
+        with self.assertRaisesRegex(publisher.PublishError, "missing required default installers: macos"):
+            run_publish(fake, dry_run=False, make_latest=True, require="macos,windows,linux")
+        self.assertEqual(fake.aws_calls(), [])
+
+        complete = FakeCommands()
+        result = run_publish(complete, dry_run=False, make_latest=True, require="macos,windows,linux")
+        self.assertIn("ebirforms/latest.json", result["uploaded_keys"])
+
+        no_latest = FakeCommands(mutate_release=without_macos)
+        result = run_publish(no_latest, dry_run=False, make_latest=False, require="macos,windows,linux")
+        self.assertNotIn("ebirforms/latest.json", result["planned_keys"])
+
+        with self.assertRaisesRegex(publisher.PublishError, "comma-separated"):
+            publisher.parse_required_platforms("macos,android")
+
+    def test_workflow_is_dispatch_only_read_only_and_secret_guarded(self) -> None:
+        workflow = WORKFLOW_PATH.read_text(encoding="utf-8")
+        self.assertIn("workflow_dispatch:", workflow)
+        self.assertNotIn("pull_request:", workflow)
+        self.assertNotIn("push:", workflow)
+        self.assertIn("contents: read", workflow)
+        for name in ("R2_ACCOUNT_ID", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY"):
+            self.assertIn(name, workflow)
+        self.assertIn("R2_ACCOUNT_ID is not set (Settings, Secrets and variables, Actions, Variables)", workflow)
+        self.assertIn("secrets.R2_ACCOUNT_ID || vars.R2_ACCOUNT_ID", workflow)
+        for name in ("R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY"):
+            self.assertIn(f"Missing required secret: {name}", workflow)
+        self.assertIn("--require macos,windows,linux", workflow)
+        self.assertIn("eBIRForms/eBIRForms", publisher.DEFAULT_REPO)
+        self.assertIn("--make-latest", workflow)
+        self.assertIn("make_latest", workflow)
+        self.assertNotIn("release.yml", workflow)
+
+
+if __name__ == "__main__":
+    unittest.main()

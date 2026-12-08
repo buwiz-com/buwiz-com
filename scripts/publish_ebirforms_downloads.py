@@ -1,0 +1,411 @@
+#!/usr/bin/env python3
+"""Copy a GitHub release's public installers to the downloads R2 bucket."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+from datetime import datetime, timezone
+from typing import Any, Sequence
+
+BUCKET = "buwiz-releases"
+TAG_PATTERN = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
+PLAIN_FILE_NAME = re.compile(r"^[A-Za-z0-9._+-]+$")
+SHA256_LINE = re.compile(r"^([0-9a-fA-F]{64})[ \t]+\*?(.+?)\s*$")
+SHA256_ONLY = re.compile(r"^[0-9a-fA-F]{64}$")
+R2_SECRET_NAMES = ("R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY")
+R2_ACCOUNT_MESSAGE = "R2_ACCOUNT_ID is not set (Settings, Secrets and variables, Actions, Variables)"
+DEFAULT_REPO = "eBIRForms/eBIRForms"
+REQUIRED_DEFAULTS = {
+    "macos": ("universal", "dmg"),
+    "windows": ("x64", "exe"),
+    "linux": ("x64", "deb"),
+}
+
+
+class PublishError(RuntimeError):
+    """A refusal or inconsistent input in the publish process."""
+
+
+def execute(args: Sequence[str], check: bool = True) -> subprocess.CompletedProcess[str]:
+    """Run one command; tests replace this seam instead of touching GitHub or R2."""
+    return subprocess.run(
+        list(args),
+        check=check,
+        capture_output=True,
+        text=True,
+    )
+
+
+def validate_tag(tag: str) -> str:
+    if TAG_PATTERN.fullmatch(tag) is None:
+        raise PublishError("tag must be exactly vMAJOR.MINOR.PATCH")
+    return tag[1:]
+
+
+def validate_plain_file_name(name: str) -> None:
+    if PLAIN_FILE_NAME.fullmatch(name) is None:
+        raise PublishError(f"installer file name is not a plain safe name: {name!r}")
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def classify_installer(name: str, version: str) -> dict[str, str] | None:
+    """Return manifest metadata for a public installer asset, or None for other assets."""
+    escaped = re.escape(version)
+    if re.fullmatch(rf"eBIRForms-macOS-universal-{escaped}\.dmg", name):
+        return {"platform": "macos", "arch": "universal", "kind": "dmg", "file": name}
+    if re.fullmatch(rf"eBIRForms-Windows-x64-{escaped}-Setup\.exe", name):
+        return {"platform": "windows", "arch": "x64", "kind": "exe", "file": name}
+    if re.fullmatch(rf"eBIRForms-Windows-x64-{escaped}\.msi", name):
+        return {"platform": "windows", "arch": "x64", "kind": "msi", "file": name}
+    linux = re.fullmatch(
+        rf"eBIRForms-Linux-(x64|arm64)-{escaped}\.(deb|rpm|tar\.gz|AppImage|appimage)",
+        name,
+    )
+    if linux:
+        extension = linux.group(2)
+        kind = {
+            "tar.gz": "targz",
+            "AppImage": "appimage",
+            "appimage": "appimage",
+        }.get(extension, extension)
+        return {
+            "platform": "linux",
+            "arch": linux.group(1),
+            "kind": kind,
+            "file": name,
+        }
+    if name == "install-linux.sh":
+        return {"platform": "linux", "arch": "universal", "kind": "sh", "file": name}
+    return None
+
+
+def parse_sha256_text(text: str, sidecar_name: str | None = None) -> dict[str, str]:
+    """Parse sha256sum-format text, including a bare one-line .sha256 sidecar."""
+    hashes: dict[str, str] = {}
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if len(lines) == 1 and SHA256_ONLY.fullmatch(lines[0]) and sidecar_name:
+        return {sidecar_name: lines[0].lower()}
+    for line in lines:
+        match = SHA256_LINE.fullmatch(line)
+        if match is None:
+            continue
+        digest, name = match.groups()
+        name = name.strip()
+        old = hashes.get(name)
+        digest = digest.lower()
+        if old is not None and old != digest:
+            raise PublishError(f"conflicting published SHA-256 entries for {name}")
+        hashes[name] = digest
+    return hashes
+
+
+def release_assets(tag: str, repo: str) -> dict[str, Any]:
+    result = execute(["gh", "api", f"repos/{repo}/releases/tags/{tag}"])
+    try:
+        release = json.loads(result.stdout)
+    except json.JSONDecodeError as error:
+        raise PublishError(f"gh api did not return release JSON: {error}") from error
+    if release.get("draft") is True:
+        raise PublishError("refusing to publish installers from a draft release")
+    if release.get("prerelease") is True:
+        raise PublishError("refusing to publish installers from a prerelease")
+    if not isinstance(release.get("assets"), list):
+        raise PublishError("release JSON does not contain an assets list")
+    return release
+
+
+def download_release_asset(tag: str, repo: str, name: str, folder: Path) -> Path:
+    execute([
+        "gh", "release", "download", tag,
+        "--repo", repo,
+        "--pattern", name,
+        "--dir", str(folder),
+        "--clobber",
+    ])
+    path = folder / name
+    if not path.is_file():
+        raise PublishError(f"release asset did not download as one file: {name}")
+    return path
+
+
+def checksum_assets(assets: list[dict[str, Any]]) -> list[str]:
+    return sorted(
+        asset["name"]
+        for asset in assets
+        if isinstance(asset.get("name"), str)
+        and (
+            re.fullmatch(r"SHA256SUMS-.+\.txt", asset["name"]) is not None
+            or asset["name"].endswith(".sha256")
+        )
+    )
+
+
+def load_release_checksums(tag: str, repo: str, assets: list[dict[str, Any]], folder: Path) -> dict[str, str]:
+    checksums: dict[str, str] = {}
+    for name in checksum_assets(assets):
+        path = download_release_asset(tag, repo, name, folder)
+        default = name.removesuffix(".sha256") if name.endswith(".sha256") else None
+        entries = parse_sha256_text(path.read_text(encoding="utf-8"), default)
+        if not entries:
+            raise PublishError(f"published checksum file has no usable SHA-256 entries: {name}")
+        for file_name, digest in entries.items():
+            old = checksums.get(file_name)
+            if old is not None and old != digest:
+                raise PublishError(f"conflicting published SHA-256 entries for {file_name}")
+            checksums[file_name] = digest
+    return checksums
+
+
+
+def release_published_at(release: dict[str, Any]) -> str:
+    value = release.get("published_at")
+    if not isinstance(value, str) or not value:
+        raise PublishError("release JSON does not contain published_at")
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError as error:
+        raise PublishError("release published_at is not RFC3339") from error
+    return parsed.astimezone(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+def require_r2_environment() -> str:
+    if not os.environ.get("R2_ACCOUNT_ID"):
+        raise PublishError(R2_ACCOUNT_MESSAGE)
+    missing = [name for name in R2_SECRET_NAMES if not os.environ.get(name)]
+    if missing:
+        raise PublishError(f"Missing required secret: {missing[0]}")
+    os.environ["AWS_ACCESS_KEY_ID"] = os.environ["R2_ACCESS_KEY_ID"]
+    os.environ["AWS_SECRET_ACCESS_KEY"] = os.environ["R2_SECRET_ACCESS_KEY"]
+    os.environ.setdefault("AWS_DEFAULT_REGION", "auto")
+    account = os.environ["R2_ACCOUNT_ID"]
+    return f"https://{account}.r2.cloudflarestorage.com"
+
+
+def aws_args(endpoint: str, *args: str) -> list[str]:
+    return ["aws", "--endpoint-url", endpoint, "s3api", *args]
+
+
+def existing_object_sha256(endpoint: str, key: str, folder: Path) -> str | None:
+    head = execute(
+        aws_args(endpoint, "head-object", "--bucket", BUCKET, "--key", key),
+        check=False,
+    )
+    if head.returncode != 0:
+        diagnostic = f"{head.stderr}\n{head.stdout}".lower()
+        if "nosuchkey" in diagnostic or "not found" in diagnostic or "404" in diagnostic:
+            return None
+        raise PublishError(f"could not inspect existing R2 object {key}: {head.stderr.strip()}")
+    target = folder / ("existing-" + hashlib.sha256(key.encode()).hexdigest())
+    execute(aws_args(endpoint, "get-object", "--bucket", BUCKET, "--key", key, str(target)))
+    if not target.is_file():
+        raise PublishError(f"existing R2 object did not download for comparison: {key}")
+    return sha256_file(target)
+
+
+def put_object(endpoint: str, key: str, body: Path, content_type: str, sha256: str, cache_control: str | None = None) -> None:
+    args = aws_args(
+        endpoint,
+        "put-object",
+        "--bucket", BUCKET,
+        "--key", key,
+        "--body", str(body),
+        "--content-type", content_type,
+        "--metadata", f"sha256={sha256}",
+    )
+    if cache_control is not None:
+        args.extend(["--cache-control", cache_control])
+    execute(args)
+
+
+def parse_required_platforms(raw: str) -> set[str]:
+    if not raw:
+        return set()
+    required = set()
+    for name in raw.split(","):
+        name = name.strip()
+        if name not in REQUIRED_DEFAULTS:
+            raise PublishError("--require names only macos, windows and linux, comma-separated")
+        required.add(name)
+    return required
+
+
+def missing_required_defaults(files: list[dict[str, Any]], required: set[str]) -> list[str]:
+    missing = []
+    for platform in sorted(required):
+        arch, kind = REQUIRED_DEFAULTS[platform]
+        if not any(
+            entry["platform"] == platform and entry["arch"] == arch and entry["kind"] == kind
+            for entry in files
+        ):
+            missing.append(platform)
+    return missing
+
+
+def publish_downloads(
+    tag: str,
+    repo: str = DEFAULT_REPO,
+    make_latest: bool = False,
+    dry_run: bool = False,
+    require: str = "",
+) -> dict[str, Any]:
+    version = validate_tag(tag)
+    endpoint = None if dry_run else require_r2_environment()
+    release = release_assets(tag, repo)
+    assets = release["assets"]
+    selected: list[dict[str, str]] = []
+    for asset in assets:
+        name = asset.get("name")
+        if not isinstance(name, str):
+            continue
+        installer = classify_installer(name, version)
+        if installer is not None:
+            validate_plain_file_name(name)
+            selected.append(installer)
+    selected.sort(key=lambda item: item["file"])
+    if not selected:
+        raise PublishError("release has no public installer assets")
+    required = parse_required_platforms(require)
+    if make_latest and required:
+        missing = missing_required_defaults(selected, required)
+        if missing:
+            raise PublishError("refusing to make latest: missing required default installers: " + ", ".join(missing))
+
+    with tempfile.TemporaryDirectory(prefix="ebirforms-downloads-") as temporary:
+        root = Path(temporary)
+        checksums = load_release_checksums(tag, repo, assets, root)
+        files: list[dict[str, Any]] = []
+        local_files: list[dict[str, Any]] = []
+        for installer in selected:
+            name = installer["file"]
+            path = download_release_asset(tag, repo, name, root)
+            size = path.stat().st_size
+            digest = sha256_file(path)
+            published = checksums.get(name)
+            if published is not None and published != digest:
+                raise PublishError(f"SHA-256 mismatch for {name}: release says {published}, downloaded bytes have {digest}")
+            entry = {
+                "platform": installer["platform"],
+                "arch": installer["arch"],
+                "kind": installer["kind"],
+                "file": name,
+                "size": size,
+                "sha256": digest,
+            }
+            files.append(entry)
+            local_files.append({"entry": entry, "path": path})
+
+        manifest = {
+            "version": version,
+            "published_at": release_published_at(release),
+            "files": files,
+        }
+        manifest_path = root / "manifest.json"
+        manifest_bytes = (json.dumps(manifest, indent=2) + "\n").encode("utf-8")
+        manifest_path.write_bytes(manifest_bytes)
+        prefix = f"ebirforms/releases/v{version}"
+        upload_plan: list[dict[str, Any]] = []
+        for item in local_files:
+            entry = item["entry"]
+            upload_plan.append({
+                "key": f"{prefix}/{entry['file']}",
+                "path": item["path"],
+                "content_type": "application/octet-stream",
+                "sha256": entry["sha256"],
+                "immutable": True,
+            })
+        upload_plan.append({
+            "key": f"{prefix}/manifest.json",
+            "path": manifest_path,
+            "content_type": "application/json",
+            "sha256": hashlib.sha256(manifest_bytes).hexdigest(),
+            "immutable": True,
+        })
+        planned_keys = [item["key"] for item in upload_plan]
+        if make_latest:
+            planned_keys.append("ebirforms/latest.json")
+        result: dict[str, Any] = {
+            "manifest": manifest,
+            "planned_keys": planned_keys,
+            "uploaded_keys": [],
+            "skipped_keys": [],
+        }
+        if dry_run:
+            return result
+
+        assert endpoint is not None
+        compare_root = root / "existing"
+        compare_root.mkdir()
+        for item in upload_plan:
+            existing_digest = existing_object_sha256(endpoint, item["key"], compare_root)
+            if existing_digest is None:
+                item["needs_upload"] = True
+                continue
+            if existing_digest != item["sha256"]:
+                raise PublishError(f"refusing to overwrite immutable R2 object with different bytes: {item['key']}")
+            item["needs_upload"] = False
+
+        for item in upload_plan:
+            if item["needs_upload"]:
+                put_object(endpoint, item["key"], item["path"], item["content_type"], item["sha256"])
+                result["uploaded_keys"].append(item["key"])
+            else:
+                result["skipped_keys"].append(item["key"])
+        if make_latest:
+            put_object(
+                endpoint,
+                "ebirforms/latest.json",
+                manifest_path,
+                "application/json",
+                hashlib.sha256(manifest_bytes).hexdigest(),
+                cache_control="max-age=60",
+            )
+            result["uploaded_keys"].append("ebirforms/latest.json")
+        return result
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--tag", required=True, help="exact release tag vMAJOR.MINOR.PATCH")
+    parser.add_argument("--repo", default=DEFAULT_REPO, help="GitHub repository in owner/name form")
+    parser.add_argument("--make-latest", action="store_true", help="copy the manifest to ebirforms/latest.json")
+    parser.add_argument("--require", default="", help="comma-separated platforms whose default installers are required before make-latest")
+    parser.add_argument("--dry-run", action="store_true", help="print the manifest and planned keys without uploading")
+    args = parser.parse_args(argv)
+    try:
+        result = publish_downloads(args.tag, args.repo, make_latest=args.make_latest, dry_run=args.dry_run, require=args.require)
+    except PublishError as error:
+        print(str(error), file=sys.stderr)
+        return 1
+    print(json.dumps(result["manifest"], indent=2))
+    print("planned keys:")
+    for key in result["planned_keys"]:
+        print(key)
+    if args.dry_run:
+        print("dry run: nothing uploaded")
+    else:
+        print("uploaded keys:")
+        for key in result["uploaded_keys"]:
+            print(key)
+        if result["skipped_keys"]:
+            print("unchanged keys:")
+            for key in result["skipped_keys"]:
+                print(key)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

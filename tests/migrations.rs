@@ -2792,7 +2792,12 @@ async fn migration_26_up_and_down(db: PgPool) {
 
     // Down refuses while those rows the old release cannot hold exist.
     let refused = MIGRATOR.undo(&db, 25).await.unwrap_err().to_string();
-    assert!(refused.contains("handoff") || refused.contains("0026") || refused.contains("cannot"), "{refused}");
+    assert!(
+        refused.contains(
+            "refusing to roll back: 2 claim_audit line(s) are of a phone handoff (action handoff_created or file_added, or source handoff), which the release before this one cannot hold. Stop the rollback. Do not delete or change these lines: they are the record of handoff links and the files that arrived by them. Go forward instead. docs/deploy.md (Migration 26) says what to do."
+        ),
+        "{refused}"
+    );
     assert_eq!(versions(&db).await, embedded_through(26));
 
     // With the audit lines gone it puts the old checks back word for word

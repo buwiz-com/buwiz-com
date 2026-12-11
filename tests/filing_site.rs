@@ -736,10 +736,7 @@ async fn assert_stores_without_installers(site: &Site, why: &str) {
     assert!(page.contains(r#"href="/download/windows"><img src="/assets/stores/microsoft-store.svg""#), "{why}");
     assert!(page.contains(r#"href="/download/ios"><img src="/assets/stores/app-store.svg""#), "{why}");
     assert!(page.contains("Coming to Google Play"), "{why}");
-    assert!(
-        !page.contains("Or download the installer") && !page.contains("dl-sha") && !page.contains("releases/v"),
-        "{why}"
-    );
+    assert!(!page.contains("Or download the") && !page.contains("dl-sha") && !page.contains("releases/v"), "{why}");
     assert!(!page.contains(r#"<meta name="robots" content="noindex">"#), "{why}");
 
     let home = text(site.on_host(FORMS_HOST, "/").await).await;

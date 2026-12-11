@@ -460,43 +460,65 @@ async fn a_successful_delete_leaves_no_record(db: PgPool) {
     assert_eq!(recorded, 0, "the fast path cleared the records itself");
 }
 
-/// The rotation: more stuck records than one batch can't starve a newer
-/// one — failures move to the back, so the newer record is retried in a
-/// later batch of the same upkeep, and clears once the store heals.
+/// The rotation works across upkeeps: more stuck records than one batch
+/// can't starve a newer one. The stuck keys keep failing, the newer key's
+/// delete works: the first upkeep tries one batch of stuck keys, every one
+/// fails, and the pass stops; the second upkeep — the newer record never
+/// tried, so first in the rotation — clears the newer key while the stuck
+/// ones remain.
 #[sqlx::test(migrations = "./migrations")]
 async fn a_newer_record_is_retried_behind_stuck_ones(db: PgPool) {
     let (objects, store) = FakeObjects::start().await;
     let site = Site::with_store(db, store);
+    let mut stuck = Vec::new();
     for i in 0..110 {
+        let key = format!("claims/stuck/{i:03}");
         sqlx::query("INSERT INTO document_object_retries (object_key) VALUES ($1)")
-            .bind(format!("claims/stuck/{i:03}"))
+            .bind(&key)
             .execute(&site.db)
             .await
             .unwrap();
+        stuck.push(key);
     }
     sqlx::query("INSERT INTO document_object_retries (object_key) VALUES ('claims/live/newer')")
         .execute(&site.db)
         .await
         .unwrap();
     objects.put("claims/live/newer");
-    objects.fail_deletes(true);
+    // The stuck keys keep failing whatever the store holds for them; the
+    // newer key's delete works.
+    objects.fail_keys(&stuck.iter().map(String::as_str).collect::<Vec<_>>());
+
+    // The first upkeep tries one batch — a hundred stuck keys, every one
+    // failing — and stops: the newer record is never tried.
     claims::upkeep(&site.db, &site.state.documents).await.unwrap();
-    // Deletes failing, nothing clears; the rotation marks keys tried.
     let tried: i64 = sqlx::query_scalar("SELECT count(*) FROM document_object_retries WHERE tried_at IS NOT NULL")
         .fetch_one(&site.db)
         .await
         .unwrap();
-    assert!(tried >= 100, "{tried}");
+    assert_eq!(tried, 100, "one batch tried, all failed");
+    let newer_tried: bool = sqlx::query_scalar(
+        "SELECT tried_at IS NOT NULL FROM document_object_retries WHERE object_key = 'claims/live/newer'",
+    )
+    .fetch_one(&site.db)
+    .await
+    .unwrap();
+    assert!(!newer_tried, "the pass stopped before the newer record");
+    assert!(objects.has("claims/live/newer"));
 
-    objects.fail_deletes(false);
+    // The second upkeep retries the newer record first — never tried, it
+    // leads the rotation — and its delete works; the stuck ones remain.
     claims::upkeep(&site.db, &site.state.documents).await.unwrap();
-    // The stuck keys were never in the store — deleting a missing object
-    // counts as gone — so they clear, and the newer key, retried in the
-    // rotation, clears with its object.
-    let left: i64 =
+    assert!(!objects.has("claims/live/newer"), "the newer object is deleted");
+    let newer_left: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM document_object_retries WHERE object_key = 'claims/live/newer'")
+            .fetch_one(&site.db)
+            .await
+            .unwrap();
+    assert_eq!(newer_left, 0, "the newer record is cleared");
+    let stuck_left: i64 =
         sqlx::query_scalar("SELECT count(*) FROM document_object_retries").fetch_one(&site.db).await.unwrap();
-    assert_eq!(left, 0);
-    assert!(!objects.has("claims/live/newer"));
+    assert_eq!(stuck_left, 110, "the stuck records remain");
 }
 
 /// A key that names a live paper's object is never deleted — not by the
@@ -578,4 +600,53 @@ async fn an_account_deletions_failed_object_delete_is_retried(db: PgPool) {
     let recorded: i64 =
         sqlx::query_scalar("SELECT count(*) FROM document_object_retries").fetch_one(&site.db).await.unwrap();
     assert_eq!(recorded, 0);
+}
+
+/// A live-paper lookup error ends the retry pass with nothing deleted and
+/// no record touched: better one upkeep skipped than a record lost without
+/// a delete tried.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_lookup_error_ends_the_retry_pass_untouched(db: PgPool) {
+    let (objects, store) = FakeObjects::start().await;
+    let site = Site::with_store(db, store);
+    // The key's last segment is a document id: the lookup runs.
+    sqlx::query(
+        "INSERT INTO document_object_retries (object_key) VALUES ('claims/x/00000000-0000-0000-0000-0000000000aa')",
+    )
+    .execute(&site.db)
+    .await
+    .unwrap();
+    sqlx::raw_sql("ALTER TABLE claim_documents RENAME TO claim_documents_away").execute(&site.db).await.unwrap();
+    let result = claims::retry_object_deletes(&site.db, &site.state.documents).await;
+    sqlx::raw_sql("ALTER TABLE claim_documents_away RENAME TO claim_documents").execute(&site.db).await.unwrap();
+    assert!(result.is_err(), "the lookup error ends the pass");
+    let left: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM document_object_retries").fetch_one(&site.db).await.unwrap();
+    assert_eq!(left, 1, "the record stays");
+    let tried: i64 = sqlx::query_scalar("SELECT count(*) FROM document_object_retries WHERE tried_at IS NOT NULL")
+        .fetch_one(&site.db)
+        .await
+        .unwrap();
+    assert_eq!(tried, 0, "no record is touched");
+    let _ = objects;
+}
+
+/// A live-paper lookup error in the rollback cleanup records every key for
+/// the upkeep: whether a key names a live paper is unknown, so nothing is
+/// deleted and every key is kept.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_lookup_error_records_every_leftover_key(db: PgPool) {
+    let (objects, store) = FakeObjects::start().await;
+    let site = Site::with_store(db, store);
+    let one = format!("claims/x/{}", Uuid::new_v4());
+    let two = format!("claims/x/{}", Uuid::new_v4());
+    objects.put(&one);
+    objects.put(&two);
+    sqlx::raw_sql("ALTER TABLE claim_documents RENAME TO claim_documents_away").execute(&site.db).await.unwrap();
+    claims::delete_leftover_objects(&site.db, &site.state.documents, &[one.clone(), two.clone()]).await;
+    sqlx::raw_sql("ALTER TABLE claim_documents_away RENAME TO claim_documents").execute(&site.db).await.unwrap();
+    let recorded: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM document_object_retries").fetch_one(&site.db).await.unwrap();
+    assert_eq!(recorded, 2, "every key is recorded for the upkeep");
+    assert!(objects.has(&one) && objects.has(&two), "nothing is deleted");
 }

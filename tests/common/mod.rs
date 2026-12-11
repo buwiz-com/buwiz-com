@@ -568,7 +568,11 @@ pub async fn live_sessions(db: &PgPool, account_id: Uuid) -> i64 {
 
 /// A stand-in for R2: objects kept in memory by path.
 #[derive(Clone, Default)]
-pub struct FakeObjects(Arc<Mutex<HashMap<String, Vec<u8>>>>, Arc<std::sync::atomic::AtomicBool>);
+pub struct FakeObjects(
+    Arc<Mutex<HashMap<String, Vec<u8>>>>,
+    Arc<std::sync::atomic::AtomicBool>,
+    Arc<Mutex<std::collections::HashSet<String>>>,
+);
 
 impl FakeObjects {
     /// Makes every DELETE answer 500 (`on` true) or work again: the retry
@@ -579,10 +583,20 @@ impl FakeObjects {
 
     /// Serves the store on a free port; returns it and a [`DocumentStore`]
     /// that talks to it.
+    /// Makes DELETEs of exactly these keys answer 500, however the global
+    /// switch stands: the rotation test's lever.
+    pub fn fail_keys(&self, keys: &[&str]) {
+        let mut failing = self.2.lock().unwrap();
+        for key in keys {
+            failing.insert(format!("/buwiz-test/{key}"));
+        }
+    }
+
     pub async fn start() -> (Self, DocumentStore) {
         let objects = Self::default();
         let shared = objects.0.clone();
         let failing = objects.1.clone();
+        let failing_keys = objects.2.clone();
         let app = axum::Router::new().route(
             "/{*key}",
             axum::routing::any(move |method: Method, uri: Uri, body: Bytes| {
@@ -600,7 +614,9 @@ impl FakeObjects {
                             None => StatusCode::NOT_FOUND.into_response(),
                         },
                         Method::DELETE => {
-                            if failing.load(std::sync::atomic::Ordering::Relaxed) {
+                            if failing.load(std::sync::atomic::Ordering::Relaxed)
+                                || failing_keys.lock().unwrap().contains(&path)
+                            {
                                 return StatusCode::INTERNAL_SERVER_ERROR.into_response();
                             }
                             match objects.remove(&path) {

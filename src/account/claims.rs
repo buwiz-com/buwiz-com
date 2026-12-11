@@ -1946,14 +1946,20 @@ pub async fn upkeep(db: &PgPool, store: &DocumentStore) -> sqlx::Result<()> {
         tx.commit().await?;
         delete_objects(db, store, &keys.into_iter().flatten().collect::<Vec<_>>()).await;
     }
-    // Object deletes that failed at their purge, delete or rollback: retry
-    // them now, last in the upkeep so a hung store cannot hold the other
-    // upkeeps up. The oldest untried first, failures to the back of the
-    // rotation — a key that keeps failing can't starve the rest — and the
-    // whole pass within a time budget. A record drops only once the store
-    // confirms the object is gone — deleting a missing object already
-    // counts as done — so "deleted" holds even against a store that was
-    // down at the worst moment.
+    retry_object_deletes(db, store).await
+}
+
+/// Object deletes that failed at their purge, delete or rollback: retry
+/// them now, last in the upkeep so a hung store cannot hold the other
+/// upkeeps up. The oldest untried first, failures to the back of the
+/// rotation — a key that keeps failing can't starve the rest — and the
+/// whole pass within a time budget. A record drops only once the store
+/// confirms the object is gone — deleting a missing object already
+/// counts as done — so "deleted" holds even against a store that was
+/// down at the worst moment. An error looking up live papers ends the
+/// pass with nothing deleted and no record touched: better one upkeep
+/// skipped than a record lost without a delete tried.
+pub async fn retry_object_deletes(db: &PgPool, store: &DocumentStore) -> sqlx::Result<()> {
     if !store.is_objects() {
         // With the database store no key here can name an object anything
         // still holds: whatever landed is cleared outright.
@@ -1981,16 +1987,17 @@ pub async fn upkeep(db: &PgPool, store: &DocumentStore) -> sqlx::Result<()> {
         let batch_keys: Vec<String> = batch.iter().map(|(key, _)| key.clone()).collect();
         let attempts_of: std::collections::HashMap<String, i32> = batch.into_iter().collect();
         // A key that names a live paper's object is never deleted; its
-        // record is wrong and is cleared.
-        let keys = without_live(db, &batch_keys).await;
+        // record is wrong and is cleared. On a lookup error the pass ends
+        // here: nothing is deleted and no record is touched.
+        let keys = without_live(db, &batch_keys).await?;
         let mut failed = Vec::new();
         let mut gone: Vec<String> = batch_keys.iter().filter(|key| !keys.contains(key)).cloned().collect();
         let mut over_budget = false;
         for key in &keys {
             if time::OffsetDateTime::now_utc() > deadline {
+                // Skipped by the budget, not tried: no tried_at, no attempts.
                 over_budget = true;
-                failed.push(key.clone());
-                continue;
+                break;
             }
             match store.delete_each(std::slice::from_ref(key)).await.into_iter().next() {
                 Some((_, error)) => {
@@ -2013,7 +2020,7 @@ pub async fn upkeep(db: &PgPool, store: &DocumentStore) -> sqlx::Result<()> {
         .bind(started)
         .execute(db)
         .await?;
-        if failed.len() == keys.len() || over_budget {
+        if over_budget || (!keys.is_empty() && failed.len() == keys.len()) {
             break;
         }
     }
@@ -2024,25 +2031,18 @@ pub async fn upkeep(db: &PgPool, store: &DocumentStore) -> sqlx::Result<()> {
 /// row (the key's last segment) exists and is unpurged. Such an object is
 /// never deleted: the record or the cleanup that names it is wrong, and
 /// deleting it would destroy the live paper.
-async fn without_live(db: &PgPool, keys: &[String]) -> Vec<String> {
+async fn without_live(db: &PgPool, keys: &[String]) -> sqlx::Result<Vec<String>> {
     let ids: Vec<Uuid> =
         keys.iter().filter_map(|key| key.rsplit('/').next().and_then(|last| Uuid::parse_str(last).ok())).collect();
     if ids.is_empty() {
-        return keys.to_vec();
+        return Ok(keys.to_vec());
     }
-    let live: Vec<Uuid> =
-        match sqlx::query_scalar("SELECT id FROM claim_documents WHERE id = ANY($1) AND purged_at IS NULL")
-            .bind(&ids)
-            .fetch_all(db)
-            .await
-        {
-            Ok(live) => live,
-            Err(error) => {
-                tracing::warn!(error = ?error, "could not check for live papers; deleting nothing this pass");
-                return Vec::new();
-            }
-        };
-    keys.iter()
+    let live: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM claim_documents WHERE id = ANY($1) AND purged_at IS NULL")
+        .bind(&ids)
+        .fetch_all(db)
+        .await?;
+    Ok(keys
+        .iter()
         .filter(|key| {
             let id = key.rsplit('/').next().and_then(|last| Uuid::parse_str(last).ok());
             let skip = id.is_some_and(|id| live.contains(&id));
@@ -2052,7 +2052,7 @@ async fn without_live(db: &PgPool, keys: &[String]) -> Vec<String> {
             !skip
         })
         .cloned()
-        .collect()
+        .collect())
 }
 
 /// The fast path of object deletion, after a purge or delete commits: try
@@ -2063,7 +2063,13 @@ pub(crate) async fn delete_objects(db: &PgPool, store: &DocumentStore, keys: &[S
     if keys.is_empty() || !store.is_objects() {
         return;
     }
-    let keys = without_live(db, keys).await;
+    let keys = match without_live(db, keys).await {
+        Ok(keys) => keys,
+        Err(error) => {
+            tracing::warn!(error = ?error, "could not check for live papers; deleting nothing, the records stay");
+            return;
+        }
+    };
     if keys.is_empty() {
         return;
     }
@@ -2086,11 +2092,28 @@ pub(crate) async fn delete_objects(db: &PgPool, store: &DocumentStore, keys: &[S
 /// so no trigger saw them: keys the store refuses go into
 /// `document_object_retries` here, exactly what the trigger writes for the
 /// paths that have a row.
-pub(crate) async fn delete_leftover_objects(db: &PgPool, store: &DocumentStore, keys: &[String]) {
+pub async fn delete_leftover_objects(db: &PgPool, store: &DocumentStore, keys: &[String]) {
     if keys.is_empty() {
         return;
     }
-    let keys = without_live(db, keys).await;
+    let keys = match without_live(db, keys).await {
+        Ok(keys) => keys,
+        Err(error) => {
+            // Whether a key names a live paper is unknown: delete nothing
+            // and record every key, for the upkeep to sort out.
+            tracing::warn!(error = ?error, "could not check for live papers; recording every leftover key");
+            if let Err(error) = sqlx::query(
+                "INSERT INTO document_object_retries (object_key) SELECT * FROM unnest($1::text[]) ON CONFLICT DO NOTHING",
+            )
+            .bind(keys)
+            .execute(db)
+            .await
+            {
+                tracing::error!(error = ?error, "could not record the leftover object keys");
+            }
+            return;
+        }
+    };
     if keys.is_empty() {
         return;
     }

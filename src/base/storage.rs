@@ -79,16 +79,4 @@ impl DocumentStore {
         }
         failed
     }
-
-    /// Removes objects whose rows were purged. Failures are only logged:
-    /// callers that need "deleted" to hold use `delete_each` and record the
-    /// failures for the upkeep's retry.
-    pub async fn delete_all(&self, keys: &[String]) {
-        let Self::Objects(store) = self else { return };
-        for key in keys {
-            if let Err(error) = store.delete(key).await {
-                tracing::error!(%key, error = ?error, "could not delete a claim document object");
-            }
-        }
-    }
 }

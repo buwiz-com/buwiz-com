@@ -13,7 +13,6 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use base64::Engine as _;
 use mail_auth::crypto::Algorithm;
 use mail_auth::dkim::record::VerifySignature;
 use mail_auth::dkim::{DkimError, DomainKey, Signature};
@@ -230,7 +229,10 @@ fn strong_enough(record: &[u8]) -> bool {
         }
     }
     let Some(p) = p else { return false };
-    let Ok(key) = base64::engine::general_purpose::STANDARD.decode(p) else { return false };
+    // Decoded as mail-auth's own DomainKey::parse reads it, so the bytes
+    // measured are the bytes verified: lenient skips ASCII whitespace and
+    // accepts a missing pad.
+    let Ok(key) = encodify::base64::LENIENT.decode(p) else { return false };
     match kind.to_ascii_lowercase().as_str() {
         "rsa" => {
             let key = RsaPublicKey::from_public_key_der(&key).or_else(|_| RsaPublicKey::from_pkcs1_der(&key));
@@ -287,6 +289,40 @@ async fn lookup(checker: &Checker, name: &str) -> KeyAnswer {
             }
         }
     }
+}
+
+/// The decoded `b=` of every DKIM-Signature the mail carries for
+/// `bir.gov.ph`, no key needed: a repeat's stored signature is one of
+/// these even when the mail can no longer verify (the key record gone,
+/// the signature's own `x=` passed).
+pub fn bir_signatures(raw: &[u8]) -> Vec<Vec<u8>> {
+    let Some(parsed) = mail_parser::MessageParser::default().parse(raw) else { return Vec::new() };
+    let mut out = Vec::new();
+    for header in parsed.root_part().headers().iter() {
+        if !header.name().as_str().eq_ignore_ascii_case("dkim-signature") {
+            continue;
+        }
+        let value = String::from_utf8_lossy(header.raw_value());
+        let mut domain = None;
+        let mut b = None;
+        for tag in value.split(';') {
+            let tag = tag.trim();
+            if let Some((name, content)) = tag.split_once('=') {
+                match name.trim().to_ascii_lowercase().as_str() {
+                    "d" => domain = Some(content.trim().to_ascii_lowercase()),
+                    "b" => b = Some(content.split_whitespace().collect::<String>()),
+                    _ => {}
+                }
+            }
+        }
+        if domain.as_deref() == Some("bir.gov.ph")
+            && let Some(b) = b
+            && let Ok(decoded) = encodify::base64::LENIENT.decode(b)
+        {
+            out.push(decoded);
+        }
+    }
+    out
 }
 
 /// D44's check of the raw mail: the header checks and the candidate
@@ -402,7 +438,14 @@ pub async fn check(checker: &Checker, raw: &[u8], envelope_to: &str, received_at
 /// text, each decoded as its `Content-Type` and `Content-Transfer-Encoding`
 /// say.
 fn body_text<'x>(parsed: &'x mail_parser::Message<'x>) -> Option<std::borrow::Cow<'x, str>> {
-    parsed.body_text(0).or_else(|| parsed.body_html(0))
+    // D44's order: the first text/plain part, else the first text/html
+    // part read as text. mail-parser's text-body list skips non-text
+    // parts and converts HTML as its own conversion does.
+    let root = parsed.root();
+    root.text_body()
+        .find(|part| matches!(part.kind(), mail_parser::PartKind::Text))
+        .and_then(|part| part.text())
+        .or_else(|| root.text_bodies().next())
 }
 
 /// The BIR's lines from the signed body, each label read at most once: a
@@ -441,7 +484,10 @@ pub fn read_lines(parsed: &mail_parser::Message<'_>) -> Lines {
 /// `submissions::parse_filename`'s `word` reads them.
 pub fn read_file_name(text: &str) -> Option<FileName> {
     let mut rest = text.trim();
-    if rest.len() >= 4 && rest[rest.len() - 4..].eq_ignore_ascii_case(".xml") {
+    // Byte-safe: when the last four bytes are `.xml`, len - 4 is a char
+    // boundary.
+    let bytes = rest.as_bytes();
+    if bytes.len() >= 4 && bytes[bytes.len() - 4..].eq_ignore_ascii_case(b".xml") {
         rest = rest[..rest.len() - 4].trim_end();
     }
     if rest.ends_with('#')
@@ -495,10 +541,10 @@ pub fn read_received(date: &str, time: &str) -> Option<OffsetDateTime> {
     let date = Date::from_calendar_date(year, month, day).ok()?;
 
     let time = time.trim();
-    let (clock, half) = time.split_once(' ')?;
-    if time.split_whitespace().count() != 2 {
+    let mut parts = time.split_whitespace();
+    let (Some(clock), Some(half), None) = (parts.next(), parts.next(), parts.next()) else {
         return None;
-    }
+    };
     let (hour, minute) = clock.split_once(':')?;
     let hour: u8 = hour.parse().ok()?;
     let minute: u8 = minute.parse().ok()?;
@@ -519,6 +565,7 @@ pub fn read_received(date: &str, time: &str) -> Option<OffsetDateTime> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use base64::Engine as _;
 
     fn signature(domain: &str, algorithm: Algorithm, l: u64, h: &[&str]) -> Signature {
         Signature {
@@ -555,6 +602,8 @@ mod tests {
             "123456789001-1601C-.xml",
             "1234567890011601Cv2018-102026.xml",
             "not-a-file-name.xml",
+            "\u{20ac}ab",
+            "x#\u{fc}\u{20ac}\u{e9}#",
             "123456789001-1601Cv2018",
             "",
         ] {
@@ -565,7 +614,10 @@ mod tests {
     #[test]
     fn the_receipt_minute_reads_english_months_and_a_12_hour_clock_in_manila() {
         let at = read_received("3 November 2026", "10:43 AM").unwrap();
-        assert_eq!(at.unix_timestamp(), read_received("3 November 2026", "10:43 AM").unwrap().unix_timestamp());
+        assert_eq!(at.unix_timestamp(), 1_793_673_780); // 2026-11-03 02:43:00 UTC
+        // Whitespace of any width between the clock and AM/PM.
+        assert_eq!(read_received("3 November 2026", "10:43\u{a0}AM").unwrap(), at);
+        assert_eq!(read_received("3 November 2026", "10:43  AM").unwrap(), at);
         assert_eq!(at.offset().as_hms(), (8, 0, 0));
         let ten_pm = read_received("3 November 2026", "10:43 PM").unwrap();
         assert_eq!(ten_pm - at, Duration::hours(12));
@@ -623,5 +675,30 @@ mod tests {
         ));
         assert!(!candidate(&signature("bir.gov.ph", sha256, 0, &["From", "To", "Date", "Content-Type"]), true, true));
         assert!(candidate(&signature("bir.gov.ph", sha256, 0, &["From", "To", "Date", "Content-Type"]), true, false));
+    }
+
+    #[test]
+    fn the_key_measurement_reads_p_as_mail_auth_does() {
+        // A 2048-bit RSA record passes with folding whitespace inside p=.
+        let key2048 = mail_auth::dkim::generate::DkimKeyPair::generate_rsa(2048).unwrap();
+        let b64 = key2048.encoded_public_key();
+        let folded = format!("v=DKIM1; k=rsa; p={} {}", &b64[..20], &b64[20..]);
+        assert!(strong_enough(folded.as_bytes()));
+        assert!(strong_enough(format!("v=DKIM1; k=rsa; p={b64}").as_bytes()));
+        // A 1024-bit RSA record fails even when DomainKey would parse it.
+        let key1024 = mail_auth::dkim::generate::DkimKeyPair::generate_rsa(1024).unwrap();
+        let b64w = key1024.encoded_public_key();
+        assert!(!strong_enough(format!("v=DKIM1; k=rsa; p={b64w}").as_bytes()));
+        // An ed25519 record passes without its pad: 32 bytes encode to 44
+        // characters ending in one `=`; without it the decode is lenient.
+        let raw32 = [7u8; 32];
+        let padded = base64::engine::general_purpose::STANDARD.encode(raw32);
+        let unpadded = padded.trim_end_matches('=');
+        assert!(padded.ends_with('='), "32 bytes pad to one =");
+        assert!(strong_enough(format!("v=DKIM1; k=ed25519; p={unpadded}").as_bytes()));
+        assert!(strong_enough(format!("v=DKIM1; k=ed25519; p={padded}").as_bytes()));
+        // 31 bytes is not a key.
+        let short = base64::engine::general_purpose::STANDARD.encode([7u8; 31]);
+        assert!(!strong_enough(format!("v=DKIM1; k=ed25519; p={short}").as_bytes()));
     }
 }

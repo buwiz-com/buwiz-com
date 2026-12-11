@@ -137,7 +137,11 @@ const SIGNED: [&str; 8] =
     ["From", "To", "Date", "Subject", "Content-Type", "Content-Transfer-Encoding", "MIME-Version", "Message-ID"];
 
 fn sign_rsa(raw: &[u8], domain: &str, headers: &[&str], body_length: bool) -> Vec<u8> {
-    let key = rsa_key(&keys().rsa2048);
+    sign_rsa_with(raw, &keys().rsa2048, domain, headers, body_length)
+}
+
+fn sign_rsa_with(raw: &[u8], pair: &DkimKeyPair, domain: &str, headers: &[&str], body_length: bool) -> Vec<u8> {
+    let key = rsa_key(pair);
     let signer = DkimSigner::from_key(key)
         .domain(domain)
         .selector(SELECTOR)
@@ -432,7 +436,7 @@ async fn the_1024_bit_key_does_not_count(db: PgPool) {
     let site = Site::with_bir_mail(db.clone(), source);
     let (ana, _) = site.person("ana@example.test").await;
     add_claim(&site.db, ana, ROOT, "approved").await;
-    let mail = sign_rsa(&plain_mail(&good_body()), "bir.gov.ph", &SIGNED, false);
+    let mail = sign_rsa_with(&plain_mail(&good_body()), &keys().rsa1024, "bir.gov.ph", &SIGNED, false);
     let (status, code) = error_code(push_mail(&site, "weak", &mail).await).await;
     assert_eq!((status, code.as_str()), (StatusCode::UNPROCESSABLE_ENTITY, "not_bir"));
 }
@@ -705,15 +709,16 @@ async fn a_banned_owners_row_stores(db: PgPool) {
 async fn a_branchless_name_routes(db: PgPool) {
     let site = Site::with_bir_mail(db.clone(), key_source());
     let (ana, _) = site.person("ana@example.test").await;
-    let (_bea, _) = site.person("bea@example.test").await;
+    let (bea, _) = site.person("bea@example.test").await;
     // Nine digits: unreadable as a send's name, so no branch. To the head
-    // office first.
+    // office first, whoever holds it: bea's 00000 wins over ana's lower
+    // branch, and without the head-office step two accounts would be
+    // no_owner.
     let body_text = bir_lines("123456789-1601Cv2018-102026.xml", "3 November 2026", "10:43 AM");
     let mail = sign_rsa(&plain_mail(&body_text), "bir.gov.ph", &SIGNED, false);
 
-    // Head office present.
-    add_branch(&site.db, ana, ROOT, "00000").await;
     add_branch(&site.db, ana, ROOT, "00002").await;
+    add_branch(&site.db, bea, ROOT, "00000").await;
     let response = push_mail(&site, "head", &mail).await;
     assert_eq!(response.status(), StatusCode::CREATED);
     let id = confirmation_id(response).await;
@@ -772,7 +777,21 @@ async fn a_branchless_name_with_two_accounts_is_no_owner(db: PgPool) {
 #[sqlx::test(migrations = "./migrations")]
 async fn a_date_without_a_time_names_no_ticket(db: PgPool) {
     let (site, ana, claim) = ready(&db).await;
-    let _ = (ana, claim);
+    // A send that would be named were the minute readable: the unreadable
+    // time is the only reason nothing is.
+    let device = TestDevice::new(&site.db, ana).await;
+    add_send(
+        &site.db,
+        ana,
+        device.device_id,
+        claim,
+        "1601Cv2018",
+        "102026",
+        "sent",
+        receipt() - Duration::minutes(1),
+        Some(receipt() + Duration::minutes(1)),
+    )
+    .await;
     // Both lines there, the time unreadable: stored, no receipt minute.
     let body_text = bir_lines(NAME, "3 November 2026", "noonish");
     let mail = sign_rsa(&plain_mail(&body_text), "bir.gov.ph", &SIGNED, false);
@@ -1070,24 +1089,8 @@ async fn a_matching_send_still_in_flight_is_try_later_then_named(db: PgPool) {
     assert_eq!(named_ticket(&site.db, id).await, Some(jti));
 }
 
-#[sqlx::test(migrations = "./migrations")]
-async fn a_stale_sending_counts_as_unknown_and_staff_are_mailed(db: PgPool) {
-    let (site, ana, claim) = ready(&db).await;
-    let device = TestDevice::new(&site.db, ana).await;
-    // `sending` for 11 minutes, its span covering the receipt minute: it
-    // counts as `unknown`, and staff are mailed after the commit.
-    let jti = add_send(
-        &site.db,
-        ana,
-        device.device_id,
-        claim,
-        "1601Cv2018",
-        "102026",
-        "sending",
-        OffsetDateTime::now_utc() - Duration::minutes(11),
-        None,
-    )
-    .await;
+/// A signed mail whose receipt minute is now, Manila time.
+fn mail_for_now() -> Vec<u8> {
     let now_manila = OffsetDateTime::now_utc().to_offset(buwiz_cloud::uptime::keys::MANILA);
     let months = [
         "January",
@@ -1110,7 +1113,28 @@ async fn a_stale_sending_counts_as_unknown_and_staff_are_mailed(db: PgPool) {
     };
     let time_line =
         format!("{}:{:02} {}", hour12, now_manila.minute(), if now_manila.hour() < 12 { "AM" } else { "PM" });
-    let mail = sign_rsa(&plain_mail(&bir_lines(NAME, &date_line, &time_line)), "bir.gov.ph", &SIGNED, false);
+    sign_rsa(&plain_mail(&bir_lines(NAME, &date_line, &time_line)), "bir.gov.ph", &SIGNED, false)
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_stale_sending_counts_as_unknown_and_staff_are_mailed(db: PgPool) {
+    let (site, ana, claim) = ready(&db).await;
+    let device = TestDevice::new(&site.db, ana).await;
+    // `sending` for 11 minutes, its span covering the receipt minute: it
+    // counts as `unknown`, and staff are mailed after the commit.
+    let jti = add_send(
+        &site.db,
+        ana,
+        device.device_id,
+        claim,
+        "1601Cv2018",
+        "102026",
+        "sending",
+        OffsetDateTime::now_utc() - Duration::minutes(11),
+        None,
+    )
+    .await;
+    let mail = mail_for_now();
     let response = push_mail(&site, "stale", &mail).await;
     assert_eq!(response.status(), StatusCode::CREATED);
     let id = confirmation_id(response).await;
@@ -1121,6 +1145,95 @@ async fn a_stale_sending_counts_as_unknown_and_staff_are_mailed(db: PgPool) {
             .iter()
             .any(|notice| notice.subject.contains("never finished") && notice.text.contains(&jti.to_string())),
         "staff alert, ids only: {notices:?}"
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_stale_sending_tied_with_a_sent_one_names_nothing_and_mails_staff(db: PgPool) {
+    let (site, ana, claim) = ready(&db).await;
+    let device = TestDevice::new(&site.db, ana).await;
+    // Both spans end at the same instant a minute ago, so both distances
+    // to the receipt minute are equal: the tie names nothing, but the
+    // stale send still raises its alert.
+    let seeded = OffsetDateTime::now_utc();
+    add_send(
+        &site.db,
+        ana,
+        device.device_id,
+        claim,
+        "1601Cv2018",
+        "102026",
+        "sent",
+        seeded - Duration::minutes(15),
+        Some(seeded - Duration::minutes(1)),
+    )
+    .await;
+    let stale = add_send(
+        &site.db,
+        ana,
+        device.device_id,
+        claim,
+        "1601Cv2018",
+        "102026",
+        "sending",
+        seeded - Duration::minutes(11),
+        None,
+    )
+    .await;
+    let response = push_mail(&site, "stale-tie", &mail_for_now()).await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let id = confirmation_id(response).await;
+    assert_eq!(named_ticket(&site.db, id).await, None);
+    let notices = site.state.mailer.notices();
+    assert!(
+        notices
+            .iter()
+            .any(|notice| notice.subject.contains("never finished") && notice.text.contains(&stale.to_string())),
+        "the tie still mails staff: {notices:?}"
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_stale_sending_behind_a_nearer_sent_one_mails_staff(db: PgPool) {
+    let (site, ana, claim) = ready(&db).await;
+    let device = TestDevice::new(&site.db, ana).await;
+    // The sent send overlaps the minute, the stale one's span ended a
+    // minute before it: the sent one is nearer and is named, and the
+    // stale one still mails staff.
+    let near = add_send(
+        &site.db,
+        ana,
+        device.device_id,
+        claim,
+        "1601Cv2018",
+        "102026",
+        "sent",
+        OffsetDateTime::now_utc() - Duration::minutes(2),
+        Some(OffsetDateTime::now_utc() + Duration::minutes(5)),
+    )
+    .await;
+    let stale = add_send(
+        &site.db,
+        ana,
+        device.device_id,
+        claim,
+        "1601Cv2018",
+        "102026",
+        "sending",
+        OffsetDateTime::now_utc() - Duration::minutes(12),
+        None,
+    )
+    .await;
+    let response = push_mail(&site, "stale-near", &mail_for_now()).await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let id = confirmation_id(response).await;
+    assert_eq!(named_ticket(&site.db, id).await, Some(near));
+    let notices = site.state.mailer.notices();
+    assert!(
+        notices
+            .iter()
+            .any(|notice| notice.subject.contains("never finished") && notice.text.contains(&stale.to_string())),
+        "the nearer send wins, the stale one still mails staff: {notices:?}"
     );
 }
 
@@ -1157,11 +1270,38 @@ async fn an_added_received_header_and_a_refolded_b_is_200(db: PgPool) {
     let first = push_mail(&site, "orig", &mail).await;
     assert_eq!(first.status(), StatusCode::CREATED);
     let id = confirmation_id(first).await;
-    // The same signed mail with a Received header prepended: the signature
-    // still verifies (Received is not signed) and the b= bytes are the
-    // same whatever their folding.
+    // The same signed mail with a Received header prepended and its b=
+    // refolded: the signature still verifies (Received is not signed, and
+    // mail-auth drops the b= value, folds included, before hashing) and
+    // the decoded b= bytes are the same.
+    let text = String::from_utf8(mail.clone()).unwrap();
+    let start = text.find("; b=").expect("b= tag") + 4;
+    // b= is the last tag mail-auth writes: its value runs to the end of
+    // the header, the first CRLF not followed by whitespace.
+    let bytes = text.as_bytes();
+    let mut end = start;
+    loop {
+        match bytes[end..].windows(2).position(|window| window == b"\r\n") {
+            Some(at) if !matches!(bytes.get(end + at + 2), Some(b' ' | b'\t')) => {
+                end += at;
+                break;
+            }
+            Some(at) => end += at + 2,
+            None => panic!("the DKIM header never ends"),
+        }
+    }
+    let flat: String = text[start..end].split_whitespace().collect();
+    assert!(flat.len() > 32, "a real signature, not a fragment");
+    let refolded: String = flat
+        .as_bytes()
+        .chunks(16)
+        .map(|chunk| std::str::from_utf8(chunk).unwrap().to_owned())
+        .collect::<Vec<_>>()
+        .join("\r\n\t");
+    let refolded_mail = format!("{}{}{}", &text[..start], refolded, &text[end..]);
+    assert_ne!(refolded_mail, text, "the folding changed");
     let mut changed = b"Received: from mail.bir.gov.ph by mx.example.com; then\r\n".to_vec();
-    changed.extend_from_slice(&mail);
+    changed.extend_from_slice(refolded_mail.as_bytes());
     let second = push_mail(&site, "refold", &changed).await;
     assert_eq!(second.status(), StatusCode::OK);
     assert_eq!(confirmation_id(second).await, id);
@@ -1232,9 +1372,19 @@ async fn past_a_thousand_staff_are_mailed_once_and_the_answer_is_201(db: PgPool)
     let response = push_mail(&site, "cap", &good_mail()).await;
     assert_eq!(response.status(), StatusCode::CREATED);
     let id = confirmation_id(response).await;
+    // The insert past it answers 201 too, but the alert fires once, on the
+    // insert that first passes the cap.
+    let other = sign_rsa(
+        &plain_mail(&bir_lines("123456789001-2550Q-102026.xml", "3 November 2026", "10:43 AM")),
+        "bir.gov.ph",
+        &SIGNED,
+        false,
+    );
+    let second = push_mail(&site, "cap2", &other).await;
+    assert_eq!(second.status(), StatusCode::CREATED);
     let notices = site.state.mailer.notices();
     let alerts: Vec<_> = notices.iter().filter(|notice| notice.subject.contains("1,000")).collect();
-    assert_eq!(alerts.len(), 1, "one alert: {notices:?}");
+    assert_eq!(alerts.len(), 1, "one alert for two pushes past the cap: {notices:?}");
     assert!(alerts[0].text.contains(&claim.to_string()) && alerts[0].text.contains(&id.to_string()));
 }
 
@@ -1345,4 +1495,170 @@ async fn deleting_the_grantee_clears_the_link_deleting_the_owner_the_row(db: PgP
         .await
         .unwrap();
     assert_eq!(count, 0);
+}
+
+// Round 2 additions
+
+#[sqlx::test(migrations = "./migrations")]
+async fn the_upkeep_deletes_a_revoked_rows_confirmations(db: PgPool) {
+    let (site, _, claim) = ready(&db).await;
+    let response = push_mail(&site, "revoked", &good_mail()).await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let id = confirmation_id(response).await;
+    sqlx::query("UPDATE tin_claims SET status = 'revoked' WHERE id = $1").bind(claim).execute(&site.db).await.unwrap();
+    confirmations::upkeep(&site.db).await.unwrap();
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM tin_confirmations WHERE id = $1")
+        .bind(id)
+        .fetch_one(&site.db)
+        .await
+        .unwrap();
+    assert_eq!(count, 0);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_push_of_64_to_256_kib_is_read(db: PgPool) {
+    let (site, _, _) = ready(&db).await;
+    // Padding lines after the good ones keep the mail valid; the whole
+    // push body lands inside 64 to 256 KiB.
+    let mut body_text = good_body();
+    while body_text.len() < 100 * 1024 {
+        body_text.push_str("The quick brown fox jumps over the lazy dog, again and again.\n");
+    }
+    let mail = sign_rsa(&plain_mail(&body_text), "bir.gov.ph", &SIGNED, false);
+    let body = push_body(&delivery("big"), TO, now(), &mail);
+    assert!(body.len() > 64 * 1024 && body.len() < 256 * 1024, "push of {} bytes", body.len());
+    let response = push(&site, &body).await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_content_length_over_the_limit_is_413_before_the_body_is_read(db: PgPool) {
+    let (site, _, _) = ready(&db).await;
+    let body = push_body(&delivery("cl"), TO, now(), &good_mail());
+    let timestamp = now();
+    let mut message = timestamp.to_string().into_bytes();
+    message.push(b'.');
+    message.extend_from_slice(&body);
+    let signature = crypto::hex(&hmac_sha256(PUSH_SECRET.as_bytes(), &message));
+    // The header claims more than the limit; the body itself is small and
+    // never read.
+    let request = Request::post("/hooks/bir-confirmations")
+        .header("host", "api.localhost:3008")
+        .header("content-length", (confirmations::MAX_BODY + 1).to_string())
+        .header("buwiz-timestamp", timestamp.to_string())
+        .header("buwiz-signature", format!("sha256={signature}"))
+        .body(Body::from(body))
+        .unwrap();
+    let response = site.send(request).await;
+    let (status, code) = error_code(response).await;
+    assert_eq!((status, code.as_str()), (StatusCode::PAYLOAD_TOO_LARGE, "file_too_big"));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_multipart_mixed_mail_reads_the_plain_part_even_after_the_html_part(db: PgPool) {
+    let (site, ana, claim) = ready(&db).await;
+    let device = TestDevice::new(&site.db, ana).await;
+    let jti = add_send(
+        &site.db,
+        ana,
+        device.device_id,
+        claim,
+        "1601Cv2018",
+        "102026",
+        "sent",
+        receipt() - Duration::minutes(1),
+        Some(receipt() + Duration::minutes(1)),
+    )
+    .await;
+    // multipart/mixed, the HTML part first: the first text/plain part is
+    // read, not the HTML.
+    let boundary = "test-mixed-boundary";
+    let plain_lines = bir_lines(NAME, "3 November 2026", "10:43 AM").replace('\n', "\r\n");
+    let html = "<html><body><p>No usable lines here.</p></body></html>";
+    let body_text = format!(
+        "--{boundary}\r\nContent-Type: text/html; charset=utf-8\r\n\r\n{html}\r\n--{boundary}\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n{plain_lines}\r\n--{boundary}--\r\n"
+    );
+    let headers: Vec<(&'static str, String)> = base_headers(OffsetDateTime::now_utc())
+        .into_iter()
+        .map(|(name, value)| {
+            if name == "Content-Type" { (name, format!("multipart/mixed; boundary={boundary}")) } else { (name, value) }
+        })
+        .collect();
+    let mail = sign_rsa(&mail_of(&headers, &body_text), "bir.gov.ph", &SIGNED, false);
+    let response = push_mail(&site, "mixed", &mail).await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let id = confirmation_id(response).await;
+    assert_eq!(named_ticket(&site.db, id).await, Some(jti));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_file_name_ending_in_multibyte_text_gets_an_answer_not_a_panic(db: PgPool) {
+    let (site, _, _) = ready(&db).await;
+    let body_text = bir_lines("x#\u{fc}\u{20ac}\u{e9}#", "3 November 2026", "10:43 AM");
+    let mail = sign_rsa(&plain_mail(&body_text), "bir.gov.ph", &SIGNED, false);
+    // An answer, not a panic: the name reads as unreadable, and an
+    // unreadable name still stores, without form, period or ticket.
+    let response = push_mail(&site, "multibyte", &mail).await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let id = confirmation_id(response).await;
+    let row: (Option<String>, Option<Uuid>) =
+        sqlx::query_as("SELECT form_type, ticket_jti FROM tin_confirmations WHERE id = $1")
+            .bind(id)
+            .fetch_one(&site.db)
+            .await
+            .unwrap();
+    assert_eq!(row, (None, None));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_stored_mail_pushed_again_after_its_key_is_gone_is_200(db: PgPool) {
+    let (site, _, _) = ready(&db).await;
+    let mail = good_mail();
+    let delivery_id = delivery("gone");
+    let body = push_body(&delivery_id, TO, now(), &mail);
+    let first = push(&site, &body).await;
+    assert_eq!(first.status(), StatusCode::CREATED);
+    let id = confirmation_id(first).await;
+    // The key record gone: the mail can no longer verify, but the repeat
+    // is the same mail — the stored signature is its decoded b=.
+    let mut empty = HashMap::new();
+    empty.insert(key_name("bir.gov.ph"), KeyAnswer::NotFound);
+    let site = Site::with_bir_mail(db.clone(), empty);
+    let second = push(&site, &body).await;
+    assert_eq!(second.status(), StatusCode::OK);
+    assert_eq!(confirmation_id(second).await, id);
+    // A different mail under the same delivery id is still a conflict.
+    let other = sign_rsa(
+        &plain_mail(&bir_lines("123456789001-2550Q-102026.xml", "3 November 2026", "10:43 AM")),
+        "bir.gov.ph",
+        &SIGNED,
+        false,
+    );
+    let (status, code) = error_code(push(&site, &push_body(&delivery_id, TO, now(), &other)).await).await;
+    assert_eq!((status, code.as_str()), (StatusCode::UNPROCESSABLE_ENTITY, "delivery_conflict"));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_stored_mail_pushed_again_after_its_x_has_passed_is_200(db: PgPool) {
+    let (site, _, _) = ready(&db).await;
+    // Signed with two seconds of life: valid now, expired at the repeat.
+    let key = rsa_key(&keys().rsa2048);
+    let signer = DkimSigner::from_key(key)
+        .domain("bir.gov.ph")
+        .selector(SELECTOR)
+        .headers(SIGNED.iter().copied())
+        .expiration(std::time::Duration::from_secs(2));
+    let raw_mail = plain_mail(&good_body());
+    let signature = signer.sign(&raw_mail).unwrap().to_header();
+    let mut mail = signature.into_bytes();
+    mail.extend_from_slice(&raw_mail);
+    let delivery_id = delivery("expired");
+    let body = push_body(&delivery_id, TO, now(), &mail);
+    let first = push(&site, &body).await;
+    assert_eq!(first.status(), StatusCode::CREATED);
+    let id = confirmation_id(first).await;
+    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    let second = push(&site, &push_body(&delivery_id, TO, now(), &mail)).await;
+    assert_eq!(second.status(), StatusCode::OK);
+    assert_eq!(confirmation_id(second).await, id);
 }

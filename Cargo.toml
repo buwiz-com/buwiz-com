@@ -76,6 +76,7 @@ aes-gcm = "0.10"
 anyhow = "1"
 axum = { version = "0.8", features = ["multipart", "ws"] }
 base64 = "0.22"
+encodify = "1"
 bytes = "1"
 cbc = { version = "0.1", features = ["alloc"], optional = true }
 ed25519-dalek = "2"

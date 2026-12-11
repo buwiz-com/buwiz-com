@@ -162,11 +162,18 @@ async fn checked(state: &AppState, request: Request) -> Result<Response, ApiErro
             return Ok(stored_response(StatusCode::OK, id));
         }
     }
-    let by_delivery: Option<(Uuid,)> = sqlx::query_as("SELECT id FROM tin_confirmations WHERE delivery_id = $1")
-        .bind(&delivery_id)
-        .fetch_optional(&state.db)
-        .await?;
-    if by_delivery.is_some() {
+    let by_delivery: Option<(Uuid, Vec<u8>)> =
+        sqlx::query_as("SELECT id, signature FROM tin_confirmations WHERE delivery_id = $1")
+            .bind(&delivery_id)
+            .fetch_optional(&state.db)
+            .await?;
+    if let Some((id, stored)) = by_delivery {
+        // A refused mail can still be the same mail: the key record gone or
+        // the signature's own x= passed, the b= no longer verifies, but the
+        // stored signature is one of its decoded d=bir.gov.ph b= values.
+        if accepted.is_none() && bir_mail::bir_signatures(&raw).contains(&stored) {
+            return Ok(stored_response(StatusCode::OK, id));
+        }
         return Err(client(StatusCode::UNPROCESSABLE_ENTITY, "delivery_conflict", "another mail has this delivery id"));
     }
     let Some(accepted) = accepted else {
@@ -264,7 +271,7 @@ async fn store(
         .await?;
 
     // 4. The ticket match: only with a form, a period and a receipt minute.
-    let mut stale_sending = None;
+    let mut stale_sending: Vec<Uuid> = Vec::new();
     let mut ticket_jti = None;
     if let (Some(name), Some(minute)) = (&accepted.lines.name, accepted.lines.bir_received_at) {
         let candidates: Vec<Candidate> = sqlx::query_as::<_, (Uuid, String, OffsetDateTime, Option<OffsetDateTime>)>(
@@ -338,10 +345,12 @@ async fn store(
         }
         if !tied && let Some(candidate) = nearest {
             ticket_jti = Some(candidate.jti);
-            if candidate.status == "sending" {
-                stale_sending = Some(candidate.jti);
-            }
         }
+        // Every `sending` candidate this near is past the 10-minute cap (a
+        // younger one returned 503 above): each counts as `unknown` and
+        // raises a staff alert, whether or not its ticket is the one named.
+        stale_sending =
+            within.iter().filter(|candidate| candidate.status == "sending").map(|candidate| candidate.jti).collect();
     }
 
     // 5. The insert: the raw mail sealed with the document key, bound to
@@ -402,7 +411,7 @@ async fn store(
     }
 
     // 6. The cap: past 1,000 the insert still answers 201, and staff are
-    // told once the count passes it.
+    // told once, when the count first passes it.
     let count: i64 = sqlx::query_scalar("SELECT count(*) FROM tin_confirmations WHERE claim_id = $1")
         .bind(claim_id)
         .fetch_one(&mut *tx)
@@ -411,12 +420,12 @@ async fn store(
     tx.commit().await?;
 
     // A `2xx` goes out only after the commit. Alerts name ids only.
-    if let Some(jti) = stale_sending {
+    for jti in &stale_sending {
         crate::account::app_sign_in::mail_staff(
             state,
             "A confirmation named a send that never finished",
             &format!(
-                "Confirmation {id} names ticket {jti} on claim {claim_id}, whose return was still \
+                "Confirmation {id} matched ticket {jti} on claim {claim_id}, whose return was still \
                  `sending` over 10 minutes after it started. The ticket counted as `unknown`; the \
                  hourly upkeep will mark it.\n\n\
                  See docs/design/1.0.1-account-profiles.md, D45."
@@ -424,14 +433,16 @@ async fn store(
         )
         .await;
     }
-    if count > CAP {
+    // The count includes this insert and the advisory lock keeps it exact:
+    // the alert fires once, on the insert that first passes the cap.
+    if count == CAP + 1 {
         crate::account::app_sign_in::mail_staff(
             state,
             "A TIN row passed 1,000 confirmations",
             &format!(
                 "Claim {claim_id} now holds {count} confirmations (confirmation {id} was the one past \
                  the cap of {CAP}). Each one is a return the BIR received, so they are all stored; \
-                 this is mailed once per insert past the cap.\n\n\
+                 this is mailed once, as the count passes the cap.\n\n\
                  See docs/design/1.0.1-account-profiles.md, D45."
             ),
         )

@@ -524,6 +524,7 @@ dependencies = [
  "bytes",
  "cbc 0.1.2",
  "ed25519-dalek 2.2.0",
+ "encodify",
  "flate2",
  "font8x8",
  "form_urlencoded",

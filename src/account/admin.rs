@@ -183,7 +183,8 @@ pub async fn create_login(
 /// role for an account that never signed in: sign-in is by a code mailed
 /// to the address, so until then nobody has shown the address is theirs (a
 /// mistyped one would hand staff powers to whoever has it). Taking a role
-/// away is never held up by that.
+/// away is never held up by that. A practice account (one signing in with
+/// its fixed code) never receives one.
 pub async fn change_role(
     db: &PgPool,
     config: &Config,
@@ -201,6 +202,9 @@ pub async fn change_role(
     let target = lock_account(&mut tx, account_id).await?;
     if roles::in_server_setting(config, &target.email) {
         return Err(DecideError::Refused(Notice::RoleFromServer));
+    }
+    if role.is_some() && roles::signs_in_with_fixed_code(&mut *tx, &config.admin_emails, target.id).await? {
+        return Err(DecideError::Refused(Notice::PracticeAccount));
     }
     let old = target.role.as_deref().and_then(Role::parse);
     if old == role {

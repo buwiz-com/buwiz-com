@@ -142,6 +142,20 @@ pub fn fixed_code_sql(account: &str, list: &str) -> String {
     )
 }
 
+/// Whether the account is a practice account now: it signs in with its
+/// fixed code ([`fixed_code_sql`]), as `GET /me` and the send gate decide.
+pub async fn signs_in_with_fixed_code(
+    db: impl PgExecutor<'_>,
+    admin_emails: &[String],
+    account_id: uuid::Uuid,
+) -> sqlx::Result<bool> {
+    sqlx::query_scalar(&format!("SELECT {} FROM accounts a WHERE a.id = $1", fixed_code_sql("a", "$2")))
+        .bind(account_id)
+        .bind(admin_emails)
+        .fetch_one(db)
+        .await
+}
+
 /// Every staff address, for staff mail: accounts with a stored role that
 /// are not banned and have signed in at least once ([`signed_in_sql`]: a
 /// role given to an address nobody has proved is theirs mails nobody), the

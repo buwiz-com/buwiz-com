@@ -1224,4 +1224,9 @@ async fn the_seed_never_sets_a_fixed_code_nor_takes_the_label_off_one(db: PgPool
     );
     assert!(account(db, "reviewer@example.test").await.2);
     assert_eq!(counts(db).await, before);
+
+    let problem = refused(seed(db, &login("role = \"support\"\n"), &opts).await);
+    assert!(problem.contains("login reviewer@example.test: a practice account never holds a staff role"), "{problem}");
+    assert_eq!(account(db, "reviewer@example.test").await.1, None);
+    assert_eq!(counts(db).await, before);
 }

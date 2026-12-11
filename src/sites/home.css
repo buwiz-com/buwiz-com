@@ -1034,6 +1034,11 @@
 .home .dl-card-head svg { flex: none; width: 28px; height: 28px; color: var(--text); }
 .home .dl-card-head h2 { font-size: 22px; font-weight: 700; letter-spacing: -0.01em; }
 .home .dl-yours { margin-left: auto; color: var(--brand); font-size: 12px; font-weight: 600; }
+.home .store-badge { display: inline-flex; margin-top: 2px; }
+.home .store-badge img { display: block; width: auto; height: 44px; }
+.home .dl-or { margin: 8px 0 0; font-size: 14px; }
+.home .dl-or a { color: var(--brand); font-weight: 600; }
+.home .dl-or a:hover { text-decoration: underline; }
 .home .dl-facts { margin: 0; color: var(--muted); font-size: 13px; }
 .home .dl-sha { display: flex; gap: 6px; width: 100%; min-width: 0; margin: -6px 0 0; color: var(--faint); font-size: 11px; line-height: 1.5; }
 .home .dl-sha span { flex: none; }

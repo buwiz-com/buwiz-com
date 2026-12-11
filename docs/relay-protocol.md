@@ -709,6 +709,241 @@ the relay: for example the key the official eBIRForms client ships, or a
 BIR notice. A key is never obtained by connecting to the BIR from a Buwiz
 machine.
 
+## 8. Papers from the app (S1)
+
+How a Buwiz app verifies a TIN without the website: the papers of one of
+the account's own tax profiles, uploaded kind by kind, sent for review,
+and read back until staff decide — plus the one-time phone link that lets
+a desktop's owner photograph the papers with a phone. The binding design
+is `docs/design/1.0.1-account-profiles.md`; where this section disagrees
+with it, this section changes. One `tin_claims` row is one tax profile;
+its `id` is the one the TIN list already gives (`GET
+/api/tax-profiles?include=all`), and it is always the caller's own row:
+every other id is `404 not_found`, the same body as an id that does not
+exist. A row is still created by `POST /api/tax-profiles` (section 8.6);
+there is no second create endpoint.
+
+Every endpoint here is the BIR app's alone (`Bearer::require_app`): a
+token of any other scope gets `403 insufficient_scope`. Errors have the
+shape `{"error":{"code":"…","message":"…"}}` with a code from the closed
+list of section 8.7. Times are integers, Unix seconds. Types are judged
+from the file's bytes, never the headers: `selfie` takes an image only
+(JPEG, PNG, WebP, HEIC); every other kind an image or a PDF. At most 10 MB
+a file. The kinds are the stored ones: `tin_id`, `selfie`, `national_id`,
+`form_2303`, `government_id`, `authority`; `supporting` stays on the
+website. One paper per kind: uploading a kind that has one replaces it.
+No endpoint returns a paper's bytes.
+
+A practice account (a store reviewer's, signing in with a fixed code) can
+read everything here, but every write — papers, send-for-review, hand-off —
+is `403 account_practice`: Buwiz never reviews or shares for a practice
+account, and the app pretends, as it does for sends. A test TIN takes no
+papers and no hand-off: `400 test_tin`.
+
+### 8.1 Read one row
+
+```http
+GET /api/tax-profiles/{id}
+```
+
+Answer `200 {"profile": …}`: the row exactly as `include=all` lists it
+(the same builder, so the list, this read and the gate never disagree),
+plus a `verification` object:
+
+```json
+{"profile": {
+  "id": "…", "tin": "123-456-789-00000", "status": "needs_fix",
+  "registered_name": "SANTOS, ANA MARIE", "verification": {
+    "required": ["tin_id", "selfie"],
+    "required_if_company": ["authority"],
+    "documents": [
+      {"kind": "tin_id", "filename": "id.png", "content_type": "image/png",
+       "size_bytes": 81234, "sha256": "<hex>"}
+    ],
+    "fix": {"reasons": [{"code": "blurry", "label": "Blurry photo",
+                         "message": "A photo is too blurry to read."}],
+            "note": "Retake it in daylight."}
+  }
+}}
+```
+
+- `required` is the claim kind's rule: `["tin_id", "selfie"]` personal,
+  `["form_2303", "government_id"]` business. `required_if_company` is
+  `["authority"]` on a business row (proof of authority for a 2303 in a
+  company's name — the server cannot tell, so the app asks it when the
+  taxpayer type is not individual, and staff send the claim back with
+  `authority_missing` as today) and `[]` on a personal one.
+- `documents` lists the papers present, one shape everywhere (the same
+  object 8.2's answer returns); a kind missing from it has no file.
+  `supporting` papers attached on the website are listed too — the app
+  sees them, though it cannot add one.
+- `fix` is null unless the row is `needs_fix`; then the reason codes are
+  `blurry`, `name_mismatch`, `wrong_document`, `tin_mismatch`,
+  `authority_missing`, each with the label and message staff picked, and
+  `note` their own words (may be empty).
+- A row that ended answers too, as `rejected`, `withdrawn`, `removed` or
+  `revoked` (`can_send` false, `next` `wait`).
+- Reads count toward the TIN list's limit per sign-in: 120 in 10 minutes.
+
+### 8.2 Add or replace a paper
+
+```http
+PUT /api/tax-profiles/{id}/documents/{kind}
+Content-Type: image/png
+
+<file bytes>
+```
+
+- `kind` unknown is `404 not_found`; a kind the row's kind of TIN does not
+  take is `400 wrong_documents`, and so is `supporting` — those papers
+  stay on the website.
+- The row must be open — `unverified`, `pending` or `needs_fix`; anything
+  else is `409 files_locked`. Every write audits: `file_added`,
+  `file_replaced` or `file_removed` from source `app` (`handoff` for the
+  phone).
+- Papers on an `unverified` row are **drafts**: they never reach the staff
+  queue until the row is sent for review, and the hourly upkeep deletes
+  them, row and object, 30 days after upload. The privacy policy says so.
+- Refusals: `413 file_too_big` over 10 MB; `400 file_type` when the bytes
+  are no scan or photo, or a PDF selfie (a selfie is never a PDF).
+- A kind that already has a paper is replaced and the old file is deleted
+  at once, row and object. Answer `200`:
+
+```json
+{"document": {"kind": "tin_id", "filename": "id.png",
+              "content_type": "image/png", "size_bytes": 81234,
+              "sha256": "<hex>"}}
+```
+
+- The optional `?filename=id.png` names the file (the kind's name
+  otherwise), through the same cleaning the website's names get. The
+  stored type is always the sniffed one, never a header's. Writes are
+  limited per sign-in: 60 in an hour, removals included.
+
+### 8.3 Remove a paper
+
+```http
+DELETE /api/tax-profiles/{id}/documents/{kind}
+```
+
+Same ownership, openness and kind rules. On a `pending` or `needs_fix`
+row a required kind is never removed (`409 file_required`); replace it
+instead. On an `unverified` row any draft may be removed. Answer
+`200 {"removed": true}`; a kind with no paper answers the same.
+
+### 8.4 Send for review
+
+```http
+POST /api/tax-profiles/{id}/send-for-review
+Content-Type: application/json
+
+{"registered_name": "SANTOS, ANA MARIE", "trade_name": null}
+```
+
+Papers are never "submitted" — a submission is a return. The body is
+optional; either name may be sent alone or both omitted, and they are the
+only way a name changes once the row is not `unverified` (staff sent it
+back for `name_mismatch` or `tin_mismatch`).
+
+- On an `unverified` row: every required paper must be present, then the
+  row becomes `pending` and OCR reads it. Missing papers answer `409`
+  `need_tin_id`, `need_selfie`, `need_2303` or `need_id`.
+- On a `needs_fix` row: the same, and something must have changed — a
+  paper added, replaced or removed, or a name in the body. Nothing
+  changed: `409 fix_needs_change`.
+- Names: a name left out of the body is unchanged; `trade_name` null or
+  empty means none (the same rule S2's details keep).
+- On a `pending` row: `409 claim_already_pending`; on any other status
+  `409 files_locked`. At most 10 sends a sign-in in an hour.
+- Answer `200 {"profile": …}` (section 8.1).
+
+### 8.5 The phone hand-off
+
+A desktop has no camera; the phone does. The app asks for a one-time
+link and shows it as a QR of the full link — there is no short URL — and
+the owner opens it on the phone —
+no sign-in there — photographs the missing papers into the row and taps
+Done. The app polls `GET …/handoff` below alone: its `received` tells of
+each paper as it lands.
+
+```http
+POST /api/tax-profiles/{id}/handoff
+```
+
+The body is optional: `{"kinds": ["tin_id", "selfie"]}` limits what the
+phone may add or retake — each a kind the row's kind of TIN takes, else
+`400 wrong_documents` — by default the row's missing required kinds, or
+all the required ones when none is missing. A link takes at most 20
+uploads; a file the checks refuse costs no slot.
+Answer `201`:
+
+```json
+{"handoff": {"url": "https://account.buwiz.com/handoff/bwh_…",
+             "expires_at": 1765400600}}
+```
+
+- The row must be the account's own and open, as for a paper write. At
+  most 5 links per sign-in in an hour (`429 rate_limited`,
+  `Retry-After`). Each creation writes a `handoff_created` audit line
+  from source `app`; each phone upload a `file_added` line from source
+  `handoff`.
+- The token is 32 random bytes; only its SHA-256 is stored, and its shape
+  is checked before the database. No log line carries it.
+- The link works 10 minutes from when it is made, whatever happens. There
+  is **one live link per row**: making one ends the one before.
+- **One phone.** `GET /handoff/{token}` shows only a "Continue on this
+  phone" button — no TIN, no kinds — so a chat app's previewer or a
+  security scanner neither uses the link up nor learns anything. The
+  button's same-origin POST is the one phone-page post that carries the
+  token, with no cookie: it binds the link to that browser — a second
+  secret in an `HttpOnly; Secure; SameSite=Lax; Path=/handoff` cookie —
+  and answers 303 to `/handoff`, an address without the token. The bind
+  counts as an open in the per-network limit. Any other browser, and
+  every request after Done or expiry, gets one page, same status, same
+  body: "This link no longer works. Make a new one on your computer."
+  Unknown, used, expired and other-browser cannot be told apart.
+- The phone sees the masked TIN and the kinds the link was made for —
+  never a name, never a stored paper. It can add or retake those kinds
+  only; it cannot remove or download anything. Its pages carry
+  `Referrer-Policy: no-referrer`, `Cache-Control: no-store` and
+  `X-Robots-Tag: noindex`; every post checks the same origin. Per-network
+  limits on `/handoff/` stand besides the per-sign-in one: 30 opens and
+  60 posts in 10 minutes, and past them the same dead-link page answers —
+  the limit itself tells nothing either.
+- `GET /api/tax-profiles/{id}/handoff` lets the computer show where the
+  link stands: `200 {"handoff": {"state": "waiting"|"opened"|"done"|"expired",
+  "expires_at": …, "received": ["tin_id"]}}` for the row's latest link,
+  `404` when it never had one. `waiting` is unopened, `opened` bound to a
+  phone, `done` used up, `expired` out of time. `received` is the kinds
+  the phone has added through it so far, so the app can poll this one
+  call alone; it has its own rate limit, 300 in 10 minutes per sign-in.
+- The last phone page says "Done, you can go back to your computer".
+
+### 8.6 Creating the row
+
+`POST /api/tax-profiles` is unchanged: `{"kind", "tin",
+"registered_name", "trade_name?"}`, `201 {"profile": …}`, the row saved
+as not verified. Its rule "only from the Activate button" relaxes in
+1.0.1: the app adds the TIN when the profile is created, behind a
+confirm. Test TINs (`400 test_tin`), the name checks (`400 bad_request`,
+`bad_tin`, `name_missing`, `name_too_long`) and the conflicts (`409
+tin_already_active`, `tin_already_added`, `claim_already_pending`,
+`too_many_unverified`) are as before, and every endpoint of section 8
+works on the row it makes.
+
+### 8.7 The error codes
+
+`400`: `bad_request`, `bad_tin`, `name_missing`, `name_too_long`,
+`test_tin`, `wrong_documents`, `file_type`. `403`: `insufficient_scope`,
+`account_practice`, `account_banned`. `404`: `not_found` (any id or kind
+not the caller's own). `409`: `tin_already_active`, `tin_already_added`,
+`claim_already_pending`, `too_many_unverified`, `files_locked`,
+`file_required`, `fix_needs_change`, `need_tin_id`, `need_selfie`,
+`need_2303`, `need_id`. `413`: `file_too_big` (in the same shape, never
+plain text). `429`: `rate_limited` with `Retry-After`, per sign-in:
+creates 10/hour, writes 60/hour, sends 10/hour, hand-offs 5/hour, reads
+120/10 minutes, the hand-off's own read 300/10 minutes.
+
 ## 9. Tax profile details
 
 A tax profile's details sync between the account owner's devices. They are

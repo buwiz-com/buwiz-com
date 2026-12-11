@@ -593,13 +593,12 @@ async fn load_claim(cx: &Cx, reviewer: &Staff, claim_id: Uuid) -> Result<Option<
         }
         match kind {
             ClaimKind::Personal => {
-                for (optional, label) in [(DocumentKind::Selfie, "selfie"), (DocumentKind::NationalId, "National ID")] {
-                    checks.push(if stored(optional) {
-                        ("good", "add_task", format!("Sent a {label} too"))
-                    } else {
-                        ("info", "remove", format!("No {label} (optional)"))
-                    });
-                }
+                let (optional, label) = (DocumentKind::NationalId, "National ID");
+                checks.push(if stored(optional) {
+                    ("good", "add_task", format!("Sent a {label} too"))
+                } else {
+                    ("info", "remove", format!("No {label} (optional)"))
+                });
             }
             ClaimKind::Business => checks.push(if stored(DocumentKind::Authority) {
                 ("good", "gavel", "Proof of authority sent".to_owned())

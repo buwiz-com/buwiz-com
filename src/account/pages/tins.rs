@@ -190,8 +190,8 @@ async fn tin_card(claim: ClaimRow) -> Result<impl View> {
         "approved" | "paused" => ("Checked", "done"),
         _ => ("Checked", ""),
     };
-    let papers = if claim.kind == "personal" { "your TIN ID" } else { "your papers" };
-    let verify_with = if claim.kind == "personal" { "your TIN ID" } else { "your Form 2303 and a government ID" };
+    let verify_with =
+        if claim.kind == "personal" { "your TIN ID and a selfie" } else { "your Form 2303 and a government ID" };
     let reasons: Vec<&str> =
         claim.fix_reasons.iter().filter_map(|code| claims::fix_reason(code)).map(|(_, message)| message).collect();
     let withdraw = format!("/tins/claims/{}/withdraw", claim.id);
@@ -244,7 +244,7 @@ async fn tin_card(claim: ClaimRow) -> Result<impl View> {
                         <p>"Questions? Write to support@buwiz.com."</p>
                     </div>
                 },
-                "pending" => <p class="tin-note waiting">"A person is checking " (papers) ", usually within one business day. You can already prepare returns in the app."</p>,
+                "pending" => <p class="tin-note waiting">"A person is checking " (verify_with) ", usually within one business day. You can already prepare returns in the app."</p>,
                 "needs_fix" => {
                     <div class="tin-note fix">
                         <p><strong>"From our reviewer:"</strong></p>

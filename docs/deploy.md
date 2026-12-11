@@ -428,7 +428,9 @@ with settings of its own.
 - **Files**: a `move_from` that deletes a claim waiting for review deletes
   its files from R2 after the commit. Without `S3_*` such a move is
   refused. A file it could not delete is listed on stderr with the seed
-  run's id, and the command exits 1: delete those objects by hand.
+  run's id, and the command exits 1. The rows' delete records them for
+  the upkeep's retry, so a delete by hand is needed only if a record
+  outlives the next upkeep.
 - **TINs** are shown in full only in a dry run. A real run masks them
   everywhere, refusals included, and `seed_runs` stores them masked. A file
   that does not parse is named by line and column, with no line of it and
@@ -1797,6 +1799,54 @@ you deploy, not after.
 comes back and takes sends again. XML already dropped stays dropped — a
 row the upkeep failed is not sent by the old release either, since its
 return is gone; the app makes a new one.
+
+
+## Migration 29 (object delete retries)
+
+The release with the object-delete retry runs migration 29 when it starts.
+It adds one table, one function and one trigger — the trigger on the
+existing `claim_documents`, taking the lock described below:
+
+- `document_object_retries` holds the object key of every purged or
+  deleted claim document whose ciphertext object may still be in the
+  store, written by the trigger in the same transaction as the purge or
+  the row delete, with `tried_at` and `attempts` for the upkeep's
+  rotation;
+- the trigger on `claim_documents` records the key `AFTER UPDATE OF
+  purged_at` on the transition, and `AFTER DELETE` of a row never purged.
+
+The lock it needs: `CREATE TRIGGER` takes a SHARE ROW EXCLUSIVE lock on
+`claim_documents`, which waits for every open transaction that wrote a
+row. The 10-second lock timeout bounds the wait: on a timeout start-up
+fails with `lock timeout` and nothing changed — deploy again when the
+database is quieter, as with every migration.
+
+**Start order** as for every release: the new binary runs the migration
+when it starts, so the previous binaries keep serving until the migration
+is in. Once it is, the trigger records every purge and delete, whichever
+binary makes it. The previous binaries don't clear a record after a
+delete that works (the new upkeep deletes those objects again; a missing
+object counts as gone), and they don't record their rollback cleanups, so
+keep the window short.
+
+**Before you deploy** (read-only): the backlog this release's upkeep
+retries, expected small (before the migration first runs the table does
+not exist; the count is for later deploys and rollbacks):
+```sql
+SELECT count(*), min(created_at) FROM document_object_retries;
+```
+
+**Rolling back.** Run the down file, with a lock timeout set first:
+```sh
+python3 /root/buwiz-psql.py down migrations/0029_object_retries.down.sql
+```
+It refuses while any record exists — one is the only trace of an object
+still in the store, and the release before has nowhere to keep it. Let
+the hourly upkeep clear them first; if one sticks, the store is down or
+the key is wrong: check the object by hand, delete it there if it exists,
+and delete the record. The down file drops the trigger, the function and
+the table and deletes its own `_sqlx_migrations` row. Then put the
+previous binaries back, as [above](#putting-the-previous-binaries-back).
 
 ## Cloudflare rules for sign-in
 

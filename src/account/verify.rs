@@ -769,7 +769,7 @@ pub async fn confirm(
         .await?;
     }
     tx.commit().await?;
-    store.delete_all(&objects.into_iter().flatten().collect::<Vec<_>>()).await;
+    crate::account::claims::delete_objects(db, store, &objects.into_iter().flatten().collect::<Vec<_>>()).await;
     tracing::info!(%claim_id, actor = %actor.id, "automatic activation confirmed");
     Ok(Notice::AutoConfirmed)
 }

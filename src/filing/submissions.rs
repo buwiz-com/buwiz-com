@@ -30,6 +30,7 @@ use uuid::Uuid;
 
 use crate::account::oauth::{BANNED_MESSAGE, Bearer};
 use crate::account::tin::Tin;
+use crate::base::config::Config;
 use crate::base::crypto;
 use crate::base::error::ApiError;
 use crate::base::state::AppState;
@@ -95,6 +96,43 @@ pub struct NewSubmission {
     idempotency_key: Option<String>,
 }
 
+/// The refusal a public deployment answers a v1 send with (the
+/// [`Config::public_deployment`] switch). No shipped app sends v1 — eBIRForms
+/// 0.1.0, 0.2.0 and 1.0.0 use only `/api/tickets` and `/api/v2/submissions` —
+/// so the open XML path is lab-only there. A whole sentence with no code in
+/// it, as every HTTP refusal's message is; the relay `failed` text and the
+/// upkeep add ` (v1_retired)` where the code is not a field of its own.
+pub const V1_RETIRED_MESSAGE: &str =
+    "This server no longer takes returns sent the old way. Send it again from eBIRForms, which seals it first";
+
+/// Public or lab: how the deployment treats v1 sends and their leftover
+/// rows. The one switch is [`Config::public_deployment`]; tests pick a side.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Deployment {
+    Lab,
+    Public,
+}
+
+impl Deployment {
+    pub fn of(config: &Config) -> Self {
+        if config.public_deployment() { Self::Public } else { Self::Lab }
+    }
+}
+
+/// The stored view of the submission `key` already made for this account,
+/// if any: the replay both create paths answer first.
+async fn replayed(db: &PgPool, account_id: Uuid, key: Option<&str>) -> sqlx::Result<Option<SubmissionView>> {
+    let Some(key) = key else { return Ok(None) };
+    let existing: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM submissions WHERE account_id = $1 AND idempotency_key = $2")
+            .bind(account_id)
+            .bind(key)
+            .fetch_optional(db)
+            .await?;
+    let Some(id) = existing else { return Ok(None) };
+    find(db, account_id, id).await
+}
+
 /// `POST /api/submissions`.
 pub async fn create(
     State(state): State<AppState>,
@@ -102,6 +140,19 @@ pub async fn create(
     Json(request): Json<NewSubmission>,
 ) -> Result<Response, ApiError> {
     bearer.require_app()?;
+    if state.config.public_deployment() {
+        // A replay first even here: a return stored before the retirement
+        // keeps its answer, so the app never takes one the BIR may have back
+        // to a draft. Then the refusal, ahead of every other check.
+        if let Some(view) = replayed(&state.db, bearer.account.id, request.idempotency_key.as_deref()).await? {
+            return Ok(Json(view).into_response());
+        }
+        return Err(ApiError::Refused {
+            status: StatusCode::GONE,
+            code: "v1_retired",
+            message: V1_RETIRED_MESSAGE.to_owned(),
+        });
+    }
     let name = parse_filename(&request.filename).map_err(|message| ApiError::bad_request("bad_filename", message))?;
     let xml = request.xml.as_bytes();
     if xml.is_empty() || xml.len() > MAX_XML_BYTES {
@@ -125,17 +176,8 @@ pub async fn create(
     // A replay first: a return stored before the account became a practice
     // one, or before its TIN changed, keeps its answer, so the app never
     // takes one the BIR may have back to a draft.
-    if let Some(key) = &request.idempotency_key {
-        let existing: Option<Uuid> =
-            sqlx::query_scalar("SELECT id FROM submissions WHERE account_id = $1 AND idempotency_key = $2")
-                .bind(bearer.account.id)
-                .bind(key)
-                .fetch_optional(&state.db)
-                .await?;
-        if let Some(id) = existing {
-            let view = find(&state.db, bearer.account.id, id).await?.ok_or_else(ApiError::not_found)?;
-            return Ok(Json(view).into_response());
-        }
+    if let Some(view) = replayed(&state.db, bearer.account.id, request.idempotency_key.as_deref()).await? {
+        return Ok(Json(view).into_response());
     }
     gate::account_sends(&state.db, bearer.account.id).await?;
     let claim_id = gate::own(&state.db, bearer.account.id, &name.tin).await?.sendable()?;
@@ -469,26 +511,40 @@ fn grant_sendable_sql() -> String {
 
 /// Locks a submission for one send, or says why it cannot go now. Runs once
 /// the relay's socket is open, so a ban or a change to the TIN after the
-/// request's token check still stops the send.
-pub async fn claim_for_relay(db: &PgPool, account_id: Uuid, id: Uuid) -> anyhow::Result<RelayStart> {
+/// request's token check still stops the send. On a public deployment
+/// (`public`) v1 sends are retired: a leftover row that still holds open XML
+/// is never locked, and opening its relay fails it with `v1_retired` instead.
+pub async fn claim_for_relay(
+    db: &PgPool,
+    account_id: Uuid,
+    id: Uuid,
+    deployment: Deployment,
+) -> anyhow::Result<RelayStart> {
     // Only one send at a time, and never after `sent` or `unknown`. A v2
     // submission gets one attempt: its ticket works once. The claim must be
     // this account's and sendable, and the account neither banned nor a
     // practice one.
+    let payload = if deployment == Deployment::Public {
+        "(s.envelope IS NOT NULL AND s.status = 'ready')".to_owned()
+    } else {
+        "((s.xml_ciphertext IS NOT NULL AND s.status IN ('ready', 'failed'))
+             OR (s.envelope IS NOT NULL AND s.status = 'ready'))"
+            .to_owned()
+    };
     let locked: Option<Locked> = sqlx::query_as(&format!(
         "UPDATE submissions s SET status = 'sending', sending_since = now(), attempts = attempts + 1
          FROM tin_claims c, accounts a
          WHERE s.id = $1 AND s.account_id = $2 AND c.id = s.claim_id AND c.account_id = s.account_id AND {}
            AND a.id = s.account_id AND a.banned_at IS NULL AND NOT ({})
-           AND ((s.xml_ciphertext IS NOT NULL AND s.status IN ('ready', 'failed'))
-             OR (s.envelope IS NOT NULL AND s.status = 'ready'))
+           AND {}
            AND (s.device_id IS NULL OR EXISTS (SELECT 1 FROM devices d WHERE d.id = s.device_id AND d.revoked_at IS NULL))
          RETURNING s.form_type, s.period, s.filename, s.xml_nonce, s.xml_ciphertext, s.envelope,
                    (SELECT t.jws FROM tickets t WHERE t.jti = s.ticket_jti) AS ticket,
                    c.tin_root, c.branch_code,
                    (SELECT t.bir_admission FROM tickets t WHERE t.jti = s.ticket_jti) AS admission",
         grant_sendable_sql(),
-        gate::PRACTICE_SQL
+        gate::PRACTICE_SQL,
+        payload
     ))
     .bind(id)
     .bind(account_id)
@@ -500,9 +556,13 @@ pub async fn claim_for_relay(db: &PgPool, account_id: Uuid, id: Uuid) -> anyhow:
     // A return still waiting whose account was banned or became a practice
     // one, or whose TIN stopped being active since: it is failed with the
     // reason, so the app takes it back to a draft. Only a return still
-    // waiting: one `sending` on another connection keeps its own outcome.
-    let waiting: Option<(Uuid, bool, bool)> = sqlx::query_as(&format!(
-        "SELECT s.claim_id, a.banned_at IS NOT NULL, {} FROM submissions s JOIN accounts a ON a.id = s.account_id
+    // waiting: one `sending` on another connection keeps its own outcome. On
+    // a public deployment a leftover v1 row is failed the same way, so the
+    // app takes it back to a draft instead of polling forever.
+    let waiting: Option<(Uuid, bool, bool, bool)> = sqlx::query_as(&format!(
+        "SELECT s.claim_id, a.banned_at IS NOT NULL, {},
+                (s.envelope IS NULL AND s.ticket_jti IS NULL AND s.status IN ('ready', 'failed'))
+         FROM submissions s JOIN accounts a ON a.id = s.account_id
          WHERE s.id = $1 AND s.account_id = $2",
         gate::PRACTICE_SQL
     ))
@@ -510,8 +570,10 @@ pub async fn claim_for_relay(db: &PgPool, account_id: Uuid, id: Uuid) -> anyhow:
     .bind(account_id)
     .fetch_optional(db)
     .await?;
-    if let Some((claim_id, banned, practice)) = waiting {
-        let refusal = if banned {
+    if let Some((claim_id, banned, practice, v1_leftover)) = waiting {
+        let refusal = if deployment == Deployment::Public && v1_leftover {
+            Some(("v1_retired", format!("{V1_RETIRED_MESSAGE} (v1_retired)")))
+        } else if banned {
             Some(("account_banned", format!("{BANNED_MESSAGE} (account_banned)")))
         } else if practice {
             Some((gate::PRACTICE_CODE, format!("{} ({})", gate::PRACTICE_MESSAGE, gate::PRACTICE_CODE)))
@@ -524,11 +586,12 @@ pub async fn claim_for_relay(db: &PgPool, account_id: Uuid, id: Uuid) -> anyhow:
                 "UPDATE submissions SET status = 'failed', error = $3, envelope = NULL,
                      purged_at = CASE WHEN envelope IS NOT NULL THEN now() ELSE purged_at END
                  WHERE id = $1 AND account_id = $2 AND status IN ('ready', 'failed')
-                   AND (xml_ciphertext IS NOT NULL OR envelope IS NOT NULL)",
+                   AND ($4 OR xml_ciphertext IS NOT NULL OR envelope IS NOT NULL)",
             )
             .bind(id)
             .bind(account_id)
             .bind(&error)
+            .bind(code == "v1_retired")
             .execute(db)
             .await?;
             if failed.rows_affected() == 1 {
@@ -559,7 +622,7 @@ async fn run_relay(
     id: Uuid,
     context: Option<TryContext>,
 ) -> anyhow::Result<()> {
-    let locked = match claim_for_relay(&state.db, account_id, id).await? {
+    let locked = match claim_for_relay(&state.db, account_id, id, Deployment::of(&state.config)).await? {
         RelayStart::Send(locked) => locked,
         RelayStart::Answer(result) => {
             let _ = socket.send(Message::Text(serde_json::to_string(&result)?.into())).await;
@@ -1033,8 +1096,10 @@ pub const STOPPED_TEST_SEND: &str =
 /// is deleted, and so is a sealed return whose ticket ran out unsent. (BIR
 /// uptime's retention runs beside it, [`crate::uptime::hourly`].) A test
 /// TIN's send stuck in `sending` gets [`STOPPED_TEST_SEND`], not the words
-/// of a send that may have reached the BIR.
-pub async fn upkeep(db: &PgPool) -> sqlx::Result<()> {
+/// of a send that may have reached the BIR. On a public deployment
+/// (`public`) v1 sends are retired, so the open XML of a leftover v1 row can
+/// never be sent again: the next upkeep drops it whatever its age.
+pub async fn upkeep(db: &PgPool, deployment: Deployment) -> sqlx::Result<()> {
     sqlx::query(&format!(
         "UPDATE submissions s SET status = 'unknown',
              error = CASE WHEN EXISTS (SELECT 1 FROM tin_claims c WHERE c.id = s.claim_id AND c.tin_root IN ({}))
@@ -1046,6 +1111,21 @@ pub async fn upkeep(db: &PgPool) -> sqlx::Result<()> {
     .bind(STOPPED_TEST_SEND)
     .execute(db)
     .await?;
+    if deployment == Deployment::Public {
+        // A leftover v1 row can never be sent here: its XML drops, and a row
+        // still waiting to send fails with the reason, so the next relay
+        // opening answers failed with v1_retired instead of sitting 'ready'
+        // with nothing to send.
+        sqlx::query(
+            "UPDATE submissions SET xml_nonce = NULL, xml_ciphertext = NULL, purged_at = now(),
+                 status = CASE WHEN status IN ('ready', 'failed') THEN 'failed' ELSE status END,
+                 error = CASE WHEN status IN ('ready', 'failed') THEN $1 ELSE error END
+             WHERE xml_ciphertext IS NOT NULL AND envelope IS NULL AND status <> 'sending'",
+        )
+        .bind(format!("{V1_RETIRED_MESSAGE} (v1_retired)"))
+        .execute(db)
+        .await?;
+    }
     sqlx::query(
         "UPDATE submissions SET status = 'expired', envelope = NULL, purged_at = now()
          WHERE envelope IS NOT NULL AND status = 'ready' AND created_at < now() - interval '10 minutes'",

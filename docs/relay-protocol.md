@@ -98,7 +98,8 @@ app that can send treats it as a plain failed try (not sent), never as
 | `tin_needs_fix` | Sent back for a fix | `Sent back for a fix: ` and the fixed reason sentences (never the staff's own note), or `Sent back for a fix. See what to change on My TINs at account.buwiz.com.` |
 | `tin_paused` | Active, but sending is paused | Sending is paused for this TIN. Write to support@buwiz.com. |
 | `tin_not_active` | Anything else | this TIN is not active on your account |
-| `tin_view_only` | The TIN is shared with this account for viewing only: the owner has not allowed filing ([section 8](#8-sharing-a-tin)) | You can view this TIN and prepare returns for it, but its owner has not allowed you to file. Ask the owner to allow filing. |
+| `tin_view_only` | The TIN is shared with this account for viewing only: the owner has not allowed filing ([section 10](#10-sharing-a-tin-ask-to-file-invites-and-grants)) | You can view this TIN and prepare returns for it, but its owner has not allowed you to file. |
+| `tin_share_ended` | The grant that let this account send ended (revoked, left, or either row ended) and none is live; a TIN never shared reads `tin_not_active` as before | Sharing of this TIN with your account has ended. |
 | `account_banned` | The account is banned (every bearer call but `POST /api/auth/logout`; the token refresh still works) | This Buwiz account is banned: it can't send returns. Write to support@buwiz.com. |
 | `account_practice` | A practice account: one with a fixed sign-in code stored, the kind app-store reviewers use. `practice` on `GET /me` is narrower (it also needs no role and no ban), so the server may refuse an account whose `/me` says `false`. Tickets, both submission calls and the relay refuse it, whatever the TIN (a `POST /api/submissions` retried with the idempotency key of a return already stored gets that return first); its TIN list is as anyone's | This is a practice account: you can prepare returns, but Buwiz never sends them to the BIR. |
 
@@ -166,29 +167,26 @@ TIN reads the same, with `test_only`. The no-include and `include=pending`
 lists have no `next`. A tax profile on the device whose TIN (root and
 branch) is not in the list is not activated.
 
-### Sharing fields on the TIN list
+**Sharing fields** (the `app` scope only; [section
+10](#10-sharing-a-tin-ask-to-file-invites-and-grants)). Each `include=all`
+row also carries:
 
-Every `include=all` row also carries `role`: `owner` for the account's own
-rows, `file` or `view` for a TIN shared with the account ([section
-8](#8-sharing-a-tin)). A shared row (`file` or `view`) also carries
-`owner_email` (the owner's display email) and `shared: true`, and its
-`id` is the owner's claim id. Its `status`, `can_send`, `next` and
-`message` follow the owner's claim as the gate reads it for the grantee:
-a `file` row on an active, unpaused TIN reads `approved`, `can_send`
-true, `next` `send`; a `view` row never sends, so `can_send` is false and
-`next` `wait`, whatever the TIN's standing. Rows of the no-include and
-`include=pending` lists carry `role` too; a shared TIN that can send is
-listed there as an active one is.
+- `owned_elsewhere`: true when another account holds this TIN and branch
+  approved (never who; false on the account's own approved rows). This is
+  the one answer that says another account has a TIN, bounded to the
+  caller's own rows.
+- `access_request`: the row's latest ask to file — `{"state", "asked_at",
+  "answered_at"}` with `state` one of `open`, `declined`, `view`, `file`,
+  `expired` (`answered_at` null while open) — or null when the row never
+  asked. `view` and `file` are the owner's answers that made a grant.
+- `shared`: `{"role", "since"}` with the grant's role (`view` or `file`)
+  and the Unix seconds it was made, or null. A row with a live `file`
+  grant whose owner's row is approved and not paused reads `approved` and
+  `can_send` true here ("`approved` exactly when `can_send`" still
+  holds), whatever its own review state.
 
-An own row whose TIN another account has verified carries
-`owned_elsewhere: true` and `file_request`: `null` when the account may
-ask to file, or `{"status": "pending"}` / `{"status": "declined"}` /
-`{"status": "allowed"}` for the account's latest ask. When
-`owned_elsewhere` is true and `file_request` is `null`, the app shows an
-"Ask to file" action that posts to `POST /api/file-requests` (section
-8). This is the one place an answer says another account holds the TIN,
-and it says nothing else about that account: adding the TIN still reads
-as adding a free one does, apart from these two fields on the row.
+The no-include and `include=pending` lists are exactly as before: no
+sharing fields, no shared TINs added.
 
 **Limit.** 120 calls per sign-in (the app's grant, one per device
 sign-in) in 10 minutes, every mode together. Past it: `429` with
@@ -734,109 +732,141 @@ the relay: for example the key the official eBIRForms client ships, or a
 BIR notice. A key is never obtained by connecting to the BIR from a Buwiz
 machine.
 
-## 8. Sharing a TIN
+## 10. Sharing a TIN: Ask to file, invites and grants
 
-The owner of a verified TIN can let other Buwiz accounts view it or file
-for it, and an account whose TIN is owned by someone else can ask to
-file. There are two roles:
+The owner of a verified TIN can let another Buwiz account view it or file
+for it. There are two ways to a grant, both ending in the same grant on
+the other account's own row: **Ask to file**, answered by the owner; or
+an **invite** by email the owner makes. The roles:
 
 | `role` | The grantee may |
 |---|---|
-| `view` | See the TIN in its list and prepare returns for it, never send them |
-| `file` | Prepare and file returns for it, as the owner does |
+| `view` | See the TIN in its list and prepare returns for it, never send them (`403 tin_view_only` if it tries) |
+| `file` | Prepare and file returns for it, while the owner's row is approved and not paused |
 
-A grant is on a TIN root, optionally narrowed to one branch: a grant
-without a branch covers every branch of the root. It never reaches past
-the owner's own ownership: a send through it files only for a TIN (root
-and branch) the owner still actively owns — the owner losing that TIN
-(removed, revoked) ends filing for it, and a paused TIN pauses every send
-through a grant — and the owner can revoke or narrow a grant at any time.
-A grant for an email that has no Buwiz account yet is a pending
-invitation: it takes effect when that account exists, and only the owner
-sees it until then.
+A grant joins the owner's approved row to the grantee's **own** row (the
+same TIN root and branch), per row: no grant covers a whole root or a
+branch the owner does not hold. It ends when the owner revokes it, the
+grantee leaves, or either row ends. Sends go through the sender's own
+row: a grantee's ticket and return keep `claim_id` of its own row, the
+gate is grant-aware, and either side can delete its account at any time.
+Rows with a live grant do not count toward the 20 TINs not verified.
 
-Every step writes one audit line naming both accounts (the owner and the
-grantee or requester), and so does every return a grantee files: the
-submission carries the grant's id, and its account is the grantee while
-its claim is the owner's.
+Sharing endpoints are `app` scope only (`403 insufficient_scope`); Books
+and AI agents never see grants, requests or invites. A practice account
+cannot ask, answer, invite or accept (`403 account_practice`). A test TIN
+takes no sharing (`400 test_tin`). Every `{id}` is the caller's own row;
+any other id, grant, request or invite is `404 not_found`, as one that
+does not exist. Asking, answering and invite-making are `403` for a
+practice account and `404` for rows that are not the caller's.
 
-### Grants: the owner's side
+### Ask to file
 
 ```
-POST /api/shares                    {"tin": "123-456-789-00000" or "123-456-789", "email": "…", "role": "view"|"file"}
-GET  /api/shares                    → {"granted": […], "shared_with_me": […], "invitations": […]}
-POST /api/shares/{id}/change        {"role": "view"|"file"}
-POST /api/shares/{id}/revoke
+POST   /api/tax-profiles/{id}/access-request
+DELETE /api/tax-profiles/{id}/access-request
+GET    /api/access-requests                    → {"requests": […]}
+POST   /api/access-requests/{request_id}/answer  {"decision": "decline"|"view"|"file"}
 ```
 
-The tin in `POST /api/shares` reads as in `POST /api/tax-profiles`; a
-9-digit tin grants the whole root, one with a branch that branch only.
-The caller must own actively what it grants on: for a branch grant, an
-approved, unpaused claim on exactly that TIN; for a root-wide grant, on
-at least one TIN of the root. `email`
-is lowercased and trimmed; granting oneself is refused. One live grant per
-(owner, email, TIN scope): a second grant for the same triple answers
-`409 share_exists`; change the existing one instead. `change` and `revoke`
-are the owner's. `GET /api/shares` lists the account's own grants
-(`granted`), the grants others made to it (`shared_with_me`) and its
-pending invitations (`invitations`).
+The account asks on its **own live row that is not approved** (`{id}`),
+when an approved row of another account holds the same TIN and branch.
+The POST has no body. `201 {"request": …}` in state `open`. One open
+request per row (`409 request_already_open`), at most 20 open per asking
+account (`409 too_many_requests`), at most 50 open per owner row; a
+request expires 30 days after it was made. After a decline the row may
+ask again after 7 days (`409 request_too_soon` before that). Asking is
+rate-limited: 5 tries per sign-in an hour (`429 rate_limited` with
+`Retry-After`). The owner sees the asker's account email — never a
+device, never anything else — in `GET /api/access-requests` (the open
+asks to the caller's own approved rows); the asker never learns who the
+owner is, in any answer. `DELETE` takes the asker's own open request
+back.
+
+The owner answers once: `decline`, or `view` / `file` for the two allows.
+An allow makes the grant on the two rows in the same step and the row's
+`access_request` reads the role; a second answer is `409
+request_already_answered`. The answer can name a TIN whose owner row has
+since ended: the grant then ends with it (nothing sends).
 
 | HTTP | `code` | When |
 |---|---|---|
-| 403 | `insufficient_scope` | Not the BIR app's token (reads are open to every scope) |
-| 400 | `bad_request` / `bad_tin` / `bad_email` | Not the JSON asked for |
-| 400 | `share_self` | The email is the account's own |
-| 403 | `tin_not_active` | The caller does not actively own the TIN it grants on |
-| 404 | `not_found` | No such grant on this account |
-| 409 | `share_exists` | A live grant for the same owner, email and scope |
+| 400 | `test_tin` | A test TIN takes no sharing |
+| 403 | `account_practice` | A practice account never asks or answers |
+| 403 | `insufficient_scope` | Not the BIR app's token |
+| 404 | `not_found` | No such row of this account, or no such request to one of its rows |
+| 404 | `tin_not_owned_elsewhere` | No other account holds this TIN and branch approved |
+| 409 | `request_already_open` | An open ask on this row exists |
+| 409 | `request_too_soon` | Declined less than 7 days ago |
+| 409 | `too_many_requests` | 20 open asks on this account already |
+| 409 | `request_already_answered` | The owner already answered |
+| 409 | `share_exists` | A live grant already joins these rows |
+| 429 | `rate_limited` | Over 5 asks per sign-in in an hour |
 
-### Requests to file
-
-When an account adds a TIN another account has verified, its own row is
-saved as not verified as before, and the row's `owned_elsewhere` and
-`file_request` fields (above) carry the state. The app's action is "Ask
-to file":
+### Invites
 
 ```
-POST /api/file-requests             {"tin": "123-456-789-00000", "device_name": "Juan's MacBook"}
-GET  /api/file-requests             → {"incoming": […], "outgoing": […]}
-POST /api/file-requests/{id}/decision   {"decision": "decline"|"view"|"file"}
+POST   /api/tax-profiles/{id}/invites          {"email": "…", "role": "view"|"file"}
+GET    /api/tax-profiles/{id}/invites          → {"invites": […]}
+DELETE /api/tax-profiles/{id}/invites/{invite_id}
+GET    /api/invites                            → {"invites": […]}
+POST   /api/invites/{invite_id}/accept
+POST   /api/invites/{invite_id}/decline
 ```
 
-The request names the requester: its email and the device it asked from.
-The owner sees it in `incoming` (and on My TINs on the account website,
-with the three buttons) and answers Decline, Allow view or Allow filing.
-Allowing creates the grant for the requested TIN (the exact branch) in
-the same step. The requester reads its ask in `outgoing` and on its TIN
-row's `file_request`: `pending` while open, then `allowed` or `declined`.
-An account has at most one open request per TIN (`409
-request_already_open`); a declined ask can be asked again. Asking is
-rate-limited to 5 tries per sign-in in an hour (`429 rate_limited` with
-`Retry-After`), whatever comes of them, and an account may hold at most
-20 open requests at once (`409 too_many_requests`). `decision` is the
-owner's only, once (`409 request_already_decided`); the requester never
-learns the owner's email from any answer, and the owner learns nothing
-beyond the requester's email and device name.
+The owner invites an address on its own **approved** row. `201 {"invite":
+…}` in state `open`, the same status and body whether or not the address
+has an account — a banned, practice or already-sharing one included:
+making an invite never reads the accounts table, and nothing is mailed in
+1.0.1. The address is normalised as sign-in normalises it, then
+HMAC-SHA-256 with a key derived from the document key; the server never
+stores the address itself, and the owner's list shows only a hint
+(`r***@example.com`). An invite expires 14 days after it is made. Caps:
+20 open per owner row, 10 made per sign-in an hour, 30 per owner account
+a day (`429 rate_limited`). The owner revokes an open invite (`DELETE`),
+or once accepted, the grant. The owner sees `open`, `accepted`,
+`declined` or `expired`: only the invitee's own act, or time, changes the
+state.
 
-| HTTP | `code` | When |
-|---|---|---|
-| 400 | `bad_request` / `bad_tin` / `device_name_missing` | Not the JSON asked for |
-| 404 | `tin_not_owned_elsewhere` | No other account actively owns the TIN (nothing to ask for) |
-| 409 | `request_already_open` | An open ask for this TIN exists |
-| 409 | `share_exists` | The account already has a live grant on the TIN (nothing to ask for) |
-| 409 | `too_many_requests` | 20 open asks already |
-| 409 | `request_already_decided` | The owner already answered |
-| 429 | `rate_limited` | Over 5 tries per sign-in in an hour |
+Only an account whose address is proven (it signed in with a code mailed
+there) and hashes to the invite's sees it in `GET /api/invites` and can
+accept or decline it — never a practice account, never the owner's own
+account. Accepting uses the account's own live row for that TIN and
+branch, or makes one (not verified, with the owner's kind and registered
+name), then makes the grant with the invite's role. `404 not_found`
+covers unknown, expired, other-account and already-answered invites
+alike on the accept and decline paths.
 
-### Filing through a grant
+### Grants
 
-Tickets, both submission calls and the relay treat a grantee with `file`
-on the TIN as they treat the owner: the return is accepted, and the send
-runs as the grantee's own, audited to both accounts. A grantee with
-`view` is refused `tin_view_only` (its row never says `can_send`, so the
-refusal is a corner case). A revoked or changed grant refuses from the
-moment it is revoked or narrowed: `tin_not_active`, exactly as a TIN the
-account never had, for v1 sends; a v2 ticket already issued is refused
-the same way when its send is asked, before the ticket is spent. Nothing
-in any refusal tells the grantee more than its own rows already say.
+```
+GET    /api/tax-profiles/{id}/grants           → {"grants": […]}
+PUT    /api/tax-profiles/{id}/grants/{grant_id}   {"role": "view"|"file"}
+DELETE /api/tax-profiles/{id}/grants/{grant_id}
+DELETE /api/tax-profiles/{id}/grant
+```
+
+The owner's side of a row's grants: list, change the role, revoke — at
+most 20 live grants per row. The grantee stops using a share with `DELETE
+/api/tax-profiles/{id}/grant` on **its own** row. Every change writes the
+grant audit.
+
+### Sending through a grant
+
+The gate (`own`, `of_claim`, every user of the sendable rule) is
+grant-aware. A row is sendable when it is itself approved and not paused,
+as before, or when a live `file` grant joins it to an owner's row that is
+approved and not paused:
+
+- the owner's row paused answers `tin_paused`;
+- a live `view` grant answers `403 tin_view_only`;
+- the grant ended (revoked, left, or either row ended) with none live
+  answers `403 tin_share_ended`;
+- never shared at all reads `tin_not_active`, as before.
+
+A grantee's send is audited as every step is: S3's own audit table, with
+no foreign keys and no emails, holding account and row ids only — asked,
+answered, invited, invite accepted, declined, revoked or expired, role
+changed, grant revoked, left, ended, and each ticket or v1 return made
+under a grant (sender, owner, grant, both rows, ticket or return).
 

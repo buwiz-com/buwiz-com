@@ -403,7 +403,8 @@ impl Store {
     /// distinct from every file download without a migration.
     fn count_name(self) -> &'static str {
         match self {
-            Store::AppStore | Store::MacAppStore => "app-store",
+            Store::AppStore => "app-store",
+            Store::MacAppStore => "mac-app-store",
             Store::MicrosoftStore => "microsoft-store",
             Store::GooglePlay => "google-play",
         }

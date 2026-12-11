@@ -258,6 +258,8 @@ async fn platform_redirects_follow_each_live_store_and_count_store_clicks(db: Pg
     // clicks, distinct from file downloads without a migration.
     browse(&site, "/download/ios", IPHONE).await;
     browse(&site, "/download/windows", WINDOWS).await;
+    browse(&play_on, "/download/android", ANDROID).await;
+    browse(&mac_store_on, "/download/mac", MAC).await;
     let rows: Vec<(String, String, String, i64)> = sqlx::query_as(
         "SELECT platform, arch, kind, count FROM download_counts WHERE arch = 'store' ORDER BY platform",
     )
@@ -267,7 +269,9 @@ async fn platform_redirects_follow_each_live_store_and_count_store_clicks(db: Pg
     assert_eq!(
         rows,
         vec![
+            ("android".to_owned(), "store".to_owned(), "google-play".to_owned(), 1),
             ("ios".to_owned(), "store".to_owned(), "app-store".to_owned(), 1),
+            ("macos".to_owned(), "store".to_owned(), "mac-app-store".to_owned(), 1),
             ("windows".to_owned(), "store".to_owned(), "microsoft-store".to_owned(), 1),
         ]
     );

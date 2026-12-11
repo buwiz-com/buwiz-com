@@ -993,6 +993,24 @@ async fn owner_details_answers_the_owners_details_for_a_live_view_or_file_grant(
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn an_owner_without_saved_details_answers_empty_details(db: PgPool) {
+    let site = Site::new(db);
+    let (ana, bob, ana_row, _) = sharing_accounts(&site, "000222024").await;
+    ask_and_answer(&site, ana, bob, ana_row, "view").await;
+    let ana_token = app_token(&site.db, ana).await;
+
+    let response = api(&site, &ana_token, "GET", &format!("/api/tax-profiles/{ana_row}/owner-details"), None).await;
+    assert_eq!(response.status().as_u16(), 200);
+    assert_eq!(response.headers().get(header::CACHE_CONTROL).unwrap(), "no-store");
+    let (status, body) = api_json(response).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["version"], 0, "{body}");
+    assert_eq!(body["updated_at"], Value::Null, "{body}");
+    assert_eq!(body["details"].as_object().unwrap().len(), 1, "{body}");
+    assert_eq!(body["details"]["registered_name"], "Juan", "{body}");
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn owner_details_needs_app_scope_and_a_live_unbanned_grant(db: PgPool) {
     let site = Site::new(db);
     let (ana, bob, ana_row, owner_row) = sharing_accounts(&site, "000222021").await;
@@ -1023,7 +1041,13 @@ async fn owner_details_needs_app_scope_and_a_live_unbanned_grant(db: PgPool) {
         .await
         .unwrap();
 
-    for (row, restore) in [(owner_row, "approved"), (ana_row, "unverified")] {
+    let rows_before: Vec<(Uuid, String)> = sqlx::query_as("SELECT id, status FROM tin_claims WHERE id IN ($1, $2)")
+        .bind(owner_row)
+        .bind(ana_row)
+        .fetch_all(&site.db)
+        .await
+        .unwrap();
+    for (row, restore) in rows_before {
         sqlx::query("UPDATE tin_claims SET status = 'rejected' WHERE id = $1")
             .bind(row)
             .execute(&site.db)
@@ -1067,7 +1091,7 @@ async fn owner_details_uses_the_tin_lists_read_limiter(db: PgPool) {
     let (ana, bob, ana_row, _) = sharing_accounts(&site, "000222023").await;
     ask_and_answer(&site, ana, bob, ana_row, "view").await;
     let ana_token = app_token(&site.db, ana).await;
-    for _ in 0..120 {
+    for _ in 0..buwiz_cloud::account::claims::PROFILE_READS_PER_SIGN_IN {
         let (status, body) = owner_details(&site, &ana_token, ana_row).await;
         assert_eq!(status, 200, "{body}");
     }

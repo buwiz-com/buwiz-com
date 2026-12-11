@@ -1710,6 +1710,7 @@ pub async fn owner_details(
     let Some(grant) = grants.iter().find(|row| grant_live(row) && !row.owner_banned) else {
         return Err(ApiError::not_found());
     };
+    // `grant_live` has already required both rows to be live; this re-read loads the owner's details under the same live-row rule.
     let Some(owner) = sqlx::query_as::<_, OwnerProfile>(&format!(
         "SELECT account_id, tin_root, branch_code, registered_name, trade_name FROM tin_claims
          WHERE id = $1 AND {}",

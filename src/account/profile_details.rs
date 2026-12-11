@@ -12,7 +12,7 @@ use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::response::{IntoResponse, Response};
-use http::StatusCode;
+use http::{StatusCode, header::CACHE_CONTROL};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use sqlx::{PgConnection, PgPool};
@@ -135,9 +135,10 @@ fn answer(registered_name: &str, trade_name: &str, details: &Details) -> Respons
 }
 
 /// Read `account_id`'s stored details for one TIN and answer them in the
-/// shape of `GET /api/tax-profiles/{id}/details`. Sharing uses this for the
-/// owner's row; a row that cannot be decrypted is an internal error rather
-/// than a partial answer.
+/// shape of `GET /api/tax-profiles/{id}/details`. No stored row is an empty
+/// answer (`version` 0, `updated_at` null), never a 404; a row that cannot
+/// be decrypted is an internal error rather than a partial answer. Sharing
+/// uses this for the owner's row.
 pub(crate) async fn details_response(
     db: impl sqlx::PgExecutor<'_>,
     key: &[u8; 32],
@@ -148,7 +149,7 @@ pub(crate) async fn details_response(
     trade_name: &str,
 ) -> Result<Response, ApiError> {
     let details = read_details(db, key, account_id, tin_root, branch_code).await?;
-    Ok(answer(registered_name, trade_name, &details))
+    Ok(([(CACHE_CONTROL, "no-store")], Json(answer_json(registered_name, trade_name, &details))).into_response())
 }
 
 fn with_fields(

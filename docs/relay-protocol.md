@@ -1264,8 +1264,16 @@ On the grantee's own row, while a live `view` or `file` grant joins the
 rows: the owner's details, read-only, in the shape of `GET
 /api/tax-profiles/{id}/details` (section 9, S2), which the app needs to
 prepare the owner's returns. Any other row — no grant, a grant that
-ended, a row of another standing — is `404 not_found`. This endpoint
-reads S2's store, so it lands with or after S2.
+ended, a row of another standing, or an owner whose account is banned — is
+`404 not_found`. Each try spends the shared reads limiter of the TIN list
+and `GET …/details`. The limiter is checked before the grant lookup on
+purpose, so probing whether a live grant exists spends the same budget;
+past the limit it answers `429 rate_limited`. An owner who never
+saved details answers `200` with empty details (`version` 0, `updated_at`
+null), exactly as `GET …/details` does on the owner's own row: `404`
+already means there is no live grant, and the app must tell an ended share
+apart from details not filled in yet. A stored row that cannot be read is
+`500 internal`; none of it is shown.
 
 ### Sending through a grant
 

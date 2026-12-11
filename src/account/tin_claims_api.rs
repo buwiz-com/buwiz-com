@@ -234,7 +234,7 @@ fn notice_refusal(notice: Notice) -> Refusal {
         | Notice::Need2303
         | Notice::NeedId => StatusCode::CONFLICT,
         // A PDF selfie is a type refusal of the `file_type` family: the
-        // closed list of section 8.7 knows no photos-only code.
+        // closed list of section 8.8 knows no photos-only code.
         _ => StatusCode::BAD_REQUEST,
     };
     // Photos-only reads as file_type in the API's closed list.
@@ -318,6 +318,48 @@ pub async fn delete_document(
         .await
         .map_err(refusal)?;
     Ok(answer(json!({ "removed": true })))
+}
+
+/// `DELETE /api/tax-profiles/{id}` — the way out of a wrong start (D41):
+/// the caller's own row goes by My TINs' own rule (`claims::DELETABLE`),
+/// its papers, phone links and asks with it, its live grants writing
+/// `ended` first (D34). Thin over [`claims::delete`]: `204` when the row
+/// went, `404` for an id that is not the caller's own, `409
+/// claim_not_deletable` for a row that was ever active. A practice
+/// account may delete as it may add.
+pub async fn delete_profile(
+    State(state): State<AppState>,
+    bearer: Bearer,
+    Path(claim_id): Path<Uuid>,
+) -> Result<Response, Refusal> {
+    bearer.require_app()?;
+    if let Err(wait) = state.claim_limits.writes.check(bearer.grant_id, OffsetDateTime::now_utc()) {
+        return Err(too_many(wait));
+    }
+    // The row is the caller's own (any other id `404`, never a `403` that
+    // says it exists) — as the papers API reads it, minus its practice
+    // and test-TIN rules, which are about papers, not the row.
+    let own: Option<(Uuid,)> = sqlx::query_as("SELECT id FROM tin_claims WHERE id = $1 AND account_id = $2")
+        .bind(claim_id)
+        .bind(bearer.account.id)
+        .fetch_optional(&state.db)
+        .await?;
+    if own.is_none() {
+        return Err(ApiError::not_found().into());
+    }
+    claims::delete(&state.db, &state.documents, claim_id, &bearer.account, claims::By::Owner).await.map_err(
+        |error| match error {
+            claims::DecideError::Refused(notice) => {
+                if notice == Notice::ClaimNotDeletable {
+                    Refusal::Api(ApiError::conflict("claim_not_deletable", Notice::ClaimNotDeletable.message()))
+                } else {
+                    notice_refusal(notice)
+                }
+            }
+            claims::DecideError::Internal(error) => Refusal::Api(ApiError::Internal(error)),
+        },
+    )?;
+    Ok((StatusCode::NO_CONTENT, [(header::CACHE_CONTROL, "no-store")]).into_response())
 }
 
 /// The send-for-review body, parsed by hand so the three states of a name

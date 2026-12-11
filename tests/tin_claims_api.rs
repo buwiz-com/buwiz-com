@@ -983,3 +983,155 @@ async fn personal_needs_the_selfie_on_the_site_too(db: PgPool) {
     let response = site.upload("/tins/claims", &cookie, &parts).await;
     assert_eq!(location(&response), "/tins/new?notice=need_selfie");
 }
+
+// ---- DELETE /api/tax-profiles/{id} (D41) ----
+
+async fn delete_profile(site: &Site, token: &str, claim: Uuid) -> axum::response::Response {
+    api(site, Method::DELETE, &format!("/api/tax-profiles/{claim}"), token, Body::empty()).await
+}
+
+/// `204` for every status My TINs can delete (D41), the row gone.
+#[sqlx::test(migrations = "./migrations")]
+async fn delete_answers_204_for_each_deletable_status(db: PgPool) {
+    let site = Site::new(db);
+    let (ana, _) = site.person("ana@example.test").await;
+    let token = app_token(&site.db, ana).await;
+    for (i, status) in ["unverified", "pending", "needs_fix", "rejected", "withdrawn"].iter().enumerate() {
+        let claim = create(&site, &token, &format!("{:09}", 88100000 + i), "personal").await;
+        if *status != "unverified" {
+            sqlx::query(
+                "UPDATE tin_claims SET status = $2, submitted_at = now(),
+                     decided_at = CASE WHEN $2 IN ('rejected', 'withdrawn') THEN now() END
+                 WHERE id = $1",
+            )
+            .bind(claim)
+            .bind(status)
+            .execute(&site.db)
+            .await
+            .unwrap();
+        }
+        let response = delete_profile(&site, &token, claim).await;
+        assert_eq!(response.status(), StatusCode::NO_CONTENT, "{status}");
+        let gone: i64 = sqlx::query_scalar("SELECT count(*) FROM tin_claims WHERE id = $1")
+            .bind(claim)
+            .fetch_one(&site.db)
+            .await
+            .unwrap();
+        assert_eq!(gone, 0, "{status}: the row is gone");
+    }
+}
+
+/// `409 claim_not_deletable` for a row that was ever active or ended as
+/// active: approved, removed, revoked.
+#[sqlx::test(migrations = "./migrations")]
+async fn delete_refuses_rows_that_are_not_deletable(db: PgPool) {
+    let site = Site::new(db);
+    let (ana, _) = site.person("ana@example.test").await;
+    let token = app_token(&site.db, ana).await;
+    for (i, status) in ["approved", "removed", "revoked"].iter().enumerate() {
+        let claim = create(&site, &token, &format!("{:09}", 88200000 + i), "personal").await;
+        sqlx::query(
+            "UPDATE tin_claims SET status = $2, submitted_at = now(), decided_at = now(), verified_by = 'staff',
+                 removed_at = CASE WHEN $2 IN ('removed', 'revoked') THEN now() END
+             WHERE id = $1",
+        )
+        .bind(claim)
+        .bind(status)
+        .execute(&site.db)
+        .await
+        .unwrap();
+        let response = delete_profile(&site, &token, claim).await;
+        let status_code = response.status();
+        let body: Value = serde_json::from_str(&text(response).await).unwrap();
+        assert_eq!(status_code, StatusCode::CONFLICT, "{status}: {body}");
+        assert_eq!(body["error"]["code"].as_str().unwrap(), "claim_not_deletable", "{body}");
+    }
+}
+
+/// `404` for an id that is not the caller's own — another account's row
+/// and one that never was alike (D9).
+#[sqlx::test(migrations = "./migrations")]
+async fn delete_of_a_foreign_or_unknown_id_is_not_found(db: PgPool) {
+    let site = Site::new(db);
+    let (ana, _) = site.person("ana@example.test").await;
+    let (bob, _) = site.person("bob@example.test").await;
+    let bob_token = app_token(&site.db, bob).await;
+    let bobs = create(&site, &bob_token, "000888300", "personal").await;
+    let ana_token = app_token(&site.db, ana).await;
+    for id in [bobs, Uuid::new_v4()] {
+        let response = delete_profile(&site, &ana_token, id).await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{id}");
+    }
+    // Bob's row survives ana's tries.
+    let there: i64 = sqlx::query_scalar("SELECT count(*) FROM tin_claims WHERE id = $1")
+        .bind(bobs)
+        .fetch_one(&site.db)
+        .await
+        .unwrap();
+    assert_eq!(there, 1);
+}
+
+/// The papers (row and object), the phone links and the asks go with the
+/// row, and every live grant writes `ended` first (D41, D34).
+#[sqlx::test(migrations = "./migrations")]
+async fn delete_takes_papers_links_asks_and_ends_grants(db: PgPool) {
+    let site = Site::new(db);
+    let (ana, _) = site.person("ana@example.test").await;
+    let (bob, _) = site.person("bob@example.test").await;
+    let token = app_token(&site.db, ana).await;
+    let claim = create(&site, &token, "000888400", "personal").await;
+
+    // A paper on the row.
+    let (status, _) = put(&site, &token, claim, "tin_id", common::PNG).await;
+    assert_eq!(status, StatusCode::OK, "the paper lands");
+    // A phone link on the row.
+    let _link = make_link(&site, &token, claim).await;
+    // An open ask on the row: bob holds the same TIN approved, ana asked.
+    let bob_row: Uuid = sqlx::query_scalar(
+        "INSERT INTO tin_claims (account_id, kind, tin_root, branch_code, registered_name, status, decided_at, verified_by)
+         VALUES ($1, 'personal', '000888400', '00000', 'BOB', 'approved', now(), 'staff') RETURNING id",
+    )
+    .bind(bob)
+    .fetch_one(&site.db)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO claim_access_requests (claim_id, owner_claim_id) VALUES ($1, $2)")
+        .bind(claim)
+        .bind(bob_row)
+        .execute(&site.db)
+        .await
+        .unwrap();
+    // A live grant joining bob's owner row to ana's row.
+    sqlx::query("INSERT INTO claim_grants (owner_claim_id, grantee_claim_id, role) VALUES ($1, $2, 'file')")
+        .bind(bob_row)
+        .bind(claim)
+        .execute(&site.db)
+        .await
+        .unwrap();
+
+    let response = delete_profile(&site, &token, claim).await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+
+    // The papers, links and asks are gone with the row.
+    for (table, column) in [("claim_documents", "claim_id"), ("claim_handoffs", "claim_id")] {
+        let left: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM {table} WHERE {column} = $1"))
+            .bind(claim)
+            .fetch_one(&site.db)
+            .await
+            .unwrap();
+        assert_eq!(left, 0, "{table} went with the row");
+    }
+    let asks_left: i64 = sqlx::query_scalar("SELECT count(*) FROM claim_access_requests WHERE claim_id = $1")
+        .bind(claim)
+        .fetch_one(&site.db)
+        .await
+        .unwrap();
+    assert_eq!(asks_left, 0, "the asks go with the row");
+    // The live grant wrote `ended` first, in the same transaction.
+    let ended: (Uuid, Uuid) =
+        sqlx::query_as("SELECT owner_claim_id, grantee_claim_id FROM grant_audit WHERE action = 'ended'")
+            .fetch_one(&site.db)
+            .await
+            .unwrap();
+    assert_eq!(ended, (bob_row, claim));
+}

@@ -734,6 +734,54 @@ async fn asks_are_rate_limited_per_sign_in(db: PgPool) {
     let _ = bob;
 }
 
+/// 50 open asks on the owner's row: the next ask is `429 rate_limited`
+/// with a day's `Retry-After`, saying nothing about other askers (D28).
+#[sqlx::test(migrations = "./migrations")]
+async fn a_full_owner_queue_is_a_days_rate_limit(db: PgPool) {
+    let site = Site::new(db);
+    let (ana, bob, ana_row, owner_row) = sharing_accounts(&site, "000222020").await;
+    // 50 other accounts, each with its own row of the TIN and an open ask.
+    for index in 0..50 {
+        let account: Uuid = sqlx::query_scalar("INSERT INTO accounts (email) VALUES ($1) RETURNING id")
+            .bind(format!("asker{index}@example.test"))
+            .fetch_one(&site.db)
+            .await
+            .unwrap();
+        let row: Uuid = sqlx::query_scalar(
+            "INSERT INTO tin_claims (account_id, kind, tin_root, branch_code, registered_name, status)
+             VALUES ($1, 'business', '000222020', '00000', 'ASKER CORP', 'unverified') RETURNING id",
+        )
+        .bind(account)
+        .fetch_one(&site.db)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO claim_access_requests (claim_id, owner_claim_id) VALUES ($1, $2)")
+            .bind(row)
+            .bind(owner_row)
+            .execute(&site.db)
+            .await
+            .unwrap();
+    }
+    let ana_token = app_token(&site.db, ana).await;
+    let response = api(&site, &ana_token, "POST", &format!("/api/tax-profiles/{ana_row}/access-request"), None).await;
+    assert_eq!(response.status().as_u16(), 429);
+    let retry = response
+        .headers()
+        .get("retry-after")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<i64>().ok())
+        .unwrap_or_default();
+    assert!((86300..=86400).contains(&retry), "a day's Retry-After: {retry}");
+    let (_, body) = api_json(response).await;
+    assert_eq!(body["error"]["code"], "rate_limited", "{body}");
+    assert!(
+        !body.to_string().contains("50") && !body.to_string().contains("asker"),
+        "nothing about other askers: {body}"
+    );
+    let _ = bob;
+    let _ = ana_row;
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn the_list_the_row_and_the_gate_agree(db: PgPool) {
     let site = Site::new(db);

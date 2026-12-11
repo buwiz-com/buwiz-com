@@ -118,11 +118,11 @@ pub struct TurnstileConfig {
 pub const TURNSTILE_VERIFY_URL: &str = "https://challenges.cloudflare.com/turnstile/v0/siteverify";
 
 impl Config {
-    /// The one public/lab switch: a public deployment is one whose account
-    /// origin is https — the same rule that forces object storage for papers
-    /// (`secure_cookies` below). Everything that differs between a public
-    /// deployment and the lab — secure cookies, the papers store, the v1
-    /// retirement — reads this.
+    /// The one public/lab switch: secure cookies on — an https
+    /// `ACCOUNT_ORIGIN` forces it, and `SECURE_COOKIES=true` sets it over
+    /// http. The papers store and the v1 retirement both read it: object
+    /// storage for papers and the v1 retirement are public-only, and the lab
+    /// keeps the database store and v1.
     pub fn public_deployment(&self) -> bool {
         self.secure_cookies
     }

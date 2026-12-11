@@ -1990,16 +1990,46 @@ async fn a_v2_send_reaches_the_relay_on_a_public_deployment(db: PgPool) {
         &world,
         Uptime::new(Level::Record, vec![22], false, OffsetDateTime::now_utc()),
         &sender_url,
-        sender,
+        sender.clone(),
         |config| config.secure_cookies = true,
     )
     .await;
     let (script, answers) = front_desk_down();
     let id = world.v2(None).await;
     let got = gatekeeper.send(&world, id, script, &answers, HOME).await;
-    let last = got.last().expect("the relay answered");
-    assert!(matches!(last, Got::Text(text) if text.contains(r#""status":"failed""#)), "{last:?}");
+    // The Sender got the job, and the failure is the fake Sender's own —
+    // nothing refused the row before the send.
+    let routes: Vec<&str> = sender.jobs.lock().unwrap().iter().map(|(route, _)| *route).collect();
+    assert_eq!(routes, [sender::RELAY_ROUTE]);
+    let result = the_result(&got).expect("the relay answered");
+    assert_eq!(result["error"].as_str(), Some(front_desk_down_words().as_str()));
     let status: String =
         sqlx::query_scalar("SELECT status FROM submissions WHERE id = $1").bind(id).fetch_one(&db).await.unwrap();
     assert_eq!(status, "failed", "the send ran its course: the front desk was down, nothing else refused it");
+}
+
+/// The public/lab switch the relay reads is the deployment's own
+/// (`Deployment::of`), not a test's choice: on a public deployment a v1
+/// row's relay never reaches the Sender — it fails with `(v1_retired)`.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_v1_rows_relay_never_reaches_the_sender_on_a_public_deployment(db: PgPool) {
+    let world = World::new(db.clone()).await;
+    let sender = FakeSender::default();
+    let sender_url = serve(fake_router(sender.clone(), true)).await;
+    let gatekeeper = Gatekeeper::configured(
+        &world,
+        Uptime::new(Level::Record, vec![22], false, OffsetDateTime::now_utc()),
+        &sender_url,
+        sender.clone(),
+        |config| config.secure_cookies = true,
+    )
+    .await;
+    let (script, answers) = front_desk_down();
+    let id = world.v1().await;
+    let got = gatekeeper.send(&world, id, script, &answers, HOME).await;
+    let result = the_result(&got).expect("the relay answered");
+    assert_eq!(result["status"].as_str(), Some("failed"));
+    let error = result["error"].as_str().unwrap_or_default();
+    assert!(error.ends_with("(v1_retired)"), "{error}");
+    assert!(sender.jobs.lock().unwrap().is_empty(), "the Sender never saw the job");
 }

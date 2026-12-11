@@ -438,7 +438,8 @@ error whose code is not a TIN refusal as "not sent". What each version then
 does is in §12.
 
 A v1 submission (no ticket — lab deployments only, since a public one
-retires the v1 path) is held when its relay opens: the `result` is
+retires the v1 path) would be held when its relay opens, once holds are
+built: the `result` is
 `failed` with the same message and **no code in brackets** (so v1 clients
 may retry it), plus `"hold": {"code": "bir_offline", "wait_until": "…"}`,
 `class: "ours"` and `bir`.

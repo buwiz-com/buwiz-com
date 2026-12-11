@@ -96,12 +96,14 @@ pub struct NewSubmission {
     idempotency_key: Option<String>,
 }
 
-/// The refusal a public deployment answers a v1 send with (`secure_cookies`:
-/// an https account origin). No shipped app sends v1 — eBIRForms 0.1.0, 0.2.0
-/// and 1.0.0 use only `/api/tickets` and `/api/v2/submissions` — so the open
-/// XML path is lab-only there.
+/// The refusal a public deployment answers a v1 send with (the
+/// [`Config::public_deployment`] switch). No shipped app sends v1 — eBIRForms
+/// 0.1.0, 0.2.0 and 1.0.0 use only `/api/tickets` and `/api/v2/submissions` —
+/// so the open XML path is lab-only there. A whole sentence with no code in
+/// it, as every HTTP refusal's message is; the relay `failed` text and the
+/// upkeep add ` (v1_retired)` where the code is not a field of its own.
 pub const V1_RETIRED_MESSAGE: &str =
-    "v1 sends are retired: use eBIRForms 1.0.0 or later, which sends a sealed return through /api/v2/submissions";
+    "This server no longer takes returns sent the old way. Send it again from eBIRForms, which seals it first";
 
 /// Public or lab: how the deployment treats v1 sends and their leftover
 /// rows. The one switch is [`Config::public_deployment`]; tests pick a side.
@@ -117,6 +119,20 @@ impl Deployment {
     }
 }
 
+/// The stored view of the submission `key` already made for this account,
+/// if any: the replay both create paths answer first.
+async fn replayed(db: &PgPool, account_id: Uuid, key: Option<&str>) -> sqlx::Result<Option<SubmissionView>> {
+    let Some(key) = key else { return Ok(None) };
+    let existing: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM submissions WHERE account_id = $1 AND idempotency_key = $2")
+            .bind(account_id)
+            .bind(key)
+            .fetch_optional(db)
+            .await?;
+    let Some(id) = existing else { return Ok(None) };
+    find(db, account_id, id).await
+}
+
 /// `POST /api/submissions`.
 pub async fn create(
     State(state): State<AppState>,
@@ -125,10 +141,16 @@ pub async fn create(
 ) -> Result<Response, ApiError> {
     bearer.require_app()?;
     if state.config.public_deployment() {
+        // A replay first even here: a return stored before the retirement
+        // keeps its answer, so the app never takes one the BIR may have back
+        // to a draft. Then the refusal, ahead of every other check.
+        if let Some(view) = replayed(&state.db, bearer.account.id, request.idempotency_key.as_deref()).await? {
+            return Ok(Json(view).into_response());
+        }
         return Err(ApiError::Refused {
             status: StatusCode::GONE,
             code: "v1_retired",
-            message: format!("{V1_RETIRED_MESSAGE} (v1_retired)"),
+            message: V1_RETIRED_MESSAGE.to_owned(),
         });
     }
     let name = parse_filename(&request.filename).map_err(|message| ApiError::bad_request("bad_filename", message))?;
@@ -154,17 +176,8 @@ pub async fn create(
     // A replay first: a return stored before the account became a practice
     // one, or before its TIN changed, keeps its answer, so the app never
     // takes one the BIR may have back to a draft.
-    if let Some(key) = &request.idempotency_key {
-        let existing: Option<Uuid> =
-            sqlx::query_scalar("SELECT id FROM submissions WHERE account_id = $1 AND idempotency_key = $2")
-                .bind(bearer.account.id)
-                .bind(key)
-                .fetch_optional(&state.db)
-                .await?;
-        if let Some(id) = existing {
-            let view = find(&state.db, bearer.account.id, id).await?.ok_or_else(ApiError::not_found)?;
-            return Ok(Json(view).into_response());
-        }
+    if let Some(view) = replayed(&state.db, bearer.account.id, request.idempotency_key.as_deref()).await? {
+        return Ok(Json(view).into_response());
     }
     gate::account_sends(&state.db, bearer.account.id).await?;
     let claim_id = gate::own(&state.db, bearer.account.id, &name.tin).await?.sendable()?;

@@ -9,7 +9,10 @@ There are two versions. **v2** (section 5) is what new apps use: the app
 signs requests with a device key, gets a signed ticket for one return, and
 seals the XML so that only the Sender can read it. **v1** (sections 1 to 3)
 is retired on a public deployment — `POST /api/submissions` answers `410`
-`v1_retired` there — and works on a lab deployment only.
+`v1_retired` there — and works on a lab deployment only. A **public
+deployment** is the one switch the server reads everywhere: secure cookies
+on — an https `ACCOUNT_ORIGIN` forces it, and `SECURE_COOKIES=true` sets it
+over http.
 
 The server is two processes:
 
@@ -65,7 +68,12 @@ Content-Type: application/json
   not paused). Otherwise `403` with one of the codes in
   [Refusals](#refusals).
 - Sending the same `idempotency_key` again returns the existing submission
-  without creating another.
+  without creating another — on either deployment: the replay comes first
+  everywhere, so a return stored before the retirement keeps its answer.
+
+On a public deployment the POST is retired: after the replay it answers
+`410 {"error":{"code":"v1_retired","message":"…"}}` and stores nothing. A
+lab deployment takes v1 as before.
 
 Answer `201`:
 
@@ -79,7 +87,8 @@ A submission for a test TIN ([Test TINs](#test-tins)) also has
 Any other submission has no such field, and reads as before.
 
 The server keeps the XML, encrypted, until it is sent or 24 hours pass.
-On a public deployment a leftover v1 row's XML is dropped at the next upkeep.
+On a public deployment the next upkeep drops a leftover v1 row's XML and
+fails a row still waiting to send with `(v1_retired)`.
 
 ### Refusals
 
@@ -103,11 +112,14 @@ app that can send treats it as a plain failed try (not sent), never as
 | `tin_view_only` | The TIN is shared with this account for viewing only: the owner has not allowed filing ([section 10](#10-sharing-a-tin-ask-to-file-invites-and-grants)) | You can view this TIN and prepare returns for it, but its owner has not allowed you to file. |
 | `tin_share_ended` | The grant that let this account send ended (revoked, left, or either row ended) and none is live; a TIN never shared reads `tin_not_active` as before | Sharing of this TIN with your account has ended. |
 | `account_banned` | The account is banned (every bearer call but `POST /api/auth/logout`; the token refresh still works) | This Buwiz account is banned: it can't send returns. Write to support@buwiz.com. |
+| `v1_retired` | Only on a public deployment: `410` on `POST /api/submissions` itself, `(v1_retired)` on a relay `failed` — a leftover v1 row can never be sent there; the upkeep writes the same failure | This server no longer takes returns sent the old way. Send it again from eBIRForms, which seals it first |
 | `account_practice` | A practice account: one with a fixed sign-in code stored, the kind app-store reviewers use. `practice` on `GET /me` is narrower (it also needs no role and no ban), so the server may refuse an account whose `/me` says `false`. Tickets, both submission calls and the relay refuse it, whatever the TIN (a `POST /api/submissions` retried with the idempotency key of a return already stored gets that return first); its TIN list is as anyone's | This is a practice account: you can prepare returns, but Buwiz never sends them to the BIR. |
 
-The account's codes come before any TIN's, in this order: `account_banned`,
-then `account_practice`, then the TIN's own. A practice account holding a
-test TIN is refused `account_practice`.
+The answers come in this order: the idempotent replay first (a stored
+return keeps its answer), then `v1_retired`, then the account's codes
+before any TIN's — `account_banned`, then `account_practice`, then the
+TIN's own. A practice account holding a test TIN is refused
+`account_practice`.
 
 A **test TIN** (a reserved root, `000-000-000` or `111-111-114`, any
 branch, which staff add to
@@ -119,8 +131,8 @@ a test TIN: you can prepare returns for it, but Buwiz never sends them to
 the BIR."); this server never sends that code. An app that still knows it
 treats it as the refusal it was: back to a draft, no retry.
 
-None of these is worth retrying: the return goes back to a draft with the
-words shown. Nor is `return_mismatch` (a `400` from `POST /api/submissions`,
+None of these is worth retrying — `v1_retired` included: the return goes
+back to a draft with the words shown. Nor is `return_mismatch` (a `400` from `POST /api/submissions`,
 or in brackets on a relay `failed`, section 3): the return is not the one
 its file name or ticket names. Retry only:
 - `429 quota_exceeded`, later;
@@ -324,7 +336,8 @@ return is not sent: the answer is `failed` with `error` set to the
 refusal's message and its code in brackets, for example
 `"Sending is paused for this TIN. Write to support@buwiz.com. (tin_paused)"`
 or `"… (account_banned)"`. Nothing reached BIR. Treat it as the same refusal
-as a `403` with that code (section 1, Refusals): back to a draft, no retry.
+as that code's row in the table (section 1, Refusals): back to a draft, no
+retry.
 A v2 return's envelope is dropped with its ticket; a v1 return may be sent
 again once the TIN can send — on a lab deployment: on a public one the v1
 path itself is retired, so its rows fail with `(v1_retired)` and never go.

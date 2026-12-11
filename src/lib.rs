@@ -83,7 +83,7 @@ pub async fn run() -> anyhow::Result<()> {
         .context("could not connect to DATABASE_URL")?;
     migrate(&db).await.context("migrations failed")?;
 
-    let documents = config::document_store(config.secure_cookies)?;
+    let documents = config::document_store(config.public_deployment())?;
     let ticket_key = config::ticket_key(config.secure_cookies)?;
     let sender = match config::sender_url(config.secure_cookies)? {
         Some((url, secret)) => SenderLink::new(&url, secret),

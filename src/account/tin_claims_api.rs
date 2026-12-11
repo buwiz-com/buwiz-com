@@ -351,7 +351,10 @@ pub async fn delete_profile(
         |error| match error {
             claims::DecideError::Refused(notice) => {
                 if notice == Notice::ClaimNotDeletable || notice == Notice::ClaimKeepsReturns {
-                    Refusal::Api(ApiError::conflict("claim_not_deletable", Notice::ClaimNotDeletable.message()))
+                    // One code, the notice's own sentence: "Remove the TIN
+                    // instead" is wrong for a row that was never active —
+                    // its own returns keep it.
+                    Refusal::Api(ApiError::conflict("claim_not_deletable", notice.message()))
                 } else {
                     notice_refusal(notice)
                 }

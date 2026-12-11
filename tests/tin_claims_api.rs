@@ -1214,6 +1214,11 @@ async fn delete_refuses_a_row_that_carries_a_ticket(db: PgPool) {
         (StatusCode::CONFLICT, "claim_not_deletable"),
         "{body}"
     );
+    assert_eq!(
+        body["error"]["message"].as_str().unwrap(),
+        "Returns were sent with this TIN, so its record stays with them.",
+        "the notice's own sentence, never Remove-the-TIN for a row that was never active: {body}"
+    );
     for (table, column) in [("tin_claims", "id"), ("tickets", "claim_id"), ("claim_grants", "grantee_claim_id")] {
         let left: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM {table} WHERE {column} = $1"))
             .bind(claim)

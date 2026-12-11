@@ -709,111 +709,100 @@ the relay: for example the key the official eBIRForms client ships, or a
 BIR notice. A key is never obtained by connecting to the BIR from a Buwiz
 machine.
 
-## 8. TIN claim documents from the app
+## 8. Papers from the app (S1)
 
-How a Buwiz app verifies a TIN without the website: it creates the claim,
-uploads each paper, sends the claim for review, and reads the claim back
-until staff decide it. The same claims the website makes — one row, one
-audit trail, the same encryption, file checks, OCR and review queue. What
-the website can do, this API can do, with the same owner rules: a personal
-claim needs a TIN ID **and** a selfie; a business claim needs Form 2303
-and a government ID, plus proof of authority when the 2303 is in a
-company's name.
+How a Buwiz app verifies a TIN without the website: the papers of one of
+the account's own tax profiles, uploaded kind by kind, sent for review,
+and read back until staff decide — plus the one-time phone link that lets
+a desktop's owner photograph the papers with a phone. The binding design
+is `docs/design/1.0.1-account-profiles.md`; where this section disagrees
+with it, this section changes. One `tin_claims` row is one tax profile;
+its `id` is the one the TIN list already gives (`GET
+/api/tax-profiles?include=all`), and it is always the caller's own row:
+every other id is `404 not_found`, the same body as an id that does not
+exist. A row is still created by `POST /api/tax-profiles` (section 8.6);
+there is no second create endpoint.
 
-Every endpoint takes `Authorization: Bearer <access token>` with the scope
-`app` (the same sign-in as `POST /api/tax-profiles`, [accounts.md](accounts.md#the-api)).
-A token of any other scope gets `403 insufficient_scope`. Errors have the
-shape `{"error":{"code":"…","message":"…"}}` everywhere below. Documents
-are one per kind: uploading a kind that already has a file replaces it.
+Every endpoint here is the BIR app's alone (`Bearer::require_app`): a
+token of any other scope gets `403 insufficient_scope`. Errors have the
+shape `{"error":{"code":"…","message":"…"}}` with a code from the closed
+list of section 8.7. Times are integers, Unix seconds. Types are judged
+from the file's bytes, never the headers: `selfie` takes an image only
+(JPEG, PNG, WebP, HEIC); every other kind an image or a PDF. At most 10 MB
+a file. The kinds are the stored ones: `tin_id`, `selfie`, `national_id`,
+`form_2303`, `government_id`, `authority`; `supporting` stays on the
+website. One paper per kind: uploading a kind that has one replaces it.
+No endpoint returns a paper's bytes.
 
-### 8.1 Create a claim
+A practice account (a store reviewer's, signing in with a fixed code) can
+read everything here, but every write — papers, send-for-review, hand-off —
+is `403 account_practice`: Buwiz never reviews or shares for a practice
+account, and the app pretends, as it does for sends. A test TIN takes no
+papers and no hand-off: `400 test_tin`.
 
-```http
-POST /api/tin-claims
-Content-Type: application/json
-
-{"kind": "personal",
- "tin": "123-456-789",
- "branch": "00000",
- "registered_name": "SANTOS, ANA MARIE",
- "trade_name": null}
-```
-
-- `kind` is `personal` or `business`. `tin` takes the same shapes as
-  `POST /api/tax-profiles`: nine digits with or without dashes, the branch
-  joined or in `branch`; `trade_name` is optional, business only.
-- The claim starts `unverified` — saved without papers, exactly like
-  **Skip for now** on the website. It can prepare returns at once; sending
-  them waits for review. A claim made by `POST /api/tax-profiles` is the
-  same row and works with every endpoint here.
-- Answer `201 {"claim": …}` with the claim detail of section 8.2.
-- Refusals: `400 tin_invalid`, `400 kind_missing`, `400 name_missing`,
-  `409 tin_already_active`, `429 too_many_tins` (over 20 unverified), each
-  with the website's words.
-
-### 8.2 Read a claim
+### 8.1 Read one row
 
 ```http
-GET /api/tin-claims/{id}
+GET /api/tax-profiles/{id}
 ```
 
-Answer `200`:
+Answer `200 {"profile": …}`: the row exactly as `include=all` lists it
+(the same builder, so the list, this read and the gate never disagree),
+plus a `verification` object:
 
 ```json
-{"claim": {
-  "id": "…",
-  "kind": "personal",
-  "status": "unverified",
-  "tin": "123-456-789-00000",
-  "registered_name": "SANTOS, ANA MARIE",
-  "trade_name": null,
-  "required": ["tin_id", "selfie"],
-  "documents": [
-    {"kind": "tin_id", "filename": "id.png", "content_type": "image/png",
-     "size_bytes": 81234}
-  ],
-  "fix": null,
-  "created_at": 1765400000
+{"profile": {
+  "id": "…", "tin": "123-456-789-00000", "status": "needs_fix",
+  "registered_name": "SANTOS, ANA MARIE", "verification": {
+    "required": ["tin_id", "selfie"],
+    "required_if_company": ["authority"],
+    "documents": [
+      {"kind": "tin_id", "filename": "id.png", "content_type": "image/png",
+       "size_bytes": 81234}
+    ],
+    "fix": {"reasons": [{"code": "blurry", "label": "Blurry photo",
+                         "message": "A photo is too blurry to read."}],
+            "note": "Retake it in daylight."}
+  }
 }}
 ```
 
-- `status` is `unverified` (saved, papers not sent), `pending` (waiting
-  for review), `needs_fix` (sent back), `approved`, `rejected`,
-  `withdrawn`, `removed` or `revoked`.
-- `required` is the claim kind's required document kinds. `documents`
-  lists the files the claim holds; a kind missing from it has no file.
-  The app polls this endpoint to watch papers arrive, its own or the
-  phone's (section 8.6).
-- `fix` is null unless the claim is `needs_fix`; then
-  `{"reasons": [{"code": "blurry", "label": "…", "message": "…"}], "note": "…"}`.
-  The codes are the server's `FIX_REASONS`: `blurry`, `name_mismatch`,
-  `wrong_document`, `tin_mismatch`, `authority_missing`; `message` is the
-  explanation the reviewer picked, `note` their own words (may be empty).
-- `404 not_found` for another account's claim or no such claim.
+- `required` is the claim kind's rule: `["tin_id", "selfie"]` personal,
+  `["form_2303", "government_id"]` business. `required_if_company` is
+  `["authority"]` on a business row (proof of authority for a 2303 in a
+  company's name — the server cannot tell, so the app asks it when the
+  taxpayer type is not individual, and staff send the claim back with
+  `authority_missing` as today) and `[]` on a personal one.
+- `documents` lists the papers present; a kind missing from it has no
+  file. The app polls this to watch papers arrive, its own or the phone's.
+- `fix` is null unless the row is `needs_fix`; then the reason codes are
+  `blurry`, `name_mismatch`, `wrong_document`, `tin_mismatch`,
+  `authority_missing`, each with the label and message staff picked, and
+  `note` their own words (may be empty).
+- A row that ended answers too, as `rejected`, `withdrawn`, `removed` or
+  `revoked` (`can_send` false, `next` `wait`).
+- Reads count toward the TIN list's limit per sign-in: 120 in 10 minutes.
 
-### 8.3 Upload or replace a document
+### 8.2 Add or replace a paper
 
 ```http
-PUT /api/tin-claims/{id}/documents/{kind}
+PUT /api/tax-profiles/{id}/documents/{kind}
 Content-Type: image/png
 
 <file bytes>
 ```
 
-- `kind` is one of `tin_id`, `selfie`, `national_id`, `government_id`,
-  `form_2303`, `authority`. The optional `?filename=id.png` names the file
-  (the kind's name otherwise).
-- The claim must be the account's own and open — `unverified`, `pending`
-  or `needs_fix`. Anything else: `409 claim_closed`.
-- The kind must be one the claim's kind of TIN accepts (`wrong_documents`
-  otherwise): a personal claim takes `tin_id`, `selfie`, `national_id`;
-  a business claim `form_2303`, `government_id`, `authority`.
-- Types are checked from the bytes, not the header. `tin_id`, `selfie`,
-  `national_id` and `government_id` take images only (JPEG, PNG, WebP,
-  HEIC); `form_2303` and `authority` take an image or a PDF. Anything
-  else: `400 file_type`. Over 10 MB: `413 file_too_big`.
-- A kind that already has a file is replaced, and the old file is deleted
-  at once. Answer `200`:
+- `kind` unknown is `404 not_found`; a kind the row's kind of TIN does not
+  take is `400 wrong_documents`.
+- The row must be open — `unverified`, `pending` or `needs_fix`; anything
+  else is `409 files_locked`.
+- Papers on an `unverified` row are **drafts**: they never reach the staff
+  queue until the row is sent for review, and the hourly upkeep deletes
+  them, row and object, 30 days after upload. The privacy policy says so.
+- Refusals: `413 file_too_big` over 10 MB; `400 file_type` when the bytes
+  are no scan or photo, or a PDF selfie (a selfie is never a PDF).
+- A kind that already has a paper is replaced and the old file is deleted
+  at once, row and object. Answer `200`:
 
 ```json
 {"document": {"kind": "tin_id", "filename": "id.png",
@@ -821,80 +810,112 @@ Content-Type: image/png
               "sha256": "<hex>"}}
 ```
 
-### 8.4 Remove a document
+- The optional `?filename=id.png` names the file (the kind's name
+  otherwise). Writes are limited per sign-in: 60 in an hour, removals
+  included.
+
+### 8.3 Remove a paper
 
 ```http
-DELETE /api/tin-claims/{id}/documents/{kind}
+DELETE /api/tax-profiles/{id}/documents/{kind}
 ```
 
-Same ownership and openness rules. A required kind is never removed
+Same ownership, openness and kind rules. A required kind is never removed
 (`409 file_required`); replace it instead. Answer
-`200 {"removed": true}`; a kind with no file answers the same.
+`200 {"removed": true}`; a kind with no paper answers the same.
 
-### 8.5 Send the claim for review
+### 8.4 Send for review
 
 ```http
-POST /api/tin-claims/{id}/submit
+POST /api/tax-profiles/{id}/send-for-review
 Content-Type: application/json
 
 {"registered_name": "SANTOS, ANA MARIE", "trade_name": null}
 ```
 
-The body is optional; either name may be sent alone or both omitted. Send
-it when staff sent the claim back for `name_mismatch` or `tin_mismatch`
-and the name must change.
+Papers are never "submitted" — a submission is a return. The body is
+optional; either name may be sent alone or both omitted, and they are the
+only way a name changes once the row is not `unverified` (staff sent it
+back for `name_mismatch` or `tin_mismatch`).
 
-- On an `unverified` claim: every required document must be present, then
-  the claim becomes `pending` and OCR reads it. Missing papers answer
-  `409` with the website's codes: `need_tin_id`, `need_selfie`,
-  `need_2303`, `need_id`.
-- On a `needs_fix` claim: the same, and something must have changed — a
-  file replaced, removed or added, or a name in the body. Nothing changed:
-  `409 fix_needs_change`. Replaces the sent-back papers and the claim is
-  `pending` again.
-- On any other status: `409 claim_closed`.
-- Answer `200 {"claim": …}` (section 8.2).
+- On an `unverified` row: every required paper must be present, then the
+  row becomes `pending` and OCR reads it. Missing papers answer `409`
+  `need_tin_id`, `need_selfie`, `need_2303` or `need_id`.
+- On a `needs_fix` row: the same, and something must have changed — a
+  paper added, replaced or removed, or a name in the body. Nothing
+  changed: `409 fix_needs_change`.
+- On any other status: `409 files_locked`. At most 10 sends a sign-in in
+  an hour.
+- Answer `200 {"profile": …}` (section 8.1).
 
-### 8.6 The phone handoff
+### 8.5 The phone hand-off
 
-A desktop app has no camera; the phone does. The signed-in app asks for a
-one-time link, shows it as a QR or short URL, and the owner opens it on
-their phone — no sign-in there — photographs the missing papers into the
-claim, and taps Done. The app polls section 8.2 and sees each document
-arrive.
+A desktop has no camera; the phone does. The app asks for a one-time
+link, shows it as a QR or short URL, and the owner opens it on the phone —
+no sign-in there — photographs the missing papers into the row and taps
+Done. The app polls section 8.1 and sees each paper arrive.
 
 ```http
-POST /api/tin-claims/{id}/handoff
+POST /api/tax-profiles/{id}/handoff
 ```
 
+The body is optional: `{"kinds": ["tin_id", "selfie"]}` limits what the
+phone may add or retake, by default the row's missing required kinds.
 Answer `201`:
 
 ```json
-{"handoff": {"url": "https://account.buwiz.com/handoff/<token>",
-             "expires_at": 1765400600,
-             "claim_id": "…"}}
+{"handoff": {"url": "https://account.buwiz.com/handoff/bwh_…",
+             "expires_at": 1765400600}}
 ```
 
-- The claim must be the account's own and open (`unverified`, `pending`,
-  `needs_fix`); otherwise `409 claim_closed`. At most a handful per
-  sign-in per hour: over it, `429 rate_limited` with `Retry-After`.
-- The token is random and stored hashed. The link works **once**, for
-  **ten minutes**, for **this claim only**: when it is used up (Done
-  tapped) or expired, every page under it answers that the link is no
-  good and to ask the computer for a new one. A second handoff for the
-  same claim makes a new, independent link.
-- What the phone sees: the account site's look, the claim's missing
-  required papers, one camera input each (`<input type="file"
-  accept="image/*" capture>`), an upload button and a Done button. Uploads
-  go through the same checks and encryption as every other file and land
-  in the claim one kind at a time; the audit line's source is `handoff`.
-  The last page says "Done, you can go back to your computer".
-- Creating the link writes a `handoff_created` line to the claim's audit;
-  each phone upload a `file_replaced` line from source `handoff`.
+- The row must be the account's own and open, as for a paper write. At
+  most 5 links per sign-in in an hour (`429 rate_limited`,
+  `Retry-After`). Each creation writes a `handoff_created` audit line
+  from source `app`; each phone upload a `file_added` line from source
+  `handoff`.
+- The token is 32 random bytes; only its SHA-256 is stored, and its shape
+  is checked before the database. No log line carries it.
+- The link works 10 minutes from when it is made, whatever happens. There
+  is **one live link per row**: making one ends the one before.
+- **One phone.** The first open binds the link to that browser — a second
+  secret in an `HttpOnly; Secure; SameSite=Strict; Path=/handoff` cookie —
+  and redirects to an address without the token. Any other browser, and
+  every request after Done or expiry, gets one page, same status, same
+  body: "This link no longer works. Make a new one on your computer."
+  Unknown, used, expired and other-browser cannot be told apart.
+- The phone sees the masked TIN and the kinds the link was made for —
+  never a name, never a stored paper. It can add or retake those kinds
+  only; it cannot remove or download anything. Its pages carry
+  `Referrer-Policy: no-referrer`; every post checks the same origin. A
+  per-network limit on `/handoff/` stands besides the per-sign-in one.
+- `GET /api/tax-profiles/{id}/handoff` lets the computer show where the
+  link stands: `200 {"handoff": {"state": "waiting"|"opened"|"done"|"expired",
+  "expires_at": …}}` for the row's latest link, `404` when it never had
+  one. `waiting` is unopened, `opened` bound to a phone, `done` used up,
+  `expired` out of time.
+- The last phone page says "Done, you can go back to your computer".
 
-### Rate limits
+### 8.6 Creating the row
 
-Per sign-in (the grant the token came from): claim creation 10/hour,
-document writes 60/hour, submits 10/hour, handoff creation 5/hour, reads
-120/10 minutes; over any of them `429 rate_limited` with `Retry-After` in
-seconds. The phone page is limited per token.
+`POST /api/tax-profiles` is unchanged: `{"kind", "tin",
+"registered_name", "trade_name?"}`, `201 {"profile": …}`, the row saved
+as not verified. Its rule "only from the Activate button" relaxes in
+1.0.1: the app adds the TIN when the profile is created, behind a
+confirm. Test TINs (`400 test_tin`), the name checks (`400 bad_request`,
+`bad_tin`, `name_missing`, `name_too_long`) and the conflicts (`409
+tin_already_active`, `tin_already_added`, `claim_already_pending`,
+`too_many_unverified`) are as before, and every endpoint of section 8
+works on the row it makes.
+
+### 8.7 The error codes
+
+`400`: `bad_request`, `bad_tin`, `name_missing`, `name_too_long`,
+`test_tin`, `wrong_documents`, `file_type`. `403`: `insufficient_scope`,
+`account_practice`, `account_banned`. `404`: `not_found` (any id or kind
+not the caller's own). `409`: `tin_already_active`, `tin_already_added`,
+`claim_already_pending`, `too_many_unverified`, `files_locked`,
+`file_required`, `fix_needs_change`, `need_tin_id`, `need_selfie`,
+`need_2303`, `need_id`. `413`: `file_too_big` (in the same shape, never
+plain text). `429`: `rate_limited` with `Retry-After`, per sign-in:
+creates 10/hour, writes 60/hour, sends 10/hour, hand-offs 5/hour, reads
+120/10 minutes.

@@ -663,7 +663,7 @@ async fn a_practice_account_never_gets_a_staff_role(db: PgPool) {
     .execute(&site.db)
     .await
     .unwrap();
-    assert!(roles::signs_in_with_fixed_code(&site.db, &site.state.config.admin_emails, reviewer).await.unwrap());
+    assert!(roles::has_stored_fixed_code(&site.db, &site.state.config.admin_emails, reviewer).await.unwrap());
 
     let path = format!("/staff/users/{reviewer}/role");
     for role in ["support", "admin"] {
@@ -688,6 +688,39 @@ async fn a_practice_account_never_gets_a_staff_role(db: PgPool) {
     let lines = account_audit_lines(&site.db, ordinary).await;
     assert_eq!(lines.len(), 1);
     assert_eq!((lines[0].0.as_str(), lines[0].2.as_deref()), ("role_changed", Some("support")));
+}
+
+/// A ban does not make a stored practice fixed code safe for staff: the
+/// role is still refused, with no write and no audit line.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_banned_practice_account_never_gets_a_staff_role(db: PgPool) {
+    let site = Site::new(db);
+    let (_, staff) = site.person(STAFF).await;
+    let (reviewer, _) = site.person("banned-reviewer@example.test").await;
+    sqlx::query(
+        "UPDATE accounts SET test_account = true, fixed_code_hash = sha256('practice'::bytea),
+             fixed_code_set_by = $2, fixed_code_set_at = now(), banned_at = now(), banned_by = $2, ban_reason = 'Abuse'
+         WHERE id = $1",
+    )
+    .bind(reviewer)
+    .bind(reviewer)
+    .execute(&site.db)
+    .await
+    .unwrap();
+    assert!(roles::has_stored_fixed_code(&site.db, &site.state.config.admin_emails, reviewer).await.unwrap());
+
+    let response =
+        site.post(&format!("/staff/users/{reviewer}/role"), &staff, "role=support&reason=Store+reviewer").await;
+    assert_eq!(location(&response), format!("/staff/users/{reviewer}?notice=practice_account"));
+    let stored: (Option<String>, bool, bool, bool) = sqlx::query_as(
+        "SELECT role, test_account, fixed_code_hash IS NOT NULL, banned_at IS NOT NULL FROM accounts WHERE id = $1",
+    )
+    .bind(reviewer)
+    .fetch_one(&site.db)
+    .await
+    .unwrap();
+    assert_eq!(stored, (None, true, true, true));
+    assert!(account_audit_lines(&site.db, reviewer).await.is_empty());
 }
 
 /// The staff pages refuse what would leave nobody in charge, and say why.

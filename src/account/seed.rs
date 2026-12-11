@@ -28,8 +28,8 @@
 //!   /staff/queue);
 //! - a TIN this login ended on the website or an earlier run moved away,
 //!   or an active one ever paused, without `reapply = true`;
-//! - a staff role for a practice account (one signing in with its fixed
-//!   sign-in code);
+//! - a staff role for a practice account (a test account with a stored
+//!   fixed sign-in code);
 //! - `--as` that is not an Admin (on a server without `ADMIN_EMAILS` and a
 //!   database with no Admin at all, the file may make `--as` the first
 //!   one), and a change of `--as`'s own role;
@@ -821,7 +821,7 @@ impl Seed<'_> {
             let old = stored_role.as_deref().and_then(Role::parse);
             let label = |role: Option<Role>| roles::role_label(role.map(Role::as_str));
             let by_website = self.last_change(id, &["role_changed"]).await?;
-            let practice = roles::signs_in_with_fixed_code(&mut *self.tx, self.admin_emails, id).await?;
+            let practice = roles::has_stored_fixed_code(&mut *self.tx, self.admin_emails, id).await?;
             if role.is_some() && practice {
                 self.problems.push(format!(
                     "login {email}: a practice account never holds a staff role; clear its fixed sign-in code first"

@@ -1231,4 +1231,14 @@ async fn the_seed_never_sets_a_fixed_code_nor_takes_the_label_off_one(db: PgPool
     assert!(problem.contains("login reviewer@example.test: a practice account never holds a staff role"), "{problem}");
     assert_eq!(account(db, "reviewer@example.test").await.1, None);
     assert_eq!(counts(db).await, before);
+
+    sqlx::query("UPDATE accounts SET banned_at = now(), banned_by = id, ban_reason = 'Abuse' WHERE id = $1")
+        .bind(reviewer)
+        .execute(db)
+        .await
+        .unwrap();
+    let problem = refused(seed(db, &login("role = \"support\"\n"), &opts).await);
+    assert!(problem.contains("login reviewer@example.test: a practice account never holds a staff role"), "{problem}");
+    assert_eq!(account(db, "reviewer@example.test").await.1, None);
+    assert_eq!(counts(db).await, before);
 }

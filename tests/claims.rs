@@ -7,13 +7,8 @@
 
 mod common;
 
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
-
-use axum::body::{Body, Bytes};
-use axum::http::{Method, Request, StatusCode, Uri, header};
-use axum::response::IntoResponse;
-use buwiz_cloud::base::storage::{DocumentStore, ObjectStore};
+use axum::body::Body;
+use axum::http::{Request, StatusCode, header};
 use serde_json::Value;
 use sqlx::PgPool;
 use time::OffsetDateTime;
@@ -213,55 +208,6 @@ async fn the_documents_step_keeps_every_file_field_and_orus_moves_to_sign_up(db:
     assert!(signup.contains("href=\"https://orus.bir.gov.ph/\" target=\"_blank\" rel=\"noopener\""), "{signup}");
 }
 
-/// A stand-in for R2: objects kept in memory by path.
-#[derive(Clone, Default)]
-struct FakeObjects(Arc<Mutex<HashMap<String, Vec<u8>>>>);
-
-impl FakeObjects {
-    /// Serves the store on a free port; returns it and a [`DocumentStore`]
-    /// that talks to it.
-    async fn start() -> (Self, DocumentStore) {
-        let objects = Self::default();
-        let shared = objects.0.clone();
-        let app = axum::Router::new().route(
-            "/{*key}",
-            axum::routing::any(move |method: Method, uri: Uri, body: Bytes| {
-                let shared = shared.clone();
-                async move {
-                    let mut objects = shared.lock().unwrap();
-                    let path = uri.path().to_owned();
-                    match method {
-                        Method::PUT => {
-                            objects.insert(path, body.to_vec());
-                            StatusCode::OK.into_response()
-                        }
-                        Method::GET => match objects.get(&path) {
-                            Some(bytes) => bytes.clone().into_response(),
-                            None => StatusCode::NOT_FOUND.into_response(),
-                        },
-                        Method::DELETE => {
-                            objects.remove(&path);
-                            StatusCode::NO_CONTENT.into_response()
-                        }
-                        _ => StatusCode::METHOD_NOT_ALLOWED.into_response(),
-                    }
-                }
-            }),
-        );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let endpoint = format!("http://{}", listener.local_addr().unwrap());
-        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let store = ObjectStore::new(&endpoint, "auto", "buwiz-test", "key", "secret").unwrap();
-        (objects, DocumentStore::Objects(Box::new(store)))
-    }
-
-    /// Stored objects of one claim.
-    fn of_claim(&self, claim_id: Uuid) -> Vec<String> {
-        let prefix = format!("/buwiz-test/claims/{claim_id}/");
-        self.0.lock().unwrap().keys().filter(|key| key.starts_with(&prefix)).cloned().collect()
-    }
-}
-
 /// (action, document kind, masked TIN, actor email, reason) of an account's
 /// audit lines, oldest first.
 async fn audit_lines(db: &PgPool, account_id: Uuid) -> Vec<(String, Option<String>, String, String, Option<String>)> {
@@ -335,6 +281,118 @@ async fn claimants_delete_claims_that_never_became_active(db: PgPool) {
     assert_eq!((action.as_str(), kind, tin.as_str()), ("deleted", &None, "***-***-321-00000"));
     assert_eq!((actor.as_str(), reason), ("ana@example.test", &None));
     assert!(lines.iter().all(|line| line.0 == "deleted" && !line.2.contains("987")));
+}
+
+/// Verifying stays open to a row while another account owns the TIN: a
+/// true owner's way to contest. The row sends its papers, the review
+/// answers `tin_owned_elsewhere` until staff end the owner's ownership,
+/// and then the decision goes through.
+#[sqlx::test(migrations = "./migrations")]
+async fn verifying_stays_open_as_a_true_owners_way_to_contest(db: PgPool) {
+    let site = Site::new(db);
+    let (ana, cookie) = site.person("ana@example.test").await;
+    let (bob, _) = site.person("bob@example.test").await;
+    let (_, staff) = site.person(STAFF).await;
+    // Bob owns the TIN, approved.
+    let bobs = add_claim(&site.db, bob, "987654321", "approved").await;
+
+    // Ana's row for the same TIN sends its papers: neither the add nor the
+    // send refuses for another account's ownership.
+    let response = site.upload("/tins/claims", &cookie, &BUSINESS).await;
+    assert_eq!(location(&response), "/tins?notice=claim_submitted");
+    let claim = site.newest_claim(ana).await;
+    let status: String = sqlx::query_scalar("SELECT status FROM tin_claims WHERE id = $1")
+        .bind(claim)
+        .fetch_one(&site.db)
+        .await
+        .unwrap();
+    assert_eq!(status, "pending");
+
+    // The review answers tin_owned_elsewhere while bob owns the TIN.
+    let decide = format!("/staff/claims/{claim}/decision");
+    let response = site.post(&decide, &staff, "decision=approve").await;
+    assert_eq!(location(&response), format!("/staff/claims/{claim}?notice=tin_owned_elsewhere"));
+    let status: String = sqlx::query_scalar("SELECT status FROM tin_claims WHERE id = $1")
+        .bind(claim)
+        .fetch_one(&site.db)
+        .await
+        .unwrap();
+    assert_eq!(status, "pending", "the refusal decided nothing");
+
+    // Staff end bob's ownership, and the same decision goes through.
+    let response = site.post(&format!("/staff/claims/{bobs}/revoke"), &staff, "reason=Owner+of+record+changed").await;
+    assert_eq!(location(&response), format!("/staff/claims/{bobs}?notice=ownership_revoked"));
+    let response = site.post(&decide, &staff, "decision=approve").await;
+    assert_eq!(location(&response), "/staff/queue?notice=claim_decided");
+    let status: String = sqlx::query_scalar("SELECT status FROM tin_claims WHERE id = $1")
+        .bind(claim)
+        .fetch_one(&site.db)
+        .await
+        .unwrap();
+    assert_eq!(status, "approved");
+}
+
+/// Delete and staff approval, in both sequential orders: the row lock
+/// (`SELECT … FOR UPDATE` in the delete's own transaction) makes them
+/// commute — whichever lands first decides the other.
+#[sqlx::test(migrations = "./migrations")]
+async fn delete_and_staff_approval_in_either_order(db: PgPool) {
+    let site = Site::new(db);
+    let (ana, cookie) = site.person("ana@example.test").await;
+    let (_, staff) = site.person(STAFF).await;
+
+    // Approval first: the delete refuses, the row was ever active.
+    site.upload("/tins/claims", &cookie, &BUSINESS).await;
+    let approved_first = site.newest_claim(ana).await;
+    let decide = format!("/staff/claims/{approved_first}/decision");
+    let response = site.post(&decide, &staff, "decision=approve").await;
+    assert_eq!(location(&response), "/staff/queue?notice=claim_decided");
+    let response = site.post(&format!("/tins/claims/{approved_first}/delete"), &cookie, "").await;
+    assert_eq!(location(&response), "/tins?notice=claim_not_deletable");
+    assert!(claim_exists(&site.db, approved_first).await);
+
+    // Delete first: the decision finds nothing. A different TIN — the
+    // first row still owns its own.
+    let parts = [
+        ("kind", Text("business")),
+        ("tin", Text("987654322")),
+        ("registered_name", Text("Cora Trading Inc.")),
+        ("form_2303", File("2303.pdf", PDF)),
+        ("government_id", File("id.png", PNG)),
+    ];
+    site.upload("/tins/claims", &cookie, &parts).await;
+    let deleted_first = site.newest_claim(ana).await;
+    let response = site.post(&format!("/tins/claims/{deleted_first}/delete"), &cookie, "").await;
+    assert_eq!(location(&response), "/tins?notice=claim_deleted");
+    let response = site.post(&format!("/staff/claims/{deleted_first}/decision"), &staff, "decision=approve").await;
+    assert_eq!(location(&response), format!("/staff/claims/{deleted_first}?notice=claim_missing"));
+}
+
+/// A row that carries a ticket (a grantee's, sent through a file grant on
+/// its own id) stays with its returns: the website's delete says so with
+/// a notice of its own, and nothing is touched.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_row_with_a_ticket_is_not_deleted_on_the_website(db: PgPool) {
+    let site = Site::new(db);
+    let (ana, cookie) = site.person("ana@example.test").await;
+    let claim = add_claim(&site.db, ana, "777888999", "unverified").await;
+    let device = TestDevice::new(&site.db, ana).await;
+    sqlx::query(
+        "INSERT INTO tickets (jti, account_id, device_id, claim_id, form_type, period, payload_sha256, email, idempotency_key, jws, expires_at)
+         VALUES ($1, $2, $3, $4, '1701Qv2018', '2026Q1', $5, 'ana@example.test', 'w1', 'jws', now() + interval '1 day')",
+    )
+    .bind(Uuid::new_v4())
+    .bind(ana)
+    .bind(device.device_id)
+    .bind(claim)
+    .bind(vec![7u8; 32])
+    .execute(&site.db)
+    .await
+    .unwrap();
+
+    let response = site.post(&format!("/tins/claims/{claim}/delete"), &cookie, "").await;
+    assert_eq!(location(&response), "/tins?notice=claim_keeps_returns");
+    assert!(claim_exists(&site.db, claim).await);
 }
 
 #[sqlx::test(migrations = "./migrations")]

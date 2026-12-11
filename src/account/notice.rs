@@ -92,6 +92,7 @@ notices! {
     ClaimSentBack = "claim_sent_back" => info "Sent back. The person sees your reasons on My TINs.",
     ClaimDeleted = "claim_deleted" => info "Claim deleted, with its files.",
     ClaimNotDeletable = "claim_not_deletable" => error "This TIN was active, so its record stays with the returns sent for it. Remove the TIN instead.",
+    ClaimKeepsReturns = "claim_keeps_returns" => error "Returns were sent with this TIN, so its record stays with them.",
     TinNotActive = "tin_not_active" => error "Only an active TIN can be removed or revoked.",
     TinRemoved = "tin_removed" => info "TIN removed. It is no longer active, and returns already sent stay in your history. You can add it again any time.",
     OwnershipRevoked = "ownership_revoked" => info "Ownership revoked. The TIN is no longer active on that account and can be claimed again.",

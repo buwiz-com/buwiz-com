@@ -2,15 +2,18 @@
 //! helpers more than one test file uses.
 #![allow(dead_code)]
 
-use axum::body::Body;
-use axum::http::{Request, header};
-use axum::response::Response;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use axum::body::{Body, Bytes};
+use axum::http::{Method, Request, StatusCode, Uri, header};
+use axum::response::{IntoResponse, Response};
 use buwiz_cloud::account::accounts;
 use buwiz_cloud::account::verify::Verification;
 use buwiz_cloud::base::config::{Config, MailConfig, TurnstileConfig};
 use buwiz_cloud::base::crypto;
 use buwiz_cloud::base::state::AppState;
-use buwiz_cloud::base::storage::DocumentStore;
+use buwiz_cloud::base::storage::{DocumentStore, ObjectStore};
 use buwiz_cloud::filing::link::SenderLink;
 use buwiz_cloud::uptime::Uptime;
 use serde_json::Value;
@@ -538,4 +541,53 @@ pub async fn live_sessions(db: &PgPool, account_id: Uuid) -> i64 {
     .fetch_one(db)
     .await
     .unwrap()
+}
+
+/// A stand-in for R2: objects kept in memory by path.
+#[derive(Clone, Default)]
+pub struct FakeObjects(Arc<Mutex<HashMap<String, Vec<u8>>>>);
+
+impl FakeObjects {
+    /// Serves the store on a free port; returns it and a [`DocumentStore`]
+    /// that talks to it.
+    pub async fn start() -> (Self, DocumentStore) {
+        let objects = Self::default();
+        let shared = objects.0.clone();
+        let app = axum::Router::new().route(
+            "/{*key}",
+            axum::routing::any(move |method: Method, uri: Uri, body: Bytes| {
+                let shared = shared.clone();
+                async move {
+                    let mut objects = shared.lock().unwrap();
+                    let path = uri.path().to_owned();
+                    match method {
+                        Method::PUT => {
+                            objects.insert(path, body.to_vec());
+                            StatusCode::OK.into_response()
+                        }
+                        Method::GET => match objects.get(&path) {
+                            Some(bytes) => bytes.clone().into_response(),
+                            None => StatusCode::NOT_FOUND.into_response(),
+                        },
+                        Method::DELETE => {
+                            objects.remove(&path);
+                            StatusCode::NO_CONTENT.into_response()
+                        }
+                        _ => StatusCode::METHOD_NOT_ALLOWED.into_response(),
+                    }
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let store = ObjectStore::new(&endpoint, "auto", "buwiz-test", "key", "secret").unwrap();
+        (objects, DocumentStore::Objects(Box::new(store)))
+    }
+
+    /// Stored objects of one claim.
+    pub fn of_claim(&self, claim_id: Uuid) -> Vec<String> {
+        let prefix = format!("/buwiz-test/claims/{claim_id}/");
+        self.0.lock().unwrap().keys().filter(|key| key.starts_with(&prefix)).cloned().collect()
+    }
 }

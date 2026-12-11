@@ -182,8 +182,8 @@ async fn a_view_grant_refuses_sends_with_tin_view_only(db: PgPool) {
     assert_eq!(row["can_send"], false);
 
     // The gate refuses with the grant's refusal (tin_view_only): the row
-    // is unverified — it has no papers of its own, and verifying is not
-    // open to it while bob owns the TIN (D31). The list still shows the
+    // is unverified — it has no papers of its own, so there is no
+    // standing of its own worth keeping (D31). The list still shows the
     // row's own state; the two agree on can_send.
     let device = TestDevice::new(&site.db, ana).await;
     let ticket = json!({
@@ -942,14 +942,164 @@ async fn the_website_shows_asks_and_people_and_answers(db: PgPool) {
     assert!(revoked);
 }
 
+fn owner_details_input() -> Value {
+    json!({
+        "taxpayer_type": "corporation",
+        "registered_address": "1 Example Street, Pasig",
+        "zip_code": "1600",
+        "rdo_code": "040",
+        "phone": "09170000000",
+        "email": "owner@example.test",
+        "line_of_business": "Consulting"
+    })
+}
+
+async fn put_owner_details(site: &Site, bob: Uuid, owner_row: Uuid) {
+    let bob_token = app_token(&site.db, bob).await;
+    let body = json!({ "version": 0, "details": owner_details_input() });
+    let response = api(site, &bob_token, "PUT", &format!("/api/tax-profiles/{owner_row}/details"), Some(body)).await;
+    assert_eq!(response.status().as_u16(), 200, "{}", text(response).await);
+}
+
+async fn owner_details(site: &Site, token: &str, row: Uuid) -> (u16, Value) {
+    api_json(api(site, token, "GET", &format!("/api/tax-profiles/{row}/owner-details"), None).await).await
+}
+
 #[sqlx::test(migrations = "./migrations")]
-async fn owner_details_is_not_found_until_s2_lands(db: PgPool) {
+async fn owner_details_answers_the_owners_details_for_a_live_view_or_file_grant(db: PgPool) {
     let site = Site::new(db);
-    let (ana, bob, ana_row, _) = sharing_accounts(&site, "000222020").await;
-    ask_and_answer(&site, ana, bob, ana_row, "file").await;
+    let (ana, bob, ana_row, owner_row) = sharing_accounts(&site, "000222020").await;
+    put_owner_details(&site, bob, owner_row).await;
+    ask_and_answer(&site, ana, bob, ana_row, "view").await;
     let ana_token = app_token(&site.db, ana).await;
+
+    for role in ["view", "file"] {
+        if role == "file" {
+            sqlx::query("UPDATE claim_grants SET role = 'file'").execute(&site.db).await.unwrap();
+        }
+        let (status, body) = owner_details(&site, &ana_token, ana_row).await;
+        assert_eq!(status, 200, "{role}: {body}");
+        assert_eq!(body["version"], 1, "{role}: {body}");
+        assert!(body["updated_at"].is_number(), "{role}: {body}");
+        let details = &body["details"];
+        assert_eq!(details["registered_name"], "Juan", "{role}: {body}");
+        assert_eq!(details["registered_address"], "1 Example Street, Pasig", "{role}: {body}");
+        assert_eq!(details["zip_code"], "1600", "{role}: {body}");
+        assert_eq!(details["rdo_code"], "040", "{role}: {body}");
+        assert_eq!(details["phone"], "09170000000", "{role}: {body}");
+        assert_eq!(details["email"], "owner@example.test", "{role}: {body}");
+        assert_eq!(details["line_of_business"], "Consulting", "{role}: {body}");
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn an_owner_without_saved_details_answers_empty_details(db: PgPool) {
+    let site = Site::new(db);
+    let (ana, bob, ana_row, _) = sharing_accounts(&site, "000222024").await;
+    ask_and_answer(&site, ana, bob, ana_row, "view").await;
+    let ana_token = app_token(&site.db, ana).await;
+
     let response = api(&site, &ana_token, "GET", &format!("/api/tax-profiles/{ana_row}/owner-details"), None).await;
-    assert_eq!(response.status().as_u16(), 404);
+    assert_eq!(response.status().as_u16(), 200);
+    assert_eq!(response.headers().get(header::CACHE_CONTROL).unwrap(), "no-store");
+    let (status, body) = api_json(response).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["version"], 0, "{body}");
+    assert_eq!(body["updated_at"], Value::Null, "{body}");
+    assert_eq!(body["details"].as_object().unwrap().len(), 1, "{body}");
+    assert_eq!(body["details"]["registered_name"], "Juan", "{body}");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn owner_details_needs_app_scope_and_a_live_unbanned_grant(db: PgPool) {
+    let site = Site::new(db);
+    let (ana, bob, ana_row, owner_row) = sharing_accounts(&site, "000222021").await;
+    let ana_token = app_token(&site.db, ana).await;
+
+    let (status, _) = owner_details(&site, &ana_token, ana_row).await;
+    assert_eq!(status, 404, "no grant yet");
+
+    ask_and_answer(&site, ana, bob, ana_row, "file").await;
+    let books_token = token(&site.db, ana, "buwiz-books", "books").await;
+    let (status, body) = owner_details(&site, &books_token, ana_row).await;
+    assert_eq!((status, body["error"]["code"].as_str().unwrap()), (403, "insufficient_scope"), "{body}");
+
+    let bob_token = app_token(&site.db, bob).await;
+    let (status, _) = owner_details(&site, &bob_token, owner_row).await;
+    assert_eq!(status, 404, "the owner's own row is not a grantee row");
+
+    sqlx::query("UPDATE accounts SET banned_at = now(), banned_by = id, ban_reason = 'test' WHERE id = $1")
+        .bind(bob)
+        .execute(&site.db)
+        .await
+        .unwrap();
+    let (status, _) = owner_details(&site, &ana_token, ana_row).await;
+    assert_eq!(status, 404, "a banned owner's grant shows nothing");
+    sqlx::query("UPDATE accounts SET banned_at = NULL, banned_by = NULL, ban_reason = NULL WHERE id = $1")
+        .bind(bob)
+        .execute(&site.db)
+        .await
+        .unwrap();
+
+    let rows_before: Vec<(Uuid, String)> = sqlx::query_as("SELECT id, status FROM tin_claims WHERE id IN ($1, $2)")
+        .bind(owner_row)
+        .bind(ana_row)
+        .fetch_all(&site.db)
+        .await
+        .unwrap();
+    for (row, restore) in rows_before {
+        sqlx::query("UPDATE tin_claims SET status = 'rejected' WHERE id = $1")
+            .bind(row)
+            .execute(&site.db)
+            .await
+            .unwrap();
+        let (status, _) = owner_details(&site, &ana_token, ana_row).await;
+        assert_eq!(status, 404, "a row that is no longer live ends the read");
+        sqlx::query("UPDATE tin_claims SET status = $2 WHERE id = $1")
+            .bind(row)
+            .bind(restore)
+            .execute(&site.db)
+            .await
+            .unwrap();
+    }
+
+    sqlx::query("UPDATE claim_grants SET revoked_at = now()").execute(&site.db).await.unwrap();
+    let (status, _) = owner_details(&site, &ana_token, ana_row).await;
+    assert_eq!(status, 404, "a revoked grant is not live");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn an_unreadable_owner_details_row_is_never_shown(db: PgPool) {
+    let site = Site::new(db);
+    let (ana, bob, ana_row, owner_row) = sharing_accounts(&site, "000222022").await;
+    put_owner_details(&site, bob, owner_row).await;
+    ask_and_answer(&site, ana, bob, ana_row, "file").await;
+    sqlx::query("UPDATE claim_details SET ciphertext = decode('00', 'hex') WHERE account_id = $1")
+        .bind(bob)
+        .execute(&site.db)
+        .await
+        .unwrap();
+    let ana_token = app_token(&site.db, ana).await;
+    let (status, body) = owner_details(&site, &ana_token, ana_row).await;
+    assert_eq!((status, body["error"]["code"].as_str().unwrap()), (500, "internal"), "{body}");
+    assert!(body.get("details").is_none(), "{body}");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn owner_details_uses_the_tin_lists_read_limiter(db: PgPool) {
+    let site = Site::new(db);
+    let (ana, bob, ana_row, _) = sharing_accounts(&site, "000222023").await;
+    ask_and_answer(&site, ana, bob, ana_row, "view").await;
+    let ana_token = app_token(&site.db, ana).await;
+    for _ in 0..buwiz_cloud::account::claims::PROFILE_READS_PER_SIGN_IN {
+        let (status, body) = owner_details(&site, &ana_token, ana_row).await;
+        assert_eq!(status, 200, "{body}");
+    }
+    let response = api(&site, &ana_token, "GET", &format!("/api/tax-profiles/{ana_row}/owner-details"), None).await;
+    assert_eq!(response.status().as_u16(), 429);
+    assert!(response.headers().contains_key(header::RETRY_AFTER));
+    let body = api_json(response).await.1;
+    assert_eq!(body["error"]["code"], "rate_limited", "{body}");
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -1431,8 +1581,9 @@ async fn deleting_a_grantee_row_writes_ended(db: PgPool) {
 
 /// The owner's pause reaches a grantee whose row is unverified as
 /// `tin_paused` on the send path — for a file grantee and a view one
-/// alike (D31): the row has no papers of its own, and verifying is not
-/// open to it while the owner holds the TIN.
+/// alike (D31): the row has no papers of its own, so there is no
+/// standing of its own worth keeping. (Verifying stays open to it — a
+/// true owner's way to contest.)
 #[sqlx::test(migrations = "./migrations")]
 async fn the_owners_pause_reaches_an_unverified_grantee_as_tin_paused(db: PgPool) {
     let site = Site::new(db);

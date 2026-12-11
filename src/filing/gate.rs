@@ -149,10 +149,12 @@ type Row = (Uuid, String, bool, Vec<String>);
 /// grant is [`Standing::ViewOnly`], the owner's pause [`Standing::Paused`],
 /// and a share that ended with none live is [`Standing::ShareEnded`]
 /// rather than [`Standing::NotActive`]. The grant's refusal reaches a row
-/// that is `unverified` — it has no papers of its own to wait on, and
-/// verifying is not open to it while another account owns the TIN — while
-/// `pending` and `needs_fix` keep their own refusal: those are papers
-/// this person sent.
+/// that is `unverified` — it has no papers of its own to wait on, so
+/// there is no standing of its own worth keeping — while `pending` and
+/// `needs_fix` keep their own refusal: those are papers this person
+/// sent. Verifying stays open to the unverified row itself: it is a true
+/// owner's way to contest, and the review answers `tin_owned_elsewhere`
+/// until staff end the owner's ownership.
 pub async fn own(db: &sqlx::PgPool, account_id: Uuid, tin: &Tin) -> sqlx::Result<Standing> {
     let row: Option<Row> = sqlx::query_as(&format!(
         "SELECT id, status, paused_at IS NOT NULL, fix_reasons FROM tin_claims
@@ -171,10 +173,11 @@ pub async fn own(db: &sqlx::PgPool, account_id: Uuid, tin: &Tin) -> sqlx::Result
         let grants = crate::account::sharing::grants_for_claim(db, account_id, id).await?;
         // A grant that makes the row sendable always wins. Short of that
         // the grant's refusal wins while the row is `unverified` — a row
-        // nobody sent papers for has no standing of its own to keep, and
-        // `tin_unverified` can never be acted on while another account
-        // owns the TIN — but `pending` and `needs_fix` keep their own:
-        // those are papers this person sent (D31).
+        // nobody sent papers for has no standing of its own to keep —
+        // but `pending` and `needs_fix` keep their own: those are papers
+        // this person sent (D31). (Verifying stays open to the row: a
+        // true owner's way to contest, the review answering
+        // `tin_owned_elsewhere` until staff end the owner's ownership.)
         match crate::account::sharing::grant_standing(&grants, id) {
             Some(shared) if shared.can_send() || matches!(standing, Standing::NotActive | Standing::Unverified) => {
                 return Ok(shared);

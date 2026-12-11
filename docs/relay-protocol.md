@@ -965,10 +965,30 @@ works on the row it makes.
 not the caller's own). `409`: `tin_already_active`, `tin_already_added`,
 `claim_already_pending`, `too_many_unverified`, `files_locked`,
 `file_required`, `fix_needs_change`, `need_tin_id`, `need_selfie`,
-`need_2303`, `need_id`. `413`: `file_too_big` (in the same shape, never
-plain text). `429`: `rate_limited` with `Retry-After`, per sign-in:
-creates 10/hour, writes 60/hour, sends 10/hour, hand-offs 5/hour, reads
-120/10 minutes, the hand-off's own read 300/10 minutes.
+`need_2303`, `need_id`, `claim_not_deletable`. `413`: `file_too_big`
+(in the same shape, never plain text). `429`: `rate_limited` with
+`Retry-After`, per sign-in: creates 10/hour, writes 60/hour, sends
+10/hour, hand-offs 5/hour, reads 120/10 minutes, the hand-off's own
+read 300/10 minutes.
+
+### 8.8 Deleting the row
+
+```http
+DELETE /api/tax-profiles/{id}
+```
+
+The way out of a wrong start: a person who switches employee ↔ business,
+or typed the wrong TIN, deletes the row and adds it again. The rule is My
+TINs' own — a row `unverified`, `pending`, `needs_fix`, `rejected` or
+`withdrawn` goes; any other status answers `409 claim_not_deletable` (a
+row that was ever active stays with the returns sent for it; the website
+removes the TIN instead). An id that is not the caller's own answers
+`404` as everywhere in this section, and a practice account may delete as
+it may add. A row with a ticket or a return of its own (a grantee's,
+sent through a `file` grant, section 10) stays with them: `409
+claim_not_deletable` there too. The row's papers (row and object), phone
+links and asks go with it; its live grants write `ended` first, in the
+same transaction (section 10). Answer `204`, no body.
 
 ## 9. Tax profile details
 
@@ -1264,8 +1284,16 @@ On the grantee's own row, while a live `view` or `file` grant joins the
 rows: the owner's details, read-only, in the shape of `GET
 /api/tax-profiles/{id}/details` (section 9, S2), which the app needs to
 prepare the owner's returns. Any other row — no grant, a grant that
-ended, a row of another standing — is `404 not_found`. This endpoint
-reads S2's store, so it lands with or after S2.
+ended, a row of another standing, or an owner whose account is banned — is
+`404 not_found`. Each try spends the shared reads limiter of the TIN list
+and `GET …/details`. The limiter is checked before the grant lookup on
+purpose, so probing whether a live grant exists spends the same budget;
+past the limit it answers `429 rate_limited`. An owner who never
+saved details answers `200` with empty details (`version` 0, `updated_at`
+null), exactly as `GET …/details` does on the owner's own row: `404`
+already means there is no live grant, and the app must tell an ended share
+apart from details not filled in yet. A stored row that cannot be read is
+`500 internal`; none of it is shown.
 
 ### Sending through a grant
 
@@ -1277,12 +1305,14 @@ approved and not paused:
 - a row whose papers this person sent — `pending` or `needs_fix` —
   keeps its own standing: the refusal is the row's own, so the list and
   the send never disagree;
-- on an `unverified` row — no papers of its own yet, and verifying is
-  not open to it while another account owns the TIN — the grant's
-  refusal wins: the owner's row paused answers `403 tin_paused`, a live
-  `view` grant answers `403 tin_view_only`, and the grant ended
-  (revoked, left, or either row ended) with none live answers `403
-  tin_share_ended`;
+- on an `unverified` row — no papers of its own yet, so there is no
+  standing of its own worth keeping — the grant's refusal wins: the
+  owner's row paused answers `403 tin_paused`, a live `view` grant
+  answers `403 tin_view_only`, and the grant ended (revoked, left, or
+  either row ended) with none live answers `403 tin_share_ended`.
+  Verifying stays open to the row itself: it is a true owner's way to
+  contest, and the review answers `tin_owned_elsewhere` until staff end
+  the owner's ownership;
 - never shared at all reads `tin_not_active`, as before.
 
 A ticket made under a `file` grant is checked again when it is spent (the
@@ -1296,4 +1326,3 @@ answered, taken back, invited, invite accepted, declined, revoked or
 expired, an ask expired (the lazy 30-day one, or the row's own end),
 role changed, grant revoked, left, ended, and each ticket or v1 return
 made under a grant (sender, owner, grant, both rows, ticket or return).
-

@@ -145,7 +145,10 @@ pub fn router(state: AppState, pages: topcoat::router::Router) -> Router {
         .route("/api/tax-profiles", signed(&state, get(claims::tax_profiles).post(claims::add_tax_profile)))
         // The BIR app's papers API (docs/relay-protocol.md, section 8):
         // every endpoint hangs off the caller's own tax-profile row.
-        .route("/api/tax-profiles/{claim_id}", signed(&state, get(tin_claims_api::get_profile)))
+        .route(
+            "/api/tax-profiles/{claim_id}",
+            signed(&state, get(tin_claims_api::get_profile).delete(tin_claims_api::delete_profile)),
+        )
         .route(
             "/api/tax-profiles/{claim_id}/documents/{kind}",
             signed(&state, put(tin_claims_api::put_document).delete(tin_claims_api::delete_document)),

@@ -193,7 +193,9 @@ async fn writes_are_versioned_and_conflicts_carry_current(db: PgPool) {
     let app = app_token(&db, owner).await;
     let path = details_path(row);
 
-    let first = json_body(get_details(&site, Some(&app), &path).await).await;
+    let first_response = get_details(&site, Some(&app), &path).await;
+    assert_eq!(first_response.headers().get(header::CACHE_CONTROL).unwrap(), "no-store");
+    let first = json_body(first_response).await;
     assert_eq!(first["version"], 0);
     assert_eq!(first["updated_at"], Value::Null);
     assert_eq!(first["details"]["registered_name"], "Dela Cruz Juan");

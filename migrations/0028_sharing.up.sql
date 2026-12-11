@@ -78,7 +78,7 @@ CREATE UNIQUE INDEX claim_invites_one_open ON claim_invites (owner_claim_id, ema
 CREATE TABLE grant_audit (
     id                uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     action            text NOT NULL CHECK (action IN ('asked', 'answered', 'taken_back', 'invited',
-                                                      'invite_accepted', 'invite_declined', 'invite_revoked', 'invite_expired',
+                                                      'invite_accepted', 'invite_declined', 'invite_revoked', 'invite_expired', 'ask_expired',
                                                       'role_changed', 'grant_revoked', 'left', 'ended', 'filed')),
     owner_account_id  uuid,
     grantee_account_id uuid,

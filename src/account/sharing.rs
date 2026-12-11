@@ -112,8 +112,7 @@ pub fn email_hint(normalized_email: &str) -> String {
 /// Whatever ends a row writes `ended` for every live grant on it, in the
 /// same transaction (D34): a grant ends when either of its rows does. The
 /// line is written only where the other row still lives — if it ended
-/// first, that end was the grant's. An open ask on the row ends with it,
-/// so it never reads open on an ended row.
+/// first, that end was the grant's.
 pub async fn audit_grants_ended(conn: &mut sqlx::PgConnection, claim_id: Uuid) -> sqlx::Result<()> {
     let rows: Vec<(Uuid, Uuid, Uuid, Uuid, Uuid)> = sqlx::query_as(&format!(
         "SELECT g.id, g.owner_claim_id, g.grantee_claim_id, oc.account_id, gc.account_id
@@ -143,13 +142,18 @@ pub async fn audit_grants_ended(conn: &mut sqlx::PgConnection, claim_id: Uuid) -
         )
         .await?;
     }
-    sqlx::query(
+    // An open ask on the row ends with it, audited `ask_expired` like
+    // the lazy 30-day expiry: it never reads open on an ended row.
+    let asks: Vec<(Uuid, Uuid, Uuid)> = sqlx::query_as(
         "UPDATE claim_access_requests SET state = 'expired', answered_at = now()
-         WHERE state = 'open' AND (claim_id = $1 OR owner_claim_id = $1)",
+         WHERE state = 'open' AND (claim_id = $1 OR owner_claim_id = $1) RETURNING id, claim_id, owner_claim_id",
     )
     .bind(claim_id)
-    .execute(&mut *conn)
+    .fetch_all(&mut *conn)
     .await?;
+    for (request_id, ask_claim_id, owner_claim_id) in asks {
+        audit_ask_expired(&mut *conn, request_id, ask_claim_id, owner_claim_id).await?;
+    }
     Ok(())
 }
 
@@ -269,6 +273,29 @@ pub async fn grants_for_claim(
     .await
 }
 
+/// As [`grants_for_claim`], locking the grant rows `FOR SHARE`: the
+/// spend-time re-validation of a ticket reads them inside the spend's own
+/// transaction, so a concurrent revoke or role change waits for the spend
+/// rather than slipping between the check and the write.
+pub async fn grants_for_claim_for_share(
+    db: impl sqlx::PgExecutor<'_>,
+    account_id: Uuid,
+    claim_id: Uuid,
+) -> sqlx::Result<Vec<GrantRow>> {
+    sqlx::query_as(&format!(
+        "SELECT {GRANT_COLUMNS} FROM claim_grants g
+         JOIN tin_claims oc ON oc.id = g.owner_claim_id
+         JOIN tin_claims gc ON gc.id = g.grantee_claim_id
+         WHERE gc.account_id = $1 AND gc.id = $2
+         ORDER BY g.created_at DESC
+         FOR SHARE OF g"
+    ))
+    .bind(account_id)
+    .bind(claim_id)
+    .fetch_all(db)
+    .await
+}
+
 /// Where the TIN stands for this account through sharing alone, given its
 /// grants: a live `file` grant on an approved, unpaused owner row sends
 /// (through the grantee's own row, D31); the owner's pause reads
@@ -287,11 +314,11 @@ pub fn grant_standing(grants: &[GrantRow], grantee_claim_id: Uuid) -> Option<gat
         if row.owner_status != "approved" {
             continue;
         }
-        if row.role == "view" {
-            return Some(gate::Standing::ViewOnly);
-        }
         if row.owner_paused {
             return Some(gate::Standing::Paused);
+        }
+        if row.role == "view" {
+            return Some(gate::Standing::ViewOnly);
         }
         return Some(gate::Standing::Sendable { claim_id: grantee_claim_id });
     }
@@ -326,6 +353,10 @@ pub const GRANT_SENDABLE_SQL: &str = "EXISTS (
       AND ogc.status = 'approved' AND ogc.paused_at IS NULL
       AND EXISTS (SELECT 1 FROM accounts oa WHERE oa.id = ogc.account_id AND oa.banned_at IS NULL)
       AND c.status IN ('unverified', 'pending', 'needs_fix', 'approved'))";
+// The grantee row's own paused_at is never in this condition because it
+// cannot be set: staff pause only `approved` rows (claims::pause), and a
+// grant's grantee row is never approved — the owner holds the TIN's one
+// approved row (`tin_claims_one_owner`).
 
 // ---------------------------------------------------------------------
 // Shared checks
@@ -514,12 +545,23 @@ pub async fn ask(
         return Err(owner_queue_refusal());
     }
 
-    let request_id: Uuid =
-        sqlx::query_scalar("INSERT INTO claim_access_requests (claim_id, owner_claim_id) VALUES ($1, $2) RETURNING id")
-            .bind(claim_id)
-            .bind(owner_claim_id)
-            .fetch_one(&mut *tx)
-            .await?;
+    let request_id: Uuid = match sqlx::query_scalar(
+        "INSERT INTO claim_access_requests (claim_id, owner_claim_id) VALUES ($1, $2) RETURNING id",
+    )
+    .bind(claim_id)
+    .bind(owner_claim_id)
+    .fetch_one(&mut *tx)
+    .await
+    {
+        Ok(id) => id,
+        // Two identical asks made at once both pass the open check
+        // before either locks; the one-live index admits one, and the
+        // other is the documented conflict, never a 500.
+        Err(sqlx::Error::Database(error)) if error.is_unique_violation() => {
+            return Err(ApiError::conflict("request_already_open", "A request to file for this TIN is already open."));
+        }
+        Err(error) => return Err(error.into()),
+    };
     audit(
         &mut *tx,
         "asked",
@@ -547,6 +589,7 @@ pub async fn take_back(
     Path(claim_id): Path<Uuid>,
 ) -> Result<Response, ApiError> {
     bearer.require_app()?;
+    practice_check(&state.db, bearer.account.id).await?;
     let row = own_row(&state.db, bearer.account.id, claim_id).await?;
     let mut tx = state.db.begin().await?;
     expire_requests(&mut tx).await?;
@@ -591,9 +634,48 @@ pub async fn take_back(
 /// Lazily ends open asks past their 30 days, so lists and caps read them
 /// expired and their row may ask again.
 async fn expire_requests(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>) -> sqlx::Result<()> {
-    sqlx::query("UPDATE claim_access_requests SET state = 'expired', answered_at = now() WHERE state = 'open' AND asked_at < now() - interval '30 days'")
-        .execute(&mut **tx)
+    let rows: Vec<(Uuid, Uuid, Uuid)> = sqlx::query_as(
+        "UPDATE claim_access_requests SET state = 'expired', answered_at = now()
+         WHERE state = 'open' AND asked_at < now() - interval '30 days' RETURNING id, claim_id, owner_claim_id",
+    )
+    .fetch_all(&mut **tx)
+    .await?;
+    for (request_id, claim_id, owner_claim_id) in rows {
+        audit_ask_expired(tx, request_id, claim_id, owner_claim_id).await?;
+    }
+    Ok(())
+}
+
+/// The `ask_expired` line of one ask that ended unanswered: ids only —
+/// the request, both accounts, the owner's row and the asker's own row as
+/// the grantee side (D34).
+async fn audit_ask_expired(
+    tx: &mut sqlx::PgConnection,
+    request_id: Uuid,
+    claim_id: Uuid,
+    owner_claim_id: Uuid,
+) -> sqlx::Result<()> {
+    let asker_account: Option<Uuid> = sqlx::query_scalar("SELECT account_id FROM tin_claims WHERE id = $1")
+        .bind(claim_id)
+        .fetch_optional(&mut *tx)
         .await?;
+    let owner_account: Option<Uuid> = sqlx::query_scalar("SELECT account_id FROM tin_claims WHERE id = $1")
+        .bind(owner_claim_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+    audit(
+        &mut *tx,
+        "ask_expired",
+        Audit {
+            owner_account_id: owner_account,
+            grantee_account_id: asker_account,
+            owner_claim_id: Some(owner_claim_id),
+            grantee_claim_id: Some(claim_id),
+            request_id: Some(request_id),
+            ..Audit::default()
+        },
+    )
+    .await?;
     Ok(())
 }
 
@@ -944,11 +1026,17 @@ pub async fn change_grant(
     let role = parse_role(&body.role)?;
     own_row(&state.db, bearer.account.id, claim_id).await?;
     let mut tx = state.db.begin().await?;
-    let found: Option<(String, Uuid)> = sqlx::query_as(
-        "UPDATE claim_grants SET role = $3
-         WHERE id = $1 AND owner_claim_id = $2 AND revoked_at IS NULL AND left_at IS NULL
-         RETURNING role, (SELECT account_id FROM tin_claims WHERE id = grantee_claim_id)",
-    )
+    // A grant that isn't live — either row ended — is not found: nothing
+    // changes it, and no audit line is written for it (the grant already
+    // read its end).
+    let found: Option<(String, Uuid)> = sqlx::query_as(&format!(
+        "UPDATE claim_grants g SET role = $3
+         WHERE g.id = $1 AND g.owner_claim_id = $2 AND g.revoked_at IS NULL AND g.left_at IS NULL
+           AND EXISTS (SELECT 1 FROM tin_claims oc WHERE oc.id = g.owner_claim_id AND oc.{live})
+           AND EXISTS (SELECT 1 FROM tin_claims gc WHERE gc.id = g.grantee_claim_id AND gc.{live})
+         RETURNING g.role, (SELECT account_id FROM tin_claims WHERE id = g.grantee_claim_id)",
+        live = gate::LIVE_SQL
+    ))
     .bind(grant_id)
     .bind(claim_id)
     .bind(role)
@@ -1023,6 +1111,7 @@ pub async fn leave_grant(
     Path(claim_id): Path<Uuid>,
 ) -> Result<Response, ApiError> {
     bearer.require_app()?;
+    practice_check(&state.db, bearer.account.id).await?;
     own_row(&state.db, bearer.account.id, claim_id).await?;
     let mut tx = state.db.begin().await?;
     let found: Vec<(Uuid, Uuid, Uuid)> = sqlx::query_as(
@@ -1139,7 +1228,7 @@ pub async fn create_invite(
     if today >= MAX_INVITES_PER_OWNER_DAY {
         return Err(ApiError::rate_limited(Duration::days(1)));
     }
-    let invite_id: Uuid = sqlx::query_scalar(
+    let inserted = sqlx::query_scalar(
         "INSERT INTO claim_invites (owner_claim_id, email_hash, email_hint, role) VALUES ($1, $2, $3, $4) RETURNING id",
     )
     .bind(claim_id)
@@ -1147,7 +1236,35 @@ pub async fn create_invite(
     .bind(&hint)
     .bind(role)
     .fetch_one(&mut *tx)
-    .await?;
+    .await;
+    // Two identical invites made at once both pass the existing check
+    // before either locks; the one-open index admits one, and the other
+    // answers the invite already made, as the repeat path does — never a
+    // 500.
+    let invite_id: Uuid = match inserted {
+        Ok(id) => id,
+        Err(sqlx::Error::Database(error)) if error.is_unique_violation() => {
+            tx.rollback().await?;
+            let mine: Option<(Uuid, String, OffsetDateTime)> = sqlx::query_as(
+                "SELECT id, role, created_at FROM claim_invites WHERE owner_claim_id = $1 AND email_hash = $2 AND state = 'open'",
+            )
+            .bind(claim_id)
+            .bind(&hash)
+            .fetch_optional(&state.db)
+            .await?;
+            let Some((id, existing_role, created_at)) = mine else {
+                return Err(ApiError::not_found());
+            };
+            return Ok((
+                StatusCode::CREATED,
+                Json(json!({ "invite": { "id": id, "email_hint": hint, "role": existing_role, "state": "open",
+                                         "created_at": unix(created_at), "expires_at": unix(created_at + INVITE_TTL),
+                                         "answered_at": Value::Null } })),
+            )
+                .into_response());
+        }
+        Err(error) => return Err(error.into()),
+    };
     audit(
         &mut *tx,
         "invited",
@@ -1511,17 +1628,35 @@ pub async fn accept_invite(
         return Err(ApiError::not_found());
     }
     // An open ask on the row the grant joins is answered by it: the
-    // access the ask wanted exists now.
-    sqlx::query(
+    // access the ask wanted exists now. Audited `answered`, as the owner's
+    // own answer would be (D34).
+    let answered_ask: Option<Uuid> = sqlx::query_scalar(
         "UPDATE claim_access_requests SET state = $2, answered_at = now(), grant_id = $3
-         WHERE claim_id = $1 AND owner_claim_id = $4 AND state = 'open'",
+         WHERE claim_id = $1 AND owner_claim_id = $4 AND state = 'open' RETURNING id",
     )
     .bind(grantee_claim_id)
     .bind(&role)
     .bind(grant_id)
     .bind(owner_claim_id)
-    .execute(&mut *tx)
+    .fetch_optional(&mut *tx)
     .await?;
+    if let Some(request_id) = answered_ask {
+        audit(
+            &mut *tx,
+            "answered",
+            Audit {
+                owner_account_id: Some(owner_account_id),
+                grantee_account_id: Some(bearer.account.id),
+                owner_claim_id: Some(owner_claim_id),
+                grantee_claim_id: Some(grantee_claim_id),
+                grant_id: Some(grant_id),
+                request_id: Some(request_id),
+                detail: role.clone(),
+                ..Audit::default()
+            },
+        )
+        .await?;
+    }
     audit(
         &mut *tx,
         "invite_accepted",
@@ -1826,12 +1961,17 @@ pub async fn change_role_web(
     role: &str,
 ) -> sqlx::Result<bool> {
     let mut tx = db.begin().await?;
-    let found: Option<Uuid> = sqlx::query_scalar(
+    // As the app's change: only a live grant (both rows live) changes;
+    // anything else reads as not found, without an audit line.
+    let found: Option<Uuid> = sqlx::query_scalar(&format!(
         "UPDATE claim_grants g SET role = $4 FROM tin_claims oc
          WHERE g.id = $1 AND g.owner_claim_id = $2 AND oc.id = g.owner_claim_id AND oc.account_id = $3
            AND g.revoked_at IS NULL AND g.left_at IS NULL
+           AND oc.{live}
+           AND EXISTS (SELECT 1 FROM tin_claims gc WHERE gc.id = g.grantee_claim_id AND gc.{live})
          RETURNING (SELECT account_id FROM tin_claims WHERE id = g.grantee_claim_id)",
-    )
+        live = gate::LIVE_SQL
+    ))
     .bind(grant_id)
     .bind(claim_id)
     .bind(account_id)

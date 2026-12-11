@@ -1342,3 +1342,87 @@ answered, taken back, invited, invite accepted, declined, revoked or
 expired, an ask expired (the lazy 30-day one, or the row's own end),
 role changed, grant revoked, left, ended, and each ticket or v1 return
 made under a grant (sender, owner, grant, both rows, ticket or return).
+
+## 11. BIR confirmations from the mail server (S4)
+
+The mail server that receives `<root>@buwiz.com` hands the Gatekeeper each
+mail it accepted, one request per mail and address, and does what the
+answer says. The rules behind it are D42 to D51 of the
+[1.0.1 design note](design/1.0.1-account-profiles.md). This section is the
+contract the mail server builds against; the Gatekeeper serves it from the
+change that adds migration 30. Until then the path answers a `404` without
+one of the codes below, which the mail server retries (section 11.3), so
+nothing is lost.
+
+### 11.1 The request
+
+`POST https://api.buwiz.com/hooks/bir-confirmations`, on the API host only,
+over HTTPS.
+
+| Header | |
+|---|---|
+| `Content-Type` | `application/json` |
+| `Buwiz-Timestamp` | When the mail server signed the request, Unix seconds |
+| `Buwiz-Signature` | `sha256=` and the lowercase hex HMAC-SHA-256, keyed with `TIN_PUSH_SECRET`, of the timestamp as sent, a `.`, and the body's exact bytes |
+
+`TIN_PUSH_SECRET` is 32 or more characters (`openssl rand -base64 32`), the
+same on both sides; the HMAC key is its text as bytes. It signs this push
+and nothing else.
+
+The body, at most 256 KB:
+
+```json
+{"delivery_id": "…", "envelope_to": "<root>@buwiz.com", "received_at": 1796947200, "raw": "…"}
+```
+
+- `delivery_id`: the mail server's own id for this mail at this address,
+  the same on every retry; 1 to 128 characters from `A-Z`, `a-z`, `0-9`,
+  `.`, `_`, `:` and `-`.
+- `envelope_to`: the one nine-digit address this push is for. A mail sent
+  to several is pushed once for each, each with its own `delivery_id`.
+- `received_at`: when the mail server accepted the mail.
+- `raw`: the mail as the mail server received it, every byte, in standard
+  base64 with padding.
+
+### 11.2 The answers
+
+The Gatekeeper checks in this order and answers at the first that applies.
+Errors are in D10's shape, `{"error":{"code":"…","message":"…"}}`.
+
+| Answer | When |
+|---|---|
+| `503 not_ready` | `TIN_PUSH_SECRET` is not set |
+| `401 bad_signature` | The signature is missing or wrong, or the timestamp is more than 300 seconds from the Gatekeeper's clock |
+| `413 file_too_big` | The body is over 256 KB |
+| `400 bad_request` | The body is not this JSON |
+| `200` `{"confirmation":{"id":"…"}}` | The same `delivery_id`, or the same mail, is already stored |
+| `422 not_bir` | Not the BIR's mail (D44) |
+| `422 not_confirmation` | No `File name:` line with a TIN in it |
+| `422 tin_mismatch` | The file name's TIN is not the address's root |
+| `404 no_address` | The root has no address (D42) |
+| `404 no_owner` | No approved row holds the file name's branch (D45) |
+| `201` `{"confirmation":{"id":"…"}}` | Stored |
+| `503 try_later` | At any step: the BIR's signing key could not be fetched, or the database failed |
+
+A `2xx` goes out only after the commit. The signature is compared in
+constant time, and the body is read only up to the limit.
+
+### 11.3 What the mail server does with the answer
+
+| Answer | The mail server |
+|---|---|
+| `200`, `201` | Deletes its copy |
+| `404` or `422` with one of the codes above, `413 file_too_big` | Deletes its copy; the mail goes nowhere else |
+| Anything else: `401`, `503`, another status or code, no answer | Keeps the mail and tries again with growing gaps, for 30 days at most; then deletes it |
+
+A `413` or a `422` means the two sides disagree about a mail the mail
+server accepted, and a `401` that lasts means they hold different secrets:
+each raises an alert, as does a mail deleted after 30 days. A change of
+secret loses nothing as long as both sides match again within those 30
+days.
+
+### 11.4 What the Gatekeeper keeps and logs
+
+It stores the mail as D45 says and keeps it as D46 says. Its log lines
+name the confirmation id and the `delivery_id`, never the root, the
+address, the file name or the mail (D50).

@@ -151,8 +151,7 @@ fn sign_rsa(raw: &[u8], domain: &str, headers: &[&str], body_length: bool) -> Ve
 
 fn sign_ed(raw: &[u8], headers: &[&str]) -> Vec<u8> {
     let key = Ed25519Key::from_pkcs8_der(keys().ed25519.private_key()).unwrap();
-    let signer =
-        DkimSigner::from_key(key).domain("bir.gov.ph").selector(SELECTOR).headers(headers.iter().copied());
+    let signer = DkimSigner::from_key(key).domain("bir.gov.ph").selector(SELECTOR).headers(headers.iter().copied());
     let signature = signer.sign(raw).unwrap().to_header();
     let mut signed = signature.into_bytes();
     signed.extend_from_slice(raw);
@@ -186,13 +185,7 @@ async fn push(site: &Site, body: &[u8]) -> axum::response::Response {
     push_signed(site, "api.localhost:3008", body, PUSH_SECRET, now()).await
 }
 
-async fn push_signed(
-    site: &Site,
-    host: &str,
-    body: &[u8],
-    secret: &str,
-    timestamp: i64,
-) -> axum::response::Response {
+async fn push_signed(site: &Site, host: &str, body: &[u8], secret: &str, timestamp: i64) -> axum::response::Response {
     let mut message = timestamp.to_string().into_bytes();
     message.push(b'.');
     message.extend_from_slice(body);
@@ -343,7 +336,8 @@ async fn a_good_rsa_mail_is_stored_and_opens_with_its_context(db: PgPool) {
             .fetch_one(&site.db)
             .await
             .unwrap();
-    let opened = crypto::open(&site.state.config.document_key, &confirmations::context(id, row.2), &row.0, &row.1).unwrap();
+    let opened =
+        crypto::open(&site.state.config.document_key, &confirmations::context(id, row.2), &row.0, &row.1).unwrap();
     assert_eq!(opened, mail);
 }
 
@@ -358,7 +352,12 @@ async fn a_good_ed25519_mail_is_stored(db: PgPool) {
 }
 
 /// Sign and push one mail built from `headers` and the good body.
-async fn push_signed_mail(site: &Site, test: &str, headers: &[(&str, String)], signed: &[&str]) -> axum::response::Response {
+async fn push_signed_mail(
+    site: &Site,
+    test: &str,
+    headers: &[(&str, String)],
+    signed: &[&str],
+) -> axum::response::Response {
     let mail = sign_rsa(&mail_of(headers, &good_body()), "bir.gov.ph", signed, false);
     push_mail(site, test, &mail).await
 }
@@ -372,7 +371,8 @@ async fn the_header_checks_refuse_other_mails(db: PgPool) {
         base.iter().map(|(n, v)| if *n == name { (*n, value.to_owned()) } else { (*n, v.clone()) }).collect()
     };
     // Exactly one From/To/Date, the To the envelope's, the Date in window.
-    let mut cases: Vec<(&str, Vec<(&'static str, String)>, Vec<&str>)> = vec![
+    type Case = (&'static str, Vec<(&'static str, String)>, Vec<&'static str>);
+    let mut cases: Vec<Case> = vec![
         ("from-other", set("From", "other@bir.gov.ph"), SIGNED.to_vec()),
         ("to-other", set("To", "999999999@buwiz.com"), SIGNED.to_vec()),
         ("date-old", set("Date", &rfc2822(at - Duration::days(3))), SIGNED.to_vec()),
@@ -529,7 +529,12 @@ async fn no_file_name_line_is_not_confirmation(db: PgPool) {
 #[sqlx::test(migrations = "./migrations")]
 async fn another_root_is_file_tin_mismatch(db: PgPool) {
     let (site, _, _) = ready(&db).await;
-    let mail = sign_rsa(&plain_mail(&bir_lines("999999999001-1601Cv2018-102026.xml", "3 November 2026", "10:43 AM")), "bir.gov.ph", &SIGNED, false);
+    let mail = sign_rsa(
+        &plain_mail(&bir_lines("999999999001-1601Cv2018-102026.xml", "3 November 2026", "10:43 AM")),
+        "bir.gov.ph",
+        &SIGNED,
+        false,
+    );
     let (status, code) = error_code(push_mail(&site, "mismatch", &mail).await).await;
     assert_eq!((status, code.as_str()), (StatusCode::UNPROCESSABLE_ENTITY, "file_tin_mismatch"));
 }
@@ -542,8 +547,11 @@ async fn the_name_reads_the_same_with_and_without_the_hash_part(db: PgPool) {
         let response = push_mail(&site, test, &mail).await;
         assert_eq!(response.status(), StatusCode::CREATED, "{test}");
         let id = confirmation_id(response).await;
-        let row: (String, String) =
-            sqlx::query_as("SELECT form_type, period FROM tin_confirmations WHERE id = $1").bind(id).fetch_one(&site.db).await.unwrap();
+        let row: (String, String) = sqlx::query_as("SELECT form_type, period FROM tin_confirmations WHERE id = $1")
+            .bind(id)
+            .fetch_one(&site.db)
+            .await
+            .unwrap();
         assert_eq!(row, ("1601Cv2018".to_owned(), "102026".to_owned()), "{test}");
     }
 }
@@ -573,8 +581,18 @@ async fn two_file_name_lines_store_the_first_without_a_form(db: PgPool) {
 async fn a_multipart_mail_reads_the_plain_part_and_names_its_ticket(db: PgPool) {
     let (site, ana, claim) = ready(&db).await;
     let device = TestDevice::new(&site.db, ana).await;
-    let jti = add_send(&site.db, ana, device.device_id, claim, "1601Cv2018", "102026", "sent",
-        receipt() - Duration::minutes(1), Some(receipt() + Duration::minutes(1))).await;
+    let jti = add_send(
+        &site.db,
+        ana,
+        device.device_id,
+        claim,
+        "1601Cv2018",
+        "102026",
+        "sent",
+        receipt() - Duration::minutes(1),
+        Some(receipt() + Duration::minutes(1)),
+    )
+    .await;
     // The lines in both parts, the plain part's own differ: the text/plain
     // part only is read.
     let boundary = "test-boundary-42";
@@ -597,8 +615,11 @@ async fn a_multipart_mail_reads_the_plain_part_and_names_its_ticket(db: PgPool) 
     let response = push_mail(&site, "multipart", &mail).await;
     assert_eq!(response.status(), StatusCode::CREATED);
     let id = confirmation_id(response).await;
-    let row: (String, String) =
-        sqlx::query_as("SELECT form_type, period FROM tin_confirmations WHERE id = $1").bind(id).fetch_one(&site.db).await.unwrap();
+    let row: (String, String) = sqlx::query_as("SELECT form_type, period FROM tin_confirmations WHERE id = $1")
+        .bind(id)
+        .fetch_one(&site.db)
+        .await
+        .unwrap();
     assert_eq!(row, ("1601Cv2018".to_owned(), "102026".to_owned()));
     assert_eq!(named_ticket(&site.db, id).await, Some(jti));
 }
@@ -684,7 +705,7 @@ async fn a_banned_owners_row_stores(db: PgPool) {
 async fn a_branchless_name_routes(db: PgPool) {
     let site = Site::with_bir_mail(db.clone(), key_source());
     let (ana, _) = site.person("ana@example.test").await;
-    let (bea, _) = site.person("bea@example.test").await;
+    let (_bea, _) = site.person("bea@example.test").await;
     // Nine digits: unreadable as a send's name, so no branch. To the head
     // office first.
     let body_text = bir_lines("123456789-1601Cv2018-102026.xml", "3 November 2026", "10:43 AM");
@@ -696,12 +717,13 @@ async fn a_branchless_name_routes(db: PgPool) {
     let response = push_mail(&site, "head", &mail).await;
     assert_eq!(response.status(), StatusCode::CREATED);
     let id = confirmation_id(response).await;
-    let branch: String =
-        sqlx::query_scalar("SELECT t.branch_code FROM tin_confirmations c JOIN tin_claims t ON t.id = c.claim_id WHERE c.id = $1")
-            .bind(id)
-            .fetch_one(&site.db)
-            .await
-            .unwrap();
+    let branch: String = sqlx::query_scalar(
+        "SELECT t.branch_code FROM tin_confirmations c JOIN tin_claims t ON t.id = c.claim_id WHERE c.id = $1",
+    )
+    .bind(id)
+    .fetch_one(&site.db)
+    .await
+    .unwrap();
     assert_eq!(branch, "00000");
 }
 
@@ -717,16 +739,20 @@ async fn a_branchless_name_falls_to_the_one_accounts_lowest_branch(db: PgPool) {
     let response = push_mail(&site, "lowest", &mail).await;
     assert_eq!(response.status(), StatusCode::CREATED);
     let id = confirmation_id(response).await;
-    let branch: String =
-        sqlx::query_scalar("SELECT t.branch_code FROM tin_confirmations c JOIN tin_claims t ON t.id = c.claim_id WHERE c.id = $1")
-            .bind(id)
-            .fetch_one(&site.db)
-            .await
-            .unwrap();
+    let branch: String = sqlx::query_scalar(
+        "SELECT t.branch_code FROM tin_confirmations c JOIN tin_claims t ON t.id = c.claim_id WHERE c.id = $1",
+    )
+    .bind(id)
+    .fetch_one(&site.db)
+    .await
+    .unwrap();
     assert_eq!(branch, "00002");
     // A name without form or period names no ticket.
-    let form: Option<String> =
-        sqlx::query_scalar("SELECT form_type FROM tin_confirmations WHERE id = $1").bind(id).fetch_one(&site.db).await.unwrap();
+    let form: Option<String> = sqlx::query_scalar("SELECT form_type FROM tin_confirmations WHERE id = $1")
+        .bind(id)
+        .fetch_one(&site.db)
+        .await
+        .unwrap();
     assert_eq!(form, None);
 }
 
@@ -774,6 +800,7 @@ fn receipt() -> OffsetDateTime {
 }
 
 /// A ticket and its submission, a send of `status` started `sending_since`.
+#[allow(clippy::too_many_arguments)]
 async fn add_send(
     db: &PgPool,
     account_id: Uuid,
@@ -830,11 +857,31 @@ async fn a_sent_send_covering_the_minute_is_named_and_other_periods_are_not(db: 
     let (site, ana, claim) = ready(&db).await;
     let device = TestDevice::new(&site.db, ana).await;
     // Covers the receipt minute (02:42-02:44 UTC spans it).
-    let sent = add_send(&site.db, ana, device.device_id, claim, "1601Cv2018", "102026", "sent",
-        receipt() - Duration::minutes(1), Some(receipt() + Duration::minutes(1))).await;
+    let sent = add_send(
+        &site.db,
+        ana,
+        device.device_id,
+        claim,
+        "1601Cv2018",
+        "102026",
+        "sent",
+        receipt() - Duration::minutes(1),
+        Some(receipt() + Duration::minutes(1)),
+    )
+    .await;
     // Another period: not named.
-    add_send(&site.db, ana, device.device_id, claim, "1601Cv2018", "092026", "sent",
-        receipt() - Duration::minutes(1), Some(receipt() + Duration::minutes(1))).await;
+    add_send(
+        &site.db,
+        ana,
+        device.device_id,
+        claim,
+        "1601Cv2018",
+        "092026",
+        "sent",
+        receipt() - Duration::minutes(1),
+        Some(receipt() + Duration::minutes(1)),
+    )
+    .await;
     let response = push_mail(&site, "sent", &good_mail()).await;
     assert_eq!(response.status(), StatusCode::CREATED);
     let id = confirmation_id(response).await;
@@ -846,8 +893,18 @@ async fn two_sends_in_the_same_minute_name_none(db: PgPool) {
     let (site, ana, claim) = ready(&db).await;
     let device = TestDevice::new(&site.db, ana).await;
     for _ in 0..2 {
-        add_send(&site.db, ana, device.device_id, claim, "1601Cv2018", "102026", "sent",
-            receipt() - Duration::minutes(1), Some(receipt() + Duration::minutes(1))).await;
+        add_send(
+            &site.db,
+            ana,
+            device.device_id,
+            claim,
+            "1601Cv2018",
+            "102026",
+            "sent",
+            receipt() - Duration::minutes(1),
+            Some(receipt() + Duration::minutes(1)),
+        )
+        .await;
     }
     let response = push_mail(&site, "tie", &good_mail()).await;
     assert_eq!(response.status(), StatusCode::CREATED);
@@ -861,10 +918,30 @@ async fn an_unknown_send_covering_the_minute_wins_over_a_later_resend(db: PgPool
     let device = TestDevice::new(&site.db, ana).await;
     // The unknown send's span (sending_since..+10min) covers the minute:
     // distance 0. The resend starts after the minute, so it is farther.
-    let unknown = add_send(&site.db, ana, device.device_id, claim, "1601Cv2018", "102026", "unknown",
-        receipt() - Duration::minutes(5), None).await;
-    add_send(&site.db, ana, device.device_id, claim, "1601Cv2018", "102026", "sent",
-        receipt() + Duration::minutes(2), Some(receipt() + Duration::minutes(3))).await;
+    let unknown = add_send(
+        &site.db,
+        ana,
+        device.device_id,
+        claim,
+        "1601Cv2018",
+        "102026",
+        "unknown",
+        receipt() - Duration::minutes(5),
+        None,
+    )
+    .await;
+    add_send(
+        &site.db,
+        ana,
+        device.device_id,
+        claim,
+        "1601Cv2018",
+        "102026",
+        "sent",
+        receipt() + Duration::minutes(2),
+        Some(receipt() + Duration::minutes(3)),
+    )
+    .await;
     let response = push_mail(&site, "unknown", &good_mail()).await;
     assert_eq!(response.status(), StatusCode::CREATED);
     let id = confirmation_id(response).await;
@@ -878,8 +955,18 @@ async fn a_grantees_send_through_a_file_grant_is_named(db: PgPool) {
     let bea_claim = add_claim(&site.db, bea, "987654321", "approved").await;
     let device = TestDevice::new(&site.db, bea).await;
     // Bea's ticket names her own row; the grant audit links it to Ana's.
-    let jti = add_send(&site.db, bea, device.device_id, bea_claim, "1601Cv2018", "102026", "sent",
-        receipt() - Duration::minutes(1), Some(receipt() + Duration::minutes(1))).await;
+    let jti = add_send(
+        &site.db,
+        bea,
+        device.device_id,
+        bea_claim,
+        "1601Cv2018",
+        "102026",
+        "sent",
+        receipt() - Duration::minutes(1),
+        Some(receipt() + Duration::minutes(1)),
+    )
+    .await;
     sqlx::query(
         "INSERT INTO grant_audit (action, owner_account_id, grantee_account_id, owner_claim_id, grantee_claim_id, ticket_jti)
          VALUES ('filed', $1, $2, $3, $4, $5)",
@@ -902,8 +989,18 @@ async fn a_grantees_send_through_a_file_grant_is_named(db: PgPool) {
 async fn a_ticket_named_once_is_not_named_again(db: PgPool) {
     let (site, ana, claim) = ready(&db).await;
     let device = TestDevice::new(&site.db, ana).await;
-    let jti = add_send(&site.db, ana, device.device_id, claim, "1601Cv2018", "102026", "sent",
-        receipt() - Duration::minutes(1), Some(receipt() + Duration::minutes(1))).await;
+    let jti = add_send(
+        &site.db,
+        ana,
+        device.device_id,
+        claim,
+        "1601Cv2018",
+        "102026",
+        "sent",
+        receipt() - Duration::minutes(1),
+        Some(receipt() + Duration::minutes(1)),
+    )
+    .await;
     let first = push_mail(&site, "first", &good_mail()).await;
     assert_eq!(first.status(), StatusCode::CREATED);
     assert_eq!(named_ticket(&site.db, confirmation_id(first).await).await, Some(jti));
@@ -919,15 +1016,42 @@ async fn a_matching_send_still_in_flight_is_try_later_then_named(db: PgPool) {
     let device = TestDevice::new(&site.db, ana).await;
     // `sending` for 2 minutes: the receipt minute is in its span and the
     // send is young, so the push waits for its outcome.
-    let jti = add_send(&site.db, ana, device.device_id, claim, "1601Cv2018", "102026", "sending",
-        OffsetDateTime::now_utc() - Duration::minutes(2), None).await;
+    let jti = add_send(
+        &site.db,
+        ana,
+        device.device_id,
+        claim,
+        "1601Cv2018",
+        "102026",
+        "sending",
+        OffsetDateTime::now_utc() - Duration::minutes(2),
+        None,
+    )
+    .await;
     // The receipt minute must be within the young send's span: put the
     // body's date and time now-ish in Manila.
     let now_manila = OffsetDateTime::now_utc().to_offset(buwiz_cloud::uptime::keys::MANILA);
-    let months = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+    let months = [
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
+    ];
     let date_line = format!("{} {} {}", now_manila.day(), months[now_manila.month() as usize - 1], now_manila.year());
-    let hour12 = match now_manila.hour() % 12 { 0 => 12, h => h };
-    let time_line = format!("{}:{:02} {}", hour12, now_manila.minute(), if now_manila.hour() < 12 { "AM" } else { "PM" });
+    let hour12 = match now_manila.hour() % 12 {
+        0 => 12,
+        h => h,
+    };
+    let time_line =
+        format!("{}:{:02} {}", hour12, now_manila.minute(), if now_manila.hour() < 12 { "AM" } else { "PM" });
     let mail = sign_rsa(&plain_mail(&bir_lines(NAME, &date_line, &time_line)), "bir.gov.ph", &SIGNED, false);
     let body = push_body(&delivery("inflight"), TO, now(), &mail);
     let (status, code) = error_code(push(&site, &body).await).await;
@@ -952,13 +1076,40 @@ async fn a_stale_sending_counts_as_unknown_and_staff_are_mailed(db: PgPool) {
     let device = TestDevice::new(&site.db, ana).await;
     // `sending` for 11 minutes, its span covering the receipt minute: it
     // counts as `unknown`, and staff are mailed after the commit.
-    let jti = add_send(&site.db, ana, device.device_id, claim, "1601Cv2018", "102026", "sending",
-        OffsetDateTime::now_utc() - Duration::minutes(11), None).await;
+    let jti = add_send(
+        &site.db,
+        ana,
+        device.device_id,
+        claim,
+        "1601Cv2018",
+        "102026",
+        "sending",
+        OffsetDateTime::now_utc() - Duration::minutes(11),
+        None,
+    )
+    .await;
     let now_manila = OffsetDateTime::now_utc().to_offset(buwiz_cloud::uptime::keys::MANILA);
-    let months = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+    let months = [
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
+    ];
     let date_line = format!("{} {} {}", now_manila.day(), months[now_manila.month() as usize - 1], now_manila.year());
-    let hour12 = match now_manila.hour() % 12 { 0 => 12, h => h };
-    let time_line = format!("{}:{:02} {}", hour12, now_manila.minute(), if now_manila.hour() < 12 { "AM" } else { "PM" });
+    let hour12 = match now_manila.hour() % 12 {
+        0 => 12,
+        h => h,
+    };
+    let time_line =
+        format!("{}:{:02} {}", hour12, now_manila.minute(), if now_manila.hour() < 12 { "AM" } else { "PM" });
     let mail = sign_rsa(&plain_mail(&bir_lines(NAME, &date_line, &time_line)), "bir.gov.ph", &SIGNED, false);
     let response = push_mail(&site, "stale", &mail).await;
     assert_eq!(response.status(), StatusCode::CREATED);
@@ -966,7 +1117,9 @@ async fn a_stale_sending_counts_as_unknown_and_staff_are_mailed(db: PgPool) {
     assert_eq!(named_ticket(&site.db, id).await, Some(jti));
     let notices = site.state.mailer.notices();
     assert!(
-        notices.iter().any(|notice| notice.subject.contains("never finished") && notice.text.contains(&jti.to_string())),
+        notices
+            .iter()
+            .any(|notice| notice.subject.contains("never finished") && notice.text.contains(&jti.to_string())),
         "staff alert, ids only: {notices:?}"
     );
 }
@@ -1021,7 +1174,12 @@ async fn the_same_delivery_id_with_another_mail_is_a_conflict(db: PgPool) {
     let first = push(&site, &push_body(&delivery_id, TO, now(), &good_mail())).await;
     assert_eq!(first.status(), StatusCode::CREATED);
     // Another mail under the same delivery id: its own valid signature.
-    let other = sign_rsa(&plain_mail(&bir_lines("123456789001-2550Q-102026.xml", "3 November 2026", "10:43 AM")), "bir.gov.ph", &SIGNED, false);
+    let other = sign_rsa(
+        &plain_mail(&bir_lines("123456789001-2550Q-102026.xml", "3 November 2026", "10:43 AM")),
+        "bir.gov.ph",
+        &SIGNED,
+        false,
+    );
     let (status, code) = error_code(push(&site, &push_body(&delivery_id, TO, now(), &other)).await).await;
     assert_eq!((status, code.as_str()), (StatusCode::UNPROCESSABLE_ENTITY, "delivery_conflict"));
 }
@@ -1094,7 +1252,11 @@ async fn the_upkeep_deletes_a_removed_rows_and_old_confirmations(db: PgPool) {
         .await
         .unwrap();
     confirmations::upkeep(&site.db).await.unwrap();
-    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM tin_confirmations WHERE id = $1").bind(id).fetch_one(&site.db).await.unwrap();
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM tin_confirmations WHERE id = $1")
+        .bind(id)
+        .fetch_one(&site.db)
+        .await
+        .unwrap();
     assert_eq!(count, 0);
     // Removed: the row is no longer approved.
     let response = push_mail(&site, "removed", &good_mail()).await;
@@ -1102,8 +1264,11 @@ async fn the_upkeep_deletes_a_removed_rows_and_old_confirmations(db: PgPool) {
     let second = confirmation_id(response).await;
     sqlx::query("UPDATE tin_claims SET status = 'removed' WHERE id = $1").bind(claim).execute(&site.db).await.unwrap();
     confirmations::upkeep(&site.db).await.unwrap();
-    let count: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM tin_confirmations WHERE id = $1").bind(second).fetch_one(&site.db).await.unwrap();
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM tin_confirmations WHERE id = $1")
+        .bind(second)
+        .fetch_one(&site.db)
+        .await
+        .unwrap();
     assert_eq!(count, 0);
 }
 
@@ -1113,9 +1278,17 @@ async fn the_upkeep_keeps_a_paused_rows_confirmations(db: PgPool) {
     let response = push_mail(&site, "paused", &good_mail()).await;
     assert_eq!(response.status(), StatusCode::CREATED);
     let id = confirmation_id(response).await;
-    sqlx::query("UPDATE tin_claims SET paused_at = now(), paused_by = account_id, pause_reason = 'test' WHERE id = $1").bind(claim).execute(&site.db).await.unwrap();
+    sqlx::query("UPDATE tin_claims SET paused_at = now(), paused_by = account_id, pause_reason = 'test' WHERE id = $1")
+        .bind(claim)
+        .execute(&site.db)
+        .await
+        .unwrap();
     confirmations::upkeep(&site.db).await.unwrap();
-    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM tin_confirmations WHERE id = $1").bind(id).fetch_one(&site.db).await.unwrap();
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM tin_confirmations WHERE id = $1")
+        .bind(id)
+        .fetch_one(&site.db)
+        .await
+        .unwrap();
     assert_eq!(count, 1);
 }
 
@@ -1125,8 +1298,18 @@ async fn deleting_the_grantee_clears_the_link_deleting_the_owner_the_row(db: PgP
     let (bea, bea_cookie) = site.person("bea@example.test").await;
     let bea_claim = add_claim(&site.db, bea, "987654321", "approved").await;
     let device = TestDevice::new(&site.db, bea).await;
-    let jti = add_send(&site.db, bea, device.device_id, bea_claim, "1601Cv2018", "102026", "sent",
-        receipt() - Duration::minutes(1), Some(receipt() + Duration::minutes(1))).await;
+    let jti = add_send(
+        &site.db,
+        bea,
+        device.device_id,
+        bea_claim,
+        "1601Cv2018",
+        "102026",
+        "sent",
+        receipt() - Duration::minutes(1),
+        Some(receipt() + Duration::minutes(1)),
+    )
+    .await;
     sqlx::query(
         "INSERT INTO grant_audit (action, owner_account_id, grantee_account_id, owner_claim_id, grantee_claim_id, ticket_jti)
          VALUES ('filed', $1, $2, $3, $4, $5)",
@@ -1156,6 +1339,10 @@ async fn deleting_the_grantee_clears_the_link_deleting_the_owner_the_row(db: PgP
     assert_eq!(row.1, None);
     // Deleting the owner's account deletes it with the row.
     sqlx::query("DELETE FROM accounts WHERE id = $1").bind(ana).execute(&site.db).await.unwrap();
-    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM tin_confirmations WHERE id = $1").bind(id).fetch_one(&site.db).await.unwrap();
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM tin_confirmations WHERE id = $1")
+        .bind(id)
+        .fetch_one(&site.db)
+        .await
+        .unwrap();
     assert_eq!(count, 0);
 }

@@ -81,16 +81,8 @@ async fn checked(state: &AppState, request: Request) -> Result<Response, ApiErro
     };
 
     // The signature headers, read before the body is taken.
-    let timestamp = request
-        .headers()
-        .get("buwiz-timestamp")
-        .and_then(|value| value.to_str().ok())
-        .map(str::to_owned);
-    let signature = request
-        .headers()
-        .get("buwiz-signature")
-        .and_then(|value| value.to_str().ok())
-        .map(str::to_owned);
+    let timestamp = request.headers().get("buwiz-timestamp").and_then(|value| value.to_str().ok()).map(str::to_owned);
+    let signature = request.headers().get("buwiz-signature").and_then(|value| value.to_str().ok()).map(str::to_owned);
 
     // 3. The body, with its own limit, before the signature check.
     let too_big = || client(StatusCode::PAYLOAD_TOO_LARGE, "file_too_big", "the body is over 262,144 bytes");
@@ -130,8 +122,7 @@ async fn checked(state: &AppState, request: Request) -> Result<Response, ApiErro
     }
 
     // 5. The JSON shape.
-    let bad_request =
-        || client(StatusCode::BAD_REQUEST, "bad_request", "the body must be the push's JSON object");
+    let bad_request = || client(StatusCode::BAD_REQUEST, "bad_request", "the body must be the push's JSON object");
     let parsed: serde_json::Value = serde_json::from_slice(&body).map_err(|_| bad_request())?;
     let object = parsed.as_object().ok_or_else(bad_request)?;
     let delivery_id = object.get("delivery_id").and_then(|value| value.as_str()).ok_or_else(bad_request)?;
@@ -321,9 +312,7 @@ async fn store(
         // push answers `503 try_later`; older, it counts as `unknown` and
         // staff are told.
         let now = OffsetDateTime::now_utc();
-        if within
-            .iter()
-            .any(|candidate| candidate.status == "sending" && now - candidate.sending_since < MATCH_WINDOW)
+        if within.iter().any(|candidate| candidate.status == "sending" && now - candidate.sending_since < MATCH_WINDOW)
         {
             return Err(try_later());
         }
@@ -358,8 +347,8 @@ async fn store(
     // 5. The insert: the raw mail sealed with the document key, bound to
     // the confirmation's id and its row (D26).
     let id = Uuid::new_v4();
-    let (nonce, ciphertext) = crypto::seal(&state.config.document_key, &context(id, claim_id), &raw)
-        .map_err(|error| ApiError::Internal(error.into()))?;
+    let (nonce, ciphertext) =
+        crypto::seal(&state.config.document_key, &context(id, claim_id), &raw).map_err(ApiError::Internal)?;
     let inserted = sqlx::query(
         "INSERT INTO tin_confirmations
            (id, claim_id, delivery_id, signature, raw_nonce, raw_ciphertext,

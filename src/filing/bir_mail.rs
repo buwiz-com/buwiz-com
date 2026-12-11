@@ -110,8 +110,9 @@ impl Checker {
     /// A test checker: `keys` answers every lookup, and the authenticator
     /// has no name servers.
     pub fn for_tests(keys: HashMap<String, KeyAnswer>) -> Self {
-        let authenticator = MessageAuthenticator::new(ResolverConfig::from_parts(None, vec![], vec![]), ResolverOpts::default())
-            .expect("a resolver without name servers builds");
+        let authenticator =
+            MessageAuthenticator::new(ResolverConfig::from_parts(None, vec![], vec![]), ResolverOpts::default())
+                .expect("a resolver without name servers builds");
         Self { authenticator, keys: Keys::Fixed(keys) }
     }
 }
@@ -232,8 +233,7 @@ fn strong_enough(record: &[u8]) -> bool {
     let Ok(key) = base64::engine::general_purpose::STANDARD.decode(p) else { return false };
     match kind.to_ascii_lowercase().as_str() {
         "rsa" => {
-            let key = RsaPublicKey::from_public_key_der(&key)
-                .or_else(|_| RsaPublicKey::from_pkcs1_der(&key));
+            let key = RsaPublicKey::from_public_key_der(&key).or_else(|_| RsaPublicKey::from_pkcs1_der(&key));
             match key {
                 Ok(key) => key.n().bits() >= 2048,
                 Err(_) => false,
@@ -278,7 +278,11 @@ async fn lookup(checker: &Checker, name: &str) -> KeyAnswer {
                     if entry.is_empty() { KeyAnswer::NotFound } else { KeyAnswer::Found(entry) }
                 }
                 Err(error) => {
-                    if error.is_no_records_found() { KeyAnswer::NotFound } else { KeyAnswer::Failed }
+                    if error.is_no_records_found() {
+                        KeyAnswer::NotFound
+                    } else {
+                        KeyAnswer::Failed
+                    }
                 }
             }
         }
@@ -295,7 +299,8 @@ pub async fn check(checker: &Checker, raw: &[u8], envelope_to: &str, received_at
     // Headers, no key needed. Names compare without regard to case; the
     // addresses come from the structured parse.
     let root = parsed.root_part();
-    let count = |name: &str| root.headers().iter().filter(|header| header.name().as_str().eq_ignore_ascii_case(name)).count();
+    let count =
+        |name: &str| root.headers().iter().filter(|header| header.name().as_str().eq_ignore_ascii_case(name)).count();
     let (froms, tos, dates, cts, ctes) =
         (count("from"), count("to"), count("date"), count("content-type"), count("content-transfer-encoding"));
     if froms != 1 || tos != 1 || dates != 1 || cts > 1 || ctes > 1 {
@@ -509,4 +514,114 @@ pub fn read_received(date: &str, time: &str) -> Option<OffsetDateTime> {
     };
     let time = Time::from_hms(hour24, minute, 0).ok()?;
     Some(date.with_time(time).assume_offset(MANILA))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn signature(domain: &str, algorithm: Algorithm, l: u64, h: &[&str]) -> Signature {
+        Signature {
+            d: domain.to_owned(),
+            a: algorithm,
+            l,
+            h: h.iter().map(|name| (*name).to_owned()).collect(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn the_file_name_reader_takes_12_and_14_digits_with_and_without_the_hash_part() {
+        for (text, root, branch, form, period) in [
+            ("123456789001-1601Cv2018-102026.xml", "123456789", "00001", "1601Cv2018", "102026"),
+            ("12345678900001-1601Cv2018-102026.xml", "123456789", "00001", "1601Cv2018", "102026"),
+            ("123456789001-1601Cv2018-102026#you@example.com#.xml", "123456789", "00001", "1601Cv2018", "102026"),
+            ("123456789001-1601Cv2018-102026#you@example.com#", "123456789", "00001", "1601Cv2018", "102026"),
+            ("123456789001-1601Cv2018-102026.XML", "123456789", "00001", "1601Cv2018", "102026"),
+            ("123456789001-1601C-102026", "123456789", "00001", "1601C", "102026"),
+        ] {
+            let name = read_file_name(text).unwrap_or_else(|| panic!("{text}"));
+            assert_eq!(
+                (name.tin.root(), name.tin.branch(), name.form_type.as_str(), name.period.as_str()),
+                (root, branch, form, period),
+                "{text}"
+            );
+        }
+        // Nine digits, a bad form and everything else unreadable: none.
+        for bad in [
+            "123456789-1601Cv2018-102026.xml",
+            "123456789001-1601C v2018-102026.xml",
+            "123456789001--102026.xml",
+            "123456789001-1601C-.xml",
+            "1234567890011601Cv2018-102026.xml",
+            "not-a-file-name.xml",
+            "123456789001-1601Cv2018",
+            "",
+        ] {
+            assert!(read_file_name(bad).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_receipt_minute_reads_english_months_and_a_12_hour_clock_in_manila() {
+        let at = read_received("3 November 2026", "10:43 AM").unwrap();
+        assert_eq!(at.unix_timestamp(), read_received("3 November 2026", "10:43 AM").unwrap().unix_timestamp());
+        assert_eq!(at.offset().as_hms(), (8, 0, 0));
+        let ten_pm = read_received("3 November 2026", "10:43 PM").unwrap();
+        assert_eq!(ten_pm - at, Duration::hours(12));
+        // 12:xx AM is 00:xx; 12:xx PM is noon.
+        assert_eq!(
+            read_received("3 November 2026", "12:00 AM").unwrap() - at,
+            Duration::hours(-10) - Duration::minutes(43)
+        );
+        assert_eq!(
+            read_received("3 November 2026", "12:00 PM").unwrap() - at,
+            Duration::hours(1) + Duration::minutes(17)
+        );
+        assert_eq!(read_received("13 December 2025", "1:05 AM").unwrap().offset().as_hms(), (8, 0, 0));
+        for (date, time) in [
+            ("November 3 2026", "10:43 AM"),
+            ("3 Nobember 2026", "10:43 AM"),
+            ("3 November 2026 4", "10:43 AM"),
+            ("3 November", "10:43 AM"),
+            ("3 November 2026", "10:43"),
+            ("3 November 2026", "10:43 XM"),
+            ("3 November 2026", "25:43 AM"),
+            ("3 November 2026", "10:60 AM"),
+            ("3 November 2026", "0:43 AM"),
+        ] {
+            assert!(read_received(date, time).is_none(), "{date} / {time}");
+        }
+    }
+
+    #[test]
+    fn the_candidate_filter() {
+        let sha256 = Algorithm::RsaSha256;
+        let ed25519 = Algorithm::Ed25519Sha256;
+        let all = &["From", "To", "Date", "Content-Type", "Content-Transfer-Encoding"];
+        // The BIR's own domain passes, either algorithm, case ignored.
+        assert!(candidate(&signature("bir.gov.ph", sha256, 0, all), true, true));
+        assert!(candidate(&signature("BIR.gov.PH", ed25519, 0, all), true, true));
+        // Without Content-Type or CTE on the mail, h= need not name them.
+        assert!(candidate(&signature("bir.gov.ph", sha256, 0, &["From", "To", "Date"]), false, false));
+        // A subdomain does not count.
+        assert!(!candidate(&signature("mail.bir.gov.ph", sha256, 0, all), true, true));
+        // rsa-sha1 never counts.
+        assert!(!candidate(&signature("bir.gov.ph", Algorithm::RsaSha1, 0, all), true, true));
+        // An l= tag drops it.
+        assert!(!candidate(&signature("bir.gov.ph", sha256, 1, all), true, true));
+        // h= missing To, or a Content-Type the mail has.
+        assert!(!candidate(
+            &signature("bir.gov.ph", sha256, 0, &["From", "Date", "Content-Type", "Content-Transfer-Encoding"]),
+            true,
+            true
+        ));
+        assert!(!candidate(
+            &signature("bir.gov.ph", sha256, 0, &["From", "To", "Date", "Content-Transfer-Encoding"]),
+            true,
+            true
+        ));
+        assert!(!candidate(&signature("bir.gov.ph", sha256, 0, &["From", "To", "Date", "Content-Type"]), true, true));
+        assert!(candidate(&signature("bir.gov.ph", sha256, 0, &["From", "To", "Date", "Content-Type"]), true, false));
+    }
 }

@@ -3212,8 +3212,10 @@ async fn migration_30_up_and_down(db: PgPool) {
     )
     .await;
     let mut tx = db.begin().await.unwrap();
-    let by_hand =
-        sqlx::raw_sql(include_str!("../migrations/0030_tin_confirmations.down.sql")).execute(&mut *tx).await.unwrap_err();
+    let by_hand = sqlx::raw_sql(include_str!("../migrations/0030_tin_confirmations.down.sql"))
+        .execute(&mut *tx)
+        .await
+        .unwrap_err();
     assert!(by_hand.to_string().contains("refusing to roll back"), "{by_hand}");
     drop(tx);
     assert!(schema(&db).await.iter().any(|line| line.contains("tin_confirmations")), "the refusal changed nothing");

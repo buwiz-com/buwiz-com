@@ -295,7 +295,19 @@ pub fn router(state: AppState, pages: topcoat::router::Router) -> Router {
         // D22): the link's token must never travel in one.
         .layer(axum::middleware::from_fn(|request: axum::extract::Request, next: axum::middleware::Next| async move {
             let handoff = request.uri().path().starts_with("/handoff");
-            let api = request.uri().path().starts_with("/api/");
+            // The token and account answers outside /api carry the same:
+            // /oauth/token and /auth/device/poll return tokens, /me and
+            // /mcp read the account. Exact or with a trailing slash, never
+            // a bare prefix (/media is not /me's). /.well-known is left
+            // out: its answers are meant to be cached.
+            let path = request.uri().path();
+            let api = path.starts_with("/api/")
+                || path.starts_with("/oauth/")
+                || path.starts_with("/auth/device/")
+                || path == "/me"
+                || path.starts_with("/me/")
+                || path == "/mcp"
+                || path.starts_with("/mcp/");
             let mut response = next.run(request).await;
             if handoff {
                 let headers = response.headers_mut();

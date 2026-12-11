@@ -514,4 +514,25 @@ async fn api_answers_are_no_store_unless_they_say_otherwise(db: PgPool) {
     let request = Request::get("/api/bir/status").body(Body::empty()).unwrap();
     let response = site.send(request).await;
     assert_eq!(cache_control(&response), "public, max-age=15, stale-while-revalidate=30", "its own header wins");
+
+    // The token and account answers outside /api carry it too.
+    let token = Request::post("/oauth/token")
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::from("grant_type=authorization_code&code=nope"))
+        .unwrap();
+    let response = site.send(token).await;
+    assert!(response.status().is_client_error(), "a bad grant is refused");
+    assert_eq!(cache_control(&response), "no-store", "/oauth/token's error answer");
+
+    let request =
+        Request::get("/me").header(header::AUTHORIZATION, format!("Bearer {app}")).body(Body::empty()).unwrap();
+    let response = site.send(request).await;
+    assert_eq!(cache_control(&response), "no-store", "/me");
+
+    // /.well-known is unchanged: meant to be cached, no no-store appears.
+    let request = Request::get("/.well-known/oauth-protected-resource/mcp").body(Body::empty()).unwrap();
+    let response = site.send(request).await;
+    assert_eq!(response.status(), 200);
+    assert_ne!(cache_control(&response), "no-store", "/.well-known is left as it is");
+    assert!(cache_control(&response).is_empty(), "no Cache-Control appears on it at all");
 }

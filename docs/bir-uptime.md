@@ -237,6 +237,10 @@ or a one-shot sender on the same database, starts from them.
 
 ## 4. Reading the sign
 
+Any `/api` answer that doesn't set its own `Cache-Control` is answered
+`no-store`; an endpoint's own header, like the public status's below,
+keeps winning.
+
 ### 4.1 Public summary: `GET /api/bir/status`
 
 - No sign-in. The same document for everyone. Served on every host.

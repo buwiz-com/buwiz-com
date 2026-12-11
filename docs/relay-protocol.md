@@ -732,14 +732,20 @@ list of fields:
 Any other field is refused, including PINs, authenticator secrets, keys,
 mail passwords and OAuth tokens: those never leave the device. Text is
 trimmed before storage; an empty optional text field is stored as absent.
-`null` is the same as omitting the field.
+Outside the two names, `null` is the same as omitting the field.
 
 `registered_name` and `trade_name` have one home: the tax profile row.
-Details answers include them read-only. A `PUT` may change them only while
-the row is `unverified`; they are written to the row in the same
-transaction. Once the row is no longer `unverified`, a different name in
-`PUT` answers `409 name_locked`. After that a name changes only through
-send-for-review on a `needs_fix` row.
+Details answers include them read-only; a trade name of none is absent,
+not an empty string. A `PUT` may change them only while the row is
+`unverified`; they are written to the row in the same transaction. A name
+left out is unchanged, even though every other details field is replaced.
+`trade_name` as `null` or an empty string means none; `registered_name`
+is never cleared, so null or empty is `bad_field`. Both names pass
+through the same validator as `POST /api/tax-profiles` before
+comparison, so surrounding spaces alone are no change. Once the row is no
+longer `unverified`, a different name in `PUT` answers `409 name_locked`.
+After that a name changes only through send-for-review on a `needs_fix`
+row.
 
 `GET /api/tax-profiles/{id}/details` (BIR app only, scope `app`) answers:
 
@@ -764,9 +770,9 @@ send-for-review on a `needs_fix` row.
 
 `{id}` is the row id the TIN list returns, not a TIN. `version` starts at
 0 before the first write; `updated_at` is then null and `details` carries
-the row's names. An id that is not one of the caller's own live rows
-answers `404 not_found`; the answer never says whether another account has
-that row or TIN.
+the row's registered name, and its trade name when there is one. An id
+that is not one of the caller's own live rows answers `404 not_found`;
+the answer never says whether another account has that row or TIN.
 
 `PUT /api/tax-profiles/{id}/details` replaces the whole details object. It
 sends exactly one version carrier, the body:
@@ -793,7 +799,7 @@ details and version:
   "current": {
     "version": 4,
     "updated_at": 1767225900,
-    "details": { "registered_name": "Dela Cruz Juan", "trade_name": "" }
+    "details": { "registered_name": "Dela Cruz Juan" }
   }
 }
 ```
@@ -803,13 +809,17 @@ The writer must merge against `current` instead of overwriting blindly.
 `GET /api/tax-profiles?include=all,details` (BIR app scope) adds each
 row's `details`, `details_version` and `details_updated_at` in the same
 call, so a new device syncs in one read. It counts toward the TIN list's
-limit. Other scopes read the list as before, without the details fields.
+limit of 120 reads per sign-in in 10 minutes. Other scopes read the list
+as before, without the details fields. Details writes are limited to 60
+per sign-in an hour.
 
 The details JSON is encrypted at rest with the same AES-256-GCM document
-key and random nonce construction as claim documents. The account id, TIN
-root and branch code are the associated data, so a ciphertext cannot be
-moved to another profile. The database stores only that key tuple,
-version, timestamps, the writing sign-in's id, nonce and ciphertext. It
+key and random nonce construction as claim documents. Its own label,
+`tax-profile-details`, then the account id, TIN root and branch code, are
+the associated data, so neither a details ciphertext nor a paper's can
+stand in for the other, and a ciphertext cannot be moved to another
+profile. The database stores only that key tuple, version, timestamps,
+the writing sign-in's id, nonce and ciphertext. It
 does not write a claim audit line. Deleting the account deletes the row by
 cascade; the hourly upkeep deletes it once the account has no live row for
 that TIN and branch.
@@ -824,4 +834,4 @@ that TIN and branch.
 | 400 | `bad_field` | A field's value fails its rule, including a bad version; the answer has a top-level `field` |
 | 409 | `name_locked` | A name would change after the row stopped being `unverified` |
 | 409 | `version_conflict` | The body's version is not the stored version; the answer has a top-level `current` |
-| 429 | `rate_limited` | Over the per-sign-in write or list limit, with `Retry-After` |
+| 429 | `rate_limited` | Over 60 details writes per sign-in an hour, or the list limit, with `Retry-After` |

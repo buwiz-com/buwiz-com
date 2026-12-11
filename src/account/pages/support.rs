@@ -127,6 +127,7 @@ pub async fn delete_account_page(cx: &Cx) -> Result<impl View> {
                         <li>"Your account and its email address."</li>
                         <li>"Every computer and sign-in connected to it."</li>
                         <li>"Every TIN on the account, with the documents you sent to verify it and what we read from them."</li>
+                        <li>"The details kept for each TIN, such as its address and RDO code."</li>
                         <li>"The records of the returns you sent through Buwiz, with their receipts."</li>
                         <li>"Our records of the sign-in codes we emailed you."</li>
                     </ul>

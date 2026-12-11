@@ -1595,6 +1595,52 @@ order:
 Going further back runs 25's down file first, then 24's and the others as
 [above](#migration-24-audit-lines-from-the-app); each commits on its own.
 
+## Migration 27 (tax profile details)
+
+The release with tax profile details (`GET` and
+`PUT /api/tax-profiles/{id}/details`, relay-protocol.md §9) runs migration 27
+when it starts. It adds one table, `claim_details`: the account, TIN root
+and branch code as its primary key; the details version; the AES-256-GCM
+nonce and ciphertext; the writing sign-in's id; and created/updated times.
+No existing table or row changes. Rows delete with their account; because
+a TIN's row can end and be added again, there is deliberately no foreign
+key to `tin_claims`, and the hourly upkeep deletes a details row once the
+account has no live row for that TIN and branch. The new table's reference
+to `accounts` can hold back writes to that small table until the short
+migration transaction commits; the wait is bounded by the 10-second lock
+timeout.
+
+**Before you deploy.** Migrations land in number order, so migration 26 is
+already in. The database is at 26 (read-only, expected `26`):
+```sql
+SELECT max(version) FROM _sqlx_migrations;                           -- 26
+```
+Then deploy as above (keep the previous binaries, check 6, `deploy.sh`).
+
+**Rolling back to 26.** The release before this one cannot hold taxpayer
+registration details, so the down file refuses, deleting and changing
+nothing, while any `claim_details` row exists. Do not delete those rows to
+get past it; a fix goes forward, in a new release. First, read-only:
+```sql
+SELECT count(*) FROM claim_details;                                    -- 0
+```
+If it is not 0, the rollback to 26 is not available: stop. With 0, in this
+order:
+1. `sudo systemctl stop buwiz.service`, then confirm it is stopped:
+   `systemctl is-active buwiz.service` prints `inactive`.
+2. Run the down file, with a lock timeout set first:
+   ```sh
+   python3 /root/buwiz-psql.py down migrations/0027_claim_details.down.sql
+   python3 /root/buwiz-psql.py ro "SELECT max(version) FROM _sqlx_migrations"   # must be 26
+   ```
+   It drops `claim_details` and removes migration 27's own `_sqlx_migrations`
+   row. If it refuses (a details row was written since the query), stop as
+   above.
+3. Put the previous binaries back and start them, as
+   [above](#putting-the-previous-binaries-back). If this release's binary
+   starts instead, it runs migration 27 again, and the rollback starts
+   over at 1.
+
 ## Cloudflare rules for sign-in
 
 Set in the Cloudflare dashboard on the buwiz.com zone, not by this

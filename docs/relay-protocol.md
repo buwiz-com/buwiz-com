@@ -795,7 +795,9 @@ Content-Type: image/png
 - `kind` unknown is `404 not_found`; a kind the row's kind of TIN does not
   take is `400 wrong_documents`.
 - The row must be open — `unverified`, `pending` or `needs_fix`; anything
-  else is `409 files_locked`.
+  else is `409 files_locked`. Every write audits: `file_added`,
+  `file_replaced` or `file_removed` from source `app` (`handoff` for the
+  phone).
 - Papers on an `unverified` row are **drafts**: they never reach the staff
   queue until the row is sent for review, and the hourly upkeep deletes
   them, row and object, 30 days after upload. The privacy policy says so.
@@ -811,8 +813,9 @@ Content-Type: image/png
 ```
 
 - The optional `?filename=id.png` names the file (the kind's name
-  otherwise). Writes are limited per sign-in: 60 in an hour, removals
-  included.
+  otherwise), through the same cleaning the website's names get. The
+  stored type is always the sniffed one, never a header's. Writes are
+  limited per sign-in: 60 in an hour, removals included.
 
 ### 8.3 Remove a paper
 
@@ -820,8 +823,9 @@ Content-Type: image/png
 DELETE /api/tax-profiles/{id}/documents/{kind}
 ```
 
-Same ownership, openness and kind rules. A required kind is never removed
-(`409 file_required`); replace it instead. Answer
+Same ownership, openness and kind rules. On a `pending` or `needs_fix`
+row a required kind is never removed (`409 file_required`); replace it
+instead. On an `unverified` row any draft may be removed. Answer
 `200 {"removed": true}`; a kind with no paper answers the same.
 
 ### 8.4 Send for review
@@ -844,14 +848,17 @@ back for `name_mismatch` or `tin_mismatch`).
 - On a `needs_fix` row: the same, and something must have changed — a
   paper added, replaced or removed, or a name in the body. Nothing
   changed: `409 fix_needs_change`.
-- On any other status: `409 files_locked`. At most 10 sends a sign-in in
-  an hour.
+- Names: a name left out of the body is unchanged; `trade_name` null or
+  empty means none (the same rule S2's details keep).
+- On a `pending` row: `409 claim_already_pending`; on any other status
+  `409 files_locked`. At most 10 sends a sign-in in an hour.
 - Answer `200 {"profile": …}` (section 8.1).
 
 ### 8.5 The phone hand-off
 
 A desktop has no camera; the phone does. The app asks for a one-time
-link, shows it as a QR or short URL, and the owner opens it on the phone —
+link and shows it as a QR of the full link — there is no short URL — and
+the owner opens it on the phone —
 no sign-in there — photographs the missing papers into the row and taps
 Done. The app polls section 8.1 and sees each paper arrive.
 
@@ -860,7 +867,10 @@ POST /api/tax-profiles/{id}/handoff
 ```
 
 The body is optional: `{"kinds": ["tin_id", "selfie"]}` limits what the
-phone may add or retake, by default the row's missing required kinds.
+phone may add or retake — each a kind the row's kind of TIN takes, else
+`400 wrong_documents` — by default the row's missing required kinds, or
+all the required ones when none is missing. A link takes at most 20
+uploads.
 Answer `201`:
 
 ```json
@@ -878,7 +888,7 @@ Answer `201`:
 - The link works 10 minutes from when it is made, whatever happens. There
   is **one live link per row**: making one ends the one before.
 - **One phone.** The first open binds the link to that browser — a second
-  secret in an `HttpOnly; Secure; SameSite=Strict; Path=/handoff` cookie —
+  secret in an `HttpOnly; Secure; SameSite=Lax; Path=/handoff` cookie —
   and redirects to an address without the token. Any other browser, and
   every request after Done or expiry, gets one page, same status, same
   body: "This link no longer works. Make a new one on your computer."
@@ -886,13 +896,16 @@ Answer `201`:
 - The phone sees the masked TIN and the kinds the link was made for —
   never a name, never a stored paper. It can add or retake those kinds
   only; it cannot remove or download anything. Its pages carry
-  `Referrer-Policy: no-referrer`; every post checks the same origin. A
+  `Referrer-Policy: no-referrer`, `Cache-Control: no-store` and
+  `X-Robots-Tag: noindex`; every post checks the same origin. A
   per-network limit on `/handoff/` stands besides the per-sign-in one.
 - `GET /api/tax-profiles/{id}/handoff` lets the computer show where the
   link stands: `200 {"handoff": {"state": "waiting"|"opened"|"done"|"expired",
-  "expires_at": …}}` for the row's latest link, `404` when it never had
-  one. `waiting` is unopened, `opened` bound to a phone, `done` used up,
-  `expired` out of time.
+  "expires_at": …, "received": ["tin_id"]}}` for the row's latest link,
+  `404` when it never had one. `waiting` is unopened, `opened` bound to a
+  phone, `done` used up, `expired` out of time. `received` is the kinds
+  the phone has added through it so far, so the app can poll this one
+  call alone; it has its own rate limit, 300 in 10 minutes per sign-in.
 - The last phone page says "Done, you can go back to your computer".
 
 ### 8.6 Creating the row
@@ -918,4 +931,4 @@ not the caller's own). `409`: `tin_already_active`, `tin_already_added`,
 `need_2303`, `need_id`. `413`: `file_too_big` (in the same shape, never
 plain text). `429`: `rate_limited` with `Retry-After`, per sign-in:
 creates 10/hour, writes 60/hour, sends 10/hour, hand-offs 5/hour, reads
-120/10 minutes.
+120/10 minutes, the hand-off's own read 300/10 minutes.

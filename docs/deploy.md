@@ -28,6 +28,7 @@ lost, every stored claim document becomes unreadable.**
 | `DOCUMENT_KEY` | `openssl rand -base64 32` |
 | `TICKET_SIGNING_KEY` | `openssl rand -base64 32` |
 | `SENDER_URL`, `SENDER_SECRET` | The Sender's private address (`http://127.0.0.1:3009`) and a shared secret, `openssl rand -base64 32` |
+| `TIN_PUSH_SECRET` | The push's own shared secret, `openssl rand -base64 32`, the same value on the mail server; unset keeps `/hooks/bir-confirmations` dark. Set it only once the privacy policy's first change for the confirmations is live |
 | `RESEND_API_KEY`, `MAIL_FROM` | Resend, with buwiz.com verified as the sending domain |
 | `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY` | A Cloudflare Turnstile widget (Managed) for the hostname `account.buwiz.com`; `deploy/ec2/turnstile-keys.sh` stores both and restarts the server. Without them the sign-in forms have no check against scripts, and the server says so in its log at start ([accounts.md](accounts.md#who-can-be-mailed-a-code)) |
 | `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | An R2 API token, "Object Read & Write", limited to the `buwiz` and `assets` buckets |
@@ -1847,6 +1848,40 @@ the key is wrong: check the object by hand, delete it there if it exists,
 and delete the record. The down file drops the trigger, the function and
 the table and deletes its own `_sqlx_migrations` row. Then put the
 previous binaries back, as [above](#putting-the-previous-binaries-back).
+
+## Migration 30 (the BIR's confirmations)
+
+The release with the BIR-confirmation push runs migration 30 when it
+starts. It adds one table and changes nothing on an existing one:
+
+- `tin_confirmations` holds each accepted confirmation: the raw mail
+  sealed with the document key, the file name, form, period and receipt
+  minute in clear, the push's `delivery_id` and the accepted signature's
+  bytes, each unique.
+
+The locks it needs: the foreign keys take SHARE ROW EXCLUSIVE on
+`tin_claims` and `tickets`, which wait for open transactions on them;
+the 10-second lock timeout bounds the wait, and on a timeout start-up
+fails with `lock timeout` and nothing changed, as with every migration.
+
+**Start order** as for every release.
+
+**Rolling back.** The down file refuses while any confirmation is
+stored — the release before has nowhere to keep one. Read-only, the
+count:
+```sql
+SELECT count(*), min(received_at) FROM tin_confirmations;
+```
+With rows there, read them first and decide; the release that stores them
+is the only one that can. Then, with the table empty:
+```sh
+python3 /root/buwiz-psql.py down migrations/0030_tin_confirmations.down.sql
+```
+It drops the table and deletes its own `_sqlx_migrations` row. Then put
+the previous binaries back, as [above](#putting-the-previous-binaries-back).
+
+**The push stays dark** until `TIN_PUSH_SECRET` is set: set it only once
+the privacy policy's first change for the confirmations is live.
 
 ## Cloudflare rules for sign-in
 

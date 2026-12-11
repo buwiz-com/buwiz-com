@@ -3165,3 +3165,69 @@ async fn migration_29_fails_behind_a_long_transaction_and_recovers(db: PgPool) {
     MIGRATOR.run(&db).await.unwrap();
     assert_eq!(versions(&db).await, embedded());
 }
+
+/// The migrations of the release before the BIR confirmations: 1 to 29.
+fn release_before_30() -> Migrator {
+    Migrator {
+        migrations: Cow::Owned(MIGRATOR.iter().filter(|migration| migration.version <= 29).cloned().collect()),
+        ..Migrator::DEFAULT
+    }
+}
+
+/// Migration 30 (the BIR's confirmations): up adds the table; the down
+/// file by hand restores migration 29's schema exactly, its own versions
+/// row with it. A stored confirmation blocks the down file, changing
+/// nothing.
+#[sqlx::test(migrations = false)]
+async fn migration_30_up_and_down(db: PgPool) {
+    release_before_30().run(&db).await.unwrap();
+    let schema_before = schema(&db).await;
+
+    MIGRATOR.run(&db).await.unwrap();
+    assert_eq!(versions(&db).await, embedded());
+    MIGRATOR.undo(&db, 30).await.unwrap();
+    assert_eq!(versions(&db).await, embedded_through(30));
+    let refused = release_before_30().run(&db).await.unwrap_err();
+    assert!(matches!(refused, sqlx::migrate::MigrateError::VersionMissing(30)), "{refused}");
+    assert!(schema(&db).await.iter().any(|line| line.contains("tin_confirmations")));
+
+    // A stored confirmation blocks the down file, changing nothing.
+    let ana = id(&db, "INSERT INTO accounts (email) VALUES ('ana@example.test') RETURNING id").await;
+    let claim = id(
+        &db,
+        &format!(
+            "INSERT INTO tin_claims (account_id, kind, tin_root, branch_code, registered_name, status, decided_at, verified_by)
+             VALUES ('{ana}', 'business', '000777001', '00000', 'ANA CORP', 'approved', now(), 'staff') RETURNING id"
+        ),
+    )
+    .await;
+    exec(
+        &db,
+        &format!(
+            "INSERT INTO tin_confirmations (id, claim_id, delivery_id, signature, raw_nonce, raw_ciphertext,
+                                           file_name, received_at, signing_domain, size_bytes)
+             VALUES ('{}', '{claim}', 'push-1', '\\x01', '\\x02', '\\x03', 'name', now(), 'bir.gov.ph', 10)",
+            Uuid::new_v4()
+        ),
+    )
+    .await;
+    let mut tx = db.begin().await.unwrap();
+    let by_hand =
+        sqlx::raw_sql(include_str!("../migrations/0030_tin_confirmations.down.sql")).execute(&mut *tx).await.unwrap_err();
+    assert!(by_hand.to_string().contains("refusing to roll back"), "{by_hand}");
+    drop(tx);
+    assert!(schema(&db).await.iter().any(|line| line.contains("tin_confirmations")), "the refusal changed nothing");
+    assert_eq!(versions(&db).await, embedded_through(30));
+
+    // The row out, the down file by hand restores the schema before
+    // exactly, its own row with it.
+    exec(&db, "DELETE FROM tin_confirmations").await;
+    let mut tx = db.begin().await.unwrap();
+    sqlx::raw_sql(include_str!("../migrations/0030_tin_confirmations.down.sql")).execute(&mut *tx).await.unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(versions(&db).await, embedded_through(29));
+    assert_eq!(schema(&db).await, schema_before, "the schema before 30 is restored exactly");
+    release_before_30().run(&db).await.unwrap();
+    MIGRATOR.run(&db).await.unwrap();
+    assert_eq!(versions(&db).await, embedded());
+}

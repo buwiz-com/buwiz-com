@@ -2925,7 +2925,6 @@ async fn claim_details_block_going_back_to_26(db: PgPool) {
     assert_eq!(versions(&db).await, embedded());
     MIGRATOR.undo(&db, 27).await.unwrap();
     assert_eq!(versions(&db).await, embedded_through(27));
-    assert_eq!(versions(&db).await, embedded());
 }
 
 /// The migrations embedded by the release before sharing.

@@ -1373,6 +1373,10 @@ pub async fn delete(
     .fetch_all(&mut *tx)
     .await?;
     // The document rows go with it (ON DELETE CASCADE).
+    // A live grant ends with the row it joined, in the same transaction
+    // (D34) — the row may join a grant as its owner or as its grantee.
+    // Before the delete: the audit's join reads the row.
+    crate::account::sharing::audit_grants_ended(&mut tx, claim_id).await?;
     sqlx::query("DELETE FROM tin_claims WHERE id = $1").bind(claim_id).execute(&mut *tx).await?;
     audit(&mut tx, &claim, actor, "deleted", None, reason.as_deref(), "web").await?;
     tx.commit().await?;

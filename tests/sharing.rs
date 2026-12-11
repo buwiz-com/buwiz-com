@@ -1390,3 +1390,38 @@ async fn a_take_back_and_an_answer_never_both_apply(db: PgPool) {
         sqlx::query("DELETE FROM claim_grants").execute(&site.db).await.unwrap();
     }
 }
+
+/// A grantee deleting its own unverified row ends the grant with it, the
+/// audit in the same transaction (D34). The DELETE /api/tax-profiles/{id}
+/// of D41 goes through this path.
+#[sqlx::test(migrations = "./migrations")]
+async fn deleting_a_grantee_row_writes_ended(db: PgPool) {
+    let site = Site::new(db);
+    let (ana, _bob, ana_row, owner_row) = sharing_accounts(&site, "000222050").await;
+    ask_and_answer(&site, ana, _bob, ana_row, "file").await;
+    // The grantee row stands unverified, so its owner may delete it.
+    sqlx::query("UPDATE tin_claims SET status = 'unverified', verified_by = NULL, decided_at = NULL WHERE id = $1")
+        .bind(ana_row)
+        .execute(&site.db)
+        .await
+        .unwrap();
+    let store = buwiz_cloud::base::storage::DocumentStore::Database;
+    let session = buwiz_cloud::account::accounts::start_session(&site.db, ana).await.unwrap();
+    let account = buwiz_cloud::account::accounts::session_account(&site.db, &session).await.unwrap().unwrap();
+    let notice = buwiz_cloud::account::claims::delete(
+        &site.db,
+        &store,
+        ana_row,
+        &account,
+        buwiz_cloud::account::claims::By::Owner,
+    )
+    .await
+    .unwrap();
+    assert_eq!(notice, buwiz_cloud::account::notice::Notice::ClaimDeleted);
+    let ended: (Uuid, Uuid) =
+        sqlx::query_as("SELECT owner_claim_id, grantee_claim_id FROM grant_audit WHERE action = 'ended'")
+            .fetch_one(&site.db)
+            .await
+            .unwrap();
+    assert_eq!(ended, (owner_row, ana_row));
+}

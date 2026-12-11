@@ -7,7 +7,7 @@ on the host in `FORMS_ORIGIN`.
 | Path | What | Code |
 |---|---|---|
 | `/` | The home page: the app tour, the AI coworker demos and the FAQ | `src/account/pages/home.rs`, `src/sites/home.css`, `src/sites/demo.js`, `src/sites/demo.css` |
-| `/download` | Official store badges first, with desktop installers as secondary links with version, size and SHA-256 | `src/account/pages/download.rs` |
+| `/download` | Official store badges first, with desktop installer facts (version, size and SHA-256) and secondary installer links where a store is live | `src/account/pages/download.rs` |
 | `/privacy` | The eBIRForms app's privacy policy, the address the app stores list; linked from the footer | `src/account/pages/privacy.rs`, `src/account/pages/privacy_policy.md` |
 | `/support` | How to reach support; the support address the app stores list; linked from the footer | `src/account/pages/support.rs` |
 | `/delete-account` | How to delete a Buwiz account, what is removed and what is kept; the account-deletion address the app stores list. The deletion itself is on `account.buwiz.com/delete`, signed in | `src/account/pages/support.rs` |

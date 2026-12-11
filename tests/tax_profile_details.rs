@@ -526,6 +526,30 @@ async fn api_answers_are_no_store_unless_they_say_otherwise(db: PgPool) {
     assert!(response.status().is_client_error(), "a bad grant is refused");
     assert_eq!(cache_control(&response), "no-store", "/oauth/token's error answer");
 
+    // A successful token answer: OAuthError sets no-store on its own, so
+    // only a 200 proves the layer. A refresh grant, redeemed.
+    let grant: Uuid = sqlx::query_scalar(
+        "INSERT INTO oauth_grants (account_id, client_id, scope) VALUES ($1, 'buwiz-desktop', 'app') RETURNING id",
+    )
+    .bind(owner)
+    .fetch_one(&site.db)
+    .await
+    .unwrap();
+    let refresh_token = format!("bwr_{}", "a".repeat(43));
+    sqlx::query("INSERT INTO oauth_refresh_tokens (grant_id, token_hash, expires_at) VALUES ($1, $2, now() + interval '30 days')")
+        .bind(grant)
+        .bind(buwiz_cloud::base::crypto::hash(&refresh_token))
+        .execute(&site.db)
+        .await
+        .unwrap();
+    let token = Request::post("/oauth/token")
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::from(format!("grant_type=refresh_token&client_id=buwiz-desktop&refresh_token={refresh_token}")))
+        .unwrap();
+    let response = site.send(token).await;
+    assert_eq!(response.status(), 200, "the refresh grant is redeemed");
+    assert_eq!(cache_control(&response), "no-store", "a successful token answer");
+
     let request =
         Request::get("/me").header(header::AUTHORIZATION, format!("Bearer {app}")).body(Body::empty()).unwrap();
     let response = site.send(request).await;

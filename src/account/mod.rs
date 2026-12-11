@@ -17,6 +17,7 @@ pub mod pages;
 pub mod pin_reset;
 pub mod roles;
 pub mod seed;
+pub mod sharing;
 pub mod staff;
 pub mod tin;
 pub mod verify;

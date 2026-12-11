@@ -5,11 +5,14 @@
 //! or a business TIN follows the chosen radio button in CSS (`:has()`).
 
 use super::*;
+use crate::account::sharing;
 
 #[page("/tins")]
 pub async fn tins_page(cx: &Cx) -> Result<impl View> {
     let account = signed_in(cx).await?;
     let mut claims = claims::for_account(&state(cx).db, account.id).await?;
+    let share_requests = sharing::web_requests(&state(cx).db, account.id).await?;
+    let share_grants = sharing::web_grants(&state(cx).db, account.id).await?;
     let devices = devices::for_account(&state(cx).db, account.id).await?;
     // Apps signed in that have not added this device yet: the same list
     // `GET /api/devices` gives as `pending`.
@@ -49,6 +52,30 @@ pub async fn tins_page(cx: &Cx) -> Result<impl View> {
                         "Add another TIN"
                     </a>
                 </div>
+                if !share_requests.is_empty() {
+                    <section class="devices share-asks" aria-labelledby="share-asks-h">
+                        <h2 id="share-asks-h">"Asks to file"</h2>
+                        <p class="page-lead">"These accounts asked to file returns for a TIN you own. Allow filing, allow viewing only, or decline; you can change or revoke the access at any time below."</p>
+                        <ul class="device-list">
+                            #[key(request.id.as_u128())]
+                            for request in share_requests {
+                                share_request_row(request: request)
+                            }
+                        </ul>
+                    </section>
+                }
+                if !share_grants.is_empty() {
+                    <section class="devices share-people" aria-labelledby="share-people-h">
+                        <h2 id="share-people-h">"People"</h2>
+                        <p class="page-lead">"Accounts you shared a TIN with. Viewing lets them see the TIN and prepare returns; filing lets them also send. Revoking ends the access at once."</p>
+                        <ul class="device-list">
+                            #[key(grant.id.as_u128())]
+                            for grant in share_grants {
+                                share_grant_row(grant: grant)
+                            }
+                        </ul>
+                    </section>
+                }
                 <section class="devices" aria-labelledby="devices-h">
                     <h2 id="devices-h">"My devices"</h2>
                     <p class="page-lead">"Computers and phones that can send returns for you. Remove one you no longer use or don't recognise; it is signed out and can't send until it signs in again."</p>
@@ -1002,4 +1029,69 @@ pub mod claim_id {
             </main>
         })
     }
+}
+
+/// One ask to file on My TINs: the asker's email, the TIN, when it was
+/// asked, and the three answers (docs/relay-protocol.md section 10).
+#[component]
+async fn share_request_row(request: sharing::WebRequest) -> Result<impl View> {
+    let tin = crate::account::tin::Tin::parse_any(&request.tin_root, &request.branch_code)
+        .expect("stored TINs have the shape of one");
+    let answer = format!("/tins/claims/{}/requests/{}/answer", request.owner_claim_id, request.id);
+    Ok(view! {
+        <li class="device-row share-row">
+            <span class="device-icon">icon(name: "person_add")</span>
+            <span class="device-text">
+                <strong>(request.requester_email.clone())</strong>
+                <span>"asks to file for " (tin.masked()) " · " (request.registered_name.clone())</span>
+                <span>(format!("asked {}", short_date(request.asked_at)))</span>
+            </span>
+            <span class="share-actions">
+                <form method="post" action=(answer.clone())>
+                    <input type="hidden" name="answer" value="file" />
+                    <button class="btn btn-solid device-remove" type="submit">"Allow filing"</button>
+                </form>
+                <form method="post" action=(answer.clone())>
+                    <input type="hidden" name="answer" value="view" />
+                    <button class="btn btn-ghost device-remove" type="submit">"Allow view"</button>
+                </form>
+                <form method="post" action=(answer)>
+                    <input type="hidden" name="answer" value="decline" />
+                    <button class="btn btn-ghost device-remove" type="submit">"Decline"</button>
+                </form>
+            </span>
+        </li>
+    })
+}
+
+/// One access in the People section: who, what they may do, since when,
+/// with the role change and the revoke.
+#[component]
+async fn share_grant_row(grant: sharing::WebGrant) -> Result<impl View> {
+    let tin = crate::account::tin::Tin::parse_any(&grant.tin_root, &grant.branch_code)
+        .expect("stored TINs have the shape of one");
+    let role = format!("/tins/claims/{}/grants/{}/role", grant.owner_claim_id, grant.id);
+    let revoke = format!("/tins/claims/{}/grants/{}/revoke", grant.owner_claim_id, grant.id);
+    let other = if grant.role == "file" { "view" } else { "file" };
+    let other_label = if grant.role == "file" { "Change to view only" } else { "Change to filing" };
+    let role_label = if grant.role == "file" { "view and file" } else { "view only" };
+    Ok(view! {
+        <li class="device-row share-row">
+            <span class="device-icon">icon(name: "group")</span>
+            <span class="device-text">
+                <strong>(grant.grantee_email.clone())</strong>
+                <span>(role_label) " · " (tin.masked()) " · " (grant.registered_name.clone())</span>
+                <span>(format!("since {}", short_date(grant.created_at)))</span>
+            </span>
+            <span class="share-actions">
+                <form method="post" action=(role)>
+                    <input type="hidden" name="role" value=(other) />
+                    <button class="btn btn-ghost device-remove" type="submit">(other_label)</button>
+                </form>
+                <form method="post" action=(revoke)>
+                    <button class="btn btn-ghost device-remove" type="submit">"Revoke"</button>
+                </form>
+            </span>
+        </li>
+    })
 }

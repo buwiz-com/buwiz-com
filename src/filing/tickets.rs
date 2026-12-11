@@ -229,6 +229,36 @@ pub async fn issue(State(state): State<AppState>, signed: Signed<TicketRequest>)
     .bind(expires_at)
     .execute(&state.db)
     .await?;
+
+    // A ticket made under a grant (D34): the claim is the sender's own row,
+    // so a grant made the send possible exactly when that row is not itself
+    // approved. The audit names both accounts and both rows, ids only.
+    if let Some(grant) = crate::account::sharing::live_file_grant(&state.db, claim_id).await? {
+        let own_row: Option<String> = sqlx::query_scalar("SELECT status FROM tin_claims WHERE id = $1")
+            .bind(claim_id)
+            .fetch_optional(&state.db)
+            .await?;
+        if own_row.as_deref() != Some("approved") {
+            let owner_account: Option<Uuid> = sqlx::query_scalar("SELECT account_id FROM tin_claims WHERE id = $1")
+                .bind(grant.owner_claim_id)
+                .fetch_optional(&state.db)
+                .await?;
+            crate::account::sharing::audit(
+                &state.db,
+                "filed",
+                crate::account::sharing::Audit {
+                    owner_account_id: owner_account,
+                    grantee_account_id: Some(bearer.account.id),
+                    owner_claim_id: Some(grant.owner_claim_id),
+                    grantee_claim_id: Some(claim_id),
+                    grant_id: Some(grant.id),
+                    ticket_jti: Some(jti),
+                    ..crate::account::sharing::Audit::default()
+                },
+            )
+            .await?;
+        }
+    }
     tracing::info!(%jti, account = %bearer.account.id, device = %device.id, form = %request.form, "ticket issued");
     Ok((StatusCode::CREATED, Json(ticket_answer(&ticket, expires_at))).into_response())
 }

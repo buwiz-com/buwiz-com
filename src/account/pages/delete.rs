@@ -39,6 +39,7 @@ pub async fn delete_page(cx: &Cx) -> Result<impl View> {
                             <li>"Every device and sign-in. The Buwiz apps and any AI agent are signed out."</li>
                             <li>"Every TIN on your account, with the files you sent for it and what was read from them."</li>
                             <li>"The records of every return you sent through Buwiz, with their receipts and the send permissions (tickets) issued for them."</li>
+                            <li>"Every share: the invites you made, the asks to file you made or got, and the access you gave or were given. An account you shared a TIN with loses it at once."</li>
                             <li>"Your place in the BIR queue, and the records of BIR outages kept for you, proofs of outage included."</li>
                             <li>"The records of the sign-in codes mailed to you."</li>
                         </ul>
@@ -47,6 +48,7 @@ pub async fn delete_page(cx: &Cx) -> Result<impl View> {
                         <p class="consent-head">icon(name: "lock") "Kept, and why"</p>
                         <ul>
                             <li>"Staff audit lines, so we can answer for what staff did: they name a TIN only with its middle digits hidden, and your account only by an id number, with a line that it was deleted. If staff made your login with their setup tool, its record of that run keeps your address."</li>
+                            <li>"A record of each sharing step (asks, invites, answers, changes, ends, and returns sent under a share). It holds account and record ids only, never an email, so we can answer for who could file for a TIN."</li>
                             <li>"BIR uptime records for 90 days. They hold only scrambled codes that change every day, never your account or TIN."</li>
                             <li>"Our server logs, which carry ids only."</li>
                             <li>"Our database provider's backups, until they expire after their short window."</li>

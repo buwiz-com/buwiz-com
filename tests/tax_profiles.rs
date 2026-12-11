@@ -380,6 +380,7 @@ async fn the_app_adds_a_tin_as_not_verified(db: PgPool) {
             "status": "unverified", "can_send": false, "next": "fix",
             "message": "Not verified. Verify it with its papers to send returns.",
             "action": { "label": "Verify to send", "url": format!("{ORIGIN}/tins/claims/{id}/verify") },
+            "owned_elsewhere": false, "access_request": null, "shared": null,
         })
     );
     let listed = answer(&site, &app, "/api/tax-profiles?include=all").await;
@@ -582,11 +583,12 @@ async fn the_apps_add_is_limited_per_sign_in(db: PgPool) {
     assert_eq!(rows_of(&site.db, juan).await, (10, 10));
 }
 
-/// Adding a TIN another account holds, active or not verified, answers
-/// exactly as adding a free one: nothing says someone else has it. Each
+/// Adding a TIN another account holds approved shows the bounded reveal
+/// (D33): `owned_elsewhere` on the caller's own row, never who. A TIN
+/// another account holds not verified, and a free one, read the same. Each
 /// refusal after speaks of this account's own row only.
 #[sqlx::test(migrations = "./migrations")]
-async fn the_apps_add_never_tells_whether_another_account_has_the_tin(db: PgPool) {
+async fn the_apps_add_reveals_only_an_approved_tin_elsewhere(db: PgPool) {
     let site = Site::new(db);
     let (juan, _) = site.person("juan@example.test").await;
     let (other, _) = site.person("other@example.test").await;
@@ -605,8 +607,15 @@ async fn the_apps_add_never_tells_whether_another_account_has_the_tin(db: PgPool
         profile["action"]["url"] = Value::Null;
         rows.push(profile);
     }
-    assert_eq!(rows[0], rows[2], "held active elsewhere reads as free");
     assert_eq!(rows[1], rows[2], "held unverified elsewhere reads as free");
+    assert_ne!(rows[0], rows[2], "held approved elsewhere shows the reveal");
+    assert_eq!(rows[0]["owned_elsewhere"], true, "approved elsewhere: the note and Ask to file hang on this");
+    assert_eq!(rows[1]["owned_elsewhere"], false);
+    assert_eq!(rows[2]["owned_elsewhere"], false);
+    // The reveal never names the other account (D28).
+    for row in &rows {
+        assert!(!row.to_string().contains("other@example.test"), "{row}");
+    }
     for root in ["000500001", "000500002", "000500003"] {
         let refused = refusal(add(&site, &app, &personal(root)).await).await;
         assert_eq!(

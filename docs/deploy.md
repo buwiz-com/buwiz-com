@@ -1924,7 +1924,7 @@ its own folder; the eBIRForms release CI uploads each version as:
 - `ebirforms/releases/v{VERSION}/{file}`: the installers, never changed once
   uploaded.
 - `ebirforms/releases/v{VERSION}/manifest.json`: the version, `published_at`
-  and, for each file, its platform (`macos`, `windows`, `linux`, `android`),
+  and, for each file, its platform (`macos`, `windows`, `linux`),
   arch (`arm64`, `x64`, `universal`), kind (`dmg`, `msi`, `exe`, `appimage`,
   `deb`, `rpm`, `targz`, `sh`), file name, size and SHA-256. Android is
   store-only: release APKs are not copied to the downloads bucket.
@@ -1943,9 +1943,10 @@ The server reads them at most once a minute, so a change shows within about
 a minute. Store links and their `live` flags are configuration
 (`APP_STORE_*`, `MAC_APP_STORE_*`, `MICROSOFT_STORE_*`, `GOOGLE_PLAY_*`);
 a store that is not live is not shown. `/download` lists official store
-badges first and desktop installers as secondary links with size and
-SHA-256, and joins the sitemap once a release exists. The home page has one
-Download button for the visitor's device. `/download/{ios,mac,windows,linux,android}`
+badges first. Desktop installer facts have size and SHA-256, as secondary
+links where a store is live; `/download` joins the sitemap once a release
+exists. The home page has one Download button for the visitor's device.
+`/download/{ios,mac,windows,linux,android}`
 redirects, uncached, first to a live store: the App Store for iPhone and
 iPad, the Microsoft Store for Windows, Google Play for Android, and the Mac
 App Store for macOS once live. Without a live store, desktop platforms use

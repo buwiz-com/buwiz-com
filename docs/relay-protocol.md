@@ -218,6 +218,105 @@ No answer says whether another account holds the TIN: adding one that
 another account holds, active or not, reads exactly like adding a free
 one, and a refusal speaks of this account's own row only.
 
+### Tax profile details
+
+A tax profile's details sync between the account owner's devices. They are
+per account, TIN root and branch code. The server keeps only this explicit
+list of fields:
+
+| field | rule |
+|---|---|
+| `taxpayer_type` | one of `Individual`, `Corporation`, `Partnership`, `Cooperative`, `Estate`, `Trust` |
+| `registered_name` | non-empty after trimming, at most 200 bytes |
+| `trade_name` | at most 200 bytes |
+| `registered_address` | at most 500 bytes |
+| `zip_code` | exactly 4 digits |
+| `rdo_code` | a code in the official RDO list; split offices end in `A` or `B` |
+| `phone` | a Philippine mobile or landline number, at most 32 characters as written |
+| `email` | `name@host.domain` shape, at most 254 bytes |
+| `line_of_business` | at most 200 bytes |
+| `birth_date` | `YYYY-MM-DD`, a real date not in the future; only for `Individual` |
+
+Any other field is refused, including PINs, authenticator secrets, keys,
+mail passwords and OAuth tokens: those never leave the device. Text is
+trimmed before storage; an empty optional text field is stored as absent.
+`null` is the same as omitting the field.
+
+`GET /api/tax-profiles/{tin}/details` (BIR app only, scope `app`) answers:
+
+```json
+{
+  "tin": "000-123-453-00000",
+  "version": 3,
+  "updated_at": 1767225600,
+  "details": {
+    "taxpayer_type": "Individual",
+    "registered_name": "Dela Cruz Juan",
+    "registered_address": "1 Example Street, Pasig",
+    "zip_code": "1600",
+    "rdo_code": "040",
+    "phone": "09170000000",
+    "email": "juan@example.test",
+    "line_of_business": "Consulting",
+    "birth_date": "1990-01-15"
+  }
+}
+```
+
+`version` starts at 0 before the first write, with `details` empty and
+`updated_at` null. The response also carries `ETag: "<version>"`. A TIN
+that is not a live profile on this account answers `404 not_found`; the
+answer never says whether another account has it.
+
+`PUT /api/tax-profiles/{tin}/details` replaces the whole details object.
+It must carry the version the writer read, either as `If-Match:
+"<version>"` or as `"expected_version"` in the JSON body. If both are
+present they must agree. Version 0 means no details have been written yet.
+The body is:
+
+```json
+{
+  "expected_version": 3,
+  "details": { "registered_address": "2 Example Street, Pasig" }
+}
+```
+
+Because the write is a replacement, a field omitted from `details` is
+removed. A matching write answers `200` in the GET shape with the version
+raised by one. A mismatch answers `409`
+`{"error":{"code":"version_conflict","message":"the profile details changed on another device; read them again"}}`;
+the writer must GET again and merge instead of overwriting blindly.
+
+`GET /api/tax-profiles?include=details` returns every listed profile with
+`details`, `details_version` and `details_updated_at` in the same call. It
+may be combined as `include=all,details` or `include=pending,details`.
+Asking for `details` requires the BIR app's scope; any other scope answers
+`403 insufficient_scope`.
+
+The details JSON is encrypted at rest with the same AES-256-GCM document
+key and random nonce construction as claim documents. The account id, TIN
+root and branch code are the associated data, so a ciphertext cannot be
+moved to another profile. The database stores only the key tuple, version,
+timestamps, nonce and ciphertext. Deleting the account deletes the row by
+cascade.
+
+| HTTP | `code` | When |
+|---|---|---|
+| 401 | `invalid_token` | Missing, expired or revoked token |
+| 403 | `insufficient_scope` | Not the BIR app's token |
+| 404 | `not_found` | No live profile with this TIN on this account |
+| 400 | `bad_request` | Not the JSON shape asked for, a bad TIN, or a missing/mismatched version carrier |
+| 400 | `field_not_allowed` | A field outside the explicit list |
+| 400 | `bad_taxpayer_type` | Unknown taxpayer type |
+| 400 | `name_missing` | `registered_name` is empty after trimming |
+| 400 | `value_too_long` | A text field is over its limit |
+| 400 | `bad_zip_code` | ZIP is not exactly 4 digits |
+| 400 | `bad_rdo_code` | RDO is not in the official list |
+| 400 | `bad_phone` | Phone is not a Philippine mobile or landline number |
+| 400 | `bad_email` | Email does not have the required shape |
+| 400 | `bad_birth_date` | Birth date is not a real past `YYYY-MM-DD`, or is present for a non-individual |
+| 409 | `version_conflict` | The expected version is not the stored version |
+
 ## 2. Open the pipe
 
 Open a WebSocket to `relay_path` on the same server (`wss://`), with the

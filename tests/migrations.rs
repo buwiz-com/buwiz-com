@@ -2744,8 +2744,10 @@ async fn migration_26_up_and_down(db: PgPool) {
 
     // The table and the wider checks: a link row, and audit lines with
     // the new actions and the new source.
-    let account: Uuid =
-        sqlx::query_scalar("INSERT INTO accounts (email) VALUES ('ana@example.test') RETURNING id").fetch_one(&db).await.unwrap();
+    let account: Uuid = sqlx::query_scalar("INSERT INTO accounts (email) VALUES ('ana@example.test') RETURNING id")
+        .fetch_one(&db)
+        .await
+        .unwrap();
     let claim: Uuid = sqlx::query_scalar(
         "INSERT INTO tin_claims (account_id, kind, tin_root, branch_code, registered_name, status) VALUES ($1, 'personal', '123456789', '00000', 'ANA', 'unverified') RETURNING id",
     )
@@ -2753,14 +2755,13 @@ async fn migration_26_up_and_down(db: PgPool) {
     .fetch_one(&db)
     .await
     .unwrap();
-    exec(
-        &db,
-        &format!(
-            "INSERT INTO oauth_grants (account_id, client_id) VALUES ('{account}', 'buwiz-ebirforms')"
-        ),
-    )
-    .await;
-    let grant: Uuid = sqlx::query_scalar("SELECT id FROM oauth_grants WHERE account_id = $1").bind(account).fetch_one(&db).await.unwrap();
+    exec(&db, &format!("INSERT INTO oauth_grants (account_id, client_id) VALUES ('{account}', 'buwiz-ebirforms')"))
+        .await;
+    let grant: Uuid = sqlx::query_scalar("SELECT id FROM oauth_grants WHERE account_id = $1")
+        .bind(account)
+        .fetch_one(&db)
+        .await
+        .unwrap();
     exec(
         &db,
         &format!(

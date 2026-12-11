@@ -1724,8 +1724,13 @@ pub async fn remove_document_by_kind(
     .bind(&file.kind)
     .fetch_all(&mut *tx)
     .await?;
-    let removed =
-        sqlx::query("DELETE FROM claim_documents WHERE claim_id = $1 AND kind = $2").bind(claim_id).bind(&file.kind).execute(&mut *tx).await?.rows_affected() > 0;
+    let removed = sqlx::query("DELETE FROM claim_documents WHERE claim_id = $1 AND kind = $2")
+        .bind(claim_id)
+        .bind(&file.kind)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected()
+        > 0;
     if removed {
         record_file_change(&mut tx, &file, actor, "file_removed", "app").await?;
     }
@@ -1799,11 +1804,7 @@ pub async fn submit_stored(
     check_names(&registered_name, trade_name.as_deref().unwrap_or_default()).map_err(SubmitError::Invalid)?;
     let present = present_kinds(&mut tx, claim_id).await?;
     check_required_present(kind, &present).map_err(SubmitError::Invalid)?;
-    if status == "needs_fix"
-        && !files_changed
-        && registered_name == old_name
-        && trade_name == old_trade
-    {
+    if status == "needs_fix" && !files_changed && registered_name == old_name && trade_name == old_trade {
         return Err(SubmitError::Invalid(Notice::FixNeedsChange));
     }
     sqlx::query(
@@ -2030,11 +2031,13 @@ pub async fn take_handoff_upload(db: &PgPool, handoff_id: Uuid) -> sqlx::Result<
 /// A paper the phone added through the link: the kind joins `received`,
 /// for the computer's polling.
 pub async fn note_handoff_received(db: &PgPool, handoff_id: Uuid, kind: &str) -> sqlx::Result<()> {
-    sqlx::query("UPDATE claim_handoffs SET received = array_append(received, $2) WHERE id = $1 AND NOT $2 = ANY(received)")
-        .bind(handoff_id)
-        .bind(kind)
-        .execute(db)
-        .await?;
+    sqlx::query(
+        "UPDATE claim_handoffs SET received = array_append(received, $2) WHERE id = $1 AND NOT $2 = ANY(received)",
+    )
+    .bind(handoff_id)
+    .bind(kind)
+    .execute(db)
+    .await?;
     Ok(())
 }
 

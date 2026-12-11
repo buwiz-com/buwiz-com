@@ -35,12 +35,11 @@ async fn live(cx: &Cx) -> Result<Option<Live>> {
     let Some(handoff) = claims::handoff_by_binder(&state(cx).db, &binder).await.map_err(fail)? else {
         return Ok(None);
     };
-    let row: Option<(String, String)> =
-        sqlx::query_as("SELECT tin_root, branch_code FROM tin_claims WHERE id = $1")
-            .bind(handoff.claim_id)
-            .fetch_optional(&state(cx).db)
-            .await
-            .map_err(fail)?;
+    let row: Option<(String, String)> = sqlx::query_as("SELECT tin_root, branch_code FROM tin_claims WHERE id = $1")
+        .bind(handoff.claim_id)
+        .fetch_optional(&state(cx).db)
+        .await
+        .map_err(fail)?;
     let Some((tin_root, branch_code)) = row else { return Ok(None) };
     let tin = Tin::parse_any(&tin_root, &branch_code).expect("stored TINs have the shape of one");
     Ok(Some(Live { masked: tin.masked(), kinds: handoff.kinds }))

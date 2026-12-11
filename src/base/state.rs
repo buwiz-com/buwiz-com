@@ -7,10 +7,10 @@ use ed25519_dalek::SigningKey;
 use sqlx::PgPool;
 
 use crate::account::claims::ProfileLimits;
-use crate::account::tin_claims_api::ClaimLimits;
 use crate::account::guard::SignInGuard;
 use crate::account::mail::Mailer;
 use crate::account::pin_reset::PinResetLimits;
+use crate::account::tin_claims_api::ClaimLimits;
 use crate::account::verify::Verification;
 use crate::base::config::Config;
 use crate::base::storage::DocumentStore;

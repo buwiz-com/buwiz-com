@@ -93,14 +93,12 @@ async fn own_row(db: &PgPool, state: &AppState, bearer: &Bearer, claim_id: Uuid)
     let Some((tin_root, branch_code)) = row else {
         return Err(ApiError::not_found().into());
     };
-    let practice: bool = sqlx::query_scalar(&format!(
-        "SELECT {} FROM accounts a WHERE a.id = $1",
-        roles::fixed_code_sql("a", "$2")
-    ))
-    .bind(bearer.account.id)
-    .bind(&state.config.admin_emails)
-    .fetch_one(db)
-    .await?;
+    let practice: bool =
+        sqlx::query_scalar(&format!("SELECT {} FROM accounts a WHERE a.id = $1", roles::fixed_code_sql("a", "$2")))
+            .bind(bearer.account.id)
+            .bind(&state.config.admin_emails)
+            .fetch_one(db)
+            .await?;
     if practice {
         return Err(ApiError::Refused {
             status: StatusCode::FORBIDDEN,
@@ -118,14 +116,17 @@ async fn own_row(db: &PgPool, state: &AppState, bearer: &Bearer, claim_id: Uuid)
 
 /// The row's own check for reads, `404` alike for every id not the
 /// caller's own.
-async fn own_row_read(db: &PgPool, bearer: &Bearer, claim_id: Uuid) -> Result<(String, String, Vec<String>, Option<String>), Refusal> {
-    let row: Option<(String, String, Vec<String>, Option<String>)> = sqlx::query_as(
-        "SELECT kind, status, fix_reasons, fix_note FROM tin_claims WHERE id = $1 AND account_id = $2",
-    )
-    .bind(claim_id)
-    .bind(bearer.account.id)
-    .fetch_optional(db)
-    .await?;
+async fn own_row_read(
+    db: &PgPool,
+    bearer: &Bearer,
+    claim_id: Uuid,
+) -> Result<(String, String, Vec<String>, Option<String>), Refusal> {
+    let row: Option<(String, String, Vec<String>, Option<String>)> =
+        sqlx::query_as("SELECT kind, status, fix_reasons, fix_note FROM tin_claims WHERE id = $1 AND account_id = $2")
+            .bind(claim_id)
+            .bind(bearer.account.id)
+            .fetch_optional(db)
+            .await?;
     Ok(row.ok_or(ApiError::not_found())?)
 }
 
@@ -265,9 +266,7 @@ pub async fn put_document(
         return Err(too_many(wait));
     }
     let kind = path_kind(&kind)?;
-    let bytes = to_bytes(body, claims::MAX_FILE_BYTES + 1)
-        .await
-        .map_err(|_| notice_refusal(Notice::FileTooBig))?;
+    let bytes = to_bytes(body, claims::MAX_FILE_BYTES + 1).await.map_err(|_| notice_refusal(Notice::FileTooBig))?;
     own_row(&state.db, &state, &bearer, claim_id).await?;
     let filename = query.filename.filter(|name| !name.trim().is_empty()).unwrap_or_else(|| kind.as_str().to_owned());
     let upload = Upload { kind, filename, bytes: bytes.to_vec() };
@@ -282,10 +281,8 @@ pub async fn put_document(
     )
     .await
     .map_err(refusal)?;
-    let claim: Option<(String,)> = sqlx::query_as("SELECT status FROM tin_claims WHERE id = $1")
-        .bind(claim_id)
-        .fetch_optional(&state.db)
-        .await?;
+    let claim: Option<(String,)> =
+        sqlx::query_as("SELECT status FROM tin_claims WHERE id = $1").bind(claim_id).fetch_optional(&state.db).await?;
     let status = claim.map(|row| row.0).unwrap_or_default();
     if matches!(status.as_str(), "pending" | "needs_fix") {
         ocr::queue_claim(&state, claim_id).await;
@@ -386,10 +383,8 @@ pub async fn create_handoff(
         return Err(too_many(wait));
     }
     own_row(&state.db, &state, &bearer, claim_id).await?;
-    let kind: (String,) = sqlx::query_as("SELECT kind FROM tin_claims WHERE id = $1")
-        .bind(claim_id)
-        .fetch_one(&state.db)
-        .await?;
+    let kind: (String,) =
+        sqlx::query_as("SELECT kind FROM tin_claims WHERE id = $1").bind(claim_id).fetch_one(&state.db).await?;
     let claim_kind = ClaimKind::parse(&kind.0).expect("stored kinds are valid");
     let kinds: Vec<DocumentKind> = match body.and_then(|Json(body)| body.kinds) {
         Some(list) => {
@@ -405,9 +400,8 @@ pub async fn create_handoff(
         }
         None => Vec::new(),
     };
-    let link = claims::create_handoff(&state.db, &bearer.account, bearer.grant_id, claim_id, kinds)
-        .await
-        .map_err(refusal)?;
+    let link =
+        claims::create_handoff(&state.db, &bearer.account, bearer.grant_id, claim_id, kinds).await.map_err(refusal)?;
     let mut response = (
         StatusCode::CREATED,
         Json(json!({
@@ -463,7 +457,8 @@ pub struct ClaimLimits {
 
 impl ClaimLimits {
     pub fn new() -> Self {
-        let per_sign_in = |limit: u32, seconds: i64| RateLimiter::with_overflow_budget(limit, Duration::seconds(seconds), 100);
+        let per_sign_in =
+            |limit: u32, seconds: i64| RateLimiter::with_overflow_budget(limit, Duration::seconds(seconds), 100);
         Self {
             creates: per_sign_in(10, 3600),
             writes: per_sign_in(60, 3600),

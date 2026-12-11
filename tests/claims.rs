@@ -161,10 +161,7 @@ async fn a_claim_sent_back_is_fixed_and_resent(db: PgPool) {
     .fetch_all(&site.db)
     .await
     .unwrap();
-    assert_eq!(
-        files,
-        [("blurry.png".to_owned(), false), ("me.png".to_owned(), true), ("sharp.png".to_owned(), true)]
-    );
+    assert_eq!(files, [("blurry.png".to_owned(), false), ("me.png".to_owned(), true), ("sharp.png".to_owned(), true)]);
     assert_eq!(location(&site.upload(&resend, &cookie, &fixed).await), "/tins?notice=not_sent_back");
 
     // Only the new TIN ID is read; the replaced file's reading went with it.

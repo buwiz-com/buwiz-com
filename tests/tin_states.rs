@@ -615,7 +615,11 @@ async fn an_agent_hears_of_papers_sent_only_once_they_were(db: PgPool) {
         .execute(&site.db)
         .await
         .unwrap();
-    let papers = [("registered_name", Text("SYNTHETIC TAXPAYER")), ("tin_id", File("id.png", PNG)), ("selfie", File("me.png", PNG))];
+    let papers = [
+        ("registered_name", Text("SYNTHETIC TAXPAYER")),
+        ("tin_id", File("id.png", PNG)),
+        ("selfie", File("me.png", PNG)),
+    ];
     let sent = site.upload(&format!("/tins/claims/{claim}/papers"), &cookie, &papers).await;
     assert_eq!(location(&sent), "/tins?notice=claim_submitted");
     let submitted: i64 = scalar_i64(

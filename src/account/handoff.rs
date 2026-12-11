@@ -13,11 +13,11 @@ use axum::http::{HeaderMap, HeaderValue, header};
 use axum::response::{IntoResponse, Redirect, Response};
 use time::OffsetDateTime;
 
+use super::web::link;
 use crate::account::claims::{self, DocumentKind};
 use crate::account::notice::Notice;
-use crate::base::state::AppState;
-use super::web::link;
 use crate::base::crypto;
+use crate::base::state::AppState;
 use crate::uptime::keys::client_ip;
 
 /// The cookie the first open of a link binds its one phone with. Strict
@@ -72,11 +72,7 @@ fn posts_limited(state: &AppState, headers: &HeaderMap) -> bool {
 /// goes on to `/handoff` unbound, where the one dead page waits. Both are
 /// the same redirect, so a watcher of the phone's traffic cannot tell a
 /// live link from a dead one by its shape.
-pub async fn open_link(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Path(token): Path<String>,
-) -> Response {
+pub async fn open_link(State(state): State<AppState>, headers: HeaderMap, Path(token): Path<String>) -> Response {
     if opens_limited(&state, &headers) {
         return Redirect::to("/handoff").into_response();
     }
@@ -88,9 +84,7 @@ pub async fn open_link(
             match claims::bind_handoff(&state.db, handoff.id, &secret).await {
                 Ok(true) => {
                     let mut response = Redirect::to("/handoff").into_response();
-                    response
-                        .headers_mut()
-                        .insert(header::SET_COOKIE, binder_cookie(&state, &secret, 600));
+                    response.headers_mut().insert(header::SET_COOKIE, binder_cookie(&state, &secret, 600));
                     return response;
                 }
                 Ok(false) => {}

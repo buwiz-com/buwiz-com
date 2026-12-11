@@ -67,13 +67,8 @@ async fn make_link(site: &Site, token: &str, claim: Uuid) -> String {
 async fn open_link(site: &Site, token: &str) -> String {
     let response = site.on_host(ACCOUNT_HOST, &format!("/handoff/{token}")).await;
     assert_eq!(response.status(), StatusCode::SEE_OTHER, "the first open redirects");
-    let cookie = response
-        .headers()
-        .get(header::SET_COOKIE)
-        .expect("the binder cookie is set")
-        .to_str()
-        .unwrap()
-        .to_owned();
+    let cookie =
+        response.headers().get(header::SET_COOKIE).expect("the binder cookie is set").to_str().unwrap().to_owned();
     assert!(cookie.contains("buwiz_handoff=bwb_"), "{cookie}");
     assert!(cookie.contains("SameSite=Lax"), "{cookie}");
     cookie.split(';').next().unwrap().to_owned()
@@ -197,11 +192,12 @@ async fn create_upload_send_and_read_back(db: PgPool) {
     assert_ne!(ciphertext, PNG);
 
     // The audit line's source is the app's.
-    let source: String = sqlx::query_scalar("SELECT source FROM claim_audit WHERE claim_id = $1 AND action = 'file_added' LIMIT 1")
-        .bind(claim)
-        .fetch_one(&site.db)
-        .await
-        .unwrap();
+    let source: String =
+        sqlx::query_scalar("SELECT source FROM claim_audit WHERE claim_id = $1 AND action = 'file_added' LIMIT 1")
+            .bind(claim)
+            .fetch_one(&site.db)
+            .await
+            .unwrap();
     assert_eq!(source, "app");
 }
 
@@ -311,8 +307,9 @@ async fn replace_and_remove_by_kind(db: PgPool) {
     assert_eq!(answer["error"]["code"], "file_required");
 
     // An optional one still comes out, audited file_removed.
-    let response = api(&site, Method::DELETE, &format!("/api/tax-profiles/{claim}/documents/national_id"), &app, Body::empty())
-        .await;
+    let response =
+        api(&site, Method::DELETE, &format!("/api/tax-profiles/{claim}/documents/national_id"), &app, Body::empty())
+            .await;
     assert_eq!(response.status(), StatusCode::OK);
 }
 
@@ -367,17 +364,19 @@ async fn the_phone_handoff(db: PgPool) {
     // The app asks for the link: 201, the full URL, ten minutes. Where it
     // stands: waiting.
     let token = make_link(&site, &app, claim).await;
-    let (_, answer) = api_json(&site, Method::GET, &format!("/api/tax-profiles/{claim}/handoff"), &app, json!({})).await;
+    let (_, answer) =
+        api_json(&site, Method::GET, &format!("/api/tax-profiles/{claim}/handoff"), &app, json!({})).await;
     assert_eq!(answer["handoff"]["state"], "waiting", "{answer}");
     assert_eq!(answer["handoff"]["received"], json!([]));
 
     // The audit line, from the app; the token is stored hashed.
-    let action: String =
-        sqlx::query_scalar("SELECT action || '/' || source FROM claim_audit WHERE claim_id = $1 ORDER BY created_at DESC LIMIT 1")
-            .bind(claim)
-            .fetch_one(&site.db)
-            .await
-            .unwrap();
+    let action: String = sqlx::query_scalar(
+        "SELECT action || '/' || source FROM claim_audit WHERE claim_id = $1 ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(claim)
+    .fetch_one(&site.db)
+    .await
+    .unwrap();
     assert_eq!(action, "handoff_created/app");
     let stored: Vec<u8> = sqlx::query_scalar("SELECT token_hash FROM claim_handoffs WHERE claim_id = $1")
         .bind(claim)
@@ -397,7 +396,8 @@ async fn the_phone_handoff(db: PgPool) {
     assert!(!page.contains("SANTOS"), "never a name: {page}");
 
     // The computer's poll says opened.
-    let (_, answer) = api_json(&site, Method::GET, &format!("/api/tax-profiles/{claim}/handoff"), &app, json!({})).await;
+    let (_, answer) =
+        api_json(&site, Method::GET, &format!("/api/tax-profiles/{claim}/handoff"), &app, json!({})).await;
     assert_eq!(answer["handoff"]["state"], "opened");
 
     // Photos arrive into the claim, audited from the phone.
@@ -410,15 +410,17 @@ async fn the_phone_handoff(db: PgPool) {
         .await
         .unwrap();
     assert_eq!(kinds, ["selfie", "tin_id"]);
-    let source: String = sqlx::query_scalar("SELECT source FROM claim_audit WHERE claim_id = $1 AND action = 'file_added' LIMIT 1")
-        .bind(claim)
-        .fetch_one(&site.db)
-        .await
-        .unwrap();
+    let source: String =
+        sqlx::query_scalar("SELECT source FROM claim_audit WHERE claim_id = $1 AND action = 'file_added' LIMIT 1")
+            .bind(claim)
+            .fetch_one(&site.db)
+            .await
+            .unwrap();
     assert_eq!(source, "handoff");
 
     // The computer's poll alone sees them in `received`.
-    let (_, answer) = api_json(&site, Method::GET, &format!("/api/tax-profiles/{claim}/handoff"), &app, json!({})).await;
+    let (_, answer) =
+        api_json(&site, Method::GET, &format!("/api/tax-profiles/{claim}/handoff"), &app, json!({})).await;
     let mut received: Vec<String> =
         answer["handoff"]["received"].as_array().unwrap().iter().map(|k| k.as_str().unwrap().to_owned()).collect();
     received.sort();
@@ -430,7 +432,8 @@ async fn the_phone_handoff(db: PgPool) {
     assert_eq!(location(&response), "/handoff-done");
     let done = text(site.on_host(ACCOUNT_HOST, "/handoff-done").await).await;
     assert!(done.contains("go back to your computer"), "{done}");
-    let (_, answer) = api_json(&site, Method::GET, &format!("/api/tax-profiles/{claim}/handoff"), &app, json!({})).await;
+    let (_, answer) =
+        api_json(&site, Method::GET, &format!("/api/tax-profiles/{claim}/handoff"), &app, json!({})).await;
     assert_eq!(answer["handoff"]["state"], "done");
 
     // Used twice: the page and the uploads are dead.
@@ -438,11 +441,12 @@ async fn the_phone_handoff(db: PgPool) {
     assert!(page.contains("no longer works"), "{page}");
     let parts = [("national_id", File("philsys.png", PNG))];
     phone_upload(&site, &binder, &parts).await;
-    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM claim_documents WHERE claim_id = $1 AND kind = 'national_id'")
-        .bind(claim)
-        .fetch_one(&site.db)
-        .await
-        .unwrap();
+    let rows: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM claim_documents WHERE claim_id = $1 AND kind = 'national_id'")
+            .bind(claim)
+            .fetch_one(&site.db)
+            .await
+            .unwrap();
     assert_eq!(rows, 0);
 }
 
@@ -469,7 +473,8 @@ async fn dead_foreign_and_other_browser_links_read_alike(db: PgPool) {
         .unwrap();
     let response = site.on_host(ACCOUNT_HOST, &format!("/handoff/{token}")).await;
     assert!(response.headers().get(header::SET_COOKIE).is_none(), "no binding on a dead link");
-    let (_, answer) = api_json(&site, Method::GET, &format!("/api/tax-profiles/{claim}/handoff"), &app, json!({})).await;
+    let (_, answer) =
+        api_json(&site, Method::GET, &format!("/api/tax-profiles/{claim}/handoff"), &app, json!({})).await;
     assert_eq!(answer["handoff"]["state"], "expired");
 
     // A made-up token never binds either.

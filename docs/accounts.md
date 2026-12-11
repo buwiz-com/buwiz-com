@@ -355,9 +355,12 @@ look back an hour and a day, so nothing needs them by then.
 The person says whose TIN it is, and uploads its papers
 (`src/account/claims.rs`), or presses **Skip for now**:
 
-- **Personal:** a TIN ID, either the card or the ORUS digital TIN ID. A selfie
-  and a photo of the National ID are optional, and they make the check
-  stronger.
+- **Personal:** a TIN ID, either the card or the ORUS digital TIN ID, **and**
+  a selfie, so the reviewer can see the TIN is the claimant's own. A photo of
+  the National ID is optional, and it makes the check stronger. The
+  photographic papers — the TIN ID, the selfie, the National ID and a
+  government ID — are images only, never a PDF; Form 2303 and proof of
+  authority also take a PDF.
 - **Business:** BIR Form 2303 and a government ID. When the 2303 is in a
   company's name, add proof of authority: a secretary's certificate, a board
   resolution or an SPA.
@@ -372,6 +375,33 @@ exactly the same whether or not someone else has it. At most 20 TINs per
 account wait to be verified. `/tins/new?tin=<9 digits>&branch=<5>` (the
 apps' "Add it" link) fills in the TIN, or goes to that TIN's own page when
 the person already has it.
+
+### The app's documents API and the phone handoff
+
+Everything the add-a-TIN form does, the BIR app can do without the website
+(`src/account/tin_claims_api.rs`, documented for the app team in
+[relay-protocol.md](relay-protocol.md#8-tin-claim-documents-from-the-app),
+section 8). The claim row is still made by `POST /api/tax-profiles` with its
+kind; every per-TIN call hangs off `/api/tax-profiles/{id}`, always the
+caller's own row: upload, replace or remove a document by kind (the selfie
+is image-only; every other kind is an image or a PDF, as on the site), send
+the papers for review, and read the row back — status, the required
+documents and which are present, and a sent-back claim's reasons and note.
+The same encryption, file checks, OCR and audit as the site's; the bearer
+token must be the app's (scope `app`); practice accounts read but never
+write, and test TINs take no papers at all.
+
+A desktop has no camera, so the app can ask for a **phone handoff** link
+(`POST /api/tax-profiles/{id}/handoff`): ten minutes, one live link per row
+(making one ends the one before), the token stored hashed, no sign-in on
+the phone. The first browser to open `/handoff/{token}` binds the link with
+a second secret in an HttpOnly cookie and is redirected to the tokenless
+`/handoff`: a small page in the account site's look with a camera input for
+each missing paper. Unknown, used, expired and other-browser all answer the
+same dead-link page. The photos land in the claim (audit source `handoff`)
+and the app watches them arrive on `GET …/handoff` or the row detail. Done
+uses the link up; the last page says to go back to the computer. The phone
+pages send `no-store` and `noindex`, and no log line carries the token.
 
 ### Staff review
 

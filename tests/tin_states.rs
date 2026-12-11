@@ -155,6 +155,7 @@ async fn a_tin_added_without_papers_is_not_verified(db: PgPool) {
     assert_eq!(location(&again), "/tins/new?notice=tin_already_added");
     let mut with_papers = skipped("000123451");
     with_papers.pop();
+    with_papers.push(("selfie", File("me.png", PNG)));
     assert_eq!(
         location(&site.upload("/tins/claims", &cookie, &with_papers).await),
         "/tins/new?notice=tin_already_added"
@@ -205,6 +206,7 @@ async fn a_tin_added_without_papers_is_not_verified(db: PgPool) {
     // Papers can still be sent for a new one.
     let mut sent = skipped("000123454");
     sent.pop();
+    sent.push(("selfie", File("me.png", PNG)));
     assert_eq!(location(&site.upload("/tins/claims", &cookie, &sent).await), "/tins?notice=claim_submitted");
 }
 
@@ -311,6 +313,7 @@ async fn verifying_later_sends_the_same_claim_for_review(db: PgPool) {
         ("tin", Text("000123472")),
         ("registered_name", Text("CARL EXAMPLE")),
         ("tin_id", File("carl.png", PNG)),
+        ("selfie", File("me.png", PNG)),
     ];
     assert_eq!(
         location(&site.upload("/tins/claims", &carl_cookie, &carl_papers).await),
@@ -349,7 +352,11 @@ async fn verifying_later_sends_the_same_claim_for_review(db: PgPool) {
     let papers = format!("/tins/claims/{claim}/papers");
     let no_file = [("registered_name", Text("SYNTHETIC TAXPAYER"))];
     assert_eq!(location(&site.upload(&papers, &cookie, &no_file).await), format!("{path}?notice=need_tin_id"));
-    let with_file = [("registered_name", Text("SYNTHETIC M. TAXPAYER")), ("tin_id", File("card.png", PNG))];
+    let with_file = [
+        ("registered_name", Text("SYNTHETIC M. TAXPAYER")),
+        ("tin_id", File("card.png", PNG)),
+        ("selfie", File("me.png", PNG)),
+    ];
     assert_eq!(location(&site.upload(&papers, &bob, &with_file).await), "/tins?notice=claim_missing");
     assert_eq!(standing(&site.db, claim).await, ("unverified".to_owned(), false));
 
@@ -364,7 +371,7 @@ async fn verifying_later_sends_the_same_claim_for_review(db: PgPool) {
         .await
         .unwrap();
     assert_eq!(name, "SYNTHETIC M. TAXPAYER");
-    assert_eq!(scalar_i64(&site.db, "SELECT count(*) FROM claim_documents WHERE claim_id = $1", claim).await, 1);
+    assert_eq!(scalar_i64(&site.db, "SELECT count(*) FROM claim_documents WHERE claim_id = $1", claim).await, 2);
     // Its TIN ID is read like any claim's.
     assert_eq!(site.readings(claim).await.len(), 1);
 
@@ -608,7 +615,7 @@ async fn an_agent_hears_of_papers_sent_only_once_they_were(db: PgPool) {
         .execute(&site.db)
         .await
         .unwrap();
-    let papers = [("registered_name", Text("SYNTHETIC TAXPAYER")), ("tin_id", File("id.png", PNG))];
+    let papers = [("registered_name", Text("SYNTHETIC TAXPAYER")), ("tin_id", File("id.png", PNG)), ("selfie", File("me.png", PNG))];
     let sent = site.upload(&format!("/tins/claims/{claim}/papers"), &cookie, &papers).await;
     assert_eq!(location(&sent), "/tins?notice=claim_submitted");
     let submitted: i64 = scalar_i64(
@@ -662,6 +669,6 @@ async fn the_verify_page_asks_the_browser_for_its_required_papers(db: PgPool) {
         page[start..start + page[start..].find('>').unwrap()].to_owned()
     };
     assert!(input("tin_id").contains(" required"), "{}", input("tin_id"));
-    assert!(!input("selfie").contains(" required"), "{}", input("selfie"));
+    assert!(input("selfie").contains(" required"), "{}", input("selfie"));
     assert!(!input("national_id").contains(" required"), "{}", input("national_id"));
 }

@@ -341,6 +341,8 @@ async fn file_slot(
     #[default] selfie: bool,
     #[default] multiple: bool,
 ) -> Result<impl View> {
+    // Only the selfie is always a photograph; scanned IDs and the ORUS
+    // digital TIN ID file are PDFs, and the website takes them (D19).
     let accept = if selfie { "image/*" } else { "application/pdf,image/*" };
     Ok(view! {
         <div class=(if required { "slot required" } else { "slot" })>
@@ -436,7 +438,7 @@ pub async fn new_tin_page(cx: &Cx) -> Result<impl View> {
                                 title: "Personal",
                                 description: "An employee or individual taxpayer. Most employees never get a Form 2303, and that's fine.",
                                 icon_name: "person",
-                                needs: vec!["TIN ID (digital or card)"],
+                                needs: vec!["TIN ID (digital or card)", "A selfie"],
                                 checked: true
                             )
                             kind_option(
@@ -518,25 +520,22 @@ pub async fn new_tin_page(cx: &Cx) -> Result<impl View> {
                         <div class="docs for-personal">
                             <div class="step-head">
                                 kind_pill(kind: "personal".to_owned())
-                                <h2 class="step-title">"Upload your TIN ID"</h2>
-                                <p class="page-lead">"One photo or file is all we need. A person checks it, usually within one business day."</p>
+                                <h2 class="step-title">"Upload your TIN ID and a selfie"</h2>
+                                <p class="page-lead">"A photo of the TIN ID and one of you, so we can see the TIN is yours. A person checks them, usually within one business day."</p>
                             </div>
-                            doc_zone(field: "tin_id", title: "TIN ID", hint: "Card or the digital TIN ID from ORUS", icon_name: "badge", required: true)
+                            <div class="zones">
+                                doc_zone(field: "tin_id", title: "TIN ID", hint: "Card or the digital TIN ID from ORUS", icon_name: "badge", required: true)
+                                doc_zone(field: "selfie", title: "Selfie", hint: "Face the camera in good light", icon_name: "face", selfie: true, required: true)
+                            </div>
                             <div class="extras">
                                 <div class="extras-head">
                                     <h3 class="extras-title" id="extras-personal">"Make the check faster " <span class="optional">"(optional)"</span></h3>
-                                    <p class="extras-lead">"A selfie or your National ID helps us confirm the TIN is yours."</p>
+                                    <p class="extras-lead">"Your National ID helps us confirm the TIN is yours."</p>
                                 </div>
                                 <div class="extra-chips" role="group" aria-labelledby="extras-personal">
-                                    extra_chip(field: "selfie", label: "Selfie", icon_name: "face")
                                     extra_chip(field: "national_id", label: "National ID", icon_name: "id_card")
                                 </div>
                                 <div class="extra-panels">
-                                    <div class="extra" id="extra-selfie" data-extra="">
-                                        <div class="extra-in">
-                                            doc_zone(field: "selfie", title: "Selfie", hint: "Face the camera in good light", icon_name: "face", selfie: true, extra: true)
-                                        </div>
-                                    </div>
                                     <div class="extra" id="extra-national_id" data-extra="">
                                         <div class="extra-in">
                                             doc_zone(field: "national_id", title: "National ID", hint: "PhilSys card or ePhilID, QR code readable", icon_name: "id_card", extra: true)
@@ -882,7 +881,7 @@ pub mod claim_id {
                             <div class="slots">
                                 if personal {
                                     file_slot(field: "tin_id", title: "TIN ID", hint: "The card, or the digital TIN ID file from ORUS.", icon_name: "badge", required: true)
-                                    file_slot(field: "selfie", title: "Selfie", hint: "Face the camera in good light.", icon_name: "face", selfie: true)
+                                    file_slot(field: "selfie", title: "Selfie", hint: "Face the camera in good light.", icon_name: "face", selfie: true, required: true)
                                     file_slot(field: "national_id", title: "National ID photo", hint: "With its QR code readable.", icon_name: "id_card")
                                 } else {
                                     file_slot(field: "form_2303", title: "Form 2303", hint: "Your BIR Certificate of Registration.", icon_name: "description", required: true)

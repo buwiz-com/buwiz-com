@@ -30,6 +30,7 @@ mod app_sign_in;
 mod bir_status;
 mod delete;
 mod download;
+mod handoff;
 mod home;
 mod privacy;
 mod staff;
@@ -55,6 +56,8 @@ pub fn router(state: AppState) -> Router {
         .page(app_sign_in::app_sign_in_page)
         .page(app_check::app_check_page)
         .page(app_check::app_check_done_page)
+        .page(handoff::handoff_page)
+        .page(handoff::handoff_done_page)
         .page(delete::delete_page)
         .page(authorize_page)
         .page(tins::tins_page)

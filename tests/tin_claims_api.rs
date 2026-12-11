@@ -1,0 +1,538 @@
+//! The BIR app's papers API and the phone hand-off (docs/relay-protocol.md,
+//! section 8, on the server design of #94): every endpoint against
+//! Postgres, the owner rules, the file checks, the one-time link with its
+//! one phone. Each test gets its own database from `#[sqlx::test]`.
+
+mod common;
+
+use axum::body::Body;
+use axum::http::{Method, Request, StatusCode, header};
+use serde_json::{Value, json};
+use sqlx::PgPool;
+use uuid::Uuid;
+
+use common::Part::{File, Text};
+use common::*;
+
+/// A JSON API call with a bearer token.
+async fn api(site: &Site, method: Method, path: &str, token: &str, body: Body) -> axum::response::Response {
+    let request = Request::builder()
+        .method(method)
+        .uri(path)
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .body(body)
+        .unwrap();
+    site.send(request).await
+}
+
+async fn api_json(site: &Site, method: Method, path: &str, token: &str, body: Value) -> (StatusCode, Value) {
+    let response = api(site, method, path, token, Body::from(serde_json::to_vec(&body).unwrap())).await;
+    let status = response.status();
+    let text = text(response).await;
+    (status, serde_json::from_str(&text).unwrap_or(json!({"raw": text})))
+}
+
+/// A claim made as every row is made: `POST /api/tax-profiles`. Its id.
+async fn create(site: &Site, token: &str, tin: &str, kind: &str) -> Uuid {
+    let body = json!({"kind": kind, "tin": tin, "registered_name": "SANTOS, ANA MARIE"});
+    let (status, answer) = api_json(site, Method::POST, "/api/tax-profiles", token, body).await;
+    assert_eq!(status, StatusCode::CREATED, "{answer}");
+    answer["profile"]["id"].as_str().unwrap().parse().unwrap()
+}
+
+/// A raw-file upload of `bytes` as `kind`.
+async fn put(site: &Site, token: &str, claim: Uuid, kind: &str, bytes: &'static [u8]) -> (StatusCode, Value) {
+    let path = format!("/api/tax-profiles/{claim}/documents/{kind}?filename={kind}.bin");
+    let response = api(site, Method::PUT, &path, token, Body::from(bytes)).await;
+    let status = response.status();
+    let text = text(response).await;
+    (status, serde_json::from_str(&text).unwrap_or(json!({"raw": text})))
+}
+
+async fn send_for_review(site: &Site, token: &str, claim: Uuid, body: Value) -> (StatusCode, Value) {
+    api_json(site, Method::POST, &format!("/api/tax-profiles/{claim}/send-for-review"), token, body).await
+}
+
+/// A hand-off link for the claim: its token.
+async fn make_link(site: &Site, token: &str, claim: Uuid) -> String {
+    let (status, answer) =
+        api_json(site, Method::POST, &format!("/api/tax-profiles/{claim}/handoff"), token, json!({})).await;
+    assert_eq!(status, StatusCode::CREATED, "{answer}");
+    let url = answer["handoff"]["url"].as_str().unwrap().to_owned();
+    assert!(url.starts_with("http://localhost:3008/handoff/bwh_"), "{url}");
+    url.rsplit('/').next().unwrap().to_owned()
+}
+
+/// The phone's first open of a link: the redirect and the binder cookie.
+async fn open_link(site: &Site, token: &str) -> String {
+    let response = site.on_host(ACCOUNT_HOST, &format!("/handoff/{token}")).await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER, "the first open redirects");
+    let cookie = response
+        .headers()
+        .get(header::SET_COOKIE)
+        .expect("the binder cookie is set")
+        .to_str()
+        .unwrap()
+        .to_owned();
+    assert!(cookie.contains("buwiz_handoff=bwb_"), "{cookie}");
+    assert!(cookie.contains("SameSite=Lax"), "{cookie}");
+    cookie.split(';').next().unwrap().to_owned()
+}
+
+/// The phone page with a binder cookie.
+async fn phone_page(site: &Site, binder: &str) -> String {
+    let request = Request::get("/handoff").header(header::COOKIE, binder).body(Body::empty()).unwrap();
+    text(site.send(request).await).await
+}
+
+/// The phone's multipart post with a binder cookie.
+async fn phone_upload(site: &Site, binder: &str, parts: &[(&str, common::Part)]) -> axum::response::Response {
+    // site.upload posts the session cookie way; the binder cookie goes in
+    // the same header.
+    site.upload("/handoff/documents", binder, parts).await
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn every_endpoint_needs_the_apps_scope(db: PgPool) {
+    let site = Site::new(db);
+    let (ana, _) = site.person("ana@example.test").await;
+    let app = app_token(&site.db, ana).await;
+    let agent = token(&site.db, ana, "buwiz-mcp", "mcp").await;
+    let claim = create(&site, &app, "123456789", "personal").await;
+
+    // No token at all: 401.
+    let request = Request::get(format!("/api/tax-profiles/{claim}")).body(Body::empty()).unwrap();
+    assert_eq!(site.send(request).await.status(), StatusCode::UNAUTHORIZED);
+
+    // A token of another scope: 403 insufficient_scope, on every endpoint.
+    for (method, path) in [
+        (Method::GET, format!("/api/tax-profiles/{claim}")),
+        (Method::PUT, format!("/api/tax-profiles/{claim}/documents/tin_id")),
+        (Method::DELETE, format!("/api/tax-profiles/{claim}/documents/tin_id")),
+        (Method::POST, format!("/api/tax-profiles/{claim}/send-for-review")),
+        (Method::POST, format!("/api/tax-profiles/{claim}/handoff")),
+        (Method::GET, format!("/api/tax-profiles/{claim}/handoff")),
+    ] {
+        let body = if method == Method::PUT { Body::from(&PNG[..]) } else { Body::from("{}") };
+        let response = api(&site, method.clone(), &path, &agent, body).await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{method} {path}");
+        let answer: Value = serde_json::from_str(&text(response).await).unwrap();
+        assert_eq!(answer["error"]["code"], "insufficient_scope", "{method} {path}");
+    }
+
+    // Another account's row is a 404 everywhere, never a leak.
+    let (other, _) = site.person("other@example.test").await;
+    let other_app = app_token(&site.db, other).await;
+    for (method, path) in [
+        (Method::GET, format!("/api/tax-profiles/{claim}")),
+        (Method::PUT, format!("/api/tax-profiles/{claim}/documents/tin_id")),
+        (Method::DELETE, format!("/api/tax-profiles/{claim}/documents/tin_id")),
+        (Method::POST, format!("/api/tax-profiles/{claim}/send-for-review")),
+        (Method::POST, format!("/api/tax-profiles/{claim}/handoff")),
+        (Method::GET, format!("/api/tax-profiles/{claim}/handoff")),
+    ] {
+        let body = if method == Method::PUT { Body::from(&PNG[..]) } else { Body::from("{}") };
+        let response = api(&site, method.clone(), &path, &other_app, body).await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{method} {path}");
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn create_upload_send_and_read_back(db: PgPool) {
+    let site = Site::new(db);
+    let (ana, _) = site.person("ana@example.test").await;
+    let app = app_token(&site.db, ana).await;
+
+    // The row is the one the list shows, with its verification: the
+    // personal pair of required documents.
+    let claim = create(&site, &app, "123456789", "personal").await;
+    let (_, answer) = api_json(&site, Method::GET, &format!("/api/tax-profiles/{claim}"), &app, json!({})).await;
+    assert_eq!(answer["profile"]["status"], "unverified", "{answer}");
+    assert_eq!(answer["profile"]["verification"]["required"], json!(["tin_id", "selfie"]));
+    assert_eq!(answer["profile"]["verification"]["required_if_company"], json!([]));
+    assert_eq!(answer["profile"]["verification"]["documents"], json!([]));
+    assert!(answer["profile"]["verification"]["fix"].is_null());
+    assert_eq!(answer["profile"]["tin"], "123-456-789-00000");
+
+    // Sending with nothing reports the first missing paper.
+    let (status, answer) = send_for_review(&site, &app, claim, json!({})).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{answer}");
+    assert_eq!(answer["error"]["code"], "need_tin_id");
+
+    // The TIN ID alone is not enough: the selfie is its own refusal.
+    let (status, _) = put(&site, &app, claim, "tin_id", PNG).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, answer) = send_for_review(&site, &app, claim, json!({})).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(answer["error"]["code"], "need_selfie");
+
+    // Both papers, then the send goes through and the row is pending.
+    let (status, answer) = put(&site, &app, claim, "selfie", PNG).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["document"]["kind"], "selfie");
+    assert_eq!(answer["document"]["content_type"], "image/png");
+    assert!(answer["document"]["sha256"].as_str().unwrap().len() == 64);
+    let (status, answer) = send_for_review(&site, &app, claim, json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["profile"]["status"], "pending");
+
+    // Sending again on the pending row is its own refusal.
+    let (status, answer) = send_for_review(&site, &app, claim, json!({})).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{answer}");
+    assert_eq!(answer["error"]["code"], "claim_already_pending");
+
+    // The detail shows both files present, one shape everywhere.
+    let (_, answer) = api_json(&site, Method::GET, &format!("/api/tax-profiles/{claim}"), &app, json!({})).await;
+    let documents = answer["profile"]["verification"]["documents"].as_array().unwrap();
+    let kinds: Vec<&str> = documents.iter().map(|d| d["kind"].as_str().unwrap()).collect();
+    assert_eq!(kinds, ["selfie", "tin_id"], "{answer}");
+    assert!(documents[0]["sha256"].as_str().unwrap().len() == 64);
+
+    // Encryption at rest: no row holds the plain bytes.
+    let ciphertext: Vec<u8> = sqlx::query_scalar("SELECT ciphertext FROM claim_documents WHERE claim_id = $1 LIMIT 1")
+        .bind(claim)
+        .fetch_one(&site.db)
+        .await
+        .unwrap();
+    assert_ne!(ciphertext, PNG);
+
+    // The audit line's source is the app's.
+    let source: String = sqlx::query_scalar("SELECT source FROM claim_audit WHERE claim_id = $1 AND action = 'file_added' LIMIT 1")
+        .bind(claim)
+        .fetch_one(&site.db)
+        .await
+        .unwrap();
+    assert_eq!(source, "app");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn the_file_checks_hold(db: PgPool) {
+    let site = Site::new(db);
+    let (ana, _) = site.person("ana@example.test").await;
+    let app = app_token(&site.db, ana).await;
+    let claim = create(&site, &app, "123456789", "personal").await;
+
+    // The selfie is the one photos-only kind: a PDF there is file_type.
+    let (status, answer) = put(&site, &app, claim, "selfie", PDF).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+    assert_eq!(answer["error"]["code"], "file_type");
+
+    // Every other kind takes a PDF, as the website does: scanned IDs and
+    // the ORUS digital TIN ID file still work.
+    let (status, _) = put(&site, &app, claim, "tin_id", PDF).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = put(&site, &app, claim, "national_id", PDF).await;
+    assert_eq!(status, StatusCode::OK);
+
+    // A kind the claim's kind does not take, and supporting, which stays
+    // on the website: both wrong_documents.
+    let (status, answer) = put(&site, &app, claim, "form_2303", PDF).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(answer["error"]["code"], "wrong_documents");
+    let (status, answer) = put(&site, &app, claim, "supporting", PNG).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(answer["error"]["code"], "wrong_documents");
+
+    // An unknown kind is a 404, like any id not the caller's own.
+    let path = format!("/api/tax-profiles/{claim}/documents/made_up");
+    let response = api(&site, Method::PUT, &path, &app, Body::from(&PNG[..])).await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+    // Something that is no file at all.
+    let (status, answer) = put(&site, &app, claim, "national_id", b"not a file at all").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(answer["error"]["code"], "file_type");
+
+    // Over 10 MB, in the error shape, never plain text.
+    let mut big = vec![0xFFu8, 0xD8, 0xFF];
+    big.resize(10 * 1024 * 1024 + 1, 0u8);
+    let path = format!("/api/tax-profiles/{claim}/documents/tin_id");
+    let response = api(&site, Method::PUT, &path, &app, Body::from(big)).await;
+    assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    let answer: Value = serde_json::from_str(&text(response).await).unwrap();
+    assert_eq!(answer["error"]["code"], "file_too_big");
+
+    // A business row takes a PDF 2303 and a PDF government ID.
+    let business = create(&site, &app, "987654321", "business").await;
+    let (status, _) = put(&site, &app, business, "form_2303", PDF).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = put(&site, &app, business, "government_id", PDF).await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, answer) = api_json(&site, Method::GET, &format!("/api/tax-profiles/{business}"), &app, json!({})).await;
+    assert_eq!(answer["profile"]["verification"]["required"], json!(["form_2303", "government_id"]));
+    assert_eq!(answer["profile"]["verification"]["required_if_company"], json!(["authority"]));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn replace_and_remove_by_kind(db: PgPool) {
+    let site = Site::new(db);
+    let (ana, _) = site.person("ana@example.test").await;
+    let app = app_token(&site.db, ana).await;
+    let claim = create(&site, &app, "123456789", "personal").await;
+
+    // One per kind: the second upload of a kind replaces the first.
+    put(&site, &app, claim, "tin_id", PNG).await;
+    put(&site, &app, claim, "tin_id", b"\xFF\xD8\xFFjpeg").await;
+    let rows: Vec<(String, bool)> =
+        sqlx::query_as("SELECT content_type, purged_at IS NOT NULL FROM claim_documents WHERE claim_id = $1")
+            .bind(claim)
+            .fetch_all(&site.db)
+            .await
+            .unwrap();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].0, "image/jpeg");
+    let replaced: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM claim_audit WHERE claim_id = $1 AND action = 'file_replaced'")
+            .bind(claim)
+            .fetch_one(&site.db)
+            .await
+            .unwrap();
+    assert_eq!(replaced, 1);
+
+    // On an unverified row any draft may be removed, even a required one.
+    let path = format!("/api/tax-profiles/{claim}/documents/tin_id");
+    let response = api(&site, Method::DELETE, &path, &app, Body::empty()).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM claim_documents WHERE claim_id = $1")
+        .bind(claim)
+        .fetch_one(&site.db)
+        .await
+        .unwrap();
+    assert_eq!(rows, 0);
+
+    // Once in review, a required kind is locked.
+    put(&site, &app, claim, "tin_id", PNG).await;
+    put(&site, &app, claim, "selfie", PNG).await;
+    send_for_review(&site, &app, claim, json!({})).await;
+    let path = format!("/api/tax-profiles/{claim}/documents/tin_id");
+    let response = api(&site, Method::DELETE, &path, &app, Body::empty()).await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    let answer: Value = serde_json::from_str(&text(response).await).unwrap();
+    assert_eq!(answer["error"]["code"], "file_required");
+
+    // An optional one still comes out, audited file_removed.
+    let response = api(&site, Method::DELETE, &format!("/api/tax-profiles/{claim}/documents/national_id"), &app, Body::empty())
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn sent_back_fixed_and_sent_again(db: PgPool) {
+    let site = Site::new(db);
+    let (ana, _) = site.person("ana@example.test").await;
+    let (_, staff) = site.person(STAFF).await;
+    let app = app_token(&site.db, ana).await;
+    let claim = create(&site, &app, "123456789", "personal").await;
+    put(&site, &app, claim, "tin_id", PNG).await;
+    put(&site, &app, claim, "selfie", PNG).await;
+    send_for_review(&site, &app, claim, json!({})).await;
+
+    // Staff sends it back for a blurry photo, with a note.
+    let form = "decision=fix&reasons=blurry&note=Retake+it+in+daylight.";
+    let response = site.post(&format!("/staff/claims/{claim}/decision"), &staff, form).await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+
+    // The detail carries the reason's code, label, message and the note.
+    let (_, answer) = api_json(&site, Method::GET, &format!("/api/tax-profiles/{claim}"), &app, json!({})).await;
+    assert_eq!(answer["profile"]["status"], "needs_fix");
+    let fix = &answer["profile"]["verification"]["fix"];
+    assert_eq!(fix["reasons"][0]["code"], "blurry", "{answer}");
+    assert_eq!(fix["reasons"][0]["label"], "Blurry photo");
+    assert_eq!(fix["reasons"][0]["message"], "A photo is too blurry to read.");
+    assert_eq!(fix["note"], "Retake it in daylight.");
+
+    // Nothing changed: sending again is refused.
+    let (status, answer) = send_for_review(&site, &app, claim, json!({})).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(answer["error"]["code"], "fix_needs_change");
+
+    // A name alone is a change; trade_name null means none.
+    let (status, _) = send_for_review(&site, &app, claim, json!({"trade_name": null})).await;
+    assert_eq!(status, StatusCode::CONFLICT, "an unchanged null clears nothing new");
+
+    // Replacing the selfie is a change; the row waits for review again.
+    put(&site, &app, claim, "selfie", b"\xFF\xD8\xFFnewselfie").await;
+    let (status, answer) = send_for_review(&site, &app, claim, json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["profile"]["status"], "pending");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn the_phone_handoff(db: PgPool) {
+    let site = Site::new(db);
+    let (ana, _) = site.person("ana@example.test").await;
+    let app = app_token(&site.db, ana).await;
+    let claim = create(&site, &app, "123456789", "personal").await;
+
+    // The app asks for the link: 201, the full URL, ten minutes. Where it
+    // stands: waiting.
+    let token = make_link(&site, &app, claim).await;
+    let (_, answer) = api_json(&site, Method::GET, &format!("/api/tax-profiles/{claim}/handoff"), &app, json!({})).await;
+    assert_eq!(answer["handoff"]["state"], "waiting", "{answer}");
+    assert_eq!(answer["handoff"]["received"], json!([]));
+
+    // The audit line, from the app; the token is stored hashed.
+    let action: String =
+        sqlx::query_scalar("SELECT action || '/' || source FROM claim_audit WHERE claim_id = $1 ORDER BY created_at DESC LIMIT 1")
+            .bind(claim)
+            .fetch_one(&site.db)
+            .await
+            .unwrap();
+    assert_eq!(action, "handoff_created/app");
+    let stored: Vec<u8> = sqlx::query_scalar("SELECT token_hash FROM claim_handoffs WHERE claim_id = $1")
+        .bind(claim)
+        .fetch_one(&site.db)
+        .await
+        .unwrap();
+    assert_ne!(stored, token.as_bytes());
+
+    // The first open binds the phone and redirects to the address without
+    // the token; the page asks for both papers, the masked TIN only.
+    let binder = open_link(&site, &token).await;
+    let page = phone_page(&site, &binder).await;
+    assert!(page.contains("Photograph your papers"), "{page}");
+    assert!(page.contains("TIN ID") && page.contains("Selfie"), "{page}");
+    assert!(page.contains("capture"), "{page}");
+    assert!(page.contains("789"), "{page}");
+    assert!(!page.contains("SANTOS"), "never a name: {page}");
+
+    // The computer's poll says opened.
+    let (_, answer) = api_json(&site, Method::GET, &format!("/api/tax-profiles/{claim}/handoff"), &app, json!({})).await;
+    assert_eq!(answer["handoff"]["state"], "opened");
+
+    // Photos arrive into the claim, audited from the phone.
+    let parts = [("tin_id", File("id.png", PNG)), ("selfie", File("me.png", PNG))];
+    let response = phone_upload(&site, &binder, &parts).await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    let kinds: Vec<String> = sqlx::query_scalar("SELECT kind FROM claim_documents WHERE claim_id = $1 ORDER BY kind")
+        .bind(claim)
+        .fetch_all(&site.db)
+        .await
+        .unwrap();
+    assert_eq!(kinds, ["selfie", "tin_id"]);
+    let source: String = sqlx::query_scalar("SELECT source FROM claim_audit WHERE claim_id = $1 AND action = 'file_added' LIMIT 1")
+        .bind(claim)
+        .fetch_one(&site.db)
+        .await
+        .unwrap();
+    assert_eq!(source, "handoff");
+
+    // The computer's poll alone sees them in `received`.
+    let (_, answer) = api_json(&site, Method::GET, &format!("/api/tax-profiles/{claim}/handoff"), &app, json!({})).await;
+    let mut received: Vec<String> =
+        answer["handoff"]["received"].as_array().unwrap().iter().map(|k| k.as_str().unwrap().to_owned()).collect();
+    received.sort();
+    assert_eq!(received, ["selfie", "tin_id"], "{answer}");
+
+    // Done uses the link up; the thank-you page sends the owner back.
+    let response = site.post("/handoff/done", &binder, "").await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(location(&response), "/handoff-done");
+    let done = text(site.on_host(ACCOUNT_HOST, "/handoff-done").await).await;
+    assert!(done.contains("go back to your computer"), "{done}");
+    let (_, answer) = api_json(&site, Method::GET, &format!("/api/tax-profiles/{claim}/handoff"), &app, json!({})).await;
+    assert_eq!(answer["handoff"]["state"], "done");
+
+    // Used twice: the page and the uploads are dead.
+    let page = phone_page(&site, &binder).await;
+    assert!(page.contains("no longer works"), "{page}");
+    let parts = [("national_id", File("philsys.png", PNG))];
+    phone_upload(&site, &binder, &parts).await;
+    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM claim_documents WHERE claim_id = $1 AND kind = 'national_id'")
+        .bind(claim)
+        .fetch_one(&site.db)
+        .await
+        .unwrap();
+    assert_eq!(rows, 0);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn dead_foreign_and_other_browser_links_read_alike(db: PgPool) {
+    let site = Site::new(db);
+    let (ana, _) = site.person("ana@example.test").await;
+    let (other, _) = site.person("other@example.test").await;
+    let app = app_token(&site.db, ana).await;
+    let other_app = app_token(&site.db, other).await;
+    let claim = create(&site, &app, "123456789", "personal").await;
+
+    // The hand-off of another account's row is a 404.
+    let (status, _) =
+        api_json(&site, Method::POST, &format!("/api/tax-profiles/{claim}/handoff"), &other_app, json!({})).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // An expired link is dead everywhere: open and uploads.
+    let token = make_link(&site, &app, claim).await;
+    sqlx::query("UPDATE claim_handoffs SET expires_at = now() - interval '1 minute' WHERE claim_id = $1")
+        .bind(claim)
+        .execute(&site.db)
+        .await
+        .unwrap();
+    let response = site.on_host(ACCOUNT_HOST, &format!("/handoff/{token}")).await;
+    assert!(response.headers().get(header::SET_COOKIE).is_none(), "no binding on a dead link");
+    let (_, answer) = api_json(&site, Method::GET, &format!("/api/tax-profiles/{claim}/handoff"), &app, json!({})).await;
+    assert_eq!(answer["handoff"]["state"], "expired");
+
+    // A made-up token never binds either.
+    let response = site.on_host(ACCOUNT_HOST, "/handoff/bwh_0000000000000000000000000000000000000000").await;
+    assert!(response.headers().get(header::SET_COOKIE).is_none());
+
+    // One live link per row: making one ends the one before.
+    sqlx::query("UPDATE claim_handoffs SET expires_at = now() + interval '10 minutes' WHERE claim_id = $1")
+        .bind(claim)
+        .execute(&site.db)
+        .await
+        .unwrap();
+    let first_binder = open_link(&site, &token).await;
+    let token2 = make_link(&site, &app, claim).await;
+    assert_ne!(token, token2);
+    // The first phone's page is dead from then on, indistinguishable.
+    let page = phone_page(&site, &first_binder).await;
+    assert!(page.contains("no longer works"), "{page}");
+
+    // The second link binds its own phone; another browser opening the
+    // token after the binding gets no cookie — unknown, used, expired and
+    // other-browser read alike.
+    let binder2 = open_link(&site, &token2).await;
+    let response = site.on_host(ACCOUNT_HOST, &format!("/handoff/{token2}")).await;
+    assert!(response.headers().get(header::SET_COOKIE).is_none(), "an already-bound link binds no one else");
+    let page = phone_page(&site, &binder2).await;
+    assert!(page.contains("Photograph your papers"), "{page}");
+
+    // Uploads go only to the link's own claim.
+    let second = create(&site, &app, "987654321", "personal").await;
+    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM claim_documents WHERE claim_id = $1")
+        .bind(second)
+        .fetch_one(&site.db)
+        .await
+        .unwrap();
+    assert_eq!(rows, 0);
+    let parts = [("tin_id", File("id.png", PNG))];
+    phone_upload(&site, &binder2, &parts).await;
+    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM claim_documents WHERE claim_id = $1")
+        .bind(claim)
+        .fetch_one(&site.db)
+        .await
+        .unwrap();
+    assert_eq!(rows, 1);
+    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM claim_documents WHERE claim_id = $1")
+        .bind(second)
+        .fetch_one(&site.db)
+        .await
+        .unwrap();
+    assert_eq!(rows, 0, "the other row got nothing");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn personal_needs_the_selfie_on_the_site_too(db: PgPool) {
+    let site = Site::new(db);
+    let (_, cookie) = site.person("ana@example.test").await;
+    let parts = [
+        ("kind", Text("personal")),
+        ("tin", Text("123456789")),
+        ("branch", Text("00000")),
+        ("registered_name", Text("SANTOS, ANA MARIE")),
+        ("tin_id", File("id.png", PNG)),
+    ];
+    let response = site.upload("/tins/claims", &cookie, &parts).await;
+    assert_eq!(location(&response), "/tins/new?notice=need_selfie");
+}

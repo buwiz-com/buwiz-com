@@ -44,8 +44,9 @@ removal), and the result of our automatic check (scores, not the text that was r
 documents (for example the Certificate of Registration, form 2303, and a government ID). Documents are encrypted on
 our server before they are stored. They are deleted when the request is decided or withdrawn; their file name,
 type, size and a fingerprint stay as a record that they were provided, unless you delete the request first. Text we
-read from a document to check it (the TIN, names, birth date, RDO) is deleted with the document. A TIN that was
-once approved keeps its record after you remove it, because the records of returns sent for it refer to it.
+read from a document to check it (the TIN, names, birth date, RDO) is deleted with the document. Documents added
+to a TIN that is never sent for review are drafts: they are deleted 30 days after they are uploaded. A TIN that
+was once approved keeps its record after you remove it, because the records of returns sent for it refer to it.
 
 **What the app keeps on your device:** the saved sign-in (tokens, your email address and account id), in the
 operating system's credential store and in a file beside the app's database; and the device's key and id, in the

@@ -111,7 +111,7 @@ impl ClaimKind {
     /// The documents a claim of this kind cannot do without.
     pub fn required(self) -> &'static [DocumentKind] {
         match self {
-            Self::Personal => &[DocumentKind::TinId],
+            Self::Personal => &[DocumentKind::TinId, DocumentKind::Selfie],
             Self::Business => &[DocumentKind::Form2303, DocumentKind::GovernmentId],
         }
     }
@@ -170,6 +170,13 @@ impl DocumentKind {
         Self::ALL.into_iter().find(|kind| kind.as_str() == raw)
     }
 
+    /// The one kind that is always a photograph, never a scan: the selfie
+    /// takes images only. Every other kind also takes a PDF, so scanned
+    /// IDs and the ORUS digital TIN ID file work (the server design, D19).
+    pub fn photos_only(self) -> bool {
+        matches!(self, Self::Selfie)
+    }
+
     pub fn label(kind: &str) -> &'static str {
         match kind {
             "form_2303" => "Form 2303",
@@ -212,6 +219,7 @@ pub fn fix_reason(code: &str) -> Option<(&'static str, &'static str)> {
 }
 
 /// A file as uploaded, before it is stored.
+#[derive(Clone)]
 pub struct Upload {
     pub kind: DocumentKind,
     pub filename: String,
@@ -297,6 +305,9 @@ fn check_uploads(kind: ClaimKind, uploads: Vec<Upload>) -> Result<Vec<(Upload, &
         let Some(content_type) = sniff(&upload.bytes) else {
             return Err(Notice::FileType);
         };
+        if upload.kind.photos_only() && content_type == "application/pdf" {
+            return Err(Notice::PhotosOnly);
+        }
         checked.push((upload, content_type));
     }
     Ok(checked)
@@ -305,6 +316,7 @@ fn check_uploads(kind: ClaimKind, uploads: Vec<Upload>) -> Result<Vec<(Upload, &
 fn missing_notice(document: DocumentKind) -> Notice {
     match document {
         DocumentKind::TinId => Notice::NeedTinId,
+        DocumentKind::Selfie => Notice::NeedSelfie,
         DocumentKind::Form2303 => Notice::Need2303,
         _ => Notice::NeedId,
     }
@@ -364,10 +376,11 @@ async fn save(
     let NewClaim { kind, tin, registered_name, trade_name, uploads, papers_later } = claim;
     let (registered_name, trade_name) = check_names(&registered_name, &trade_name).map_err(SubmitError::Invalid)?;
     let uploads = if papers_later { Vec::new() } else { uploads };
-    if !papers_later {
-        check_required(kind, &uploads).map_err(SubmitError::Invalid)?;
-    }
     let checked = check_uploads(kind, uploads).map_err(SubmitError::Invalid)?;
+    if !papers_later {
+        check_required(kind, &checked.iter().map(|(upload, _)| upload.clone()).collect::<Vec<_>>())
+            .map_err(SubmitError::Invalid)?;
+    }
 
     let mut tx = db.begin().await?;
     let existing: Option<String> = sqlx::query_scalar(&format!(
@@ -485,8 +498,9 @@ pub async fn send_papers(
     let kind = ClaimKind::parse(&kind).expect("stored kinds are valid");
     let (registered_name, trade_name) =
         check_names(&papers.registered_name, &papers.trade_name).map_err(SubmitError::Invalid)?;
-    check_required(kind, &papers.uploads).map_err(SubmitError::Invalid)?;
     let checked = check_uploads(kind, papers.uploads).map_err(SubmitError::Invalid)?;
+    check_required(kind, &checked.iter().map(|(upload, _)| upload.clone()).collect::<Vec<_>>())
+        .map_err(SubmitError::Invalid)?;
     sqlx::query(
         "UPDATE tin_claims SET status = 'pending', submitted_at = now(), registered_name = $2, trade_name = $3
          WHERE id = $1",
@@ -951,7 +965,7 @@ pub async fn decide(
             (labels, note) if labels.is_empty() => note.to_owned(),
             (labels, note) => format!("{labels}: {note}"),
         };
-        audit(&mut tx, &claim, reviewer, "sent_back", None, Some(&why)).await?;
+        audit(&mut tx, &claim, reviewer, "sent_back", None, Some(&why), "web").await?;
         tx.commit().await?;
         tracing::info!(%claim_id, reviewer = %reviewer.id, "tin claim sent back");
         return Ok(Notice::ClaimSentBack);
@@ -988,7 +1002,7 @@ pub async fn decide(
         }
     }
     let objects = purge_documents(&mut tx, claim_id).await?;
-    audit(&mut tx, &claim, reviewer, status, None, Some(note).filter(|note| !note.is_empty())).await?;
+    audit(&mut tx, &claim, reviewer, status, None, Some(note).filter(|note| !note.is_empty()), "web").await?;
     tx.commit().await?;
     store.delete_all(&objects).await;
     tracing::info!(%claim_id, reviewer = %reviewer.id, status, "tin claim decided");
@@ -1073,7 +1087,7 @@ pub async fn activate_without_papers(
         }
     }
     let objects = purge_documents(&mut tx, claim_id).await?;
-    audit(&mut tx, &claim, actor, "activated", None, Some(reason)).await?;
+    audit(&mut tx, &claim, actor, "activated", None, Some(reason), "web").await?;
     tx.commit().await?;
     store.delete_all(&objects).await;
     tracing::info!(%claim_id, actor = %actor.id, "tin activated without papers");
@@ -1181,7 +1195,7 @@ pub async fn add_test_tin(
         tin_masked: tin.masked(),
         tin,
     };
-    audit(&mut tx, &claim, actor, "activated", None, Some(&reason)).await?;
+    audit(&mut tx, &claim, actor, "activated", None, Some(&reason), "web").await?;
     tx.commit().await?;
     tracing::info!(%claim_id, actor = %actor.id, "test tin added");
     Ok(Notice::TestTinAdded)
@@ -1287,12 +1301,13 @@ async fn audit(
     action: &str,
     document_kind: Option<&str>,
     reason: Option<&str>,
+    source: &str,
 ) -> sqlx::Result<()> {
     sqlx::query(
         "INSERT INTO claim_audit
              (claim_id, account_id, tin_masked, action, claim_status, document_kind, actor_id, actor_email, reason, source,
               claim_kind)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'web', $10)",
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
     )
     .bind(claim.id)
     .bind(claim.account_id)
@@ -1303,6 +1318,7 @@ async fn audit(
     .bind(actor.id)
     .bind(&actor.email)
     .bind(reason)
+    .bind(source)
     .bind(&claim.kind)
     .execute(&mut **tx)
     .await?;
@@ -1338,7 +1354,7 @@ pub async fn delete(
     .await?;
     // The document rows go with it (ON DELETE CASCADE).
     sqlx::query("DELETE FROM tin_claims WHERE id = $1").bind(claim_id).execute(&mut *tx).await?;
-    audit(&mut tx, &claim, actor, "deleted", None, reason.as_deref()).await?;
+    audit(&mut tx, &claim, actor, "deleted", None, reason.as_deref(), "web").await?;
     tx.commit().await?;
     store.delete_all(&objects).await;
     tracing::info!(%claim_id, actor = %actor.id, "tin claim deleted");
@@ -1382,7 +1398,7 @@ pub async fn end_ownership(db: &PgPool, claim_id: Uuid, actor: &Account, by: By<
     .bind(&reason)
     .execute(&mut *tx)
     .await?;
-    audit(&mut tx, &claim, actor, status, None, reason.as_deref()).await?;
+    audit(&mut tx, &claim, actor, status, None, reason.as_deref(), "web").await?;
     tx.commit().await?;
     tracing::info!(%claim_id, actor = %actor.id, status, "tin ownership ended");
     Ok(notice)
@@ -1423,7 +1439,7 @@ pub async fn pause(
         .bind(&reason)
         .execute(&mut *tx)
         .await?;
-    audit(&mut tx, &claim, actor, "paused", None, reason.as_deref()).await?;
+    audit(&mut tx, &claim, actor, "paused", None, reason.as_deref(), "web").await?;
     tx.commit().await?;
     tracing::info!(%claim_id, actor = %actor.id, "tin paused");
     Ok(Notice::TinPaused)
@@ -1453,7 +1469,7 @@ pub async fn resume(
         .bind(claim_id)
         .execute(&mut *tx)
         .await?;
-    audit(&mut tx, &claim, actor, "resumed", None, reason.as_deref()).await?;
+    audit(&mut tx, &claim, actor, "resumed", None, reason.as_deref(), "web").await?;
     tx.commit().await?;
     tracing::info!(%claim_id, actor = %actor.id, "tin resumed");
     Ok(Notice::TinResumed)
@@ -1522,12 +1538,13 @@ async fn record_file_change(
     file: &OpenFile,
     actor: &Account,
     action: &str,
+    source: &str,
 ) -> sqlx::Result<()> {
     sqlx::query("UPDATE tin_claims SET files_changed_at = now() WHERE id = $1")
         .bind(file.claim.id)
         .execute(&mut **tx)
         .await?;
-    audit(tx, &file.claim, actor, action, Some(&file.kind), None).await
+    audit(tx, &file.claim, actor, action, Some(&file.kind), None, source).await
 }
 
 /// The claimant swaps one file of an open claim for a new one of the same
@@ -1555,7 +1572,7 @@ pub async fn replace_document(
     let mut uploaded = Vec::new();
     let committed = async {
         let ids = store_documents(&mut tx, store, key, claim_id, checked, &mut uploaded).await?;
-        record_file_change(&mut tx, &file, actor, "file_replaced").await?;
+        record_file_change(&mut tx, &file, actor, "file_replaced", "web").await?;
         tx.commit().await?;
         Ok::<_, SubmitError>(ids[0])
     }
@@ -1589,11 +1606,453 @@ pub async fn remove_document(
         return Err(SubmitError::Invalid(Notice::FileRequired));
     }
     sqlx::query("DELETE FROM claim_documents WHERE id = $1").bind(document_id).execute(&mut *tx).await?;
-    record_file_change(&mut tx, &file, actor, "file_removed").await?;
+    record_file_change(&mut tx, &file, actor, "file_removed", "web").await?;
     tx.commit().await?;
     store.delete_all(&file.object_key.into_iter().collect::<Vec<_>>()).await;
     tracing::info!(%claim_id, %document_id, "claim document removed");
     Ok(())
+}
+
+// ---- The app's documents API and the phone handoff (docs/relay-protocol.md, section 8) ----
+
+/// The statuses a claim's files may change in through the app or a phone
+/// handoff: saved without papers, waiting for review, or sent back. The
+/// site's files page knows only the two review ones; an unverified claim
+/// gets its first files through the API, one kind at a time.
+const API_OPEN: [&str; 3] = ["unverified", "pending", "needs_fix"];
+
+/// The claimant's own open claim for an API or handoff file change, or why
+/// it cannot be touched: not theirs or no such claim ([`Notice::ClaimMissing`]),
+/// decided or ended ([`Notice::ClaimClosed`]).
+async fn lock_api_open(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    account_id: Uuid,
+    claim_id: Uuid,
+) -> Result<Locked, SubmitError> {
+    let claim = lock_claim(tx, claim_id)
+        .await?
+        .filter(|claim| claim.account_id == account_id)
+        .ok_or(SubmitError::Invalid(Notice::ClaimMissing))?;
+    if !API_OPEN.contains(&claim.status.as_str()) {
+        return Err(SubmitError::Invalid(Notice::ClaimClosed));
+    }
+    Ok(claim)
+}
+
+/// One document on the account's own open claim, from the app or the phone
+/// handoff: the first of its kind (the audit line `file_added`) or a
+/// replacement of it (`file_replaced`); anything of the kind already there
+/// is deleted at once, row and object. Checked like the files of a new
+/// claim. `source` is the audit line's: `app` or `handoff`. Returns the new
+/// file's id and whether it is the kind's first, for OCR and the answer.
+pub async fn put_document(
+    db: &PgPool,
+    store: &DocumentStore,
+    key: &[u8; 32],
+    actor: &Account,
+    claim_id: Uuid,
+    upload: Upload,
+    source: &str,
+) -> Result<(Uuid, bool), SubmitError> {
+    let mut tx = db.begin().await?;
+    let claim = lock_api_open(&mut tx, actor.id, claim_id).await?;
+    let kind = ClaimKind::parse(&claim.kind).expect("stored kinds are valid");
+    let checked = check_uploads(kind, vec![upload]).map_err(SubmitError::Invalid)?;
+    let document_kind = checked[0].0.kind.as_str().to_owned();
+    // Purge the kind's files, however many an earlier upload left.
+    let purged: Vec<Option<String>> = sqlx::query_scalar(
+        "UPDATE claim_documents SET ciphertext = NULL, nonce = NULL, purged_at = now()
+         WHERE claim_id = $1 AND kind = $2 AND purged_at IS NULL
+         RETURNING object_key",
+    )
+    .bind(claim_id)
+    .bind(&document_kind)
+    .fetch_all(&mut *tx)
+    .await?;
+    let first = purged.is_empty();
+    sqlx::query("DELETE FROM claim_documents WHERE claim_id = $1 AND kind = $2")
+        .bind(claim_id)
+        .bind(&document_kind)
+        .execute(&mut *tx)
+        .await?;
+    let file = OpenFile { claim, kind: document_kind, object_key: None };
+    let mut uploaded = Vec::new();
+    let committed = async {
+        let ids = store_documents(&mut tx, store, key, claim_id, checked, &mut uploaded).await?;
+        let action = if first { "file_added" } else { "file_replaced" };
+        record_file_change(&mut tx, &file, actor, action, source).await?;
+        tx.commit().await?;
+        Ok::<_, SubmitError>(ids[0])
+    }
+    .await;
+    let new_id = match committed {
+        Ok(new_id) => new_id,
+        Err(error) => {
+            store.delete_all(&uploaded).await;
+            return Err(error);
+        }
+    };
+    store.delete_all(&purged.into_iter().flatten().collect::<Vec<_>>()).await;
+    tracing::info!(%claim_id, %new_id, first, "claim document put through the api");
+    Ok((new_id, first))
+}
+
+/// The claimant drops one kind's document from an open claim through the
+/// app. A required kind is never removed; replace it instead.
+pub async fn remove_document_by_kind(
+    db: &PgPool,
+    store: &DocumentStore,
+    actor: &Account,
+    claim_id: Uuid,
+    document_kind: DocumentKind,
+) -> Result<bool, SubmitError> {
+    let mut tx = db.begin().await?;
+    let claim = lock_api_open(&mut tx, actor.id, claim_id).await?;
+    let kind = ClaimKind::parse(&claim.kind).expect("stored kinds are valid");
+    // A required kind is locked only once the papers are in review: on an
+    // unverified row any draft may be removed (the review of #94).
+    if matches!(claim.status.as_str(), "pending" | "needs_fix")
+        && kind.required().iter().any(|required| *required == document_kind)
+    {
+        return Err(SubmitError::Invalid(Notice::FileRequired));
+    }
+    let file = OpenFile { claim, kind: document_kind.as_str().to_owned(), object_key: None };
+    let objects: Vec<String> = sqlx::query_scalar(
+        "SELECT object_key FROM claim_documents WHERE claim_id = $1 AND kind = $2 AND object_key IS NOT NULL",
+    )
+    .bind(claim_id)
+    .bind(&file.kind)
+    .fetch_all(&mut *tx)
+    .await?;
+    let removed =
+        sqlx::query("DELETE FROM claim_documents WHERE claim_id = $1 AND kind = $2").bind(claim_id).bind(&file.kind).execute(&mut *tx).await?.rows_affected() > 0;
+    if removed {
+        record_file_change(&mut tx, &file, actor, "file_removed", "app").await?;
+    }
+    tx.commit().await?;
+    store.delete_all(&objects).await;
+    Ok(removed)
+}
+
+/// The names an app send-for-review may correct. Left out keeps the
+/// claim's own; `trade_name` null or empty means none.
+#[derive(Default)]
+pub struct SubmitNames {
+    pub registered_name: Option<String>,
+    /// `None` unchanged, `Some(None)` cleared, `Some(Some(_))` set.
+    pub trade_name: Option<Option<String>>,
+}
+
+/// The kinds a claim's unpurged files cover.
+async fn present_kinds(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, claim_id: Uuid) -> sqlx::Result<Vec<String>> {
+    sqlx::query_scalar("SELECT DISTINCT kind FROM claim_documents WHERE claim_id = $1 AND purged_at IS NULL")
+        .bind(claim_id)
+        .fetch_all(&mut **tx)
+        .await
+}
+
+/// Every required document of `kind` is among `present`, or the notice to
+/// answer with.
+fn check_required_present(kind: ClaimKind, present: &[String]) -> Result<(), Notice> {
+    match kind.required().iter().find(|required| !present.iter().any(|kind| kind == required.as_str())) {
+        Some(missing) => Err(missing_notice(*missing)),
+        None => Ok(()),
+    }
+}
+
+/// The app sends a claim for review whose papers it already uploaded one
+/// kind at a time: a TIN saved as not verified waits for review from this
+/// moment, and one sent back goes round again once something changed.
+/// Exactly the site's send-papers and resend, but the files are already
+/// stored, so nothing is purged or uploaded here.
+pub async fn submit_stored(
+    db: &PgPool,
+    account_id: Uuid,
+    claim_id: Uuid,
+    names: SubmitNames,
+) -> Result<(), SubmitError> {
+    let mut tx = db.begin().await?;
+    let row: Option<(String, String, String, Option<String>, bool)> = sqlx::query_as(
+        "SELECT status, kind, registered_name, trade_name, coalesce(files_changed_at > sent_back_at, false)
+         FROM tin_claims WHERE id = $1 AND account_id = $2 FOR UPDATE",
+    )
+    .bind(claim_id)
+    .bind(account_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some((status, kind, old_name, old_trade, files_changed)) = row else {
+        return Err(SubmitError::Invalid(Notice::ClaimMissing));
+    };
+    if status == "pending" {
+        return Err(SubmitError::Invalid(Notice::ClaimAlreadyPending));
+    }
+    if !matches!(status.as_str(), "unverified" | "needs_fix") {
+        return Err(SubmitError::Invalid(Notice::FilesLocked));
+    }
+    let kind = ClaimKind::parse(&kind).expect("stored kinds are valid");
+    let registered_name = names.registered_name.as_deref().unwrap_or(&old_name).trim().to_owned();
+    let trade_name = match &names.trade_name {
+        Some(Some(trade)) => Some(trade.trim().to_owned()).filter(|name| !name.is_empty()),
+        Some(None) => None,
+        None => old_trade.clone(),
+    };
+    check_names(&registered_name, trade_name.as_deref().unwrap_or_default()).map_err(SubmitError::Invalid)?;
+    let present = present_kinds(&mut tx, claim_id).await?;
+    check_required_present(kind, &present).map_err(SubmitError::Invalid)?;
+    if status == "needs_fix"
+        && !files_changed
+        && registered_name == old_name
+        && trade_name == old_trade
+    {
+        return Err(SubmitError::Invalid(Notice::FixNeedsChange));
+    }
+    sqlx::query(
+        "UPDATE tin_claims SET status = 'pending', registered_name = $2, trade_name = $3,
+             submitted_at = coalesce(submitted_at, now()),
+             resent_at = CASE WHEN $4 THEN now() ELSE resent_at END
+         WHERE id = $1",
+    )
+    .bind(claim_id)
+    .bind(&registered_name)
+    .bind(&trade_name)
+    .bind(status == "needs_fix")
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    tracing::info!(%claim_id, %account_id, %status, "tin claim sent for review through the api");
+    Ok(())
+}
+
+/// A one-time phone link for one open claim (`docs/relay-protocol.md`,
+/// the phone handoff): random, stored hashed, dead after ten minutes or
+/// its Done. The token in the answer exists only here.
+pub struct HandoffLink {
+    pub token: String,
+    pub expires_at: OffsetDateTime,
+}
+
+/// The link's token stands alone in its URL, so its letters are URL-safe.
+pub const HANDOFF_TTL: Duration = Duration::minutes(10);
+
+/// The hourly upkeep: papers on a row never sent for review are drafts,
+/// deleted — row and object — 30 days after upload (the server design,
+/// D20; the privacy policy says so).
+pub async fn upkeep(db: &PgPool, store: &DocumentStore) -> sqlx::Result<()> {
+    loop {
+        let mut tx = db.begin().await?;
+        let keys: Vec<Option<String>> = sqlx::query_scalar(
+            "UPDATE claim_documents d SET ciphertext = NULL, nonce = NULL, purged_at = now()
+             FROM tin_claims c WHERE c.id = d.claim_id AND c.status = 'unverified'
+                 AND d.created_at < now() - make_interval(days => 30) AND d.purged_at IS NULL
+                 AND d.id IN (SELECT d2.id FROM claim_documents d2 JOIN tin_claims c2 ON c2.id = d2.claim_id
+                     WHERE c2.status = 'unverified' AND d2.created_at < now() - make_interval(days => 30)
+                         AND d2.purged_at IS NULL LIMIT 50)
+             RETURNING d.object_key",
+        )
+        .fetch_all(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        if keys.is_empty() {
+            break;
+        }
+        store.delete_all(&keys.into_iter().flatten().collect::<Vec<_>>()).await;
+    }
+    Ok(())
+}
+
+/// The app asks for a phone link for the account's own open claim, for
+/// `kinds` (by default its missing required papers). One live link per
+/// row: making one ends the one before, in the same transaction as the
+/// `handoff_created` audit line (source `app`).
+pub async fn create_handoff(
+    db: &PgPool,
+    actor: &Account,
+    grant_id: Uuid,
+    claim_id: Uuid,
+    kinds: Vec<DocumentKind>,
+) -> Result<HandoffLink, SubmitError> {
+    let mut tx = db.begin().await?;
+    let claim = lock_api_open(&mut tx, actor.id, claim_id).await?;
+    let kinds = if kinds.is_empty() {
+        let present = present_kinds(&mut tx, claim_id).await?;
+        let kind = ClaimKind::parse(&claim.kind).expect("stored kinds are valid");
+        kind.required()
+            .iter()
+            .copied()
+            .filter(|required| !present.iter().any(|present| present == required.as_str()))
+            .collect()
+    } else {
+        kinds
+    };
+    let kinds: Vec<&str> = kinds.iter().map(|kind| kind.as_str()).collect();
+    let token = crypto::new_token("bwh_");
+    let expires_at = OffsetDateTime::now_utc() + HANDOFF_TTL;
+    // One live link per row: the one before ends here.
+    sqlx::query("UPDATE claim_handoffs SET used_at = now() WHERE claim_id = $1 AND used_at IS NULL")
+        .bind(claim_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query(
+        "INSERT INTO claim_handoffs (claim_id, account_id, grant_id, token_hash, kinds, expires_at)
+         VALUES ($1, $2, $3, $4, $5, $6)",
+    )
+    .bind(claim_id)
+    .bind(actor.id)
+    .bind(grant_id)
+    .bind(crypto::hash(&token))
+    .bind(&kinds)
+    .bind(expires_at)
+    .execute(&mut *tx)
+    .await?;
+    audit(&mut tx, &claim, actor, "handoff_created", None, None, "app").await?;
+    tx.commit().await?;
+    Ok(HandoffLink { token, expires_at })
+}
+
+/// A live phone link: its row, the claim it is for, the account that
+/// owns the claim and the kinds it was made for. Dead and unknown links
+/// read exactly alike everywhere (`None`).
+pub struct OpenHandoff {
+    pub id: Uuid,
+    pub claim_id: Uuid,
+    pub account_id: Uuid,
+    pub kinds: Vec<String>,
+    /// Whether a phone already opened it: from then on only that browser's
+    /// cookie admits, and the token address itself reads dead.
+    pub opened: bool,
+}
+
+type HandoffRow = (Uuid, Uuid, Uuid, Vec<String>, bool);
+
+fn handoff_row(row: HandoffRow) -> OpenHandoff {
+    let (id, claim_id, account_id, kinds, opened) = row;
+    OpenHandoff { id, claim_id, account_id, kinds, opened }
+}
+
+const LIVE_HANDOFF: &str = "SELECT id, claim_id, account_id, kinds, opened_at IS NOT NULL FROM claim_handoffs
+     WHERE used_at IS NULL AND expires_at > now()";
+
+/// The live link of a token, whatever its binding. `None` for an unknown,
+/// used-up, superseded or expired token — the phone cannot tell them
+/// apart.
+pub async fn handoff_by_token(db: &PgPool, token: &str) -> sqlx::Result<Option<OpenHandoff>> {
+    if !crypto::is_token(token, "bwh_") {
+        return Ok(None);
+    }
+    let row: Option<HandoffRow> = sqlx::query_as(&format!("{LIVE_HANDOFF} AND token_hash = $1"))
+        .bind(crypto::hash(token))
+        .fetch_optional(db)
+        .await?;
+    Ok(row.map(handoff_row))
+}
+
+/// The first open binds the link to its one phone: the binder secret's
+/// hash is stored, and from then on the token address reads dead and only
+/// the cookie admits. `false` when another browser won.
+pub async fn bind_handoff(db: &PgPool, handoff_id: Uuid, binder: &str) -> sqlx::Result<bool> {
+    let rows = sqlx::query(
+        "UPDATE claim_handoffs SET opened_at = now(), binder_hash = $2
+         WHERE id = $1 AND opened_at IS NULL AND used_at IS NULL AND expires_at > now()",
+    )
+    .bind(handoff_id)
+    .bind(crypto::hash(binder))
+    .execute(db)
+    .await?
+    .rows_affected();
+    Ok(rows > 0)
+}
+
+/// The live link of a phone's binder cookie.
+pub async fn handoff_by_binder(db: &PgPool, binder: &str) -> sqlx::Result<Option<OpenHandoff>> {
+    if !crypto::is_token(binder, "bwb_") {
+        return Ok(None);
+    }
+    let row: Option<HandoffRow> = sqlx::query_as(&format!("{LIVE_HANDOFF} AND binder_hash = $1"))
+        .bind(crypto::hash(binder))
+        .fetch_optional(db)
+        .await?;
+    Ok(row.map(handoff_row))
+}
+
+/// Done was tapped, or a newer link ended this one: it never works again.
+/// Returns whether it was still live.
+pub async fn use_handoff(db: &PgPool, handoff_id: Uuid) -> sqlx::Result<bool> {
+    let rows = sqlx::query("UPDATE claim_handoffs SET used_at = now() WHERE id = $1 AND used_at IS NULL")
+        .bind(handoff_id)
+        .execute(db)
+        .await?
+        .rows_affected();
+    Ok(rows > 0)
+}
+
+/// Where the row's latest phone link stands, for the computer's polling:
+/// `waiting` unopened, `opened` bound to a phone, `done` used up,
+/// `expired` out of time. `None` when the row never had one.
+pub async fn handoff_status(
+    db: &PgPool,
+    claim_id: Uuid,
+) -> sqlx::Result<Option<(String, OffsetDateTime, Vec<String>)>> {
+    let row: Option<(Option<OffsetDateTime>, Option<OffsetDateTime>, OffsetDateTime, Vec<String>)> = sqlx::query_as(
+        "SELECT opened_at, used_at, expires_at, received FROM claim_handoffs WHERE claim_id = $1 ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(claim_id)
+    .fetch_optional(db)
+    .await?;
+    Ok(row.map(|(opened_at, used_at, expires_at, received)| {
+        let state = if used_at.is_some() {
+            "done"
+        } else if expires_at <= OffsetDateTime::now_utc() {
+            "expired"
+        } else if opened_at.is_some() {
+            "opened"
+        } else {
+            "waiting"
+        };
+        (state.to_owned(), expires_at, received)
+    }))
+}
+
+/// The upload gate of a phone link: at most 20 uploads, atomic, so two
+/// phones-in-one cannot pass more. `false` when the link is spent, used
+/// or expired — the file is refused before it is stored.
+pub async fn take_handoff_upload(db: &PgPool, handoff_id: Uuid) -> sqlx::Result<bool> {
+    let rows = sqlx::query(
+        "UPDATE claim_handoffs SET uploads = uploads + 1
+         WHERE id = $1 AND uploads < 20 AND used_at IS NULL AND expires_at > now()",
+    )
+    .bind(handoff_id)
+    .execute(db)
+    .await?
+    .rows_affected();
+    Ok(rows > 0)
+}
+
+/// A paper the phone added through the link: the kind joins `received`,
+/// for the computer's polling.
+pub async fn note_handoff_received(db: &PgPool, handoff_id: Uuid, kind: &str) -> sqlx::Result<()> {
+    sqlx::query("UPDATE claim_handoffs SET received = array_append(received, $2) WHERE id = $1 AND NOT $2 = ANY(received)")
+        .bind(handoff_id)
+        .bind(kind)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+/// The claim the phone page works on: its kind, status and required and
+/// present kinds, for any account — the link alone admits the phone, so
+/// this reads by claim id only, never exposing names or the TIN.
+pub async fn handoff_claim(db: &PgPool, claim_id: Uuid) -> sqlx::Result<Option<(String, String, Vec<String>)>> {
+    let row: Option<(String, String)> =
+        sqlx::query_as("SELECT kind, status FROM tin_claims WHERE id = $1").bind(claim_id).fetch_optional(db).await?;
+    let Some((kind, status)) = row else {
+        return Ok(None);
+    };
+    let present: Vec<String> =
+        sqlx::query_scalar("SELECT DISTINCT kind FROM claim_documents WHERE claim_id = $1 AND purged_at IS NULL")
+            .bind(claim_id)
+            .fetch_all(db)
+            .await?;
+    Ok(Some((kind, status, present)))
 }
 
 /// `GET /api/tax-profiles`: the account's active TINs. The Buwiz apps treat
@@ -1750,7 +2209,7 @@ pub async fn add_tax_profile(State(state): State<AppState>, bearer: Bearer, body
 /// A refusal of [`add_from_app`], as the app reads it: what this account
 /// already holds is a `409`, the rest a `400`. Each code and message is the
 /// site's notice's.
-fn add_refusal(notice: Notice) -> ApiError {
+pub fn add_refusal(notice: Notice) -> ApiError {
     let status = match notice {
         Notice::TinAlreadyActive
         | Notice::TinAlreadyAdded
@@ -1827,6 +2286,31 @@ async fn listed_profile(
         let standing = gate::classify(row.id, &row.status, row.paused, &row.fix_reasons);
         listed_json(&standing, &row, full, origin)
     }))
+}
+
+/// One claim of this account as the TIN list shows it — the one builder
+/// of the list row, the add answer and the single-row read (the server
+/// design, D15) — with an ended row reading its own status word
+/// (`rejected`, `withdrawn`, `removed`, `revoked`) instead of
+/// `not_active`.
+pub async fn api_profile(
+    db: &PgPool,
+    account_id: Uuid,
+    claim_id: Uuid,
+    full: bool,
+    origin: &str,
+) -> sqlx::Result<Option<Value>> {
+    let Some(mut profile) = listed_profile(db, account_id, claim_id, full, origin).await? else {
+        return Ok(None);
+    };
+    if profile["status"] == "not_active" {
+        let status: Option<String> =
+            sqlx::query_scalar("SELECT status FROM tin_claims WHERE id = $1").bind(claim_id).fetch_optional(db).await?;
+        if let Some(status) = status {
+            profile["status"] = json!(status);
+        }
+    }
+    Ok(Some(profile))
 }
 
 fn listed_json(standing: &gate::Standing, row: &ListedClaim, full: bool, origin: &str) -> Value {
@@ -1997,7 +2481,7 @@ mod tests {
 
     #[test]
     fn each_kind_requires_and_accepts_its_own_papers() {
-        assert_eq!(ClaimKind::Personal.required(), &[DocumentKind::TinId]);
+        assert_eq!(ClaimKind::Personal.required(), &[DocumentKind::TinId, DocumentKind::Selfie]);
         assert_eq!(ClaimKind::Business.required(), &[DocumentKind::Form2303, DocumentKind::GovernmentId]);
         assert!(ClaimKind::Personal.accepts(DocumentKind::NationalId));
         assert!(!ClaimKind::Personal.accepts(DocumentKind::Form2303));

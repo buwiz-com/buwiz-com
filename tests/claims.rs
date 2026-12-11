@@ -40,7 +40,7 @@ async fn each_kind_of_tin_needs_its_own_papers(db: PgPool) {
     let response = site.upload("/tins/claims", &cookie, &personal(vec![("selfie", File("me.png", PNG))])).await;
     assert_eq!(location(&response), "/tins/new?notice=need_tin_id");
     let response = site.upload("/tins/claims", &cookie, &personal(vec![("form_2303", File("2303.pdf", PDF))])).await;
-    assert_eq!(location(&response), "/tins/new?notice=need_tin_id");
+    assert_eq!(location(&response), "/tins/new?notice=wrong_documents");
     let wrong = personal(vec![("tin_id", File("id.png", PNG)), ("authority", File("spa.pdf", PDF))]);
     assert_eq!(location(&site.upload("/tins/claims", &cookie, &wrong).await), "/tins/new?notice=wrong_documents");
     let no_kind = [("tin", Text("123456789")), ("registered_name", Text("Ana")), ("tin_id", File("id.png", PNG))];
@@ -102,6 +102,7 @@ async fn a_claim_sent_back_is_fixed_and_resent(db: PgPool) {
         ("tin", Text("123456789")),
         ("registered_name", Text("Ana Santos")),
         ("tin_id", File("blurry.png", PNG)),
+        ("selfie", File("me.png", PNG)),
     ];
     site.upload("/tins/claims", &cookie, &claim_parts).await;
     let claim = site.newest_claim(ana).await;
@@ -160,7 +161,10 @@ async fn a_claim_sent_back_is_fixed_and_resent(db: PgPool) {
     .fetch_all(&site.db)
     .await
     .unwrap();
-    assert_eq!(files, [("blurry.png".to_owned(), false), ("sharp.png".to_owned(), true)]);
+    assert_eq!(
+        files,
+        [("blurry.png".to_owned(), false), ("me.png".to_owned(), true), ("sharp.png".to_owned(), true)]
+    );
     assert_eq!(location(&site.upload(&resend, &cookie, &fixed).await), "/tins?notice=not_sent_back");
 
     // Only the new TIN ID is read; the replaced file's reading went with it.
@@ -203,7 +207,7 @@ async fn the_documents_step_keeps_every_file_field_and_orus_moves_to_sign_up(db:
         assert!(business.contains(&format!("name=\"{field}\"")), "business {field}");
     }
     // Each optional paper's chip opens its zone.
-    for field in ["selfie", "national_id", "authority", "supporting"] {
+    for field in ["national_id", "authority", "supporting"] {
         assert!(step.contains(&format!("aria-controls=\"extra-{field}\"")), "chip {field}");
         assert!(step.contains(&format!("id=\"extra-{field}\"")), "zone {field}");
     }
@@ -511,6 +515,7 @@ async fn claimants_replace_and_remove_files_while_open(db: PgPool) {
         ("registered_name", Text("Ana Santos")),
         ("tin_id", File("old-id.png", PNG)),
         ("selfie", File("me.png", PNG)),
+        ("national_id", File("philsys.png", PNG)),
     ];
     site.upload("/tins/claims", &cookie, &parts).await;
     let claim = site.newest_claim(ana).await;
@@ -525,19 +530,19 @@ async fn claimants_replace_and_remove_files_while_open(db: PgPool) {
                 .unwrap()
         }
     };
-    let (tin_id, selfie) = (document("tin_id").await, document("selfie").await);
+    let (tin_id, national_id) = (document("tin_id").await, document("national_id").await);
     let files_page = format!("/tins/claims/{claim}/files");
     let back = |notice: &str| format!("{files_page}?notice={notice}");
     let page = text(site.get(&files_page, &cookie).await).await;
-    assert!(page.contains("old-id.png") && page.contains(&format!("/documents/{selfie}/remove")), "{page}");
-    // A required file has no remove button.
+    assert!(page.contains("old-id.png") && page.contains(&format!("/documents/{national_id}/remove")), "{page}");
+    // A required file has no remove button, the TIN ID and the selfie alike.
     assert!(!page.contains(&format!("/documents/{tin_id}/remove")), "{page}");
     assert_eq!(site.get(&files_page, &bob).await.status(), StatusCode::NOT_FOUND);
 
     let remove_tin_id = format!("/tins/claims/{claim}/documents/{tin_id}/remove");
     assert_eq!(location(&site.post(&remove_tin_id, &cookie, "").await), back("file_required"));
-    let remove_selfie = format!("/tins/claims/{claim}/documents/{selfie}/remove");
-    assert_eq!(location(&site.post(&remove_selfie, &bob, "").await), "/tins?notice=claim_missing");
+    let remove_national_id = format!("/tins/claims/{claim}/documents/{national_id}/remove");
+    assert_eq!(location(&site.post(&remove_national_id, &bob, "").await), "/tins?notice=claim_missing");
     let replace = format!("/tins/claims/{claim}/documents/{tin_id}/replace");
     assert_eq!(
         location(&site.upload(&replace, &bob, &[("tin_id", File("x.png", PNG))]).await),
@@ -548,7 +553,7 @@ async fn claimants_replace_and_remove_files_while_open(db: PgPool) {
     assert_eq!(location(&wrong), back("wrong_documents"));
     let html = site.upload(&replace, &cookie, &[("tin_id", File("id.html", b"<html>"))]).await;
     assert_eq!(location(&html), back("file_type"));
-    assert_eq!(objects.of_claim(claim).len(), 2);
+    assert_eq!(objects.of_claim(claim).len(), 3);
     let files_changed: Option<OffsetDateTime> =
         sqlx::query_scalar("SELECT files_changed_at FROM tin_claims WHERE id = $1")
             .bind(claim)
@@ -568,14 +573,15 @@ async fn claimants_replace_and_remove_files_while_open(db: PgPool) {
     assert_eq!(readings.iter().map(|(file, ..)| file.as_str()).collect::<Vec<_>>(), ["new-id.png"]);
     let stored = objects.of_claim(claim);
     assert!(!stored.contains(&old_object) && stored.contains(&format!("/buwiz-test/claims/{claim}/{new_tin_id}")));
-    assert_eq!(location(&site.post(&remove_selfie, &cookie, "").await), back("file_removed"));
-    assert_eq!(objects.of_claim(claim).len(), 1);
-    let rows: Vec<String> = sqlx::query_scalar("SELECT filename FROM claim_documents WHERE claim_id = $1")
+    assert_eq!(location(&site.post(&remove_national_id, &cookie, "").await), back("file_removed"));
+    assert_eq!(objects.of_claim(claim).len(), 2);
+    let mut rows: Vec<String> = sqlx::query_scalar("SELECT filename FROM claim_documents WHERE claim_id = $1")
         .bind(claim)
         .fetch_all(&site.db)
         .await
         .unwrap();
-    assert_eq!(rows, ["new-id.png"]);
+    rows.sort();
+    assert_eq!(rows, ["me.png", "new-id.png"]);
     assert_eq!(site.claim_status(claim).await, "pending");
 
     // Staff see it on the queue and the review.
@@ -585,7 +591,7 @@ async fn claimants_replace_and_remove_files_while_open(db: PgPool) {
 
     let lines = audit_lines(&site.db, ana).await;
     let actions: Vec<(&str, Option<&str>)> = lines.iter().map(|line| (line.0.as_str(), line.1.as_deref())).collect();
-    assert_eq!(actions, [("file_replaced", Some("tin_id")), ("file_removed", Some("selfie"))]);
+    assert_eq!(actions, [("file_replaced", Some("tin_id")), ("file_removed", Some("national_id"))]);
 
     // Sent back: files still change, and that alone is a fix to resend.
     let decide = format!("/staff/claims/{claim}/decision");

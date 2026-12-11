@@ -372,10 +372,10 @@ fn download_button(release: Option<&Release>, device: Option<Device>, stores: &S
     }
 }
 
-/// The hero: "Coming soon" until a version is released, then one Download
-/// button for the visitor's device (guessed from `User-Agent`) and a quiet
-/// link to the other platforms. The row of platform logos only says where
-/// Buwiz runs; nothing in it is a link.
+/// The hero: one Download button for the visitor's device (guessed from
+/// `User-Agent`) once a live store or released installer can serve it, and a
+/// quiet link to the other platforms. The row of platform logos only says
+/// where Buwiz runs; nothing in it is a link.
 #[component]
 async fn hero(
     release: Option<Arc<Release>>,

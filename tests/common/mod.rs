@@ -167,6 +167,22 @@ impl Site {
         Self { db, router: buwiz_cloud::app(state.clone()), state }
     }
 
+    /// A site ready for the BIR-confirmation push (relay-protocol.md §11):
+    /// the secret set in the config, the checker on the fixed key source
+    /// `keys` with no name servers, and mail kept as [`Site::with_mailbox`].
+    /// Nothing read from the environment can select the fixed source.
+    pub fn with_bir_mail(db: PgPool, keys: std::collections::HashMap<String, buwiz_cloud::filing::bir_mail::KeyAnswer>) -> Self {
+        let mut config = test_config(NO_DOWNLOADS, vec![STAFF.into()]);
+        config.tin_push_secret = Some(zeroize::Zeroizing::new(PUSH_SECRET.to_owned()));
+        let key = ed25519_dalek::SigningKey::from_bytes(&[9; 32]);
+        let sender = SenderLink::new("http://127.0.0.1:9", Zeroizing::new("unused".into()));
+        let mailer = buwiz_cloud::account::mail::Mailer::recording(ORIGIN);
+        let checker = buwiz_cloud::filing::bir_mail::Checker::for_tests(keys);
+        let state =
+            AppState::new(config, db.clone(), DocumentStore::Database, key, sender).with_mailer(mailer).with_bir_mail(checker);
+        Self { db, router: buwiz_cloud::app(state.clone()), state }
+    }
+
     /// [`Site::with_turnstile`] whose mail is kept, as [`Site::with_mailbox`].
     pub fn with_turnstile_mailbox(db: PgPool, verify_url: &str) -> Self {
         let mut config = test_config(NO_DOWNLOADS, vec![STAFF.into()]);
@@ -350,8 +366,13 @@ fn test_config(downloads_url: &str, admin_emails: Vec<String>) -> Config {
         app_sign_in_minutes: 5,
         sign_in_limits: Default::default(),
         stores: Default::default(),
+        tin_push_secret: None,
     }
 }
+
+/// The shared secret of a test site's push (`TIN_PUSH_SECRET`).
+pub const PUSH_SECRET: &str = "a test push secret, 32 characters long at least";
+
 
 pub enum Part {
     Text(&'static str),

@@ -325,6 +325,15 @@ fn embedded_through(version: i64) -> Vec<i64> {
     embedded().into_iter().filter(|embedded| *embedded <= version).collect()
 }
 
+/// Migrations land in number order: this build embeds 1 with no gap and
+/// no duplicate.
+#[test]
+fn migrations_are_numbered_without_a_gap() {
+    let versions = embedded();
+    let newest = versions.last().copied().unwrap_or(0);
+    assert_eq!(versions, (1..=newest).collect::<Vec<_>>());
+}
+
 /// Takes back, as sqlx does, every migration this build embeds above 25,
 /// so that down files run by hand can start at 25.
 async fn back_to_25(db: &PgPool) {

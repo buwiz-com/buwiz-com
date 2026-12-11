@@ -1350,9 +1350,10 @@ mail it accepted, one request per mail and address, and does what the
 answer says. The rules behind it are D42 to D51 of the
 [1.0.1 design note](design/1.0.1-account-profiles.md). This section is the
 contract the mail server builds against; the Gatekeeper serves it from the
-change that adds migration 30. Until then the path answers a `404` without
-one of the codes below, which the mail server retries (section 11.3), so
-nothing is lost.
+change that adds migration 30. The mail server takes mail for nine-digit
+addresses only once this path is live. Before that the path answers a
+`404` without one of the codes below, which the mail server retries
+(section 11.3).
 
 ### 11.1 The request
 
@@ -1362,50 +1363,64 @@ over HTTPS.
 | Header | |
 |---|---|
 | `Content-Type` | `application/json` |
-| `Buwiz-Timestamp` | When the mail server signed the request, Unix seconds |
+| `Buwiz-Timestamp` | When the mail server signed this attempt, Unix seconds |
 | `Buwiz-Signature` | `sha256=` and the lowercase hex HMAC-SHA-256, keyed with `TIN_PUSH_SECRET`, of the timestamp as sent, a `.`, and the body's exact bytes |
+
+Every attempt, a retry included, is signed when it is sent, with its own
+timestamp, so a retry long after the first attempt is accepted like the
+first.
 
 `TIN_PUSH_SECRET` is 32 or more characters (`openssl rand -base64 32`), the
 same on both sides; the HMAC key is its text as bytes. It signs this push
-and nothing else.
+and nothing else. A shorter one stops the Gatekeeper at start-up, as a
+short `SENDER_SECRET` does.
 
-The body, at most 256 KB:
+The body is at most 262,144 bytes (256 KiB). The mail server refuses any
+mail for a nine-digit address over 131,072 bytes (128 KiB) at SMTP (design
+D43), so every body it sends fits:
 
 ```json
 {"delivery_id": "…", "envelope_to": "<root>@buwiz.com", "received_at": 1796947200, "raw": "…"}
 ```
 
-- `delivery_id`: the mail server's own id for this mail at this address,
-  the same on every retry; 1 to 128 characters from `A-Z`, `a-z`, `0-9`,
-  `.`, `_`, `:` and `-`.
-- `envelope_to`: the one nine-digit address this push is for. A mail sent
-  to several is pushed once for each, each with its own `delivery_id`.
-- `received_at`: when the mail server accepted the mail.
-- `raw`: the mail as the mail server received it, every byte, in standard
-  base64 with padding.
+- `delivery_id`: the mail server's own random id for this mail at this
+  address, the same on every retry, holding no part of the address; 1 to
+  128 characters from `A-Z`, `a-z`, `0-9`, `.`, `_`, `:` and `-`.
+- `envelope_to`: the one nine-digit address this push is for, its domain
+  in lowercase. A mail for several such addresses is pushed once for each,
+  each with its own `delivery_id`; D44 lets at most one of them count.
+- `received_at`: when the mail server accepted the mail, Unix seconds.
+- `raw`: the mail as the BIR's server sent it, after SMTP's dot-unstuffing,
+  with its CRLF line ends, in standard base64 with `=` padding, on one line.
 
 ### 11.2 The answers
 
 The Gatekeeper checks in this order and answers at the first that applies.
-Errors are in D10's shape, `{"error":{"code":"…","message":"…"}}`.
+Errors are in D10's shape, `{"error":{"code":"…","message":"…"}}`, from the
+push's own closed list below; no message names the TIN, the address or
+the file name.
 
 | Answer | When |
 |---|---|
 | `503 not_ready` | `TIN_PUSH_SECRET` is not set |
+| `413 file_too_big` | The body is over 262,144 bytes |
 | `401 bad_signature` | The signature is missing or wrong, or the timestamp is more than 300 seconds from the Gatekeeper's clock |
-| `413 file_too_big` | The body is over 256 KB |
-| `400 bad_request` | The body is not this JSON |
-| `200` `{"confirmation":{"id":"…"}}` | The same `delivery_id`, or the same mail, is already stored |
+| `400 bad_request` | The body is not this JSON, or `raw` is not one line of standard base64 |
+| `200` `{"confirmation":{"id":"…"}}` | The same `delivery_id` with the same mail, or the same mail under another `delivery_id`, is already stored |
+| `422 delivery_conflict` | The same `delivery_id` with a different mail is already stored |
 | `422 not_bir` | Not the BIR's mail (D44) |
-| `422 not_confirmation` | No `File name:` line with a TIN in it |
-| `422 tin_mismatch` | The file name's TIN is not the address's root |
-| `404 no_address` | The root has no address (D42) |
+| `422 not_confirmation` | No `File name:` line D44 can read |
+| `422 file_tin_mismatch` | The file name's TIN is not the address's root |
+| `404 no_address` | No approved row holds the root (D45) |
 | `404 no_owner` | No approved row holds the file name's branch (D45) |
+| `422 too_many` | The row already keeps 1,000 confirmations (D45) |
 | `201` `{"confirmation":{"id":"…"}}` | Stored |
-| `503 try_later` | At any step: the BIR's signing key could not be fetched, or the database failed |
+| `503 try_later` | At any step: the BIR's signing key could not be fetched for now (D44), or the database failed |
 
-A `2xx` goes out only after the commit. The signature is compared in
-constant time, and the body is read only up to the limit.
+"The same mail" means the same `b=` value in the signature D44 accepts. Two
+pushes of one mail at the same time end as one `201` and one `200`. A `2xx`
+goes out only after the commit. The signature is compared in constant
+time, and the body is read only up to the limit.
 
 ### 11.3 What the mail server does with the answer
 
@@ -1413,13 +1428,14 @@ constant time, and the body is read only up to the limit.
 |---|---|
 | `200`, `201` | Deletes its copy |
 | `404` or `422` with one of the codes above, `413 file_too_big` | Deletes its copy; the mail goes nowhere else |
-| Anything else: `401`, `503`, another status or code, no answer | Keeps the mail and tries again with growing gaps, for 30 days at most; then deletes it |
+| Anything else: `400`, `401`, `503`, another status or code, no answer | Keeps the mail and tries again with growing gaps, each try signed anew, for 30 days at most; then deletes it |
 
-A `413` or a `422` means the two sides disagree about a mail the mail
-server accepted, and a `401` that lasts means they hold different secrets:
-each raises an alert, as does a mail deleted after 30 days. A change of
-secret loses nothing as long as both sides match again within those 30
-days.
+Each of these raises an alert: a `413` or a `422` (the two sides disagree
+about a mail the mail server accepted); a `400`, or a `401` that lasts (a
+fault, different secrets, or clocks more than 300 seconds apart); and a
+mail deleted after 30 days. The alert carries the `delivery_id`, the
+answer and the time, nothing of the mail (D50). A change of secret loses
+nothing as long as both sides match again within those 30 days.
 
 ### 11.4 What the Gatekeeper keeps and logs
 

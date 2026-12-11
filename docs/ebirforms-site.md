@@ -54,8 +54,10 @@ refresh keeps the last good one.
 ## SEO
 
 `robots.txt` and the sitemap come from `src/sites/seo.rs`. The sitemap lists `/`,
-`/privacy`, `/support` and `/delete-account` and, once a version is released, `/download` with the release date. The
-account and API hosts send `X-Robots-Tag: noindex`.
+`/privacy`, `/support` and `/delete-account`. `/download` is indexable and
+listed once any store link is live or a desktop release exists, with the
+release date when one is known; only when neither is true is it `noindex`
+and out of the sitemap. The account and API hosts send `X-Robots-Tag: noindex`.
 
 ## The privacy policy
 

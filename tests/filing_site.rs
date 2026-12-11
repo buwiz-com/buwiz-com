@@ -397,7 +397,7 @@ async fn ebirforms_reads_its_own_latest_json_or_else_the_root_one_and_counts_bot
         assert_eq!(card.matches("Download for").count(), 1, "{card}");
     }
     let windows = card(&cards, "Windows");
-    assert!(windows.contains("store-badge") && windows.contains("Or download the installer"), "{windows}");
+    assert!(windows.contains("store-badge") && windows.contains("Or download the Windows installer"), "{windows}");
     for name in ["Android", "iOS"] {
         assert!(!card(&cards, name).contains("btn-solid"), "{name}");
     }
@@ -499,7 +499,7 @@ async fn the_download_page_lists_the_release_and_highlights_the_visitors_platfor
         "{windows}"
     );
     assert!(
-        windows.contains(r#"<a href="/download/windows?kind=exe&amp;arch=x64" aria-label="Download the Windows installer">Or download the installer</a>"#),
+        windows.contains(r#"<a href="/download/windows?kind=exe&amp;arch=x64">Or download the Windows installer</a>"#),
         "{windows}"
     );
     assert!(windows.contains("Version 1.2.0 · .exe · x64 · 60.0 MB"), "{windows}");
@@ -650,7 +650,7 @@ async fn the_download_page_lists_other_files_as_plain_links(db: PgPool) {
     let windows = card(&cards, "Windows");
     assert!(windows.contains(r#"<a class="store-badge" href="/download/windows">"#), "{windows}");
     assert!(
-        windows.contains(r#"<a href="/download/windows?kind=exe&amp;arch=x64" aria-label="Download the Windows installer">Or download the installer</a>"#),
+        windows.contains(r#"<a href="/download/windows?kind=exe&amp;arch=x64">Or download the Windows installer</a>"#),
         "{windows}"
     );
     assert!(
@@ -687,7 +687,7 @@ async fn the_download_page_lists_other_files_as_plain_links(db: PgPool) {
         ),
         "{mac}"
     );
-    assert!(mac.contains(r#"<a href="/download/mac?kind=dmg" aria-label="Download the macOS installer">Or download the installer</a>"#), "{mac}");
+    assert!(mac.contains(r#"<a href="/download/mac?kind=dmg">Or download the macOS installer</a>"#), "{mac}");
     assert!(mac.contains("SHA-256"), "{mac}");
 
     // A Linux release without an x64 deb: the button is its best file.
@@ -740,7 +740,7 @@ async fn assert_stores_without_installers(site: &Site, why: &str) {
         !page.contains("Or download the installer") && !page.contains("dl-sha") && !page.contains("releases/v"),
         "{why}"
     );
-    assert!(page.contains(r#"<meta name="robots" content="noindex">"#), "{why}");
+    assert!(!page.contains(r#"<meta name="robots" content="noindex">"#), "{why}");
 
     let home = text(site.on_host(FORMS_HOST, "/").await).await;
     assert!(home.contains(r#"<a class="btn btn-solid btn-get" href="/download">"#), "{why}");
@@ -748,7 +748,40 @@ async fn assert_stores_without_installers(site: &Site, why: &str) {
     assert!(!home.contains("releases/v"), "{why}");
 
     let sitemap = text(site.on_host(FORMS_HOST, "/sitemap.xml").await).await;
-    assert!(!sitemap.contains("/download"), "{why}");
+    assert!(sitemap.contains("/download"), "{why}");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn download_is_noindex_and_out_of_the_sitemap_without_a_live_store_or_desktop_release(db: PgPool) {
+    let (_releases, url) = FakeReleases::start().await;
+    let site = Site::with_downloads_config(db, &url, |config| {
+        config.stores.app_store.live = false;
+        config.stores.mac_app_store.live = false;
+        config.stores.microsoft_store.live = false;
+        config.stores.google_play.live = false;
+    });
+
+    let page = text(download_from(&site, "/download").await).await;
+    assert!(page.contains(r#"<meta name="robots" content="noindex">"#), "{page}");
+    let sitemap = text(site.on_host(FORMS_HOST, "/sitemap.xml").await).await;
+    assert!(!sitemap.contains("/download"), "{sitemap}");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_desktop_release_makes_download_indexable_without_a_live_store(db: PgPool) {
+    let (releases, url) = FakeReleases::start().await;
+    releases.set_own_latest(&latest_json(&[]));
+    let site = Site::with_downloads_config(db, &url, |config| {
+        config.stores.app_store.live = false;
+        config.stores.mac_app_store.live = false;
+        config.stores.microsoft_store.live = false;
+        config.stores.google_play.live = false;
+    });
+
+    let page = text(download_from(&site, "/download").await).await;
+    assert!(!page.contains(r#"<meta name="robots" content="noindex">"#), "{page}");
+    let sitemap = text(site.on_host(FORMS_HOST, "/sitemap.xml").await).await;
+    assert!(sitemap.contains("/download"), "{sitemap}");
 }
 
 #[sqlx::test(migrations = "./migrations")]

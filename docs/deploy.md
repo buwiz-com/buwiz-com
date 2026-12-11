@@ -1944,8 +1944,9 @@ a minute. Store links and their `live` flags are configuration
 (`APP_STORE_*`, `MAC_APP_STORE_*`, `MICROSOFT_STORE_*`, `GOOGLE_PLAY_*`);
 a store that is not live is not shown. `/download` lists official store
 badges first. Desktop installer facts have size and SHA-256, as secondary
-links where a store is live; `/download` joins the sitemap once a release
-exists. The home page has one Download button for the visitor's device.
+links where a store is live; `/download` is indexable and joins the sitemap
+once any store link is live or a desktop release exists. The home page has
+one Download button for the visitor's device.
 `/download/{ios,mac,windows,linux,android}`
 redirects, uncached, first to a live store: the App Store for iPhone and
 iPad, the Microsoft Store for Windows, Google Play for Android, and the Mac

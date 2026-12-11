@@ -39,8 +39,11 @@ pub async fn sitemap(State(state): State<AppState>, headers: HeaderMap) -> Respo
         return StatusCode::NOT_FOUND.into_response();
     }
     let body = match Site::for_host(host) {
-        Site::Bot => sitemap_xml(&public_origin(&state.config, host), BOT_PAGES, None),
-        _ => sitemap_xml(&state.config.forms_origin, PAGES, state.downloads.latest().await.as_deref()),
+        Site::Bot => sitemap_xml(&public_origin(&state.config, host), BOT_PAGES, None, false),
+        _ => {
+            let release = state.downloads.latest().await;
+            sitemap_xml(&state.config.forms_origin, PAGES, release.as_deref(), state.config.stores.any_live())
+        }
     };
     text(body, "application/xml; charset=utf-8")
 }
@@ -92,10 +95,14 @@ fn robots_txt(host: &str, origin: &str) -> String {
     body
 }
 
-/// `pages` at `origin`, and the download page once a version is released.
-fn sitemap_xml(origin: &str, pages: &[(&str, &str)], release: Option<&Release>) -> String {
-    let download = release.map(|release| {
-        let lastmod = release.published_at.map_or_else(|| pages[0].1.to_owned(), |at| at.date().to_string());
+/// `pages` at `origin`, and the download page once a store link is live or
+/// a desktop release exists.
+fn sitemap_xml(origin: &str, pages: &[(&str, &str)], release: Option<&Release>, store_live: bool) -> String {
+    let desktop_release = release.is_some_and(Release::has_desktop_file);
+    let download = (store_live || desktop_release).then(|| {
+        let lastmod = release
+            .and_then(|release| release.published_at)
+            .map_or_else(|| pages[0].1.to_owned(), |at| at.date().to_string());
         ("/download", lastmod)
     });
     let urls: String = pages
@@ -147,7 +154,7 @@ mod tests {
 
     #[test]
     fn the_sitemap_lists_the_public_pages() {
-        let sitemap = sitemap_xml("https://buwiz.com", PAGES, None);
+        let sitemap = sitemap_xml("https://buwiz.com", PAGES, None, false);
         assert!(sitemap.contains("<loc>https://buwiz.com/</loc>\n    <lastmod>2026-10-30</lastmod>"), "{sitemap}");
         assert!(
             sitemap.contains("<loc>https://buwiz.com/privacy</loc>\n    <lastmod>2026-11-25</lastmod>"),
@@ -164,7 +171,7 @@ mod tests {
     fn the_sitemap_lists_the_download_page_once_released() {
         let manifest = br#"{"version":"1.2.0","published_at":"2026-11-02T01:00:00Z","files":[{"platform":"macos","arch":"universal","kind":"dmg","file":"Buwiz.dmg","size":1,"sha256":"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"}]}"#;
         let release = Release::parse(manifest, "https://downloads.buwiz.com").unwrap();
-        let sitemap = sitemap_xml("https://buwiz.com", PAGES, Some(&release));
+        let sitemap = sitemap_xml("https://buwiz.com", PAGES, Some(&release), false);
         assert!(
             sitemap.contains("<loc>https://buwiz.com/download</loc>\n    <lastmod>2026-11-02</lastmod>"),
             "{sitemap}"
@@ -172,11 +179,16 @@ mod tests {
     }
 
     #[test]
+    fn the_sitemap_lists_download_for_a_live_store_without_a_release() {
+        assert!(sitemap_xml("https://buwiz.com", PAGES, None, true).contains("/download"));
+    }
+
+    #[test]
     fn the_bot_site_lists_its_pages() {
         let robots = robots_txt("buwiz.com", "https://buwiz.com");
         assert!(robots.starts_with("User-agent: *\nAllow: /\n"));
         assert!(robots.ends_with("Sitemap: https://buwiz.com/sitemap.xml\n"));
-        let sitemap = sitemap_xml("https://buwiz.com", BOT_PAGES, None);
+        let sitemap = sitemap_xml("https://buwiz.com", BOT_PAGES, None, false);
         assert_eq!(sitemap.matches("<loc>").count(), 2, "{sitemap}");
         assert!(sitemap.contains("<loc>https://buwiz.com/</loc>\n    <lastmod>2026-11-01</lastmod>"), "{sitemap}");
         assert!(sitemap.contains("<loc>https://buwiz.com/mini-apps</loc>"), "{sitemap}");

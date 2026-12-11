@@ -230,7 +230,7 @@ async fn installer_details(
 ) -> Result<impl View> {
     Ok(view! {
         if secondary {
-            <p class="dl-or"><a href=(href) aria-label=(format!("Download the {platform_name} installer"))>"Or download the installer"</a></p>
+            <p class="dl-or"><a href=(href)>(format!("Or download the {platform_name} installer"))</a></p>
         } else {
             <a class="btn btn-solid" href=(href)>
                 icon(name: "download")

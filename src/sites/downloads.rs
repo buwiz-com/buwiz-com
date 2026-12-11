@@ -271,6 +271,11 @@ impl Release {
         Ok(Self { version, published_at, files })
     }
 
+    /// Whether this release has a desktop installer (macOS, Windows or Linux).
+    pub fn has_desktop_file(&self) -> bool {
+        self.files.iter().any(|file| matches!(file.platform, Platform::Mac | Platform::Windows | Platform::Linux))
+    }
+
     /// The files for `platform`, in the manifest's order.
     pub fn files_for(&self, platform: Platform) -> impl Iterator<Item = &File> {
         self.files.iter().filter(move |file| file.platform == platform)

@@ -28,6 +28,13 @@ pub struct StoreLinks {
     pub google_play: StoreLink,
 }
 
+impl StoreLinks {
+    /// Whether at least one official store link is shown.
+    pub fn any_live(&self) -> bool {
+        self.app_store.live || self.mac_app_store.live || self.microsoft_store.live || self.google_play.live
+    }
+}
+
 impl Default for StoreLinks {
     fn default() -> Self {
         let apple = "https://apps.apple.com/ph/app/ebirforms/id6767850225";
@@ -242,18 +249,12 @@ pub fn app_sign_in_minutes(raw: Option<&str>) -> anyhow::Result<i64> {
 /// setting (trimmed, `None` when unset).
 pub fn store_links(var: impl Fn(&str) -> Option<String>) -> anyhow::Result<StoreLinks> {
     let today = StoreLinks::default();
-    let read = |url_name: &str, live_name: &str, today: &StoreLink| -> anyhow::Result<StoreLink> {
+    let read = |url_name: &str, live_name: &str, host: &str, today: &StoreLink| -> anyhow::Result<StoreLink> {
         let url = var(url_name).unwrap_or_else(|| today.url.clone());
         let parsed = url::Url::parse(&url).with_context(|| format!("{url_name} must be an absolute URL"))?;
         if parsed.scheme() != "https" {
             bail!("{url_name} must be an https URL");
         }
-        let host = match url_name {
-            "APP_STORE_URL" | "MAC_APP_STORE_URL" => "apps.apple.com",
-            "MICROSOFT_STORE_URL" => "apps.microsoft.com",
-            "GOOGLE_PLAY_URL" => "play.google.com",
-            _ => unreachable!("store_links reads only the store URL settings"),
-        };
         if parsed.host_str() != Some(host) {
             bail!("{url_name} must be on {host}");
         }
@@ -269,10 +270,15 @@ pub fn store_links(var: impl Fn(&str) -> Option<String>) -> anyhow::Result<Store
         Ok(StoreLink { url: parsed.to_string(), live })
     };
     Ok(StoreLinks {
-        app_store: read("APP_STORE_URL", "APP_STORE_LIVE", &today.app_store)?,
-        mac_app_store: read("MAC_APP_STORE_URL", "MAC_APP_STORE_LIVE", &today.mac_app_store)?,
-        microsoft_store: read("MICROSOFT_STORE_URL", "MICROSOFT_STORE_LIVE", &today.microsoft_store)?,
-        google_play: read("GOOGLE_PLAY_URL", "GOOGLE_PLAY_LIVE", &today.google_play)?,
+        app_store: read("APP_STORE_URL", "APP_STORE_LIVE", "apps.apple.com", &today.app_store)?,
+        mac_app_store: read("MAC_APP_STORE_URL", "MAC_APP_STORE_LIVE", "apps.apple.com", &today.mac_app_store)?,
+        microsoft_store: read(
+            "MICROSOFT_STORE_URL",
+            "MICROSOFT_STORE_LIVE",
+            "apps.microsoft.com",
+            &today.microsoft_store,
+        )?,
+        google_play: read("GOOGLE_PLAY_URL", "GOOGLE_PLAY_LIVE", "play.google.com", &today.google_play)?,
     })
 }
 

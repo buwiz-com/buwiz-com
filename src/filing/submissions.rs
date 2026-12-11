@@ -1091,6 +1091,30 @@ pub async fn hpke_key(State(state): State<AppState>) -> Result<Json<Value>, ApiE
 pub const STOPPED_TEST_SEND: &str =
     "the server stopped during this test send; it was a dry run, so nothing was sent to the BIR";
 
+/// A send still `sending` 10 minutes after it started becomes `unknown`,
+/// its XML and envelope dropped; a test TIN's gets [`STOPPED_TEST_SEND`] as
+/// its error. The hourly upkeep sweeps every such row (`ticket` `None`); a
+/// stored BIR confirmation marks the one send of `ticket`, whose age it has
+/// already checked against its own clock (D45).
+/// Returns how many rows changed: 0 when the send was no longer `sending`.
+pub async fn mark_stale_unknown<'e>(executor: impl sqlx::PgExecutor<'e>, ticket: Option<Uuid>) -> sqlx::Result<u64> {
+    let done = sqlx::query(&format!(
+        "UPDATE submissions s SET status = 'unknown',
+             error = CASE WHEN EXISTS (SELECT 1 FROM tin_claims c WHERE c.id = s.claim_id AND c.tin_root IN ({}))
+                          THEN $1 ELSE 'the server stopped while sending' END,
+             xml_nonce = NULL, xml_ciphertext = NULL, envelope = NULL, purged_at = now()
+         WHERE status = 'sending'
+           AND CASE WHEN $2::uuid IS NULL THEN s.sending_since < now() - interval '10 minutes'
+                    ELSE EXISTS (SELECT 1 FROM tickets t WHERE t.submission_id = s.id AND t.jti = $2) END",
+        crate::account::tin::test_roots_sql()
+    ))
+    .bind(STOPPED_TEST_SEND)
+    .bind(ticket)
+    .execute(executor)
+    .await?;
+    Ok(done.rows_affected())
+}
+
 /// Startup and hourly upkeep: a send stuck in `sending` for 10 minutes
 /// ended with its server, so its outcome is unknown; XML older than 24 hours
 /// is deleted, and so is a sealed return whose ticket ran out unsent. (BIR
@@ -1100,17 +1124,7 @@ pub const STOPPED_TEST_SEND: &str =
 /// (`public`) v1 sends are retired, so the open XML of a leftover v1 row can
 /// never be sent again: the next upkeep drops it whatever its age.
 pub async fn upkeep(db: &PgPool, deployment: Deployment) -> sqlx::Result<()> {
-    sqlx::query(&format!(
-        "UPDATE submissions s SET status = 'unknown',
-             error = CASE WHEN EXISTS (SELECT 1 FROM tin_claims c WHERE c.id = s.claim_id AND c.tin_root IN ({}))
-                          THEN $1 ELSE 'the server stopped while sending' END,
-             xml_nonce = NULL, xml_ciphertext = NULL, envelope = NULL, purged_at = now()
-         WHERE status = 'sending' AND sending_since < now() - interval '10 minutes'",
-        crate::account::tin::test_roots_sql()
-    ))
-    .bind(STOPPED_TEST_SEND)
-    .execute(db)
-    .await?;
+    mark_stale_unknown(db, None).await?;
     if deployment == Deployment::Public {
         // A leftover v1 row can never be sent here: its XML drops, and a row
         // still waiting to send fails with the reason, so the next relay

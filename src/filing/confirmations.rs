@@ -152,10 +152,12 @@ async fn checked(state: &AppState, request: Request) -> Result<Response, ApiErro
         Answer::TryLater => return Err(try_later()),
     };
 
-    // 7. Repeats: the same mail is the same decoded `b=`.
+    // 7. Repeats: the same mail is the same decoded `b=`, in any of its
+    // signatures that verify, so a mail signed twice is known whichever
+    // signature comes first this time.
     if let Some(accepted) = &accepted {
-        let row: Option<(Uuid,)> = sqlx::query_as("SELECT id FROM tin_confirmations WHERE signature = $1")
-            .bind(&accepted.signature)
+        let row: Option<(Uuid,)> = sqlx::query_as("SELECT id FROM tin_confirmations WHERE signature = ANY($1)")
+            .bind(&accepted.signatures)
             .fetch_optional(&state.db)
             .await?;
         if let Some((id,)) = row {
@@ -347,8 +349,8 @@ async fn store(
             ticket_jti = Some(candidate.jti);
         }
         // Every `sending` candidate this near is past the 10-minute cap (a
-        // younger one returned 503 above): each counts as `unknown` and
-        // raises a staff alert, whether or not its ticket is the one named.
+        // younger one returned 503 above): each is marked `unknown` below,
+        // as the hourly upkeep would, whether or not its ticket is named.
         stale_sending =
             within.iter().filter(|candidate| candidate.status == "sending").map(|candidate| candidate.jti).collect();
     }
@@ -389,8 +391,8 @@ async fn store(
         // Another push stored the mail meanwhile: answer as a repeat.
         drop(error);
         let _ = tx.rollback().await;
-        let stored: Option<(Uuid,)> = sqlx::query_as("SELECT id FROM tin_confirmations WHERE signature = $1")
-            .bind(&accepted.signature)
+        let stored: Option<(Uuid,)> = sqlx::query_as("SELECT id FROM tin_confirmations WHERE signature = ANY($1)")
+            .bind(&accepted.signatures)
             .fetch_optional(&state.db)
             .await?;
         if let Some((id,)) = stored {
@@ -410,6 +412,16 @@ async fn store(
         return Err(try_later());
     }
 
+    // A stale send is marked `unknown` in this transaction, by the same
+    // statement as the hourly upkeep's, so it alerts once: a later
+    // confirmation finds it `unknown`, no longer `sending`.
+    let mut marked: Vec<Uuid> = Vec::new();
+    for jti in stale_sending {
+        if crate::filing::submissions::mark_stale_unknown(&mut *tx, Some(jti)).await? > 0 {
+            marked.push(jti);
+        }
+    }
+
     // 6. The cap: past 1,000 the insert still answers 201, and staff are
     // told once, when the count first passes it.
     let count: i64 = sqlx::query_scalar("SELECT count(*) FROM tin_confirmations WHERE claim_id = $1")
@@ -420,14 +432,24 @@ async fn store(
     tx.commit().await?;
 
     // A `2xx` goes out only after the commit. Alerts name ids only.
-    for jti in &stale_sending {
+    for jti in &marked {
+        let how = match ticket_jti {
+            Some(named) if named == *jti => format!("Confirmation {id} names ticket {jti} on claim {claim_id}."),
+            Some(named) => format!(
+                "Confirmation {id} fits ticket {jti} on claim {claim_id} but names ticket {named}, \
+                 whose send was nearer the BIR's receipt minute."
+            ),
+            None => format!(
+                "Confirmation {id} fits ticket {jti} on claim {claim_id} but names no ticket: another \
+                 send was as near the BIR's receipt minute."
+            ),
+        };
         crate::account::app_sign_in::mail_staff(
             state,
-            "A confirmation named a send that never finished",
+            "A confirmation fits a send that never finished",
             &format!(
-                "Confirmation {id} matched ticket {jti} on claim {claim_id}, whose return was still \
-                 `sending` over 10 minutes after it started. The ticket counted as `unknown`; the \
-                 hourly upkeep will mark it.\n\n\
+                "{how} That ticket's return was still `sending` over 10 minutes after it started, \
+                 so it is now `unknown`, as the hourly upkeep would mark it.\n\n\
                  See docs/design/1.0.1-account-profiles.md, D45."
             ),
         )

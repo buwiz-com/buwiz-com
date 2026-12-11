@@ -28,6 +28,7 @@ use uuid::Uuid;
 use buwiz_cloud::base::crypto;
 use buwiz_cloud::filing::bir_mail::KeyAnswer;
 use buwiz_cloud::filing::confirmations;
+use buwiz_cloud::filing::submissions::{self, Deployment};
 use buwiz_cloud::uptime::keys::hmac_sha256;
 use common::*;
 
@@ -1139,13 +1140,38 @@ async fn a_stale_sending_counts_as_unknown_and_staff_are_mailed(db: PgPool) {
     assert_eq!(response.status(), StatusCode::CREATED);
     let id = confirmation_id(response).await;
     assert_eq!(named_ticket(&site.db, id).await, Some(jti));
-    let notices = site.state.mailer.notices();
-    assert!(
-        notices
-            .iter()
-            .any(|notice| notice.subject.contains("never finished") && notice.text.contains(&jti.to_string())),
-        "staff alert, ids only: {notices:?}"
-    );
+    assert_marked_unknown(&site.db, jti).await;
+    let alerts = stale_alerts(&site);
+    assert_eq!(alerts.len(), 1, "{alerts:?}");
+    assert!(alerts[0].contains(&format!("Confirmation {id} names ticket {jti} on claim {claim}.")), "{alerts:?}");
+}
+
+/// The staff alerts about stale sends, by their text.
+fn stale_alerts(site: &Site) -> Vec<String> {
+    site.state
+        .mailer
+        .notices()
+        .into_iter()
+        .filter(|notice| notice.subject.contains("never finished"))
+        .map(|notice| notice.text.clone())
+        .collect()
+}
+
+async fn send_state(db: &PgPool, jti: Uuid) -> (String, Option<String>, Option<OffsetDateTime>) {
+    sqlx::query_as("SELECT status, error, purged_at FROM submissions WHERE id = $1")
+        .bind(jti)
+        .fetch_one(db)
+        .await
+        .unwrap()
+}
+
+/// The stale send is `unknown` as the confirmation is stored, as the hourly
+/// upkeep marks it.
+async fn assert_marked_unknown(db: &PgPool, jti: Uuid) {
+    let (status, error, purged_at) = send_state(db, jti).await;
+    assert_eq!(status, "unknown");
+    assert_eq!(error.as_deref(), Some("the server stopped while sending"));
+    assert!(purged_at.is_some());
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -1184,13 +1210,11 @@ async fn a_stale_sending_tied_with_a_sent_one_names_nothing_and_mails_staff(db: 
     assert_eq!(response.status(), StatusCode::CREATED);
     let id = confirmation_id(response).await;
     assert_eq!(named_ticket(&site.db, id).await, None);
-    let notices = site.state.mailer.notices();
-    assert!(
-        notices
-            .iter()
-            .any(|notice| notice.subject.contains("never finished") && notice.text.contains(&stale.to_string())),
-        "the tie still mails staff: {notices:?}"
-    );
+    assert_marked_unknown(&site.db, stale).await;
+    let alerts = stale_alerts(&site);
+    assert_eq!(alerts.len(), 1, "the tie still mails staff: {alerts:?}");
+    assert!(alerts[0].contains(&format!("Confirmation {id} fits ticket {stale} on claim {claim} but names no ticket")));
+    assert!(!alerts[0].contains("names ticket"), "{alerts:?}");
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -1228,13 +1252,67 @@ async fn a_stale_sending_behind_a_nearer_sent_one_mails_staff(db: PgPool) {
     assert_eq!(response.status(), StatusCode::CREATED);
     let id = confirmation_id(response).await;
     assert_eq!(named_ticket(&site.db, id).await, Some(near));
-    let notices = site.state.mailer.notices();
+    assert_marked_unknown(&site.db, stale).await;
+    let alerts = stale_alerts(&site);
+    assert_eq!(alerts.len(), 1, "the nearer send wins, the stale one still mails staff: {alerts:?}");
     assert!(
-        notices
-            .iter()
-            .any(|notice| notice.subject.contains("never finished") && notice.text.contains(&stale.to_string())),
-        "the nearer send wins, the stale one still mails staff: {notices:?}"
+        alerts[0].contains(&format!("Confirmation {id} fits ticket {stale} on claim {claim} but names ticket {near},")),
+        "{alerts:?}"
     );
+
+    // A second confirmation that fits the stale send finds it `unknown`:
+    // it names it, and staff hear of it once only.
+    let again = push_mail(&site, "stale-near-again", &mail_for_now()).await;
+    assert_eq!(again.status(), StatusCode::CREATED);
+    let second = confirmation_id(again).await;
+    assert_eq!(named_ticket(&site.db, second).await, Some(stale));
+    assert_eq!(stale_alerts(&site).len(), 1);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_send_marked_unknown_by_a_confirmation_is_left_alone_by_the_upkeep(db: PgPool) {
+    let (site, ana, claim) = ready(&db).await;
+    let device = TestDevice::new(&site.db, ana).await;
+    let jti = add_send(
+        &site.db,
+        ana,
+        device.device_id,
+        claim,
+        "1601Cv2018",
+        "102026",
+        "sending",
+        OffsetDateTime::now_utc() - Duration::minutes(11),
+        None,
+    )
+    .await;
+    // Another stale send the confirmation does not fit (another period):
+    // the upkeep still marks it, so the upkeep did run.
+    let other = add_send(
+        &site.db,
+        ana,
+        device.device_id,
+        claim,
+        "1601Cv2018",
+        "092026",
+        "sending",
+        OffsetDateTime::now_utc() - Duration::minutes(11),
+        None,
+    )
+    .await;
+    let response = push_mail(&site, "stale-upkeep", &mail_for_now()).await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    assert_marked_unknown(&site.db, jti).await;
+    assert_eq!(send_state(&site.db, other).await.0, "sending");
+    let marked = send_state(&site.db, jti).await;
+
+    for deployment in [Deployment::Lab, Deployment::Public] {
+        submissions::upkeep(&site.db, deployment).await.unwrap();
+        // Not re-marked, not purged again: the row is as the confirmation
+        // left it, its purge time included.
+        assert_eq!(send_state(&site.db, jti).await, marked);
+    }
+    assert_marked_unknown(&site.db, other).await;
+    assert_eq!(stale_alerts(&site).len(), 1);
 }
 
 // Repeats
@@ -1638,27 +1716,78 @@ async fn a_stored_mail_pushed_again_after_its_key_is_gone_is_200(db: PgPool) {
     assert_eq!((status, code.as_str()), (StatusCode::UNPROCESSABLE_ENTITY, "delivery_conflict"));
 }
 
-#[sqlx::test(migrations = "./migrations")]
-async fn a_stored_mail_pushed_again_after_its_x_has_passed_is_200(db: PgPool) {
-    let (site, _, _) = ready(&db).await;
-    // Signed with two seconds of life: valid now, expired at the repeat.
-    let key = rsa_key(&keys().rsa2048);
-    let signer = DkimSigner::from_key(key)
+/// `raw` signed for bir.gov.ph with an `x=` `seconds` after its `t=`.
+fn sign_expiring(raw: &[u8], seconds: u64) -> Vec<u8> {
+    let signer = DkimSigner::from_key(rsa_key(&keys().rsa2048))
         .domain("bir.gov.ph")
         .selector(SELECTOR)
         .headers(SIGNED.iter().copied())
-        .expiration(std::time::Duration::from_secs(2));
-    let raw_mail = plain_mail(&good_body());
-    let signature = signer.sign(&raw_mail).unwrap().to_header();
-    let mut mail = signature.into_bytes();
-    mail.extend_from_slice(&raw_mail);
+        .expiration(std::time::Duration::from_secs(seconds));
+    let mut mail = signer.sign(raw).unwrap().to_header().into_bytes();
+    mail.extend_from_slice(raw);
+    mail
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn after_its_x_has_passed_a_stored_mail_is_200_and_a_new_one_is_not_bir(db: PgPool) {
+    let (site, _, _) = ready(&db).await;
+    // Both signed now with ten seconds of life: the first push comes well
+    // inside them, and the wait outlasts them.
+    let stored = sign_expiring(&plain_mail(&good_body()), 10);
+    let fresh = sign_expiring(&plain_mail(&good_body()), 10);
     let delivery_id = delivery("expired");
-    let body = push_body(&delivery_id, TO, now(), &mail);
-    let first = push(&site, &body).await;
+    let first = push(&site, &push_body(&delivery_id, TO, now(), &stored)).await;
     assert_eq!(first.status(), StatusCode::CREATED);
     let id = confirmation_id(first).await;
-    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
-    let second = push(&site, &push_body(&delivery_id, TO, now(), &mail)).await;
-    assert_eq!(second.status(), StatusCode::OK);
-    assert_eq!(confirmation_id(second).await, id);
+    tokio::time::sleep(std::time::Duration::from_secs(12)).await;
+    // The stored mail, pushed again under its delivery id: known by its
+    // signature bytes, no key needed.
+    let again = push(&site, &push_body(&delivery_id, TO, now(), &stored)).await;
+    assert_eq!(again.status(), StatusCode::OK);
+    assert_eq!(confirmation_id(again).await, id);
+    // A mail never stored, its `x=` passed: it counts for nothing.
+    let (status, code) = error_code(push(&site, &push_body(&delivery("expired-new"), TO, now(), &fresh)).await).await;
+    assert_eq!((status, code.as_str()), (StatusCode::UNPROCESSABLE_ENTITY, "not_bir"));
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM tin_confirmations").fetch_one(&site.db).await.unwrap();
+    assert_eq!(count, 1);
+}
+
+/// A mail signed twice for bir.gov.ph: the outer signature covers fewer
+/// headers, so its `b=` differs from the inner one's.
+fn dual_signed() -> (Vec<u8>, Vec<u8>) {
+    let inner = sign_rsa(&plain_mail(&good_body()), "bir.gov.ph", &SIGNED, false);
+    let outer =
+        sign_rsa(&inner, "bir.gov.ph", &["From", "To", "Date", "Content-Type", "Content-Transfer-Encoding"], false);
+    (inner, outer)
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_mail_signed_twice_repeats_under_either_signature(db: PgPool) {
+    let (site, _, _) = ready(&db).await;
+    let (inner, outer) = dual_signed();
+    // Stored under the outer signature, the first that counts.
+    let first = push_mail(&site, "dual", &outer).await;
+    assert_eq!(first.status(), StatusCode::CREATED);
+    let id = confirmation_id(first).await;
+    // Pushed again without the outer signature, under a new delivery id:
+    // the inner one alone still finds it.
+    let again = push_mail(&site, "dual-inner", &inner).await;
+    assert_eq!(again.status(), StatusCode::OK);
+    assert_eq!(confirmation_id(again).await, id);
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM tin_confirmations").fetch_one(&site.db).await.unwrap();
+    assert_eq!(count, 1);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_mail_stored_with_one_signature_repeats_when_a_second_comes_first(db: PgPool) {
+    let (site, _, _) = ready(&db).await;
+    let (inner, outer) = dual_signed();
+    let first = push_mail(&site, "single", &inner).await;
+    assert_eq!(first.status(), StatusCode::CREATED);
+    let id = confirmation_id(first).await;
+    let again = push_mail(&site, "single-outer", &outer).await;
+    assert_eq!(again.status(), StatusCode::OK);
+    assert_eq!(confirmation_id(again).await, id);
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM tin_confirmations").fetch_one(&site.db).await.unwrap();
+    assert_eq!(count, 1);
 }

@@ -50,7 +50,9 @@ impl Default for StoreLinks {
     }
 }
 
-#[derive(Clone, Debug)]
+/// `Debug` is written out below: it prints every setting except the
+/// secrets, which read `[redacted]`.
+#[derive(Clone)]
 pub struct Config {
     pub host: String,
     pub port: u16,
@@ -96,7 +98,7 @@ pub struct Config {
     pub tin_push_secret: Option<Zeroizing<String>>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub enum MailConfig {
     /// Writes sign-in codes to the log. Development only.
     Log,
@@ -107,7 +109,7 @@ pub enum MailConfig {
 }
 
 /// A Turnstile widget's keys (`TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY`).
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct TurnstileConfig {
     /// Public: the sign-in pages carry it.
     pub site_key: String,
@@ -115,6 +117,64 @@ pub struct TurnstileConfig {
     /// Where a form post's token is checked: [`TURNSTILE_VERIFY_URL`],
     /// or a test's own.
     pub verify_url: String,
+}
+
+/// What `Debug` prints in place of a secret.
+struct Redacted;
+
+impl std::fmt::Debug for Redacted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("[redacted]")
+    }
+}
+
+impl std::fmt::Debug for Config {
+    /// Every field by name; the database URL (it holds a password), the
+    /// document key and the push secret read `[redacted]`. A field added
+    /// later prints only once it is named here.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Config")
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("database_url", &Redacted)
+            .field("account_origin", &self.account_origin)
+            .field("extra_origins", &self.extra_origins)
+            .field("secure_cookies", &self.secure_cookies)
+            .field("document_key", &Redacted)
+            .field("admin_emails", &self.admin_emails)
+            .field("mail", &self.mail)
+            .field("turnstile", &self.turnstile)
+            .field("trust_list", &self.trust_list)
+            .field("downloads_url", &self.downloads_url)
+            .field("forms_origin", &self.forms_origin)
+            .field("github_api_url", &self.github_api_url)
+            .field("app_sign_in_minutes", &self.app_sign_in_minutes)
+            .field("sign_in_limits", &self.sign_in_limits)
+            .field("stores", &self.stores)
+            .field("tin_push_secret", &self.tin_push_secret.as_ref().map(|_| Redacted))
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for MailConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Log => f.write_str("Log"),
+            Self::Resend { from, .. } => {
+                f.debug_struct("Resend").field("api_key", &Redacted).field("from", from).finish()
+            }
+        }
+    }
+}
+
+impl std::fmt::Debug for TurnstileConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TurnstileConfig")
+            .field("site_key", &self.site_key)
+            .field("secret_key", &Redacted)
+            .field("verify_url", &self.verify_url)
+            .finish()
+    }
 }
 
 /// Cloudflare's endpoint that checks a Turnstile token.
@@ -519,6 +579,56 @@ pub fn tin_push_secret() -> anyhow::Result<Option<Zeroizing<String>>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn debug_prints_every_secret_as_redacted() {
+        // Every field is named, so a new one breaks this literal until it is
+        // added here and, if it is a secret, redacted in Debug.
+        let config = Config {
+            host: "127.0.0.1".into(),
+            port: 3008,
+            database_url: "postgres://buwiz:SECRET-database-password@db/buwiz".into(),
+            account_origin: "https://account.example".into(),
+            extra_origins: vec!["https://api.example".into()],
+            secure_cookies: true,
+            document_key: [0xA5; 32],
+            admin_emails: vec!["staff@example.test".into()],
+            mail: MailConfig::Resend { api_key: "SECRET-resend-key".into(), from: "noreply@example.test".into() },
+            turnstile: Some(TurnstileConfig {
+                site_key: "public-site-key".into(),
+                secret_key: "SECRET-turnstile-key".into(),
+                verify_url: TURNSTILE_VERIFY_URL.into(),
+            }),
+            trust_list: Some("public.trust.list".into()),
+            downloads_url: "https://downloads.example".into(),
+            forms_origin: "https://forms.example".into(),
+            github_api_url: "https://api.github.example".into(),
+            app_sign_in_minutes: 5,
+            sign_in_limits: Default::default(),
+            stores: Default::default(),
+            tin_push_secret: Some(Zeroizing::new("SECRET-push-secret-of-32-characters!".into())),
+        };
+        let printed = format!("{config:?}");
+        assert!(!printed.contains("SECRET-"), "a secret printed: {printed}");
+        // The document key's bytes (0xA5 = 165) never print either.
+        assert!(!printed.contains("165, 165"), "the document key printed: {printed}");
+        for redacted in [
+            "database_url: [redacted]",
+            "document_key: [redacted]",
+            "api_key: [redacted]",
+            "secret_key: [redacted]",
+            "tin_push_secret: Some([redacted])",
+        ] {
+            assert!(printed.contains(redacted), "{redacted} missing: {printed}");
+        }
+        // The rest still prints, so the output stays useful.
+        for shown in ["public-site-key", "noreply@example.test", "https://account.example", "port: 3008"] {
+            assert!(printed.contains(shown), "{shown} missing: {printed}");
+        }
+        let unset = Config { tin_push_secret: None, mail: MailConfig::Log, turnstile: None, ..config };
+        let printed = format!("{unset:?}");
+        assert!(printed.contains("tin_push_secret: None") && printed.contains("mail: Log"), "{printed}");
+    }
 
     #[test]
     fn the_in_app_code_lasts_five_minutes_unless_set_from_one_to_thirty() {

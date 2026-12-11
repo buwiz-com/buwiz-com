@@ -1924,9 +1924,10 @@ its own folder; the eBIRForms release CI uploads each version as:
 - `ebirforms/releases/v{VERSION}/{file}`: the installers, never changed once
   uploaded.
 - `ebirforms/releases/v{VERSION}/manifest.json`: the version, `published_at`
-  and, for each file, its platform (`macos`, `windows`, `linux`, `android`),
+  and, for each file, its platform (`macos`, `windows`, `linux`),
   arch (`arm64`, `x64`, `universal`), kind (`dmg`, `msi`, `exe`, `appimage`,
-  `deb`, `rpm`, `targz`, `sh`, `apk`), file name, size and SHA-256.
+  `deb`, `rpm`, `targz`, `sh`), file name, size and SHA-256. Android is
+  store-only: release APKs are not copied to the downloads bucket.
 
 Nothing is released until `ebirforms/latest.json` exists. To release a
 version, copy its `manifest.json` there (with `Cache-Control: max-age=60`);
@@ -1939,15 +1940,25 @@ workflow writes `bot/latest.json` itself (`docs/release.md` in `buwiz-bot`),
 and there is no root fallback.
 
 The server reads them at most once a minute, so a change shows within about
-a minute. While neither exists, `/download` and the home page say "Coming
-soon". Once one exists, `/download` lists every file with its size and
-SHA-256 and joins the sitemap, the home page has one Download button for
-the visitor's device, and `/download/{mac,windows,linux,android}`
-(`?kind=deb` and so on for a particular file) redirects, uncached, to the
-installer: by default the Mac's universal DMG, the Windows x64 EXE, the
-Linux x64 DEB, and the Android APK. A platform with no file says "Coming
-soon". Each download is counted per app, version, file and Manila day in
-`download_counts` (`app` is `ebirforms`).
+a minute. Store links and their `live` flags are configuration
+(`APP_STORE_*`, `MAC_APP_STORE_*`, `MICROSOFT_STORE_*`, `GOOGLE_PLAY_*`);
+a store that is not live is not shown. `/download` lists official store
+badges first. Desktop installer facts have size and SHA-256, as secondary
+links where a store is live; `/download` is indexable and joins the sitemap
+once any store link is live or a desktop release exists. The home page has
+one Download button for the visitor's device.
+`/download/{ios,mac,windows,linux,android}`
+redirects, uncached, first to a live store: the App Store for iPhone and
+iPad, the Microsoft Store for Windows, Google Play for Android, and the Mac
+App Store for macOS once live. Without a live store, desktop platforms use
+the installer: by default the Mac's universal DMG, the Windows x64 EXE and
+the Linux x64 DEB. Phones are store-only; Android and iOS never fall back
+to a file. `?kind=deb` and so on ask for a particular desktop installer
+file. A desktop platform with no file says "Coming soon". Each download is
+counted per app, version, file and Manila day in `download_counts` (`app` is
+`ebirforms`); store clicks use arch `store` and the store name as kind. A
+store redirect never waits for `latest.json`; its count uses the last version
+already in memory, or an empty version before one is known.
 
 If the bucket can't be reached or `latest.json` is broken, the server keeps
 the last good one, or says "Coming soon" if it never had one. File names

@@ -17,6 +17,8 @@ use sqlx::PgPool;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
+use crate::base::config::{StoreLink, StoreLinks};
+
 /// How long a fetched `latest.json` is used before asking again.
 const REFRESH: Duration = Duration::from_secs(60);
 
@@ -31,10 +33,12 @@ pub enum Platform {
     Windows,
     Linux,
     Android,
+    Ios,
 }
 
 impl Platform {
-    pub const ALL: [Platform; 4] = [Platform::Mac, Platform::Windows, Platform::Linux, Platform::Android];
+    pub const ALL: [Platform; 5] =
+        [Platform::Mac, Platform::Windows, Platform::Linux, Platform::Android, Platform::Ios];
 
     /// The path segment of `/download/{platform}`.
     pub fn slug(self) -> &'static str {
@@ -43,6 +47,7 @@ impl Platform {
             Platform::Windows => "windows",
             Platform::Linux => "linux",
             Platform::Android => "android",
+            Platform::Ios => "ios",
         }
     }
 
@@ -57,6 +62,7 @@ impl Platform {
             Platform::Windows => "windows",
             Platform::Linux => "linux",
             Platform::Android => "android",
+            Platform::Ios => "ios",
         }
     }
 
@@ -66,6 +72,7 @@ impl Platform {
             "windows" => Some(Platform::Windows),
             "linux" => Some(Platform::Linux),
             "android" => Some(Platform::Android),
+            "ios" => Some(Platform::Ios),
             _ => None,
         }
     }
@@ -120,12 +127,11 @@ pub enum Kind {
     TarGz,
     /// The Linux install script, `curl … | sh`; always `universal`.
     Sh,
-    Apk,
 }
 
 impl Kind {
-    const ALL: [Kind; 9] =
-        [Kind::Dmg, Kind::Msi, Kind::Exe, Kind::AppImage, Kind::Deb, Kind::Rpm, Kind::TarGz, Kind::Sh, Kind::Apk];
+    const ALL: [Kind; 8] =
+        [Kind::Dmg, Kind::Msi, Kind::Exe, Kind::AppImage, Kind::Deb, Kind::Rpm, Kind::TarGz, Kind::Sh];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -137,7 +143,6 @@ impl Kind {
             Kind::Rpm => "rpm",
             Kind::TarGz => "targz",
             Kind::Sh => "sh",
-            Kind::Apk => "apk",
         }
     }
 
@@ -155,7 +160,6 @@ impl Kind {
             Kind::Rpm => "Fedora, Red Hat, openSUSE (.rpm)",
             Kind::TarGz => "Any Linux (.tar.gz)",
             Kind::Sh => "Install script (.sh)",
-            Kind::Apk => "APK",
         }
     }
 
@@ -165,7 +169,6 @@ impl Kind {
             Kind::Dmg => Platform::Mac,
             Kind::Msi | Kind::Exe => Platform::Windows,
             Kind::AppImage | Kind::Deb | Kind::Rpm | Kind::TarGz | Kind::Sh => Platform::Linux,
-            Kind::Apk => Platform::Android,
         }
     }
 }
@@ -268,6 +271,11 @@ impl Release {
         Ok(Self { version, published_at, files })
     }
 
+    /// Whether this release has a desktop installer (macOS, Windows or Linux).
+    pub fn has_desktop_file(&self) -> bool {
+        self.files.iter().any(|file| matches!(file.platform, Platform::Mac | Platform::Windows | Platform::Linux))
+    }
+
     /// The files for `platform`, in the manifest's order.
     pub fn files_for(&self, platform: Platform) -> impl Iterator<Item = &File> {
         self.files.iter().filter(move |file| file.platform == platform)
@@ -287,7 +295,7 @@ impl Release {
 
 /// Lower is better: a Mac gets the universal build, Windows the x64
 /// installer (EXE before MSI, which is for IT departments), Linux the x64
-/// deb, Android the APK.
+/// deb. Phones have no direct installer.
 fn rank(file: &File) -> (usize, usize) {
     let arch = |order: &[Arch]| order.iter().position(|arch| *arch == file.arch).unwrap_or(order.len());
     let kind = |order: &[Kind]| order.iter().position(|kind| *kind == file.kind).unwrap_or(order.len());
@@ -298,7 +306,7 @@ fn rank(file: &File) -> (usize, usize) {
             kind(&[Kind::Deb, Kind::Rpm, Kind::TarGz, Kind::AppImage]),
             arch(&[Arch::X64, Arch::Universal, Arch::Arm64]),
         ),
-        Platform::Android => (arch(&[Arch::Universal, Arch::Arm64, Arch::X64]), 0),
+        Platform::Android | Platform::Ios => (arch(&[Arch::Universal, Arch::Arm64, Arch::X64]), 0),
     }
 }
 
@@ -356,10 +364,11 @@ pub fn guess_device(user_agent: &str) -> Option<Device> {
 }
 
 /// A guess at the visitor's platform from `User-Agent`, to highlight its
-/// download. iPhones, iPads and Chromebooks get `None`.
+/// download. Chromebooks and devices we cannot tell get `None`.
 pub fn guess_platform(user_agent: &str) -> Option<Platform> {
     match guess_device(user_agent) {
         Some(Device::Platform(platform)) => Some(platform),
+        Some(Device::Ios) => Some(Platform::Ios),
         _ => None,
     }
 }
@@ -373,6 +382,64 @@ pub fn is_download(user_agent: &str) -> bool {
         && !["bot", "crawl", "spider", "slurp", "preview", "facebookexternalhit", "headless", "lighthouse"]
             .iter()
             .any(|word| agent.contains(word))
+}
+
+/// An official store a platform's download can go to first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Store {
+    AppStore,
+    MacAppStore,
+    MicrosoftStore,
+    GooglePlay,
+}
+
+impl Store {
+    /// Its configured listing.
+    pub fn link(self, stores: &StoreLinks) -> &StoreLink {
+        match self {
+            Store::AppStore => &stores.app_store,
+            Store::MacAppStore => &stores.mac_app_store,
+            Store::MicrosoftStore => &stores.microsoft_store,
+            Store::GooglePlay => &stores.google_play,
+        }
+    }
+
+    /// `kind` in `download_counts`; `arch` is `store`, so a store click is
+    /// distinct from every file download without a migration.
+    fn count_name(self) -> &'static str {
+        match self {
+            Store::AppStore => "app-store",
+            Store::MacAppStore => "mac-app-store",
+            Store::MicrosoftStore => "microsoft-store",
+            Store::GooglePlay => "google-play",
+        }
+    }
+
+    /// The vendored official badge and its accessible name.
+    pub fn badge(self) -> (&'static str, &'static str) {
+        match self {
+            Store::AppStore => ("/assets/stores/app-store.svg", "Download on the App Store"),
+            Store::MacAppStore => ("/assets/stores/mac-app-store.svg", "Download on the Mac App Store"),
+            Store::MicrosoftStore => ("/assets/stores/microsoft-store.svg", "Get it from the Microsoft Store"),
+            Store::GooglePlay => ("/assets/stores/google-play.svg", "Get it on Google Play"),
+        }
+    }
+}
+
+/// The store `platform` uses, before any installer it may also have.
+pub fn store_for(platform: Platform) -> Option<Store> {
+    match platform {
+        Platform::Ios => Some(Store::AppStore),
+        Platform::Android => Some(Store::GooglePlay),
+        Platform::Windows => Some(Store::MicrosoftStore),
+        Platform::Mac => Some(Store::MacAppStore),
+        Platform::Linux => None,
+    }
+}
+
+/// The configured listing for `platform`'s store, when it has one.
+pub fn store_link(platform: Platform, stores: &StoreLinks) -> Option<&StoreLink> {
+    store_for(platform).map(|store| store.link(stores))
 }
 
 /// The app this server hands out: its folder in the bucket, and its name in
@@ -396,6 +463,23 @@ pub async fn count(db: &PgPool, app: &str, version: &str, file: &File) -> sqlx::
     .bind(file.platform.manifest_name())
     .bind(file.arch.name())
     .bind(file.kind.name())
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// Counts one click that went to `store` for `platform`. No migration:
+/// `arch` is `store` and `kind` is the store, both text in the existing row.
+pub async fn count_store(db: &PgPool, app: &str, version: &str, platform: Platform, store: Store) -> sqlx::Result<()> {
+    sqlx::query(
+        "INSERT INTO download_counts (app, day, version, platform, arch, kind, count)
+         VALUES ($1, (now() AT TIME ZONE 'Asia/Manila')::date, $2, $3, 'store', $4, 1)
+         ON CONFLICT (app, day, version, platform, arch, kind) DO UPDATE SET count = download_counts.count + 1",
+    )
+    .bind(app)
+    .bind(version)
+    .bind(platform.manifest_name())
+    .bind(store.count_name())
     .execute(db)
     .await?;
     Ok(())
@@ -466,6 +550,13 @@ impl Downloads {
     /// The app whose installers these are, for [`count`] and [`totals`].
     pub fn app(&self) -> &'static str {
         self.app
+    }
+
+    /// The version already in memory, without asking for `latest.json`.
+    /// Store redirects use this label only: they never wait for the
+    /// manifest. Before the first manifest is known there is no version.
+    pub fn last_known_version(&self) -> Option<String> {
+        self.cache.lock().expect("downloads cache").release.as_ref().map(|release| release.version.clone())
     }
 
     /// The released version, or `None` while nothing is. A failed refresh
@@ -587,10 +678,10 @@ mod tests {
             entry("windows", "x64", "dmg", "Buwiz.dmg"),
             serde_json::json!({"platform": "linux", "kind": "deb"}),
             serde_json::json!({"platform": "linux", "arch": "x64", "kind": "deb", "file": "b.deb", "size": 1, "sha256": "nothex"}),
-            entry("android", "universal", "apk", "Buwiz_1.2.0.apk"),
+            entry("linux", "x64", "deb", "buwiz_1.2.0_amd64.deb"),
         ]);
         assert_eq!(release.files.len(), 1);
-        assert_eq!(release.files[0].name, "Buwiz_1.2.0.apk");
+        assert_eq!(release.files[0].name, "buwiz_1.2.0_amd64.deb");
     }
 
     #[test]
@@ -599,7 +690,7 @@ mod tests {
             assert!(is_version(version), "{version}");
         }
         for version in ["1.2", "1.2.0.0", "v1.2.0", "1.2.0-beta", "1..0", "1.2.x", "../1.2.0", ""] {
-            let json = manifest(version, vec![entry("android", "universal", "apk", "Buwiz.apk")]);
+            let json = manifest(version, vec![entry("linux", "x64", "deb", "buwiz_amd64.deb")]);
             assert!(Release::parse(&json, BASE).is_err(), "{version}");
         }
         assert!(Release::parse(b"not json", BASE).is_err());
@@ -617,7 +708,6 @@ mod tests {
             entry("linux", "arm64", "appimage", "linux-arm.AppImage"),
             entry("linux", "x64", "appimage", "linux-x64.AppImage"),
             entry("linux", "x64", "rpm", "linux.rpm"),
-            entry("android", "arm64", "apk", "android-arm.apk"),
         ]);
         let pick = |platform, kind| release.pick(platform, kind, None).map(|file| file.name.as_str());
         assert_eq!(pick(Platform::Mac, None), Some("mac-universal.dmg"));
@@ -626,8 +716,7 @@ mod tests {
         assert_eq!(pick(Platform::Linux, None), Some("linux.deb"));
         assert_eq!(pick(Platform::Linux, Some(Kind::AppImage)), Some("linux-x64.AppImage"));
         assert_eq!(pick(Platform::Linux, Some(Kind::Rpm)), Some("linux.rpm"));
-        assert_eq!(pick(Platform::Linux, Some(Kind::Apk)), None);
-        assert_eq!(pick(Platform::Android, None), Some("android-arm.apk"));
+        assert_eq!(pick(Platform::Android, None), None);
 
         // What the release CI uploads today: the defaults fall back to it.
         let today = self::release(vec![
@@ -697,8 +786,11 @@ mod tests {
                 "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/130.0 Mobile Safari/537.36",
                 Some(Platform::Android),
             ),
-            ("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148", None),
-            ("Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148", None),
+            (
+                "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148",
+                Some(Platform::Ios),
+            ),
+            ("Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148", Some(Platform::Ios)),
             ("Mozilla/5.0 (X11; CrOS x86_64 14541.0.0) AppleWebKit/537.36 Chrome/130.0 Safari/537.36", None),
             ("curl/8.7.1", None),
             ("", None),
@@ -761,8 +853,8 @@ mod tests {
     const OWN: &str = "/ebirforms/latest.json";
     const ROOT: &str = "/latest.json";
 
-    fn apk(version: &str) -> Vec<u8> {
-        manifest(version, vec![entry("android", "universal", "apk", "Buwiz.apk")])
+    fn release_manifest(version: &str) -> Vec<u8> {
+        manifest(version, vec![entry("macos", "universal", "dmg", format!("Buwiz-{version}.dmg").as_str())])
     }
 
     #[tokio::test]
@@ -772,7 +864,7 @@ mod tests {
         let downloads = Downloads::with_refresh(&base, APP, true, Duration::ZERO);
         assert!(downloads.latest().await.is_none(), "never a good manifest: not released");
 
-        bucket.put(ROOT, apk("1.2.0"));
+        bucket.put(ROOT, release_manifest("1.2.0"));
         assert_eq!(downloads.latest().await.unwrap().version, "1.2.0");
         bucket.put(ROOT, b"{broken".to_vec());
         assert_eq!(downloads.latest().await.unwrap().version, "1.2.0", "kept the last good one");
@@ -786,7 +878,7 @@ mod tests {
         let (bucket, base) = FakeBucket::start().await;
         let downloads = Downloads::new(&base, APP, true);
         assert!(downloads.latest().await.is_none());
-        bucket.put(OWN, apk("1.2.0"));
+        bucket.put(OWN, release_manifest("1.2.0"));
         assert!(downloads.latest().await.is_none(), "still the answer from a moment ago");
     }
 
@@ -800,7 +892,7 @@ mod tests {
         assert_eq!(release.files[0].url, format!("{base}/ebirforms/releases/v1.3.0/Buwiz-1.3.0.dmg"));
 
         // With a root one too, the app's own wins.
-        bucket.put(ROOT, apk("1.2.0"));
+        bucket.put(ROOT, release_manifest("1.2.0"));
         assert_eq!(downloads.latest().await.unwrap().version, "1.3.0");
         // A broken own one keeps the last good release, not the older root.
         bucket.put(OWN, b"{broken".to_vec());
@@ -817,7 +909,7 @@ mod tests {
         assert_eq!(release.files[0].url, format!("{base}/releases/v1.2.0/Buwiz-1.2.0.dmg"));
 
         // The app's own appears: it is read from then on.
-        bucket.put(OWN, apk("1.3.0"));
+        bucket.put(OWN, release_manifest("1.3.0"));
         assert_eq!(downloads.latest().await.unwrap().version, "1.3.0");
         // And taken back, the root one again.
         bucket.delete(OWN);
@@ -827,11 +919,11 @@ mod tests {
     #[tokio::test]
     async fn the_bot_reads_only_its_own_latest_json() {
         let (bucket, base) = FakeBucket::start().await;
-        bucket.put(ROOT, apk("1.2.0"));
+        bucket.put(ROOT, release_manifest("1.2.0"));
         let bot = Downloads::with_refresh(&base, BOT_APP, false, Duration::ZERO);
         assert_eq!(bot.app(), "bot");
         assert!(bot.latest().await.is_none(), "the root latest.json is eBIRForms', not the bot's");
-        bucket.put(OWN, apk("1.3.0"));
+        bucket.put(OWN, release_manifest("1.3.0"));
         assert!(bot.latest().await.is_none(), "nor is ebirforms/latest.json");
 
         bucket.put("/bot/latest.json", manifest("0.4.0", vec![entry("macos", "universal", "dmg", "Buwiz-Bot.dmg")]));

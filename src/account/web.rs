@@ -338,6 +338,14 @@ pub(crate) const ASSETS: &[(&str, &str, &[u8])] = &[
     ("brand/icon-maskable-512.png", "image/png", include_bytes!("../assets/brand/icon-maskable-512.png")),
     ("brand/apple-touch-icon.png", "image/png", include_bytes!("../assets/brand/apple-touch-icon.png")),
     ("brand/og-image.png", "image/png", include_bytes!("../assets/brand/og-image.png")),
+    // Official store badges. Sources: Apple https://developer.apple.com/app-store/marketing/guidelines/images/badge-download-on-the-app-store.svg
+    // and https://developer.apple.com/app-store/marketing/guidelines/images/badge-download-on-the-mac-app-store.svg; Microsoft https://get.microsoft.com/images/en-us%20dark.svg;
+    // Google Play Partner Marketing Hub, asset Badge_GetItOnGP_enus_Digital_Fullcolor_GooglePlay from
+    // https://partnermarketinghub.withgoogle.com/brands/google-play/google-play/lockups-icons-badges/.
+    ("stores/app-store.svg", "image/svg+xml", include_bytes!("../assets/stores/app-store.svg")),
+    ("stores/mac-app-store.svg", "image/svg+xml", include_bytes!("../assets/stores/mac-app-store.svg")),
+    ("stores/microsoft-store.svg", "image/svg+xml", include_bytes!("../assets/stores/microsoft-store.svg")),
+    ("stores/google-play.svg", "image/svg+xml", include_bytes!("../assets/stores/google-play.svg")),
     (
         "demo/1601c-october-2026.html",
         "text/html; charset=utf-8",
@@ -644,12 +652,23 @@ struct DownloadQuery {
     arch: Option<String>,
 }
 
-/// The released installer for a platform (`?kind=deb&arch=arm64` and so on
-/// to choose one), with a 302 the browser does not keep, so a newly
-/// released version is what the next click gets. An unknown processor is
-/// x64; on Linux a missing one is too, and a missing or unknown kind is the
-/// deb. Nothing released: the download page, which says what is coming.
-/// No such file: the platform on that page, with the choice made there.
+/// A query value that is present and not empty. `?kind=` and `?arch=`
+/// mean no choice, as the key's absence does.
+fn present(value: Option<&String>) -> Option<&str> {
+    match value {
+        Some(value) if !value.is_empty() => Some(value.as_str()),
+        _ => None,
+    }
+}
+
+/// The platform's official store first, or its released installer when the
+/// store is not live (or on Linux, which has none). `?kind=deb&arch=arm64`
+/// and so on choose an installer explicitly, so the desktop page's
+/// secondary installer links still download files while the bare platform
+/// route goes to the store. An unknown processor is x64; on Linux a
+/// missing one is too, and a missing or unknown kind is the deb. Nothing
+/// released: the download page, which says what is coming. No such file:
+/// the platform on that page, with the choice made there.
 async fn download(
     State(state): State<AppState>,
     Path(platform): Path<String>,
@@ -661,15 +680,33 @@ async fn download(
     let Some(platform) = Platform::from_slug(&platform).filter(|_| !is_app_host(host)) else {
         return StatusCode::NOT_FOUND.into_response();
     };
+    let installer_asked = present(query.kind.as_ref()).is_some() || present(query.arch.as_ref()).is_some();
+    let phone = matches!(platform, Platform::Android | Platform::Ios);
+    if (!installer_asked || phone)
+        && let Some(store) = downloads::store_for(platform)
+        && store.link(&state.config.stores).live
+    {
+        // A store redirect never waits for `latest.json`. Count it under
+        // the version already in memory; before one is known the version
+        // field is empty, which means exactly that.
+        let version = state.downloads.last_known_version().unwrap_or_default();
+        return hand_out_store(&state, &method, &headers, &version, platform, store).await;
+    }
+    // Phones are store-only. Until the store is live there is nothing to
+    // hand out, not even an APK already in an older manifest.
+    if phone {
+        return found(&format!("/download#{}", platform.slug()));
+    }
     let Some(release) = state.downloads.latest().await else {
         return found("/download");
     };
     let linux = platform == Platform::Linux;
-    let arch = match query.arch.as_deref() {
+    let arch = match present(query.arch.as_ref()) {
         Some(name) => Some(Arch::from_name(name).filter(|arch| *arch != Arch::Universal).unwrap_or(Arch::X64)),
         None => linux.then_some(Arch::X64),
     };
-    let asked = query.kind.as_deref().map(|name| Kind::from_name(name).filter(|kind| kind.platform() == platform));
+    let asked =
+        present(query.kind.as_ref()).map(|name| Kind::from_name(name).filter(|kind| kind.platform() == platform));
     // `None` when asked for a kind this platform has not got.
     let kind = match asked {
         _ if linux => Some(Some(asked.flatten().unwrap_or(Kind::Deb))),
@@ -706,6 +743,26 @@ async fn install_linux_script(State(state): State<AppState>, method: Method, hea
                 .into_response()
         }
     }
+}
+
+/// Sends the browser on to a platform's store, counting that the click went
+/// to the store rather than to a file (see [`downloads::count_store`]).
+async fn hand_out_store(
+    state: &AppState,
+    method: &Method,
+    headers: &HeaderMap,
+    version: &str,
+    platform: Platform,
+    store: downloads::Store,
+) -> Response {
+    let agent = headers.get(header::USER_AGENT).and_then(|value| value.to_str().ok()).unwrap_or_default();
+    if method != Method::HEAD
+        && downloads::is_download(agent)
+        && let Err(error) = downloads::count_store(&state.db, state.downloads.app(), version, platform, store).await
+    {
+        tracing::warn!(%error, store = ?store, "could not count a store download");
+    }
+    found(&store.link(&state.config.stores).url)
 }
 
 /// Sends the browser on to `file`, counting the download (see

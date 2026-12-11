@@ -109,6 +109,16 @@ impl Site {
         Self { db, router: buwiz_cloud::app(state.clone()), state }
     }
 
+    /// [`Site::with_downloads`] with its settings changed by `change`.
+    pub fn with_downloads_config(db: PgPool, downloads_url: &str, change: impl FnOnce(&mut Config)) -> Self {
+        let mut config = test_config(downloads_url, vec![STAFF.into()]);
+        change(&mut config);
+        let key = ed25519_dalek::SigningKey::from_bytes(&[9; 32]);
+        let sender = SenderLink::new("http://127.0.0.1:9", Zeroizing::new("unused".into()));
+        let state = AppState::new(config, db.clone(), DocumentStore::Database, key, sender);
+        Self { db, router: buwiz_cloud::app(state.clone()), state }
+    }
+
     /// [`Site::with_mailbox`] with its settings changed by `change`.
     pub fn with_config(db: PgPool, change: impl FnOnce(&mut Config)) -> Self {
         let mut config = test_config(NO_DOWNLOADS, vec![STAFF.into()]);
@@ -302,6 +312,7 @@ fn test_config(downloads_url: &str, admin_emails: Vec<String>) -> Config {
         github_api_url: "http://127.0.0.1:9".into(),
         app_sign_in_minutes: 5,
         sign_in_limits: Default::default(),
+        stores: Default::default(),
     }
 }
 

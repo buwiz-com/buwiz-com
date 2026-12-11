@@ -758,7 +758,7 @@ plus a `verification` object:
     "required_if_company": ["authority"],
     "documents": [
       {"kind": "tin_id", "filename": "id.png", "content_type": "image/png",
-       "size_bytes": 81234}
+       "size_bytes": 81234, "sha256": "<hex>"}
     ],
     "fix": {"reasons": [{"code": "blurry", "label": "Blurry photo",
                          "message": "A photo is too blurry to read."}],
@@ -773,8 +773,10 @@ plus a `verification` object:
   company's name — the server cannot tell, so the app asks it when the
   taxpayer type is not individual, and staff send the claim back with
   `authority_missing` as today) and `[]` on a personal one.
-- `documents` lists the papers present; a kind missing from it has no
-  file. The app polls this to watch papers arrive, its own or the phone's.
+- `documents` lists the papers present, one shape everywhere (the same
+  object 8.2's answer returns); a kind missing from it has no file.
+  `supporting` papers attached on the website are listed too — the app
+  sees them, though it cannot add one.
 - `fix` is null unless the row is `needs_fix`; then the reason codes are
   `blurry`, `name_mismatch`, `wrong_document`, `tin_mismatch`,
   `authority_missing`, each with the label and message staff picked, and
@@ -793,7 +795,8 @@ Content-Type: image/png
 ```
 
 - `kind` unknown is `404 not_found`; a kind the row's kind of TIN does not
-  take is `400 wrong_documents`.
+  take is `400 wrong_documents`, and so is `supporting` — those papers
+  stay on the website.
 - The row must be open — `unverified`, `pending` or `needs_fix`; anything
   else is `409 files_locked`. Every write audits: `file_added`,
   `file_replaced` or `file_removed` from source `app` (`handoff` for the
@@ -860,7 +863,8 @@ A desktop has no camera; the phone does. The app asks for a one-time
 link and shows it as a QR of the full link — there is no short URL — and
 the owner opens it on the phone —
 no sign-in there — photographs the missing papers into the row and taps
-Done. The app polls section 8.1 and sees each paper arrive.
+Done. The app polls `GET …/handoff` below alone: its `received` tells of
+each paper as it lands.
 
 ```http
 POST /api/tax-profiles/{id}/handoff
@@ -897,8 +901,10 @@ Answer `201`:
   never a name, never a stored paper. It can add or retake those kinds
   only; it cannot remove or download anything. Its pages carry
   `Referrer-Policy: no-referrer`, `Cache-Control: no-store` and
-  `X-Robots-Tag: noindex`; every post checks the same origin. A
-  per-network limit on `/handoff/` stands besides the per-sign-in one.
+  `X-Robots-Tag: noindex`; every post checks the same origin. Per-network
+  limits on `/handoff/` stand besides the per-sign-in one: 30 opens and
+  60 posts in 10 minutes, and past them the same dead-link page answers —
+  the limit itself tells nothing either.
 - `GET /api/tax-profiles/{id}/handoff` lets the computer show where the
   link stands: `200 {"handoff": {"state": "waiting"|"opened"|"done"|"expired",
   "expires_at": …, "received": ["tin_id"]}}` for the row's latest link,

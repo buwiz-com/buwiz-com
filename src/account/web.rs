@@ -29,6 +29,7 @@ use crate::account::mcp;
 use crate::account::notice::Notice;
 use crate::account::oauth;
 use crate::account::pin_reset;
+use crate::account::profile_details;
 use crate::account::roles::{self, Power, Role, Staff};
 use crate::account::tin::Tin;
 use crate::account::tin_claims_api;
@@ -161,6 +162,10 @@ pub fn router(state: AppState, pages: topcoat::router::Router) -> Router {
         .route("/handoff/bind", post(handoff::bind_link))
         .route("/handoff/documents", post(handoff::post_documents).layer(DefaultBodyLimit::max(CLAIM_BODY_LIMIT)))
         .route("/handoff/done", post(handoff::post_done))
+        .route(
+            "/api/tax-profiles/{id}/details",
+            signed(&state, get(profile_details::get_details).put(profile_details::put_details)),
+        )
         // Submission relay.
         .route(
             "/api/submissions",

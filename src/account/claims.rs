@@ -38,6 +38,7 @@ use uuid::Uuid;
 use crate::account::accounts::Account;
 use crate::account::notice::Notice;
 use crate::account::oauth::Bearer;
+use crate::account::profile_details;
 use crate::account::roles::{self, Power, Role};
 use crate::account::tin::Tin;
 use crate::base::config::Config;
@@ -277,7 +278,7 @@ pub const MAX_NAME_BYTES: usize = 200;
 /// Trimmed registered and trade names, or why they cannot be used: no
 /// registered name ([`Notice::NameMissing`]), or one of them over
 /// [`MAX_NAME_BYTES`] ([`Notice::NameTooLong`]).
-fn check_names(registered_name: &str, trade_name: &str) -> Result<(String, Option<String>), Notice> {
+pub(crate) fn check_names(registered_name: &str, trade_name: &str) -> Result<(String, Option<String>), Notice> {
     let registered_name = registered_name.trim();
     let trade_name = trade_name.trim();
     if registered_name.is_empty() {
@@ -2106,8 +2107,20 @@ pub async fn tax_profiles(
     let full = bearer.sees_full_tins();
     let include: Vec<&str> =
         query.get("include").map(|include| include.split(',').map(str::trim).collect()).unwrap_or_default();
+    // Other scopes read the list as before, without the 1.0.1 details fields.
+    let wants_details = include.contains(&"all") && include.contains(&"details") && full;
     if include.contains(&"all") {
-        let profiles = all_profiles(&state.db, bearer.account.id, full, &state.config.account_origin).await?;
+        let mut entries = all_profiles(&state.db, bearer.account.id, full, &state.config.account_origin).await?;
+        if wants_details {
+            profile_details::add_details_to_profiles(
+                &state.db,
+                &state.config.document_key,
+                bearer.account.id,
+                &mut entries,
+            )
+            .await?;
+        }
+        let profiles: Vec<Value> = entries.into_iter().map(|entry| entry.json).collect();
         return Ok(Json(json!({ "include": "all", "profiles": profiles })));
     }
     let profiles = if include.contains(&"pending") {
@@ -2129,6 +2142,11 @@ pub const PROFILE_READS_WINDOW: Duration = Duration::minutes(10);
 /// only when the person presses its button.
 pub const PROFILE_ADDS_PER_SIGN_IN: u32 = 10;
 pub const PROFILE_ADDS_WINDOW: Duration = Duration::hours(1);
+/// Writes of tax profile details one sign-in may make in
+/// [`PROFILE_WRITES_WINDOW`]. They are small and explicit, but still
+/// writes, so a retry loop does not turn into unlimited database work.
+pub const PROFILE_WRITES_PER_SIGN_IN: u32 = 60;
+pub const PROFILE_WRITES_WINDOW: Duration = Duration::hours(1);
 /// Once a limiter's map of sign-ins is full (100,000 in one window), the
 /// sign-ins new in that window share this many times one sign-in's
 /// limit, not counted by sign-in. Each needs a signed-in token, so real
@@ -2142,6 +2160,8 @@ pub struct ProfileLimits {
     pub reads: RateLimiter<Uuid>,
     /// `POST /api/tax-profiles`.
     pub adds: RateLimiter<Uuid>,
+    /// `PUT /api/tax-profiles/{id}/details`.
+    pub writes: RateLimiter<Uuid>,
 }
 
 impl Default for ProfileLimits {
@@ -2156,6 +2176,11 @@ impl Default for ProfileLimits {
                 PROFILE_ADDS_PER_SIGN_IN,
                 PROFILE_ADDS_WINDOW,
                 PROFILE_ADDS_PER_SIGN_IN * PAST_FULL_SIGN_INS,
+            ),
+            writes: RateLimiter::with_overflow_budget(
+                PROFILE_WRITES_PER_SIGN_IN,
+                PROFILE_WRITES_WINDOW,
+                PROFILE_WRITES_PER_SIGN_IN * PAST_FULL_SIGN_INS,
             ),
         }
     }
@@ -2258,6 +2283,7 @@ struct ListedClaim {
     tin_root: String,
     branch_code: String,
     registered_name: String,
+    trade_name: Option<String>,
     status: String,
     paused: bool,
     decided_at: Option<OffsetDateTime>,
@@ -2272,7 +2298,12 @@ struct ListedClaim {
 /// can send come first, then paused ones, both in the order they became
 /// active; then the rest, oldest first. Only the BIR app (`full`) gets the
 /// TIN, filing permissions, the links and the staff's note.
-async fn all_profiles(db: &PgPool, account_id: Uuid, full: bool, origin: &str) -> sqlx::Result<Vec<Value>> {
+async fn all_profiles(
+    db: &PgPool,
+    account_id: Uuid,
+    full: bool,
+    origin: &str,
+) -> sqlx::Result<Vec<profile_details::ProfileListEntry>> {
     let rows: Vec<ListedClaim> = sqlx::query_as(&format!(
         "SELECT {LISTED_COLUMNS} FROM tin_claims
          WHERE account_id = $1 AND {}
@@ -2290,11 +2321,25 @@ async fn all_profiles(db: &PgPool, account_id: Uuid, full: bool, origin: &str) -
         gate::Standing::Paused => (1, row.decided_at),
         _ => (2, None),
     });
-    Ok(listed.into_iter().map(|(standing, row)| listed_json(&standing, &row, full, origin)).collect())
+    Ok(listed
+        .into_iter()
+        .map(|(standing, row)| {
+            let json = listed_json(&standing, &row, full, origin);
+            profile_details::ProfileListEntry {
+                json,
+                id: row.id,
+                tin_root: row.tin_root.clone(),
+                branch_code: row.branch_code.clone(),
+                registered_name: row.registered_name.clone(),
+                trade_name: row.trade_name.clone().unwrap_or_default(),
+            }
+        })
+        .collect())
 }
 
 /// The columns of a [`ListedClaim`].
-const LISTED_COLUMNS: &str = "id, tin_root, branch_code, registered_name, status, paused_at IS NOT NULL AS paused,
+const LISTED_COLUMNS: &str =
+    "id, tin_root, branch_code, registered_name, trade_name, status, paused_at IS NOT NULL AS paused,
      decided_at, fix_reasons, fix_note";
 
 /// One claim of this account as `include=all` lists it.

@@ -38,6 +38,7 @@ pub async fn delete_page(cx: &Cx) -> Result<impl View> {
                             <li>"Your email address and your account."</li>
                             <li>"Every device and sign-in. The Buwiz apps and any AI agent are signed out."</li>
                             <li>"Every TIN on your account, with the files you sent for it and what was read from them."</li>
+                            <li>"The details kept for each TIN (its address, RDO and ZIP codes, phone, email, line of business, taxpayer type and, for a person, birth date), stored sealed."</li>
                             <li>"The records of every return you sent through Buwiz, with their receipts and the send permissions (tickets) issued for them."</li>
                             <li>"Your place in the BIR queue, and the records of BIR outages kept for you, proofs of outage included."</li>
                             <li>"The records of the sign-in codes mailed to you."</li>

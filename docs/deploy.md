@@ -1595,6 +1595,73 @@ order:
 Going further back runs 25's down file first, then 24's and the others as
 [above](#migration-24-audit-lines-from-the-app); each commits on its own.
 
+## Migration 26 (the phone hand-off)
+
+The release with the app's papers API (`/api/tax-profiles/{id}/…`,
+[relay-protocol.md](relay-protocol.md#8-papers-from-the-app-s1)) runs
+migration 26 when it starts. It widens two checks, each the same way (the
+wider check added `NOT VALID`, validated, the old one dropped and the new
+one given its name, so no column is ever without a check):
+- `claim_audit_action_check` also takes `handoff_created` and
+  `file_added` (`file_replaced` and `file_removed` it already had);
+- `claim_audit_source_check` also takes `handoff`.
+
+It adds the table `claim_handoffs` (one row per phone link: the claim,
+its account, the app's sign-in, the token's SHA-256 — the token itself is
+never stored — the kinds the link was made for, `created_at`,
+`expires_at`, `opened_at` and the binder secret's hash once a phone is
+bound, the kinds it `received` and its upload count, and `used_at` when
+Done was tapped or a newer link ended it), deleted with its claim, its
+account or its sign-in, with an index on `(claim_id, created_at)`. No
+existing row changes. The transaction is short and the checks validate
+against rows that all pass, so the ACCESS EXCLUSIVE lock on `claim_audit`
+is held seconds at most; each wait is bounded by the 10-second lock
+timeout, and behind a longer one the migration fails, records nothing and
+the server does not start, as for [migration 25](#migration-25-pin-resets).
+The release before it (at 25) refuses to start on a database at 26.
+
+**Before you deploy.** The database is at 25 (read-only, expected `25`):
+```sql
+SELECT max(version) FROM _sqlx_migrations;                           -- 25
+```
+Then deploy as above (keep the previous binaries, check 6, `deploy.sh`).
+
+**Rolling back to 25.** The way back is forward only once the app's API
+adds a paper or a phone link is made or used: the release before this one
+cannot hold their audit lines, and they are the only record of what the
+app or the phone added. Precisely, the down file refuses, deleting and
+changing nothing, while any `claim_audit` line is one only this release
+writes: action `handoff_created` or `file_added` — the app's own uploads
+write `file_added` too, not only the phone's — or source `handoff`. Audit
+lines are kept forever, so after one upload or hand-off the refusal is
+for good.
+The `claim_handoffs` rows themselves do not block: a link lives ten
+minutes at most, so a live one dies with the rollback and the app simply
+makes another on the way back up. Do not delete or change the blocking
+rows to get past it; a fix goes forward, in a new release. First,
+read-only:
+```sql
+SELECT count(*) FROM claim_audit
+ WHERE action IN ('handoff_created', 'file_added') OR source = 'handoff';  -- 0
+```
+Then, the release stopped:
+1. Stop the release as above, until
+   `systemctl is-active buwiz.service` prints `inactive`.
+2. Run the down file, with a lock timeout set first:
+   ```sh
+   python3 /root/buwiz-psql.py down migrations/0026_claim_handoffs.down.sql
+   python3 /root/buwiz-psql.py ro "SELECT max(version) FROM _sqlx_migrations"   # must be 25
+   ```
+   It drops `claim_handoffs` and puts the two checks back exactly. If it
+   refuses (a paper was added or a link was made since the query), stop as above.
+3. Put the previous binaries back and start them, as
+   [above](#putting-the-previous-binaries-back). If this release's binary
+   starts instead, it runs migration 26 again, and the rollback starts
+   over at 1.
+
+Going further back runs 26's down file first, then 25's and the others as
+[above](#migration-24-audit-lines-from-the-app); each commits on its own.
+
 ## Cloudflare rules for sign-in
 
 Set in the Cloudflare dashboard on the buwiz.com zone, not by this

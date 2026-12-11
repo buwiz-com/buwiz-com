@@ -261,6 +261,7 @@ async fn seed_moves_an_active_or_waiting_tin_and_a_rerun_changes_nothing(db: PgP
         ("tin", Text("000123457")),
         ("registered_name", Text("W")),
         ("tin_id", File("tin.png", PNG)),
+        ("selfie", File("me.png", PNG)),
     ];
     site.upload("/tins/claims", &waiting_cookie, &parts).await;
     let waiting_claim = site.newest_claim(waiting).await;
@@ -1062,6 +1063,7 @@ async fn an_ending_made_by_an_earlier_seed_run_is_named_as_such(db: PgPool) {
         ("tin", Text("000123457")),
         ("registered_name", Text("W")),
         ("tin_id", File("tin.png", PNG)),
+        ("selfie", File("me.png", PNG)),
     ];
     site.upload("/tins/claims", &waiting_cookie, &parts).await;
     let _ = waiting;

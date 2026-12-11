@@ -1412,14 +1412,15 @@ the file name.
 | `422 not_confirmation` | No `File name:` line (D44) |
 | `422 file_tin_mismatch` | The file name reads (D44) and its TIN is not the address's root |
 | `404 no_address` | No approved row holds the root (D45) |
-| `404 no_owner` | No approved row holds the file name's branch, or the head office for a name that gives none (D45) |
-| `201` `{"confirmation":{"id":"…"}}` | Stored |
-| `503 try_later` | At any step: the BIR's signing key could not be fetched for now (D44), a return the mail may confirm is still being sent (D45), or the database failed |
+| `404 no_owner` | No approved row holds the file name's branch or, for a name that gives none, no row can take it (D45) |
+| `201` `{"confirmation":{"id":"…"}}` | Stored, past 1,000 confirmations on the row too (D45) |
+| `503 try_later` | At any step: the BIR's signing key could not be fetched for now (D44), a return the mail may confirm has been `sending` for less than 10 minutes (D45), or the database failed |
 
-"The same mail" means the same `b=` value in the signature D44 accepts. Two
-pushes of one mail at the same time end as one `201` and one `200`. A `2xx`
-goes out only after the commit. The signature is compared in constant
-time, and the body is read only up to the limit.
+"The same mail" means the same signature bytes (the `b=` value decoded) in
+the signature D44 accepts. Two pushes of one mail at the same time end as
+one `201` and one `200`. A `2xx` goes out only after the commit. The
+push's signature is compared in constant time, and the body is read only
+up to the limit.
 
 ### 11.3 What the mail server does with the answer
 

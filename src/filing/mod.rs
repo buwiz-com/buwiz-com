@@ -4,6 +4,8 @@
 //! [`crate::sender`]. See `docs/relay.md`.
 
 pub mod apple_models;
+pub mod bir_mail;
+pub mod confirmations;
 pub mod devices;
 pub mod envelope;
 pub mod gate;

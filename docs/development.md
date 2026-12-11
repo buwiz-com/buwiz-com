@@ -17,6 +17,7 @@ and `src/base/config.rs`.
 | `GITHUB_API_URL` | Where Buwiz Bot's GitHub star count is read (default `https://api.github.com`; [bot-site.md](bot-site.md)) |
 | `S3_ENDPOINT`, `S3_REGION`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | The claim file store. Without them, files go to Postgres |
 | `TICKET_SIGNING_KEY`, `RECEIPT_SIGNING_KEY`, `SENDER_URL`, `SENDER_SECRET`, `BIR_*` | The relay ([relay.md](relay.md)) |
+| `TIN_PUSH_SECRET` | The BIR-confirmation push's shared secret; unset keeps the push dark (relay-protocol.md §11) |
 | `OCR_MODEL_DIR` | The OCR models, with `--features ocr` |
 | `AUTO_VERIFY` | Automatic activation of a TIN from its TIN ID photo ([accounts.md](accounts.md#automatic-activation-auto_verify)). Off unless exactly `on`; any other value, or none, is off. Read once at start |
 | `HOST`, `PORT`, `RUST_LOG` | Listening address and logs |

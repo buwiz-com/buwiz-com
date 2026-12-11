@@ -92,6 +92,14 @@ pub async fn run() -> anyhow::Result<()> {
 
     let address = format!("{}:{}", config.host, config.port);
     let state = AppState::new(config, db, documents, ticket_key, sender);
+    // When the push's secret is set, the checker is built with system DNS;
+    // without the secret the endpoint stays dark.
+    let state = if state.config.tin_push_secret.is_some() {
+        let checker = filing::bir_mail::Checker::system().context("could not build the BIR-confirmation checker")?;
+        state.with_bir_mail(checker)
+    } else {
+        state
+    };
     #[cfg(unix)]
     if let Some(mut pokes) = pokes {
         let state = state.clone();
@@ -128,6 +136,9 @@ pub async fn run() -> anyhow::Result<()> {
                 }
                 if let Err(error) = account::profile_details::upkeep(&state.db).await {
                     tracing::error!(error = ?error, "tax profile details upkeep failed");
+                }
+                if let Err(error) = filing::confirmations::upkeep(&state.db).await {
+                    tracing::error!(error = ?error, "confirmations retention upkeep failed");
                 }
                 uptime::hourly(&state, time::OffsetDateTime::now_utc()).await;
                 tokio::time::sleep(std::time::Duration::from_secs(3600)).await;

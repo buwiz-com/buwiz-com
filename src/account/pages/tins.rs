@@ -191,7 +191,8 @@ async fn tin_card(claim: ClaimRow) -> Result<impl View> {
         _ => ("Checked", ""),
     };
     let papers = if claim.kind == "personal" { "your TIN ID" } else { "your papers" };
-    let verify_with = if claim.kind == "personal" { "your TIN ID" } else { "your Form 2303 and a government ID" };
+    let verify_with =
+        if claim.kind == "personal" { "your TIN ID and a selfie" } else { "your Form 2303 and a government ID" };
     let reasons: Vec<&str> =
         claim.fix_reasons.iter().filter_map(|code| claims::fix_reason(code)).map(|(_, message)| message).collect();
     let withdraw = format!("/tins/claims/{}/withdraw", claim.id);

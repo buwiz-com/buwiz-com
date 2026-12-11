@@ -545,14 +545,21 @@ pub async fn live_sessions(db: &PgPool, account_id: Uuid) -> i64 {
 
 /// A stand-in for R2: objects kept in memory by path.
 #[derive(Clone, Default)]
-pub struct FakeObjects(Arc<Mutex<HashMap<String, Vec<u8>>>>);
+pub struct FakeObjects(Arc<Mutex<HashMap<String, Vec<u8>>>>, Arc<std::sync::atomic::AtomicBool>);
 
 impl FakeObjects {
+    /// Makes every DELETE answer 500 (`on` true) or work again: the retry
+    /// tests' lever.
+    pub fn fail_deletes(&self, on: bool) {
+        self.1.store(on, std::sync::atomic::Ordering::Relaxed);
+    }
+
     /// Serves the store on a free port; returns it and a [`DocumentStore`]
     /// that talks to it.
     pub async fn start() -> (Self, DocumentStore) {
         let objects = Self::default();
         let shared = objects.0.clone();
+        let failing = objects.1.clone();
         let app = axum::Router::new().route(
             "/{*key}",
             axum::routing::any(move |method: Method, uri: Uri, body: Bytes| {
@@ -570,6 +577,9 @@ impl FakeObjects {
                             None => StatusCode::NOT_FOUND.into_response(),
                         },
                         Method::DELETE => {
+                            if failing.load(std::sync::atomic::Ordering::Relaxed) {
+                                return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+                            }
                             objects.remove(&path);
                             StatusCode::NO_CONTENT.into_response()
                         }

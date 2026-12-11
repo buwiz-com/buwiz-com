@@ -137,7 +137,7 @@ async fn a_tin_added_without_papers_is_not_verified(db: PgPool) {
     assert!(shown.contains("status-unverified") && shown.contains(">help</span>Not verified</span>"), "{shown}");
     assert!(shown.contains(r#"<li class="done">Saved</li>"#) && shown.contains(">Papers</li>"), "{shown}");
     assert!(!shown.contains(">Sent</li>"), "{shown}");
-    assert!(shown.contains(r#"<p class="tin-note unverified">Not verified yet. You can prepare and save returns for this TIN in the app. To send them to the BIR, verify it with your TIN ID.</p>"#), "{shown}");
+    assert!(shown.contains(r#"<p class="tin-note unverified">Not verified yet. You can prepare and save returns for this TIN in the app. To send them to the BIR, verify it with your TIN ID and a selfie.</p>"#), "{shown}");
     assert!(
         shown.contains(&format!(r#"href="/tins/claims/{claim}/verify""#)) && shown.contains("Verify to send"),
         "{shown}"

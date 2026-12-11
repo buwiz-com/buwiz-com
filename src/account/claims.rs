@@ -472,7 +472,7 @@ async fn save(
     };
     if let Err(error) = committed {
         // The rows rolled back; drop the objects that made it to storage.
-        store.delete_all(&uploaded).await;
+        delete_leftover_objects(db, store, &uploaded).await;
         return Err(error);
     }
     tracing::info!(%claim_id, %account_id, kind = kind.as_str(), papers_later, "tin claim submitted");
@@ -531,7 +531,7 @@ pub async fn send_papers(
         Err(error) => Err(error),
     };
     if let Err(error) = committed {
-        store.delete_all(&uploaded).await;
+        delete_leftover_objects(db, store, &uploaded).await;
         return Err(error);
     }
     tracing::info!(%claim_id, %account_id, "papers sent for a tin saved without them");
@@ -590,6 +590,23 @@ pub async fn resend(
         .collect();
     replaced.sort_unstable();
     replaced.dedup();
+    // The fix page's rule is the verify page's: the papers the claim carries
+    // after the resend — the kinds kept, the replaced ones gone, the new ones
+    // added — must cover what the kind requires (a personal TIN its TIN ID
+    // and a selfie), or the fix is refused before anything changes.
+    let kept: Vec<DocumentKind> = sqlx::query_scalar::<_, String>(
+        "SELECT DISTINCT kind FROM claim_documents WHERE claim_id = $1 AND purged_at IS NULL",
+    )
+    .bind(claim_id)
+    .fetch_all(&mut *tx)
+    .await?
+    .iter()
+    .filter_map(|kind| DocumentKind::parse(kind))
+    .filter(|kind| !replaced.contains(&kind.as_str()))
+    .collect();
+    let mut after: Vec<DocumentKind> = checked.iter().map(|(upload, _)| upload.kind).collect();
+    after.extend(kept);
+    check_required(kind, &after).map_err(SubmitError::Invalid)?;
     let purged: Vec<Option<String>> = sqlx::query_scalar(
         "UPDATE claim_documents SET ciphertext = NULL, nonce = NULL, purged_at = now()
          WHERE claim_id = $1 AND kind = ANY($2) AND purged_at IS NULL
@@ -615,7 +632,7 @@ pub async fn resend(
         Err(error) => Err(error),
     };
     if let Err(error) = committed {
-        store.delete_all(&uploaded).await;
+        delete_leftover_objects(db, store, &uploaded).await;
         return Err(error);
     }
     store.delete_all(&purged.into_iter().flatten().collect::<Vec<_>>()).await;
@@ -1619,7 +1636,7 @@ pub async fn replace_document(
     let new_id = match committed {
         Ok(new_id) => new_id,
         Err(error) => {
-            store.delete_all(&uploaded).await;
+            delete_leftover_objects(db, store, &uploaded).await;
             return Err(error);
         }
     };
@@ -1727,7 +1744,7 @@ pub async fn put_document(
     let new_id = match committed {
         Ok(new_id) => new_id,
         Err(error) => {
-            store.delete_all(&uploaded).await;
+            delete_leftover_objects(db, store, &uploaded).await;
             return Err(error);
         }
     };
@@ -1876,11 +1893,18 @@ pub struct HandoffLink {
 pub const HANDOFF_TTL: Duration = Duration::minutes(10);
 
 /// The hourly upkeep: papers on a row never sent for review are drafts,
-/// deleted — row and object — 30 days after upload (the server design,
-/// D20; the privacy policy says so).
+/// deleted — row and object — 30 days after upload (D20).
 pub async fn upkeep(db: &PgPool, store: &DocumentStore) -> sqlx::Result<()> {
     // Hand-off links died long before their rows prune: a week past expiry.
     sqlx::query("DELETE FROM claim_handoffs WHERE expires_at < now() - make_interval(days => 7)").execute(db).await?;
+    // A reading that outlived its file's purge (written before the FOR SHARE
+    // recheck, or in the small window it cannot close) goes with the file.
+    sqlx::query(
+        "DELETE FROM document_readings r USING claim_documents d
+         WHERE d.id = r.document_id AND d.purged_at IS NOT NULL",
+    )
+    .execute(db)
+    .await?;
     loop {
         let mut tx = db.begin().await?;
         // A send-for-review can land between reading the status and purging:
@@ -1918,7 +1942,50 @@ pub async fn upkeep(db: &PgPool, store: &DocumentStore) -> sqlx::Result<()> {
         tx.commit().await?;
         store.delete_all(&keys.into_iter().flatten().collect::<Vec<_>>()).await;
     }
+    // Object deletes that failed at their purge, delete or rollback: retry
+    // them now. A record drops only once the store confirms the object is
+    // gone — deleting a missing object already counts as done — so "deleted"
+    // holds even against a store that was down at the worst moment.
+    let retries: Vec<String> =
+        sqlx::query_scalar("SELECT object_key FROM document_object_retries ORDER BY created_at LIMIT 100")
+            .fetch_all(db)
+            .await?;
+    if !retries.is_empty() && store.is_objects() {
+        let failed = store.delete_each(&retries).await;
+        let gone: Vec<&String> = retries.iter().filter(|key| !failed.iter().any(|(key_, _)| key_ == *key)).collect();
+        sqlx::query("DELETE FROM document_object_retries WHERE object_key = ANY($1)")
+            .bind(gone.into_iter().cloned().collect::<Vec<_>>())
+            .execute(db)
+            .await?;
+    }
     Ok(())
+}
+
+/// Deletes `keys` from the store after a rollback — the rows never landed,
+/// so no trigger saw them: keys the store refuses go into
+/// `document_object_retries` here, exactly what the trigger writes for the
+/// paths that have a row.
+pub(crate) async fn delete_leftover_objects(db: &PgPool, store: &DocumentStore, keys: &[String]) {
+    if keys.is_empty() {
+        return;
+    }
+    let failed = store.delete_each(keys).await;
+    for (key, error) in &failed {
+        tracing::error!(%key, error = ?error, "could not delete a claim document object; the upkeep retries it");
+    }
+    if failed.is_empty() || !store.is_objects() {
+        return;
+    }
+    let keys: Vec<&String> = failed.iter().map(|(key, _)| key).collect();
+    if let Err(error) = sqlx::query(
+        "INSERT INTO document_object_retries (object_key) SELECT * FROM unnest($1::text[]) ON CONFLICT DO NOTHING",
+    )
+    .bind(keys.into_iter().cloned().collect::<Vec<_>>())
+    .execute(db)
+    .await
+    {
+        tracing::error!(error = ?error, "could not record object deletes for retry");
+    }
 }
 
 /// The app asks for a phone link for the account's own open claim, for

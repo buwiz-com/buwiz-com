@@ -166,13 +166,16 @@ pub async fn queue_claim(state: &AppState, claim_id: Uuid) {
 
 /// Reads one document from the start, replacing any reading it had. For a
 /// file just stored or replaced; other kinds than the TIN ID and Form 2303,
-/// and deleted files, are skipped. Never fails the caller: problems are
+/// and deleted files, are skipped. The row is read `FOR SHARE`: a purge
+/// committing at the same time is waited out and the file then skipped, so
+/// no reading outlives the purge. Never fails the caller: problems are
 /// logged.
 pub async fn queue_document(state: &AppState, document_id: Uuid) {
     let job: sqlx::Result<Option<Uuid>> = sqlx::query_scalar(
         "INSERT INTO document_readings (id, document_id, status)
          SELECT $1, d.id, 'reading' FROM claim_documents d
          WHERE d.id = $2 AND d.kind = ANY($3) AND d.purged_at IS NULL
+         FOR SHARE OF d
          ON CONFLICT (document_id) DO UPDATE SET id = EXCLUDED.id, status = 'reading', engine = NULL,
              engine_version = NULL, fields = NULL, confidence = NULL, tin_match = NULL, name_match = NULL,
              error = NULL, created_at = now(), read_at = NULL

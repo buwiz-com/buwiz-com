@@ -218,105 +218,6 @@ No answer says whether another account holds the TIN: adding one that
 another account holds, active or not, reads exactly like adding a free
 one, and a refusal speaks of this account's own row only.
 
-### Tax profile details
-
-A tax profile's details sync between the account owner's devices. They are
-per account, TIN root and branch code. The server keeps only this explicit
-list of fields:
-
-| field | rule |
-|---|---|
-| `taxpayer_type` | one of `Individual`, `Corporation`, `Partnership`, `Cooperative`, `Estate`, `Trust` |
-| `registered_name` | non-empty after trimming, at most 200 bytes |
-| `trade_name` | at most 200 bytes |
-| `registered_address` | at most 500 bytes |
-| `zip_code` | exactly 4 digits |
-| `rdo_code` | a code in the official RDO list; split offices end in `A` or `B` |
-| `phone` | a Philippine mobile or landline number, at most 32 characters as written |
-| `email` | `name@host.domain` shape, at most 254 bytes |
-| `line_of_business` | at most 200 bytes |
-| `birth_date` | `YYYY-MM-DD`, a real date not in the future; only for `Individual` |
-
-Any other field is refused, including PINs, authenticator secrets, keys,
-mail passwords and OAuth tokens: those never leave the device. Text is
-trimmed before storage; an empty optional text field is stored as absent.
-`null` is the same as omitting the field.
-
-`GET /api/tax-profiles/{tin}/details` (BIR app only, scope `app`) answers:
-
-```json
-{
-  "tin": "000-123-453-00000",
-  "version": 3,
-  "updated_at": 1767225600,
-  "details": {
-    "taxpayer_type": "Individual",
-    "registered_name": "Dela Cruz Juan",
-    "registered_address": "1 Example Street, Pasig",
-    "zip_code": "1600",
-    "rdo_code": "040",
-    "phone": "09170000000",
-    "email": "juan@example.test",
-    "line_of_business": "Consulting",
-    "birth_date": "1990-01-15"
-  }
-}
-```
-
-`version` starts at 0 before the first write, with `details` empty and
-`updated_at` null. The response also carries `ETag: "<version>"`. A TIN
-that is not a live profile on this account answers `404 not_found`; the
-answer never says whether another account has it.
-
-`PUT /api/tax-profiles/{tin}/details` replaces the whole details object.
-It must carry the version the writer read, either as `If-Match:
-"<version>"` or as `"expected_version"` in the JSON body. If both are
-present they must agree. Version 0 means no details have been written yet.
-The body is:
-
-```json
-{
-  "expected_version": 3,
-  "details": { "registered_address": "2 Example Street, Pasig" }
-}
-```
-
-Because the write is a replacement, a field omitted from `details` is
-removed. A matching write answers `200` in the GET shape with the version
-raised by one. A mismatch answers `409`
-`{"error":{"code":"version_conflict","message":"the profile details changed on another device; read them again"}}`;
-the writer must GET again and merge instead of overwriting blindly.
-
-`GET /api/tax-profiles?include=details` returns every listed profile with
-`details`, `details_version` and `details_updated_at` in the same call. It
-may be combined as `include=all,details` or `include=pending,details`.
-Asking for `details` requires the BIR app's scope; any other scope answers
-`403 insufficient_scope`.
-
-The details JSON is encrypted at rest with the same AES-256-GCM document
-key and random nonce construction as claim documents. The account id, TIN
-root and branch code are the associated data, so a ciphertext cannot be
-moved to another profile. The database stores only the key tuple, version,
-timestamps, nonce and ciphertext. Deleting the account deletes the row by
-cascade.
-
-| HTTP | `code` | When |
-|---|---|---|
-| 401 | `invalid_token` | Missing, expired or revoked token |
-| 403 | `insufficient_scope` | Not the BIR app's token |
-| 404 | `not_found` | No live profile with this TIN on this account |
-| 400 | `bad_request` | Not the JSON shape asked for, a bad TIN, or a missing/mismatched version carrier |
-| 400 | `field_not_allowed` | A field outside the explicit list |
-| 400 | `bad_taxpayer_type` | Unknown taxpayer type |
-| 400 | `name_missing` | `registered_name` is empty after trimming |
-| 400 | `value_too_long` | A text field is over its limit |
-| 400 | `bad_zip_code` | ZIP is not exactly 4 digits |
-| 400 | `bad_rdo_code` | RDO is not in the official list |
-| 400 | `bad_phone` | Phone is not a Philippine mobile or landline number |
-| 400 | `bad_email` | Email does not have the required shape |
-| 400 | `bad_birth_date` | Birth date is not a real past `YYYY-MM-DD`, or is present for a non-individual |
-| 409 | `version_conflict` | The expected version is not the stored version |
-
 ## 2. Open the pipe
 
 Open a WebSocket to `relay_path` on the same server (`wss://`), with the
@@ -807,3 +708,120 @@ Admin needs a second source the owner trusts that does not pass through
 the relay: for example the key the official eBIRForms client ships, or a
 BIR notice. A key is never obtained by connecting to the BIR from a Buwiz
 machine.
+
+## 9. Tax profile details
+
+A tax profile's details sync between the account owner's devices. They are
+keyed by account, TIN root and branch code, and are reached through the
+account's own live tax profile row. The server keeps only this explicit
+list of fields:
+
+| field | rule |
+|---|---|
+| `taxpayer_type` | one of `individual`, `corporation`, `partnership`, `cooperative`, `estate`, `trust` |
+| `registered_name` | non-empty after trimming, at most 200 bytes |
+| `trade_name` | at most 200 bytes; an empty string means none |
+| `registered_address` | at most 500 bytes |
+| `zip_code` | exactly 4 digits |
+| `rdo_code` | a code in the official RDO list; split offices end in `A` or `B` |
+| `phone` | a Philippine mobile or landline number, at most 32 characters as written |
+| `email` | `name@host.domain` shape, at most 254 bytes |
+| `line_of_business` | at most 200 bytes |
+| `birth_date` | `YYYY-MM-DD`, a real date not in the future; only for `individual` |
+
+Any other field is refused, including PINs, authenticator secrets, keys,
+mail passwords and OAuth tokens: those never leave the device. Text is
+trimmed before storage; an empty optional text field is stored as absent.
+`null` is the same as omitting the field.
+
+`registered_name` and `trade_name` have one home: the tax profile row.
+Details answers include them read-only. A `PUT` may change them only while
+the row is `unverified`; they are written to the row in the same
+transaction. Once the row is no longer `unverified`, a different name in
+`PUT` answers `409 name_locked`. After that a name changes only through
+send-for-review on a `needs_fix` row.
+
+`GET /api/tax-profiles/{id}/details` (BIR app only, scope `app`) answers:
+
+```json
+{
+  "version": 3,
+  "updated_at": 1767225600,
+  "details": {
+    "taxpayer_type": "individual",
+    "registered_name": "Dela Cruz Juan",
+    "trade_name": "Juan's Services",
+    "registered_address": "1 Example Street, Pasig",
+    "zip_code": "1600",
+    "rdo_code": "040",
+    "phone": "09170000000",
+    "email": "juan@example.test",
+    "line_of_business": "Consulting",
+    "birth_date": "1990-01-15"
+  }
+}
+```
+
+`{id}` is the row id the TIN list returns, not a TIN. `version` starts at
+0 before the first write; `updated_at` is then null and `details` carries
+the row's names. An id that is not one of the caller's own live rows
+answers `404 not_found`; the answer never says whether another account has
+that row or TIN.
+
+`PUT /api/tax-profiles/{id}/details` replaces the whole details object. It
+sends exactly one version carrier, the body:
+
+```json
+{
+  "version": 3,
+  "details": { "registered_address": "2 Example Street, Pasig" }
+}
+```
+
+`version` is the version last read, or 0 when there is none. Because the
+write is a replacement, a field omitted from `details` is removed. A
+matching write answers `200` in the GET shape with the version raised by
+one. A stale version answers `409` with `current` carrying the stored
+details and version:
+
+```json
+{
+  "error": {
+    "code": "version_conflict",
+    "message": "The profile details changed on another device. Read them again before writing."
+  },
+  "current": {
+    "version": 4,
+    "updated_at": 1767225900,
+    "details": { "registered_name": "Dela Cruz Juan", "trade_name": "" }
+  }
+}
+```
+
+The writer must merge against `current` instead of overwriting blindly.
+
+`GET /api/tax-profiles?include=all,details` (BIR app scope) adds each
+row's `details`, `details_version` and `details_updated_at` in the same
+call, so a new device syncs in one read. It counts toward the TIN list's
+limit. Other scopes read the list as before, without the details fields.
+
+The details JSON is encrypted at rest with the same AES-256-GCM document
+key and random nonce construction as claim documents. The account id, TIN
+root and branch code are the associated data, so a ciphertext cannot be
+moved to another profile. The database stores only that key tuple,
+version, timestamps, the writing sign-in's id, nonce and ciphertext. It
+does not write a claim audit line. Deleting the account deletes the row by
+cascade; the hourly upkeep deletes it once the account has no live row for
+that TIN and branch.
+
+| HTTP | `code` | When |
+|---|---|---|
+| 401 | `invalid_token` | Missing, expired or revoked token |
+| 403 | `insufficient_scope` | Not the BIR app's token |
+| 404 | `not_found` | No live row with this id on this account |
+| 400 | `bad_request` | Not the JSON shape asked for |
+| 400 | `unknown_field` | A field outside the explicit list; the answer has a top-level `field` |
+| 400 | `bad_field` | A field's value fails its rule, including a bad version; the answer has a top-level `field` |
+| 409 | `name_locked` | A name would change after the row stopped being `unverified` |
+| 409 | `version_conflict` | The body's version is not the stored version; the answer has a top-level `current` |
+| 429 | `rate_limited` | Over the per-sign-in write or list limit, with `Retry-After` |

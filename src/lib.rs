@@ -83,7 +83,7 @@ pub async fn run() -> anyhow::Result<()> {
         .context("could not connect to DATABASE_URL")?;
     migrate(&db).await.context("migrations failed")?;
 
-    let documents = config::document_store(config.secure_cookies)?;
+    let documents = config::document_store(config.public_deployment())?;
     let ticket_key = config::ticket_key(config.secure_cookies)?;
     let sender = match config::sender_url(config.secure_cookies)? {
         Some((url, secret)) => SenderLink::new(&url, secret),
@@ -114,7 +114,7 @@ pub async fn run() -> anyhow::Result<()> {
         let state = state.clone();
         async move {
             loop {
-                if let Err(error) = submissions::upkeep(&state.db).await {
+                if let Err(error) = submissions::upkeep(&state.db, submissions::Deployment::of(&state.config)).await {
                     tracing::error!(error = ?error, "submission upkeep failed");
                 }
                 if let Err(error) = account::verify::upkeep(&state.db).await {

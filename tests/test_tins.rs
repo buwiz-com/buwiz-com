@@ -9,7 +9,7 @@ mod common;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use buwiz_cloud::filing::gate;
-use buwiz_cloud::filing::submissions::{self, RelayStart};
+use buwiz_cloud::filing::submissions::{self, Deployment, RelayStart};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -252,7 +252,7 @@ async fn the_gate_lets_an_active_test_tin_send(db: PgPool) {
     assert_eq!(gate::of_claim(&site.db, ana, claim).await.unwrap(), gate::Standing::Sendable { claim_id: claim });
 
     let id: Uuid = stored["id"].as_str().unwrap().parse().unwrap();
-    match submissions::claim_for_relay(&site.db, ana, id).await.unwrap() {
+    match submissions::claim_for_relay(&site.db, ana, id, Deployment::Lab).await.unwrap() {
         RelayStart::Send(_) => {}
         RelayStart::Answer(other) => panic!("{other:?}"),
     }

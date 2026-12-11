@@ -733,7 +733,9 @@ would start a send (`POST /api/tickets`, `POST /api/submissions`, `POST
 is answered `503` with code `restarting`, `Retry-After: 30` and `no-store`
 before anything starts, so no app begins a send on a process about to
 exit (every app reads that code as "not sent" and tries again later; it is
-no TIN refusal, and never an `unknown`). Everything else, and every
+no TIN refusal, and never an `unknown`). On a public deployment `POST
+/api/submissions` answers `410 v1_retired` outside a stop
+([relay-protocol.md](relay-protocol.md#1-create-the-submission)). Everything else, and every
 request already under way, is still served, and the BIR uptime records of
 tries that end meanwhile are still written. The server waits for those
 records at most 10 seconds (usually none are pending, so it goes on at
@@ -1767,6 +1769,34 @@ If that is 0:
    [above](#putting-the-previous-binaries-back). If this release's binary
    starts instead, it runs migration 28 again, and the rollback starts
    over at 1.
+
+## v1 sends retired on a public deployment
+
+The release with the v1 retirement changes no table. What changes on a
+public deployment (secure cookies on — an https `ACCOUNT_ORIGIN` forces
+it):
+
+- `POST /api/submissions` answers `410 v1_retired` after the idempotent
+  replay, and stores nothing; a lab deployment still takes v1
+  ([relay-protocol.md](relay-protocol.md#1-create-the-submission));
+- a leftover v1 row's relay never locks it: opening it fails the row with
+  `(v1_retired)`, so the app takes it back to a draft;
+- the upkeep, which runs at startup and then hourly, drops every leftover v1 row's
+  XML and fails each row still waiting in `ready` or `failed` with
+  `(v1_retired)`. A row mid-send is left to its send.
+
+**Before you deploy** (read-only, expected 0 — every v1 send long done):
+```sql
+SELECT count(*) FROM submissions WHERE envelope IS NULL AND xml_ciphertext IS NOT NULL;
+```
+Each row it counts is a v1 return never sent whose XML the first upkeep
+drops and whose owner the relay answers `(v1_retired)`: check them before
+you deploy, not after.
+
+**Rolling back** (the previous binaries, as every rollback): the v1 POST
+comes back and takes sends again. XML already dropped stays dropped — a
+row the upkeep failed is not sent by the old release either, since its
+return is gone; the app makes a new one.
 
 ## Cloudflare rules for sign-in
 

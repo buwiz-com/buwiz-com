@@ -100,7 +100,20 @@ impl Site {
     /// A site whose Sender is at `sender_url` (a test's own fake, or
     /// nothing) with `secret`, and BIR uptime as `uptime` says.
     pub fn with_sender(db: PgPool, sender_url: &str, secret: &str, uptime: Uptime) -> Self {
-        let config = test_config(NO_DOWNLOADS, vec![STAFF.into()]);
+        Self::with_sender_config(db, sender_url, secret, uptime, |_| {})
+    }
+
+    /// [`Site::with_sender`] with the config changed as `change` says (a
+    /// public deployment's `secure_cookies`, say).
+    pub fn with_sender_config(
+        db: PgPool,
+        sender_url: &str,
+        secret: &str,
+        uptime: Uptime,
+        change: impl FnOnce(&mut Config),
+    ) -> Self {
+        let mut config = test_config(NO_DOWNLOADS, vec![STAFF.into()]);
+        change(&mut config);
         let key = ed25519_dalek::SigningKey::from_bytes(&[9; 32]);
         let sender = SenderLink::new(sender_url, Zeroizing::new(secret.into()));
         let state = AppState::new(config, db.clone(), DocumentStore::Database, key, sender).with_uptime(uptime);

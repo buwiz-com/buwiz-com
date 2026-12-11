@@ -129,6 +129,15 @@ pub fn is_staff_sql(account: &str, list: &str) -> String {
     format!("({account}.banned_at IS NULL AND ({account}.role IS NOT NULL OR {account}.email = ANY({list})))")
 }
 
+/// The fixed-code rule without the ban condition: the code is stored on a
+/// test account outside the server setting, and no staff role is stored.
+fn stored_fixed_code_sql(account: &str, list: &str) -> String {
+    format!(
+        "({account}.fixed_code_hash IS NOT NULL AND {account}.test_account AND {account}.role IS NULL
+          AND NOT {account}.email = ANY({list}))"
+    )
+}
+
 /// The SQL for "this account (alias `account`) signs in with its fixed
 /// code" ([`crate::account::accounts::issue_code`]): it has one, and it is
 /// still a plain test account: the test label, no stored role, no ban, and
@@ -136,10 +145,22 @@ pub fn is_staff_sql(account: &str, list: &str) -> String {
 /// ban or a role stays stored, but signs nobody in until the account is a
 /// plain test account again.
 pub fn fixed_code_sql(account: &str, list: &str) -> String {
-    format!(
-        "({account}.fixed_code_hash IS NOT NULL AND {account}.test_account AND {account}.role IS NULL
-          AND {account}.banned_at IS NULL AND NOT {account}.email = ANY({list}))"
-    )
+    format!("({} AND {account}.banned_at IS NULL)", stored_fixed_code_sql(account, list))
+}
+
+/// Whether the account has a stored practice fixed code, whether or not it
+/// is banned. Staff roles are never given to one; taking a stored role away
+/// is still allowed because this is false once a role is stored.
+pub async fn has_stored_fixed_code(
+    db: impl PgExecutor<'_>,
+    admin_emails: &[String],
+    account_id: uuid::Uuid,
+) -> sqlx::Result<bool> {
+    sqlx::query_scalar(&format!("SELECT {} FROM accounts a WHERE a.id = $1", stored_fixed_code_sql("a", "$2")))
+        .bind(account_id)
+        .bind(admin_emails)
+        .fetch_one(db)
+        .await
 }
 
 /// Every staff address, for staff mail: accounts with a stored role that

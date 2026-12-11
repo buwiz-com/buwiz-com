@@ -2417,13 +2417,22 @@ async fn sharing_of(db: &PgPool, ids: &[Uuid]) -> sqlx::Result<std::collections:
     .fetch_all(db)
     .await?;
     // Live grants joining each row as the grantee.
-    let grants: Vec<(Uuid, String, OffsetDateTime, String, bool)> = sqlx::query_as(
+    // `grant_live`'s conditions, as the gate reads them (D30): not
+    // revoked, not left, the owner's account unbanned — and both rows
+    // live. The grantee side matters where a row is read ended, as the
+    // single-row read reads it: an ended row never reads sendable through
+    // a grant that outlived it, so the list and the gate agree.
+    let grants: Vec<(Uuid, String, OffsetDateTime, String, bool)> = sqlx::query_as(&format!(
         "SELECT g.grantee_claim_id, g.role, g.created_at, oc.status, oc.paused_at IS NOT NULL
-         FROM claim_grants g JOIN tin_claims oc ON oc.id = g.owner_claim_id
+         FROM claim_grants g
+         JOIN tin_claims oc ON oc.id = g.owner_claim_id
+         JOIN tin_claims gc ON gc.id = g.grantee_claim_id
          WHERE g.grantee_claim_id = ANY($1) AND g.revoked_at IS NULL AND g.left_at IS NULL
+           AND gc.{live}
            AND NOT EXISTS (SELECT 1 FROM accounts oa WHERE oa.id = oc.account_id AND oa.banned_at IS NOT NULL)
          ORDER BY g.created_at DESC",
-    )
+        live = gate::LIVE_SQL
+    ))
     .bind(ids)
     .fetch_all(db)
     .await?;

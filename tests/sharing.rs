@@ -181,9 +181,10 @@ async fn a_view_grant_refuses_sends_with_tin_view_only(db: PgPool) {
     assert_eq!(row["shared"]["role"], "view", "{row}");
     assert_eq!(row["can_send"], false);
 
-    // The gate refuses with the row's own standing (tin_unverified): a
-    // view grant never makes a row sendable, and the row keeps its fix or
-    // wait state, so the list and the send agree.
+    // The gate refuses with the grant's refusal (tin_view_only): the row
+    // is unverified — it has no papers of its own, so there is no
+    // standing of its own worth keeping (D31). The list still shows the
+    // row's own state; the two agree on can_send.
     let device = TestDevice::new(&site.db, ana).await;
     let ticket = json!({
         "tin": "00022200200000", "form": "1701Qv2018", "period": "2026Q1",
@@ -191,7 +192,7 @@ async fn a_view_grant_refuses_sends_with_tin_view_only(db: PgPool) {
     });
     let response = device.post(&site, "/api/tickets", &ticket).await;
     let (status, body) = api_json(response).await;
-    assert_eq!((status, body["error"]["code"].as_str().unwrap()), (403, "tin_unverified"), "{body}");
+    assert_eq!((status, body["error"]["code"].as_str().unwrap()), (403, "tin_view_only"), "{body}");
 
     // A v1 send refuses the same way.
     let v1 = json!({
@@ -200,7 +201,7 @@ async fn a_view_grant_refuses_sends_with_tin_view_only(db: PgPool) {
     });
     let response = api(&site, &ana_token, "POST", "/api/submissions", Some(v1)).await;
     let (status, body) = api_json(response).await;
-    assert_eq!((status, body["error"]["code"].as_str().unwrap()), (403, "tin_unverified"), "{body}");
+    assert_eq!((status, body["error"]["code"].as_str().unwrap()), (403, "tin_view_only"), "{body}");
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -295,8 +296,9 @@ async fn a_revoked_grant_reads_tin_share_ended(db: PgPool) {
         api(&site, &bob_token, "DELETE", &format!("/api/tax-profiles/{owner_row}/grants/{grant_id}"), None).await;
     assert_eq!(response.status().as_u16(), 204);
 
-    // While ana's row lives it keeps its own standing (tin_unverified):
-    // the ended share never overrides a fix or wait state.
+    // Ana's row is unverified, so the ended share's refusal wins:
+    // tin_share_ended while the row lives (D31) — tin_unverified could
+    // never be acted on while bob owns the TIN.
     let device = TestDevice::new(&site.db, ana).await;
     let ticket = json!({
         "tin": "00022200400000", "form": "1701Qv2018", "period": "2026Q1",
@@ -304,7 +306,7 @@ async fn a_revoked_grant_reads_tin_share_ended(db: PgPool) {
     });
     let response = device.post(&site, "/api/tickets", &ticket).await;
     let (status, body) = api_json(response).await;
-    assert_eq!((status, body["error"]["code"].as_str().unwrap()), (403, "tin_unverified"), "{body}");
+    assert_eq!((status, body["error"]["code"].as_str().unwrap()), (403, "tin_share_ended"), "{body}");
 
     // The list row reads its own state again, shared null.
     let ana_token = app_token(&site.db, ana).await;
@@ -350,9 +352,9 @@ async fn the_grantee_can_leave_and_the_owner_pauses_sends(db: PgPool) {
     .unwrap();
     let tin = buwiz_cloud::account::tin::Tin::parse_combined_any("00022200500000").unwrap();
     let standing = buwiz_cloud::filing::gate::own(&site.db, ana, &tin).await.unwrap();
-    // The row keeps its own fix state: the owner's pause never overrides
-    // it, so the list and the send agree.
-    assert_eq!(standing, buwiz_cloud::filing::gate::Standing::Unverified);
+    // The row is unverified, so the grant's refusal wins: the owner's
+    // pause reaches the grantee as Paused (D31).
+    assert_eq!(standing, buwiz_cloud::filing::gate::Standing::Paused);
     let list = include_all(&site, &ana_token).await;
     let row = row_of(&list, ana_row);
     assert_eq!(row["status"], "unverified", "{row}");
@@ -364,11 +366,12 @@ async fn the_grantee_can_leave_and_the_owner_pauses_sends(db: PgPool) {
         .await
         .unwrap();
 
-    // The grantee leaves: 204, and the live row keeps its own standing.
+    // The grantee leaves: 204, and the ended share reads ShareEnded on
+    // the unverified row.
     let response = api(&site, &ana_token, "DELETE", &format!("/api/tax-profiles/{ana_row}/grant"), None).await;
     assert_eq!(response.status().as_u16(), 204);
     let standing = buwiz_cloud::filing::gate::own(&site.db, ana, &tin).await.unwrap();
-    assert_eq!(standing, buwiz_cloud::filing::gate::Standing::Unverified);
+    assert_eq!(standing, buwiz_cloud::filing::gate::Standing::ShareEnded);
     let left: i64 =
         sqlx::query_scalar("SELECT count(*) FROM grant_audit WHERE action = 'left'").fetch_one(&site.db).await.unwrap();
     assert_eq!(left, 1);
@@ -1424,4 +1427,297 @@ async fn deleting_a_grantee_row_writes_ended(db: PgPool) {
             .await
             .unwrap();
     assert_eq!(ended, (owner_row, ana_row));
+}
+
+/// The owner's pause reaches a grantee whose row is unverified as
+/// `tin_paused` on the send path — for a file grantee and a view one
+/// alike (D31): the row has no papers of its own, so there is no
+/// standing of its own worth keeping. (Verifying stays open to it — a
+/// true owner's way to contest.)
+#[sqlx::test(migrations = "./migrations")]
+async fn the_owners_pause_reaches_an_unverified_grantee_as_tin_paused(db: PgPool) {
+    let site = Site::new(db);
+    for (i, role) in ["file", "view"].iter().enumerate() {
+        let root = format!("0002220{}", 60 + i);
+        let ana = site.person(&format!("ana{p}@example.test", p = 60 + i)).await.0;
+        let bob = site.person(&format!("bob{p}@example.test", p = 60 + i)).await.0;
+        let owner_row = add_claim(&site.db, bob, &root, "approved").await;
+        let ana_row: Uuid = sqlx::query_scalar(
+            "INSERT INTO tin_claims (account_id, kind, tin_root, branch_code, registered_name, status)
+             VALUES ($1, 'business', $2, '00000', 'Ana Corp', 'unverified') RETURNING id",
+        )
+        .bind(ana)
+        .bind(&root)
+        .fetch_one(&site.db)
+        .await
+        .unwrap();
+        ask_and_answer(&site, ana, bob, ana_row, role).await;
+        sqlx::query(
+            "UPDATE tin_claims SET paused_at = now(), paused_by = account_id, pause_reason = 'Checking.' WHERE id = $1",
+        )
+        .bind(owner_row)
+        .execute(&site.db)
+        .await
+        .unwrap();
+        let device = TestDevice::new(&site.db, ana).await;
+        let ticket = json!({
+            "tin": format!("{root}00000"), "form": "1701Qv2018", "period": "2026Q1",
+            "payload_sha256": "ab".repeat(32), "email": "ana@example.test", "idempotency_key": format!("p{i}"),
+        });
+        let response = device.post(&site, "/api/tickets", &ticket).await;
+        let (status, body) = api_json(response).await;
+        assert_eq!((status, body["error"]["code"].as_str().unwrap()), (403, "tin_paused"), "{role}: {body}");
+    }
+}
+
+/// A rejected invitee row with an unrevoked file grant never reads
+/// sendable: the single-row read shows can_send false and its own ended
+/// status, as the gate refuses it (grant_live's conditions, D30/D31).
+/// Ended rows are not in `include=all` at all.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_rejected_grantee_row_never_reads_sendable(db: PgPool) {
+    let site = Site::new(db);
+    let (ana, bob, ana_row, _) = sharing_accounts(&site, "000222070").await;
+    ask_and_answer(&site, ana, bob, ana_row, "file").await;
+    sqlx::query("UPDATE tin_claims SET status = 'rejected', decided_at = now() WHERE id = $1")
+        .bind(ana_row)
+        .execute(&site.db)
+        .await
+        .unwrap();
+    let ana_token = app_token(&site.db, ana).await;
+    let response = api(&site, &ana_token, "GET", &format!("/api/tax-profiles/{ana_row}"), None).await;
+    let (status, body) = api_json(response).await;
+    assert_eq!(status, 200, "{body}");
+    let profile = &body["profile"];
+    assert_eq!(profile["can_send"], false, "{profile}");
+    assert_eq!(profile["status"], "rejected", "{profile}");
+    // And the gate agrees: the grant is dead with the row.
+    let tin = buwiz_cloud::account::tin::Tin::parse_combined_any("00022207000000").unwrap();
+    let standing = buwiz_cloud::filing::gate::own(&site.db, ana, &tin).await.unwrap();
+    assert_eq!(standing, buwiz_cloud::filing::gate::Standing::ShareEnded);
+}
+
+/// Two identical asks made at once: exactly one is created, the other is
+/// the documented `409 request_already_open` — never a 500 on the
+/// one-open index.
+#[sqlx::test(migrations = "./migrations")]
+async fn two_asks_at_once_answer_one_conflict(db: PgPool) {
+    let site = Site::new(db);
+    let (ana, bob, ana_row, _) = sharing_accounts(&site, "000222071").await;
+    let _ = bob;
+    let ana_token = app_token(&site.db, ana).await;
+    let path = format!("/api/tax-profiles/{ana_row}/access-request");
+    let one = api(&site, &ana_token, "POST", &path, None);
+    let two = api(&site, &ana_token, "POST", &path, None);
+    let (one, two) = tokio::join!(one, two);
+    let mut created = 0;
+    let mut conflicts = 0;
+    for response in [one, two] {
+        match response.status().as_u16() {
+            201 => created += 1,
+            409 => {
+                let (status, body) = api_json(response).await;
+                assert_eq!(body["error"]["code"].as_str().unwrap(), "request_already_open", "{body}");
+                let _ = status;
+                conflicts += 1;
+            }
+            other => panic!("never a 500: {other}"),
+        }
+    }
+    assert_eq!((created, conflicts), (1, 1), "one created, one conflict");
+}
+
+/// Two identical invites made at once answer the same open invite — one
+/// made, one echoed — never a 500 on the one-open index.
+#[sqlx::test(migrations = "./migrations")]
+async fn two_invites_at_once_answer_the_same_invite(db: PgPool) {
+    let site = Site::new(db);
+    let (_, bob, _, owner_row) = sharing_accounts(&site, "000222072").await;
+    let bob_token = app_token(&site.db, bob).await;
+    let path = format!("/api/tax-profiles/{owner_row}/invites");
+    let invite = json!({"email": "rosa@example.test", "role": "view"});
+    let one = api(&site, &bob_token, "POST", &path, Some(invite.clone()));
+    let two = api(&site, &bob_token, "POST", &path, Some(invite));
+    let (one, two) = tokio::join!(one, two);
+    let mut ids = Vec::new();
+    for response in [one, two] {
+        let (status, body) = api_json(response).await;
+        assert_eq!(status, 201, "never a 500: {body}");
+        ids.push(body["invite"]["id"].as_str().unwrap().to_owned());
+    }
+    assert_eq!(ids[0], ids[1], "both answers name the one open invite");
+    let open: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM claim_invites WHERE owner_claim_id = $1 AND state = 'open'")
+            .bind(owner_row)
+            .fetch_one(&site.db)
+            .await
+            .unwrap();
+    assert_eq!(open, 1);
+}
+
+/// A practice account may not take an ask back nor leave a grant: every
+/// sharing write is refused it (D7).
+#[sqlx::test(migrations = "./migrations")]
+async fn a_practice_account_never_takes_back_nor_leaves(db: PgPool) {
+    let site = Site::new(db);
+    let (ana, bob, ana_row, _) = sharing_accounts(&site, "000222073").await;
+    ask_and_answer(&site, ana, bob, ana_row, "file").await;
+    sqlx::query(
+        "UPDATE accounts SET test_account = true, fixed_code_hash = decode(repeat('aa', 32), 'hex'), fixed_code_set_by = $2, fixed_code_set_at = now()
+         WHERE id = $1",
+    )
+    .bind(ana)
+    .bind(bob)
+    .execute(&site.db)
+    .await
+    .unwrap();
+    let ana_token = app_token(&site.db, ana).await;
+    for path in [format!("/api/tax-profiles/{ana_row}/access-request"), format!("/api/tax-profiles/{ana_row}/grant")] {
+        let response = api(&site, &ana_token, "DELETE", &path, None).await;
+        let (status, body) = api_json(response).await;
+        assert_eq!((status, body["error"]["code"].as_str().unwrap()), (403, "account_practice"), "{path}: {body}");
+    }
+}
+
+/// A role change on a grant whose row ended is `404` and writes no audit
+/// line — the grant already read its end.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_role_change_on_a_dead_grant_is_not_found(db: PgPool) {
+    let site = Site::new(db);
+    let (ana, bob, ana_row, owner_row) = sharing_accounts(&site, "000222074").await;
+    ask_and_answer(&site, ana, bob, ana_row, "view").await;
+    let bob_token = app_token(&site.db, bob).await;
+    let (_, body) =
+        api_json(api(&site, &bob_token, "GET", &format!("/api/tax-profiles/{owner_row}/grants"), None).await).await;
+    let grant_id = body["grants"][0]["id"].as_str().unwrap().to_owned();
+    // The grantee row ends; the grant is unrevoked but dead.
+    sqlx::query("UPDATE tin_claims SET status = 'removed', removed_at = now(), verified_by = 'staff' WHERE id = $1")
+        .bind(ana_row)
+        .execute(&site.db)
+        .await
+        .unwrap();
+    let response = api(
+        &site,
+        &bob_token,
+        "PUT",
+        &format!("/api/tax-profiles/{owner_row}/grants/{grant_id}"),
+        Some(json!({"role": "file"})),
+    )
+    .await;
+    assert_eq!(response.status().as_u16(), 404);
+    let audit_lines: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM grant_audit WHERE action = 'role_changed' AND grant_id = $1")
+            .bind(Uuid::parse_str(&grant_id).unwrap())
+            .fetch_one(&site.db)
+            .await
+            .unwrap();
+    assert_eq!(audit_lines, 0, "no audit line for a grant that is not live");
+    // The role is unchanged.
+    let role: String = sqlx::query_scalar("SELECT role FROM claim_grants WHERE id = $1")
+        .bind(Uuid::parse_str(&grant_id).unwrap())
+        .fetch_one(&site.db)
+        .await
+        .unwrap();
+    assert_eq!(role, "view");
+}
+
+/// An ask unanswered past 30 days expires with one `ask_expired` line
+/// (D34) when the lazy expiry next runs.
+#[sqlx::test(migrations = "./migrations")]
+async fn an_old_ask_expires_audited(db: PgPool) {
+    let site = Site::new(db);
+    let (ana, _bob, ana_row, _) = sharing_accounts(&site, "000222075").await;
+    let ana_token = app_token(&site.db, ana).await;
+    let (status, _) = ask(&site, &ana_token, ana_row).await;
+    assert_eq!(status, 201);
+    sqlx::query("UPDATE claim_access_requests SET asked_at = now() - interval '31 days' WHERE claim_id = $1")
+        .bind(ana_row)
+        .execute(&site.db)
+        .await
+        .unwrap();
+    // The lazy expiry runs inside the next ask: ana asks again, which is
+    // exactly what the expiry makes possible.
+    let (status, body) = ask(&site, &ana_token, ana_row).await;
+    assert_eq!(status, 201, "{body}");
+    let expired: i64 = sqlx::query_scalar("SELECT count(*) FROM grant_audit WHERE action = 'ask_expired'")
+        .fetch_one(&site.db)
+        .await
+        .unwrap();
+    assert_eq!(expired, 1, "one ask_expired line");
+    let line: (Uuid, Uuid) =
+        sqlx::query_as("SELECT request_id, grantee_claim_id FROM grant_audit WHERE action = 'ask_expired'")
+            .fetch_one(&site.db)
+            .await
+            .unwrap();
+    assert_eq!(line.1, ana_row, "the asker's own row is the grantee side");
+    let _ = line.0;
+}
+
+/// Ending the owner's row with an open ask writes one `ask_expired` line
+/// for it in the same transaction (D34).
+#[sqlx::test(migrations = "./migrations")]
+async fn ending_a_row_audits_its_open_asks_expiry(db: PgPool) {
+    let site = Site::new(db);
+    let (ana, bob, ana_row, owner_row) = sharing_accounts(&site, "000222076").await;
+    let ana_token = app_token(&site.db, ana).await;
+    let (status, _) = ask(&site, &ana_token, ana_row).await;
+    assert_eq!(status, 201);
+    // Bob ends his ownership of the owner row.
+    let session = buwiz_cloud::account::accounts::start_session(&site.db, bob).await.unwrap();
+    let account = buwiz_cloud::account::accounts::session_account(&site.db, &session).await.unwrap().unwrap();
+    buwiz_cloud::account::claims::end_ownership(&site.db, owner_row, &account, buwiz_cloud::account::claims::By::Owner)
+        .await
+        .unwrap();
+    let expired: i64 = sqlx::query_scalar("SELECT count(*) FROM grant_audit WHERE action = 'ask_expired'")
+        .fetch_one(&site.db)
+        .await
+        .unwrap();
+    assert_eq!(expired, 1, "the open ask's expiry is audited");
+    let state: String = sqlx::query_scalar("SELECT state FROM claim_access_requests WHERE claim_id = $1")
+        .bind(ana_row)
+        .fetch_one(&site.db)
+        .await
+        .unwrap();
+    assert_eq!(state, "expired");
+}
+
+/// Accepting an invite answers the invitee's open ask on the row the
+/// grant joins — with an `answered` audit line, as the owner's own answer
+/// would write (D34).
+#[sqlx::test(migrations = "./migrations")]
+async fn accepting_an_invite_audits_the_answered_ask(db: PgPool) {
+    let site = Site::new(db);
+    let (ana, bob, ana_row, owner_row) = sharing_accounts(&site, "000222077").await;
+    let ana_token = app_token(&site.db, ana).await;
+    let (status, body) = ask(&site, &ana_token, ana_row).await;
+    assert_eq!(status, 201, "{body}");
+    // Bob invites ana's address instead of answering.
+    let bob_token = app_token(&site.db, bob).await;
+    let response = api(
+        &site,
+        &bob_token,
+        "POST",
+        &format!("/api/tax-profiles/{owner_row}/invites"),
+        Some(json!({"email": "ana@example.test", "role": "file"})),
+    )
+    .await;
+    let (status, body) = api_json(response).await;
+    assert_eq!(status, 201, "{body}");
+    let invite_id = body["invite"]["id"].as_str().unwrap().to_owned();
+    // Ana's account is proven (her sign-in made a web session), so she
+    // sees the invite and accepts it.
+    let response = api(&site, &ana_token, "POST", &format!("/api/invites/{invite_id}/accept"), None).await;
+    assert_eq!(response.status().as_u16(), 201, "{}", text(response).await);
+    let answered: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM grant_audit WHERE action = 'answered' AND request_id IS NOT NULL")
+            .fetch_one(&site.db)
+            .await
+            .unwrap();
+    assert_eq!(answered, 1, "the ask the grant answered is audited");
+    let state: String = sqlx::query_scalar("SELECT state FROM claim_access_requests WHERE claim_id = $1")
+        .bind(ana_row)
+        .fetch_one(&site.db)
+        .await
+        .unwrap();
+    assert_eq!(state, "file");
 }

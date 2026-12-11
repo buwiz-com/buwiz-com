@@ -1291,12 +1291,17 @@ grant-aware. A row is sendable when it is itself approved and not paused,
 as before, or when a live `file` grant joins it to an owner's row that is
 approved and not paused:
 
-- a row in a fix or wait state of its own (`unverified`, `pending`,
-  `needs_fix`, its own pause) keeps that standing, so the list and the
-  send never disagree: the refusal is the row's own;
-- otherwise the owner's row paused answers `tin_paused`, a live `view`
-  grant answers `403 tin_view_only`, and the grant ended (revoked, left,
-  or either row ended) with none live answers `403 tin_share_ended`;
+- a row whose papers this person sent — `pending` or `needs_fix` —
+  keeps its own standing: the refusal is the row's own, so the list and
+  the send never disagree;
+- on an `unverified` row — no papers of its own yet, so there is no
+  standing of its own worth keeping — the grant's refusal wins: the
+  owner's row paused answers `403 tin_paused`, a live `view` grant
+  answers `403 tin_view_only`, and the grant ended (revoked, left, or
+  either row ended) with none live answers `403 tin_share_ended`.
+  Verifying stays open to the row itself: it is a true owner's way to
+  contest, and the review answers `tin_owned_elsewhere` until staff end
+  the owner's ownership;
 - never shared at all reads `tin_not_active`, as before.
 
 A ticket made under a `file` grant is checked again when it is spent (the
@@ -1306,7 +1311,9 @@ ticket is spent.
 
 A grantee's send is audited as every step is: S3's own audit table, with
 no foreign keys and no emails, holding account and row ids only — asked,
-answered, invited, invite accepted, declined, revoked or expired, role
-changed, grant revoked, left, ended, and each ticket or v1 return made
-under a grant (sender, owner, grant, both rows, ticket or return).
+answered, taken back, invited, invite accepted, declined, revoked or
+expired, an ask expired (the lazy 30-day one, or the row's own end),
+role changed, grant revoked, left, ended, and each ticket or v1 return
+made under a grant (sender, owner, grant, both rows, ticket or return).
+
 

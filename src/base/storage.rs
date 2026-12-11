@@ -80,8 +80,9 @@ impl DocumentStore {
         failed
     }
 
-    /// Removes objects whose rows were purged. Failures are logged; the
-    /// bytes are ciphertext and the key that opens them stays with us.
+    /// Removes objects whose rows were purged. Failures are only logged:
+    /// callers that need "deleted" to hold use `delete_each` and record the
+    /// failures for the upkeep's retry.
     pub async fn delete_all(&self, keys: &[String]) {
         let Self::Objects(store) = self else { return };
         for key in keys {

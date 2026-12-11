@@ -304,8 +304,8 @@ its BIR queue reports and turns, and its held requests and proofs of
 outage. Also its codes in `email_codes` (no foreign key) and the recent
 signatures of its devices (`request_nonces`). After the commit, the stored
 objects of files that were still kept (claims still open) are deleted, as
-when a claim is deleted: a failure is logged, and the bytes are ciphertext
-whose key stays with us. The browser is signed out. An app signed in to
+when a claim is deleted: a failure is recorded and retried by the hourly
+upkeep until the store confirms it. The browser is signed out. An app signed in to
 the account hears `401 invalid_token` on its calls and `invalid_grant` on
 its refresh, as for any ended sign-in.
 

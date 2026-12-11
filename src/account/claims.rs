@@ -1,5 +1,5 @@
 //! TIN claims: an account proves it owns a TIN. A personal TIN is proved
-//! with a TIN ID (a selfie and a National ID photo make the check
+//! with a TIN ID and a selfie (a National ID photo makes the check
 //! stronger); a business TIN with Form 2303 and a government ID, plus proof
 //! of authority when the 2303 is in a company's name. Staff review each
 //! claim by hand. An approved claim is an active tax profile, and active
@@ -83,7 +83,7 @@ pub const VIEW_PERMISSIONS: &[&str] = &["profile.view"];
 /// Whose TIN it is, which decides the documents that prove it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClaimKind {
-    /// An employee or individual taxpayer: a TIN ID.
+    /// An employee or individual taxpayer: a TIN ID and a selfie.
     Personal,
     /// Any TIN with a Form 2303: the 2303 and a government ID.
     Business,
@@ -577,9 +577,7 @@ pub async fn resend(
     let kind = ClaimKind::parse(&kind).expect("stored kinds are valid");
     let (registered_name, trade_name) =
         check_names(&fix.registered_name, &fix.trade_name).map_err(SubmitError::Invalid)?;
-    if fix.uploads.is_empty() && !files_changed && registered_name == old_name && trade_name == old_trade {
-        return Err(SubmitError::Invalid(Notice::FixNeedsChange));
-    }
+    let no_new_files = fix.uploads.is_empty();
     let checked = check_uploads(kind, fix.uploads).map_err(SubmitError::Invalid)?;
 
     let mut replaced: Vec<&str> = checked
@@ -593,7 +591,9 @@ pub async fn resend(
     // The fix page's rule is the verify page's: the papers the claim carries
     // after the resend — the kinds kept, the replaced ones gone, the new ones
     // added — must cover what the kind requires (a personal TIN its TIN ID
-    // and a selfie), or the fix is refused before anything changes.
+    // and a selfie), or the fix is refused before anything changes. Checked
+    // first, as the app's send-for-review checks it first: both surfaces
+    // give the answer the person can act on.
     let kept: Vec<DocumentKind> = sqlx::query_scalar::<_, String>(
         "SELECT DISTINCT kind FROM claim_documents WHERE claim_id = $1 AND purged_at IS NULL",
     )
@@ -607,6 +607,9 @@ pub async fn resend(
     let mut after: Vec<DocumentKind> = checked.iter().map(|(upload, _)| upload.kind).collect();
     after.extend(kept);
     check_required(kind, &after).map_err(SubmitError::Invalid)?;
+    if no_new_files && !files_changed && registered_name == old_name && trade_name == old_trade {
+        return Err(SubmitError::Invalid(Notice::FixNeedsChange));
+    }
     let purged: Vec<Option<String>> = sqlx::query_scalar(
         "UPDATE claim_documents SET ciphertext = NULL, nonce = NULL, purged_at = now()
          WHERE claim_id = $1 AND kind = ANY($2) AND purged_at IS NULL
@@ -635,7 +638,7 @@ pub async fn resend(
         delete_leftover_objects(db, store, &uploaded).await;
         return Err(error);
     }
-    store.delete_all(&purged.into_iter().flatten().collect::<Vec<_>>()).await;
+    delete_objects(db, store, &purged.into_iter().flatten().collect::<Vec<_>>()).await;
     tracing::info!(%claim_id, %account_id, "tin claim resent");
     Ok(())
 }
@@ -657,8 +660,10 @@ async fn store_documents(
             DocumentStore::Database => (Some(ciphertext), None),
             DocumentStore::Objects(objects) => {
                 let object_key = format!("claims/{claim_id}/{document_id}");
-                objects.put(&object_key, ciphertext).await?;
+                // In the cleanup list before the PUT: an answer lost on the
+                // wire still leaves the object to the rollback cleanup.
                 uploaded.push(object_key.clone());
+                objects.put(&object_key, ciphertext).await?;
                 (None, Some(object_key))
             }
         };
@@ -1038,7 +1043,7 @@ pub async fn decide(
         crate::account::sharing::audit_grants_ended(&mut tx, claim_id).await?;
     }
     tx.commit().await?;
-    store.delete_all(&objects).await;
+    delete_objects(db, store, &objects).await;
     tracing::info!(%claim_id, reviewer = %reviewer.id, status, "tin claim decided");
     Ok(Notice::ClaimDecided)
 }
@@ -1123,7 +1128,7 @@ pub async fn activate_without_papers(
     let objects = purge_documents(&mut tx, claim_id).await?;
     audit(&mut tx, &claim, actor, "activated", None, Some(reason), "web").await?;
     tx.commit().await?;
-    store.delete_all(&objects).await;
+    delete_objects(db, store, &objects).await;
     tracing::info!(%claim_id, actor = %actor.id, "tin activated without papers");
     Ok(Notice::TinActivated)
 }
@@ -1251,7 +1256,7 @@ pub async fn withdraw(db: &PgPool, store: &DocumentStore, claim_id: Uuid, accoun
         crate::account::sharing::audit_grants_ended(&mut tx, claim_id).await?;
     }
     tx.commit().await?;
-    store.delete_all(&objects).await;
+    delete_objects(db, store, &objects).await;
     Ok(updated.rows_affected() == 1)
 }
 
@@ -1411,7 +1416,7 @@ pub async fn delete(
     sqlx::query("DELETE FROM tin_claims WHERE id = $1").bind(claim_id).execute(&mut *tx).await?;
     audit(&mut tx, &claim, actor, "deleted", None, reason.as_deref(), "web").await?;
     tx.commit().await?;
-    store.delete_all(&objects).await;
+    delete_objects(db, store, &objects).await;
     tracing::info!(%claim_id, actor = %actor.id, "tin claim deleted");
     Ok(Notice::ClaimDeleted)
 }
@@ -1640,14 +1645,13 @@ pub async fn replace_document(
             return Err(error);
         }
     };
-    store.delete_all(&file.object_key.into_iter().collect::<Vec<_>>()).await;
+    delete_objects(db, store, &file.object_key.into_iter().collect::<Vec<_>>()).await;
     tracing::info!(%claim_id, %document_id, %new_id, "claim document replaced");
     Ok(new_id)
 }
 
-/// The claimant drops an optional file (selfie, National ID, proof of
-/// authority, other papers) from an open claim. Required ones can only be
-/// replaced.
+/// The claimant drops an optional file (National ID, proof of authority,
+/// other papers) from an open claim. Required ones can only be replaced.
 pub async fn remove_document(
     db: &PgPool,
     store: &DocumentStore,
@@ -1664,7 +1668,7 @@ pub async fn remove_document(
     sqlx::query("DELETE FROM claim_documents WHERE id = $1").bind(document_id).execute(&mut *tx).await?;
     record_file_change(&mut tx, &file, actor, "file_removed", "web").await?;
     tx.commit().await?;
-    store.delete_all(&file.object_key.into_iter().collect::<Vec<_>>()).await;
+    delete_objects(db, store, &file.object_key.into_iter().collect::<Vec<_>>()).await;
     tracing::info!(%claim_id, %document_id, "claim document removed");
     Ok(())
 }
@@ -1748,7 +1752,7 @@ pub async fn put_document(
             return Err(error);
         }
     };
-    store.delete_all(&purged.into_iter().flatten().collect::<Vec<_>>()).await;
+    delete_objects(db, store, &purged.into_iter().flatten().collect::<Vec<_>>()).await;
     tracing::info!(%claim_id, %new_id, first, "claim document put through the api");
     Ok((new_id, first))
 }
@@ -1789,7 +1793,7 @@ pub async fn remove_document_by_kind(
         record_file_change(&mut tx, &file, actor, "file_removed", "app").await?;
     }
     tx.commit().await?;
-    store.delete_all(&objects).await;
+    delete_objects(db, store, &objects).await;
     Ok(removed)
 }
 
@@ -1897,8 +1901,8 @@ pub const HANDOFF_TTL: Duration = Duration::minutes(10);
 pub async fn upkeep(db: &PgPool, store: &DocumentStore) -> sqlx::Result<()> {
     // Hand-off links died long before their rows prune: a week past expiry.
     sqlx::query("DELETE FROM claim_handoffs WHERE expires_at < now() - make_interval(days => 7)").execute(db).await?;
-    // A reading that outlived its file's purge (written before the FOR SHARE
-    // recheck, or in the small window it cannot close) goes with the file.
+    // The backstop: any reading whose paper is purged goes with the file,
+    // whatever wrote it.
     sqlx::query(
         "DELETE FROM document_readings r USING claim_documents d
          WHERE d.id = r.document_id AND d.purged_at IS NOT NULL",
@@ -1940,25 +1944,142 @@ pub async fn upkeep(db: &PgPool, store: &DocumentStore) -> sqlx::Result<()> {
             keys.extend(rows);
         }
         tx.commit().await?;
-        store.delete_all(&keys.into_iter().flatten().collect::<Vec<_>>()).await;
+        delete_objects(db, store, &keys.into_iter().flatten().collect::<Vec<_>>()).await;
     }
     // Object deletes that failed at their purge, delete or rollback: retry
-    // them now. A record drops only once the store confirms the object is
-    // gone — deleting a missing object already counts as done — so "deleted"
-    // holds even against a store that was down at the worst moment.
-    let retries: Vec<String> =
-        sqlx::query_scalar("SELECT object_key FROM document_object_retries ORDER BY created_at LIMIT 100")
-            .fetch_all(db)
-            .await?;
-    if !retries.is_empty() && store.is_objects() {
-        let failed = store.delete_each(&retries).await;
-        let gone: Vec<&String> = retries.iter().filter(|key| !failed.iter().any(|(key_, _)| key_ == *key)).collect();
-        sqlx::query("DELETE FROM document_object_retries WHERE object_key = ANY($1)")
-            .bind(gone.into_iter().cloned().collect::<Vec<_>>())
-            .execute(db)
-            .await?;
+    // them now, last in the upkeep so a hung store cannot hold the other
+    // upkeeps up. The oldest untried first, failures to the back of the
+    // rotation — a key that keeps failing can't starve the rest — and the
+    // whole pass within a time budget. A record drops only once the store
+    // confirms the object is gone — deleting a missing object already
+    // counts as done — so "deleted" holds even against a store that was
+    // down at the worst moment.
+    if !store.is_objects() {
+        // With the database store no key here can name an object anything
+        // still holds: whatever landed is cleared outright.
+        sqlx::query("DELETE FROM document_object_retries").execute(db).await?;
+        return Ok(());
+    }
+    let started = time::OffsetDateTime::now_utc();
+    let deadline = started + time::Duration::seconds(240);
+    loop {
+        if time::OffsetDateTime::now_utc() > deadline {
+            tracing::warn!("object delete retries over their time budget; the next upkeep retries the rest");
+            break;
+        }
+        let batch: Vec<(String, i32)> = sqlx::query_as(
+            "SELECT object_key, attempts FROM document_object_retries
+             WHERE tried_at IS NULL OR tried_at < $1
+             ORDER BY tried_at NULLS FIRST, created_at LIMIT 100",
+        )
+        .bind(started)
+        .fetch_all(db)
+        .await?;
+        if batch.is_empty() {
+            break;
+        }
+        let batch_keys: Vec<String> = batch.iter().map(|(key, _)| key.clone()).collect();
+        let attempts_of: std::collections::HashMap<String, i32> = batch.into_iter().collect();
+        // A key that names a live paper's object is never deleted; its
+        // record is wrong and is cleared.
+        let keys = without_live(db, &batch_keys).await;
+        let mut failed = Vec::new();
+        let mut gone: Vec<String> = batch_keys.iter().filter(|key| !keys.contains(key)).cloned().collect();
+        let mut over_budget = false;
+        for key in &keys {
+            if time::OffsetDateTime::now_utc() > deadline {
+                over_budget = true;
+                failed.push(key.clone());
+                continue;
+            }
+            match store.delete_each(std::slice::from_ref(key)).await.into_iter().next() {
+                Some((_, error)) => {
+                    let attempts = attempts_of.get(key).copied().unwrap_or(0) + 1;
+                    if attempts >= 10 {
+                        tracing::error!(%key, attempts, error = ?error, "object delete keeps failing");
+                    } else {
+                        tracing::warn!(%key, attempts, error = ?error, "object delete still failing; the next upkeep retries it");
+                    }
+                    failed.push(key.clone());
+                }
+                None => gone.push(key.clone()),
+            }
+        }
+        sqlx::query("DELETE FROM document_object_retries WHERE object_key = ANY($1)").bind(&gone).execute(db).await?;
+        sqlx::query(
+            "UPDATE document_object_retries SET tried_at = $2, attempts = attempts + 1 WHERE object_key = ANY($1)",
+        )
+        .bind(&failed)
+        .bind(started)
+        .execute(db)
+        .await?;
+        if failed.len() == keys.len() || over_budget {
+            break;
+        }
     }
     Ok(())
+}
+
+/// `keys` without any that name a live paper's object — one whose document
+/// row (the key's last segment) exists and is unpurged. Such an object is
+/// never deleted: the record or the cleanup that names it is wrong, and
+/// deleting it would destroy the live paper.
+async fn without_live(db: &PgPool, keys: &[String]) -> Vec<String> {
+    let ids: Vec<Uuid> =
+        keys.iter().filter_map(|key| key.rsplit('/').next().and_then(|last| Uuid::parse_str(last).ok())).collect();
+    if ids.is_empty() {
+        return keys.to_vec();
+    }
+    let live: Vec<Uuid> =
+        match sqlx::query_scalar("SELECT id FROM claim_documents WHERE id = ANY($1) AND purged_at IS NULL")
+            .bind(&ids)
+            .fetch_all(db)
+            .await
+        {
+            Ok(live) => live,
+            Err(error) => {
+                tracing::warn!(error = ?error, "could not check for live papers; deleting nothing this pass");
+                return Vec::new();
+            }
+        };
+    keys.iter()
+        .filter(|key| {
+            let id = key.rsplit('/').next().and_then(|last| Uuid::parse_str(last).ok());
+            let skip = id.is_some_and(|id| live.contains(&id));
+            if skip {
+                tracing::warn!(%key, "not deleting an object a live paper uses; its record is cleared");
+            }
+            !skip
+        })
+        .cloned()
+        .collect()
+}
+
+/// The fast path of object deletion, after a purge or delete commits: try
+/// each key now and clear its retry record once the store confirms it.
+/// What fails keeps its record — the trigger wrote it in the same
+/// transaction — for the hourly upkeep.
+pub(crate) async fn delete_objects(db: &PgPool, store: &DocumentStore, keys: &[String]) {
+    if keys.is_empty() || !store.is_objects() {
+        return;
+    }
+    let keys = without_live(db, keys).await;
+    if keys.is_empty() {
+        return;
+    }
+    let failed = store.delete_each(&keys).await;
+    for (key, error) in &failed {
+        tracing::warn!(%key, error = ?error, "could not delete a claim document object; the upkeep retries it");
+    }
+    let gone: Vec<String> = keys.iter().filter(|key| !failed.iter().any(|(f, _)| f == *key)).cloned().collect();
+    if gone.is_empty() {
+        return;
+    }
+    if let Err(error) =
+        sqlx::query("DELETE FROM document_object_retries WHERE object_key = ANY($1)").bind(&gone).execute(db).await
+    {
+        tracing::warn!(error = ?error, "could not clear object delete records; the upkeep clears them");
+    }
 }
 
 /// Deletes `keys` from the store after a rollback — the rows never landed,
@@ -1969,22 +2090,35 @@ pub(crate) async fn delete_leftover_objects(db: &PgPool, store: &DocumentStore, 
     if keys.is_empty() {
         return;
     }
-    let failed = store.delete_each(keys).await;
-    for (key, error) in &failed {
-        tracing::error!(%key, error = ?error, "could not delete a claim document object; the upkeep retries it");
+    let keys = without_live(db, keys).await;
+    if keys.is_empty() {
+        return;
     }
+    let failed = store.delete_each(&keys).await;
     if failed.is_empty() || !store.is_objects() {
         return;
     }
-    let keys: Vec<&String> = failed.iter().map(|(key, _)| key).collect();
-    if let Err(error) = sqlx::query(
+    let failed_keys: Vec<String> = failed.iter().map(|(key, _)| key.clone()).collect();
+    let recorded = sqlx::query(
         "INSERT INTO document_object_retries (object_key) SELECT * FROM unnest($1::text[]) ON CONFLICT DO NOTHING",
     )
-    .bind(keys.into_iter().cloned().collect::<Vec<_>>())
+    .bind(&failed_keys)
     .execute(db)
-    .await
-    {
-        tracing::error!(error = ?error, "could not record object deletes for retry");
+    .await;
+    let errors: std::collections::HashMap<&String, &anyhow::Error> =
+        failed.iter().map(|(key, error)| (key, error)).collect();
+    match recorded {
+        Ok(_) => {
+            for key in &failed_keys {
+                tracing::warn!(%key, error = ?errors[key], "could not delete a claim document object; the upkeep retries it");
+            }
+        }
+        Err(insert_error) => {
+            for key in &failed_keys {
+                tracing::error!(%key, error = ?errors[key], insert_error = ?insert_error,
+                    "could not delete a claim document object, and could not record it: delete it by hand");
+            }
+        }
     }
 }
 

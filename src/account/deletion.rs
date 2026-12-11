@@ -190,9 +190,7 @@ pub async fn delete(
         Line { account_id, action: "deleted", old_value: None, new_value: None, source: Source::Web, reason: None };
     admin::audit(&mut tx, &me, line).await?;
     tx.commit().await?;
-    // As when a claim is deleted: a failure is logged, and the bytes are
-    // ciphertext whose key stays with us.
-    store.delete_all(&objects).await;
+    crate::account::claims::delete_objects(db, store, &objects).await;
     tracing::info!(account = %account_id, files = objects.len(), "account deleted by its owner");
     Ok(())
 }

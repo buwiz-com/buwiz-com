@@ -3094,3 +3094,70 @@ async fn fails_unique(db: &PgPool, sql: &str) {
         other => panic!("{sql} should break a unique index: {other:?}"),
     }
 }
+
+/// The migrations of the release before object delete retries: 1 to 28.
+fn release_before_29() -> Migrator {
+    Migrator {
+        migrations: Cow::Owned(MIGRATOR.iter().filter(|migration| migration.version <= 28).cloned().collect()),
+        ..Migrator::DEFAULT
+    }
+}
+
+/// Migration 29 (object delete retries): up adds the table, the function
+/// and the trigger; the down file by hand restores migration 28's schema
+/// exactly, its own versions row with it. A pending record blocks the down
+/// file, changing nothing.
+#[sqlx::test(migrations = false)]
+async fn migration_29_up_and_down(db: PgPool) {
+    release_before_29().run(&db).await.unwrap();
+    let schema_before = schema(&db).await;
+
+    MIGRATOR.run(&db).await.unwrap();
+    assert_eq!(versions(&db).await, embedded());
+    assert!(schema(&db).await.iter().any(|line| line.contains("document_object_retries")));
+
+    // A pending record blocks the down file, changing nothing.
+    exec(&db, "INSERT INTO document_object_retries (object_key) VALUES ('claims/x/y')").await;
+    let mut tx = db.begin().await.unwrap();
+    let by_hand =
+        sqlx::raw_sql(include_str!("../migrations/0029_object_retries.down.sql")).execute(&mut *tx).await.unwrap_err();
+    assert!(by_hand.to_string().contains("refusing to roll back"), "{by_hand}");
+    drop(tx);
+    assert!(
+        schema(&db).await.iter().any(|line| line.contains("document_object_retries")),
+        "the refusal changed nothing"
+    );
+
+    // The record out, the down file by hand restores the schema before
+    // exactly, its own row with it.
+    exec(&db, "DELETE FROM document_object_retries").await;
+    let mut tx = db.begin().await.unwrap();
+    sqlx::raw_sql(include_str!("../migrations/0029_object_retries.down.sql")).execute(&mut *tx).await.unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(versions(&db).await, embedded_through(28));
+    assert_eq!(schema(&db).await, schema_before, "the schema before 29 is restored exactly");
+    release_before_29().run(&db).await.unwrap();
+    MIGRATOR.run(&db).await.unwrap();
+    assert_eq!(versions(&db).await, embedded());
+}
+
+/// Migration 29's `CREATE TRIGGER` waits for a transaction that wrote
+/// `claim_documents` — bounded by the lock timeout, so it fails rather
+/// than hangs, and recovers once the stray transaction ends.
+#[sqlx::test(migrations = false)]
+async fn migration_29_fails_behind_a_long_transaction_and_recovers(db: PgPool) {
+    release_before_29().run(&db).await.unwrap();
+    let mut stray = db.begin().await.unwrap();
+    sqlx::query("UPDATE claim_documents SET id = id").execute(&mut *stray).await.unwrap();
+
+    // 1 to 28 are already applied, so the run's only pending migration is 29.
+    let outcome = tokio::time::timeout(std::time::Duration::from_secs(30), MIGRATOR.run(&db)).await;
+    match outcome {
+        Ok(Err(error)) => assert!(error.to_string().contains("lock timeout"), "{error}"),
+        Ok(Ok(())) => panic!("migration 29 ran behind the open write"),
+        Err(_) => panic!("migration 29 hung behind the open write"),
+    }
+    stray.rollback().await.unwrap();
+    MIGRATOR.run(&db).await.unwrap();
+    assert_eq!(versions(&db).await, embedded());
+}

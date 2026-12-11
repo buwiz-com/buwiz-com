@@ -681,3 +681,21 @@ async fn the_verify_page_asks_the_browser_for_its_required_papers(db: PgPool) {
     assert!(input("selfie").contains(" required"), "{}", input("selfie"));
     assert!(!input("national_id").contains(" required"), "{}", input("national_id"));
 }
+
+/// A personal claim waiting for review says what is being checked with both
+/// papers named, in step with the unverified note's verify-it list.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_pending_personal_claims_note_names_both_papers(db: PgPool) {
+    let site = Site::new(db);
+    let (ana, cookie) = site.person("ana@example.test").await;
+    sqlx::query(
+        "INSERT INTO tin_claims (account_id, kind, tin_root, branch_code, registered_name, status)
+         VALUES ($1, 'personal', '000123499', '00000', 'ANA', 'pending')",
+    )
+    .bind(ana)
+    .execute(&site.db)
+    .await
+    .unwrap();
+    let page = text(site.get("/tins", &cookie).await).await;
+    assert!(page.contains("A person is checking your TIN ID and a selfie, usually within one business day."), "{page}");
+}

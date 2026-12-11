@@ -65,6 +65,16 @@ impl Site {
         Self::build(db, store, NO_DOWNLOADS)
     }
 
+    /// A site with the object store whose mail is kept, as [`Site::with_mailbox`].
+    pub fn with_store_mailbox(db: PgPool, store: DocumentStore) -> Self {
+        let config = test_config(NO_DOWNLOADS, vec![STAFF.into()]);
+        let key = ed25519_dalek::SigningKey::from_bytes(&[9; 32]);
+        let sender = SenderLink::new("http://127.0.0.1:9", Zeroizing::new("unused".into()));
+        let mailer = buwiz_cloud::account::mail::Mailer::recording(ORIGIN);
+        let state = AppState::new(config, db.clone(), store, key, sender).with_mailer(mailer);
+        Self { db, router: buwiz_cloud::app(state.clone()), state }
+    }
+
     /// A site whose installers are at `downloads_url`.
     pub fn with_downloads(db: PgPool, downloads_url: &str) -> Self {
         Self::build(db, DocumentStore::Database, downloads_url)
@@ -580,8 +590,10 @@ impl FakeObjects {
                             if failing.load(std::sync::atomic::Ordering::Relaxed) {
                                 return StatusCode::INTERNAL_SERVER_ERROR.into_response();
                             }
-                            objects.remove(&path);
-                            StatusCode::NO_CONTENT.into_response()
+                            match objects.remove(&path) {
+                                Some(_) => StatusCode::NO_CONTENT.into_response(),
+                                None => StatusCode::NOT_FOUND.into_response(),
+                            }
                         }
                         _ => StatusCode::METHOD_NOT_ALLOWED.into_response(),
                     }
@@ -593,6 +605,21 @@ impl FakeObjects {
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let store = ObjectStore::new(&endpoint, "auto", "buwiz-test", "key", "secret").unwrap();
         (objects, DocumentStore::Objects(Box::new(store)))
+    }
+
+    /// Puts an object directly, for tests that need one in place.
+    pub fn put(&self, key: &str) {
+        self.0.lock().unwrap().insert(format!("/buwiz-test/{key}"), b"object".to_vec());
+    }
+
+    /// Whether the object is there.
+    pub fn has(&self, key: &str) -> bool {
+        self.0.lock().unwrap().contains_key(&format!("/buwiz-test/{key}"))
+    }
+
+    /// Every stored object, whatever the claim.
+    pub fn of_claim_all(&self) -> Vec<String> {
+        self.0.lock().unwrap().keys().cloned().collect()
     }
 
     /// Stored objects of one claim.

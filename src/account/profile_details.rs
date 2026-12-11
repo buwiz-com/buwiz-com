@@ -1,0 +1,728 @@
+//! Tax profile details sync: the small, explicit registration record the
+//! BIR app keeps on the account so a new device can bring a profile back.
+//! The whole details object is encrypted as one AES-256-GCM document, as
+//! claim documents are. PINs, authenticator secrets, keys, mail passwords
+//! and OAuth tokens are not representable here: the field list is closed.
+//! See `docs/relay-protocol.md`, section 9.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::OnceLock;
+
+use axum::Json;
+use axum::body::Bytes;
+use axum::extract::{Path, State};
+use axum::response::{IntoResponse, Response};
+use http::StatusCode;
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
+use sqlx::{PgConnection, PgPool};
+use time::OffsetDateTime;
+use uuid::Uuid;
+
+use crate::account::claims::{MAX_NAME_BYTES, check_names};
+use crate::account::notice::Notice;
+use crate::account::oauth::Bearer;
+use crate::base::crypto;
+use crate::base::error::ApiError;
+use crate::base::state::AppState;
+use crate::filing::gate;
+
+const FIELDS: [&str; 10] = [
+    "taxpayer_type",
+    "registered_name",
+    "trade_name",
+    "registered_address",
+    "zip_code",
+    "rdo_code",
+    "phone",
+    "email",
+    "line_of_business",
+    "birth_date",
+];
+
+const TAXPAYER_TYPES: [&str; 6] = ["individual", "corporation", "partnership", "cooperative", "estate", "trust"];
+const VERSION_CONFLICT: &str = "The profile details changed on another device. Read them again before writing.";
+const BAD_PUT: &str = "Send a JSON object with version and details.";
+
+#[derive(Clone)]
+struct Details {
+    version: i64,
+    updated_at: Option<OffsetDateTime>,
+    fields: Map<String, Value>,
+}
+
+impl Details {
+    fn empty() -> Self {
+        Self { version: 0, updated_at: None, fields: Map::new() }
+    }
+}
+
+#[derive(sqlx::FromRow)]
+struct ProfileRow {
+    id: Uuid,
+    tin_root: String,
+    branch_code: String,
+    registered_name: String,
+    trade_name: Option<String>,
+    status: String,
+}
+
+#[derive(sqlx::FromRow)]
+struct Sealed {
+    version: i32,
+    nonce: Vec<u8>,
+    ciphertext: Vec<u8>,
+    updated_at: OffsetDateTime,
+}
+
+fn context(account_id: Uuid, tin_root: &str, branch_code: &str) -> Vec<u8> {
+    format!("tax-profile-details/{account_id}/{tin_root}/{branch_code}").into_bytes()
+}
+
+fn decrypt(
+    key: &[u8; 32],
+    account_id: Uuid,
+    tin_root: &str,
+    branch_code: &str,
+    sealed: Sealed,
+) -> anyhow::Result<Details> {
+    let plaintext = crypto::open(key, &context(account_id, tin_root, branch_code), &sealed.nonce, &sealed.ciphertext)?;
+    let fields: Map<String, Value> = serde_json::from_slice(&plaintext)?;
+    Ok(Details { version: i64::from(sealed.version), updated_at: Some(sealed.updated_at), fields })
+}
+
+async fn read_details(
+    db: impl sqlx::PgExecutor<'_>,
+    key: &[u8; 32],
+    account_id: Uuid,
+    tin_root: &str,
+    branch_code: &str,
+) -> Result<Details, ApiError> {
+    let row: Option<Sealed> = sqlx::query_as(
+        "SELECT version, nonce, ciphertext, updated_at FROM claim_details
+         WHERE account_id = $1 AND tin_root = $2 AND branch_code = $3",
+    )
+    .bind(account_id)
+    .bind(tin_root)
+    .bind(branch_code)
+    .fetch_optional(db)
+    .await?;
+    match row {
+        Some(sealed) => decrypt(key, account_id, tin_root, branch_code, sealed).map_err(Into::into),
+        None => Ok(Details::empty()),
+    }
+}
+
+fn details_object(registered_name: &str, trade_name: &str, stored: &Map<String, Value>) -> Map<String, Value> {
+    let mut details = stored.clone();
+    details.insert("registered_name".to_owned(), json!(registered_name));
+    if !trade_name.is_empty() {
+        details.insert("trade_name".to_owned(), json!(trade_name));
+    }
+    details
+}
+
+fn answer_json(registered_name: &str, trade_name: &str, details: &Details) -> Value {
+    json!({
+        "version": details.version,
+        "updated_at": details.updated_at.map(OffsetDateTime::unix_timestamp),
+        "details": Value::Object(details_object(registered_name, trade_name, &details.fields)),
+    })
+}
+
+fn answer(registered_name: &str, trade_name: &str, details: &Details) -> Response {
+    Json(answer_json(registered_name, trade_name, details)).into_response()
+}
+
+fn with_fields(
+    status: StatusCode,
+    code: &'static str,
+    message: impl Into<String>,
+    fields: impl IntoIterator<Item = (&'static str, Value)>,
+) -> ApiError {
+    ApiError::WithFields {
+        status,
+        code,
+        message: message.into(),
+        fields: fields.into_iter().map(|(key, value)| (key.to_owned(), value)).collect(),
+    }
+}
+
+fn unknown_field(field: &str) -> ApiError {
+    with_fields(
+        StatusCode::BAD_REQUEST,
+        "unknown_field",
+        "This profile detail is not one the server accepts.",
+        [("field", json!(field))],
+    )
+}
+
+fn bad_field(field: &str, message: impl Into<String>) -> ApiError {
+    with_fields(StatusCode::BAD_REQUEST, "bad_field", message, [("field", json!(field))])
+}
+
+fn parse_row_id(raw: &str) -> Result<Uuid, ApiError> {
+    Uuid::parse_str(raw).map_err(|_| ApiError::not_found())
+}
+
+async fn own_live_row(
+    db: impl sqlx::PgExecutor<'_>,
+    account_id: Uuid,
+    row_id: Uuid,
+) -> Result<Option<ProfileRow>, ApiError> {
+    Ok(sqlx::query_as(&format!(
+        "SELECT id, tin_root, branch_code, registered_name, trade_name, status FROM tin_claims
+         WHERE id = $1 AND account_id = $2 AND {}",
+        gate::LIVE_SQL
+    ))
+    .bind(row_id)
+    .bind(account_id)
+    .fetch_optional(db)
+    .await?)
+}
+
+async fn own_live_row_for_update(
+    db: impl sqlx::PgExecutor<'_>,
+    account_id: Uuid,
+    row_id: Uuid,
+) -> Result<Option<ProfileRow>, ApiError> {
+    Ok(sqlx::query_as(&format!(
+        "SELECT id, tin_root, branch_code, registered_name, trade_name, status FROM tin_claims
+         WHERE id = $1 AND account_id = $2 AND {} FOR UPDATE",
+        gate::LIVE_SQL
+    ))
+    .bind(row_id)
+    .bind(account_id)
+    .fetch_optional(db)
+    .await?)
+}
+
+/// `GET /api/tax-profiles/{id}/details`: the details as they were last
+/// written, or version 0 with only the row's names before the first write.
+pub async fn get_details(
+    State(state): State<AppState>,
+    Path(raw): Path<String>,
+    bearer: Bearer,
+) -> Result<Response, ApiError> {
+    bearer.require_app()?;
+    state.profile_limits.reads.check(bearer.grant_id, OffsetDateTime::now_utc()).map_err(ApiError::rate_limited)?;
+    let row_id = parse_row_id(&raw)?;
+    let Some(row) = own_live_row(&state.db, bearer.account.id, row_id).await? else {
+        return Err(ApiError::not_found());
+    };
+    let details =
+        read_details(&state.db, &state.config.document_key, bearer.account.id, &row.tin_root, &row.branch_code).await?;
+    Ok(answer(&row.registered_name, row.trade_name.as_deref().unwrap_or(""), &details))
+}
+
+fn parse_put_body(body: &[u8]) -> Result<(i64, Map<String, Value>), ApiError> {
+    let value: Value = serde_json::from_slice(body).map_err(|_| ApiError::bad_request("bad_request", BAD_PUT))?;
+    let object = value.as_object().ok_or(ApiError::bad_request("bad_request", BAD_PUT))?;
+    if object.keys().any(|key| key != "version" && key != "details") {
+        return Err(ApiError::bad_request("bad_request", BAD_PUT));
+    }
+    let details =
+        object.get("details").and_then(Value::as_object).ok_or(ApiError::bad_request("bad_request", BAD_PUT))?.clone();
+    let Some(version) = object.get("version") else {
+        return Err(ApiError::bad_request("bad_request", BAD_PUT));
+    };
+    match version.as_i64() {
+        Some(version) if version >= 0 && version <= i64::from(i32::MAX) => Ok((version, details)),
+        _ => Err(bad_field("version", "The details version must be a whole number from 0 up.")),
+    }
+}
+
+fn text(value: &str, field: &str, max: usize) -> Result<Option<String>, ApiError> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.len() > max {
+        return Err(bad_field(field, format!("This profile detail is over {max} bytes.")));
+    }
+    Ok(Some(trimmed.to_owned()))
+}
+
+fn valid_zip(zip: &str) -> bool {
+    zip.len() == 4 && zip.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+#[derive(Deserialize)]
+struct Rdo {
+    code: String,
+}
+
+fn rdo_codes() -> &'static HashSet<String> {
+    static CODES: OnceLock<HashSet<String>> = OnceLock::new();
+    CODES.get_or_init(|| {
+        let list: Vec<Rdo> = serde_json::from_str(include_str!("rdo.json")).expect("the embedded RDO list is JSON");
+        list.into_iter().map(|rdo| rdo.code).collect()
+    })
+}
+
+fn valid_email(email: &str) -> bool {
+    if email.len() > 254 || email.chars().any(|ch| ch.is_whitespace() || ch.is_control()) {
+        return false;
+    }
+    let Some((local, domain)) = email.split_once('@') else { return false };
+    if local.is_empty() || domain.contains('@') || domain.is_empty() {
+        return false;
+    }
+    let Some((before, after)) = domain.split_once('.') else { return false };
+    !before.is_empty() && !after.is_empty()
+}
+
+fn valid_phone(phone: &str) -> bool {
+    let phone = phone.trim();
+    if phone.chars().count() > 32
+        || !phone.chars().all(|ch| ch.is_ascii_digit() || matches!(ch, ' ' | '+' | '-' | '(' | ')' | '.'))
+    {
+        return false;
+    }
+    let compact: String = phone.chars().filter(|ch| ch.is_ascii_digit() || *ch == '+').collect();
+    if compact.matches('+').count() > 1 || compact.contains('+') && !compact.starts_with('+') {
+        return false;
+    }
+    let digits: String = compact.chars().filter(|ch| ch.is_ascii_digit()).collect();
+    // Mobile: 0917…, 63917… or +63917….
+    if digits.len() == 11 && digits.starts_with("09") || digits.len() == 12 && digits.starts_with("639") {
+        return true;
+    }
+    // Metro Manila landline: an eight-digit number, optionally with 02,
+    // 632 or +632 in front.
+    if digits.len() == 8
+        || digits.len() == 10 && digits.starts_with("02")
+        || digits.len() == 11 && digits.starts_with("632")
+    {
+        return true;
+    }
+    // Provincial landline: 0 or 63, an area digit 3–8, one or two
+    // further area digits, then seven digits.
+    let provincial = |prefixed: &str, prefix: &str| {
+        let Some(rest) = prefixed.strip_prefix(prefix) else { return false };
+        (rest.len() == 9 || rest.len() == 10) && matches!(rest.as_bytes().first(), Some(b'3'..=b'8'))
+    };
+    provincial(&digits, "0") || provincial(&digits, "63")
+}
+
+fn leap(year: i64) -> bool {
+    year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+}
+
+fn valid_birth_date(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    if bytes.len() != 10
+        || bytes[4] != b'-'
+        || bytes[7] != b'-'
+        || !bytes.iter().enumerate().all(|(at, byte)| matches!(at, 4 | 7) || byte.is_ascii_digit())
+    {
+        return false;
+    }
+    let number = |from: usize, to: usize| raw[from..to].parse::<i64>().unwrap_or(0);
+    let (year, month, day) = (number(0, 4), number(5, 7), number(8, 10));
+    let days = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap(year) => 29,
+        2 => 28,
+        _ => return false,
+    };
+    if year < 1900 || day < 1 || day > days {
+        return false;
+    }
+    let today = OffsetDateTime::now_utc().date();
+    let Some(date) = time::Date::from_calendar_date(
+        year as i32,
+        time::Month::try_from(month as u8).ok().unwrap_or(time::Month::January),
+        day as u8,
+    )
+    .ok() else {
+        return false;
+    };
+    date <= today
+}
+
+#[derive(Debug)]
+struct ValidatedDetails {
+    fields: Map<String, Value>,
+    /// Present when the input names a registered name. `null` is a bad
+    /// value, never a clear: the name is required.
+    registered_name: Option<String>,
+    /// Outer `Some` when the input names a trade name; inner `None` for
+    /// `null`, which means no trade name, as an empty string does.
+    trade_name: Option<Option<String>>,
+}
+
+fn validate_details(input: &Map<String, Value>) -> Result<ValidatedDetails, ApiError> {
+    for key in input.keys() {
+        if !FIELDS.contains(&key.as_str()) {
+            return Err(unknown_field(key));
+        }
+    }
+    let mut output = Map::new();
+    let mut registered_name = None;
+    let mut trade_name = None;
+    for (key, value) in input {
+        if value.is_null() {
+            match key.as_str() {
+                "registered_name" => {
+                    return Err(bad_field(key, "The registered name must not be null or empty."));
+                }
+                "trade_name" => trade_name = Some(None),
+                _ => {}
+            }
+            continue;
+        }
+        let raw = value.as_str().ok_or_else(|| bad_field(key, "This profile detail must be text or null."))?;
+        let stored = match key.as_str() {
+            "taxpayer_type" => {
+                let kind = raw.trim();
+                if !TAXPAYER_TYPES.contains(&kind) {
+                    return Err(bad_field(
+                        key,
+                        "Taxpayer type must be individual, corporation, partnership, cooperative, estate or trust.",
+                    ));
+                }
+                Some(kind.to_owned())
+            }
+            "registered_name" => {
+                registered_name = Some(raw.to_owned());
+                None
+            }
+            "trade_name" => {
+                trade_name = Some(Some(raw.to_owned()));
+                None
+            }
+            "line_of_business" => text(raw, key, 200)?,
+            "registered_address" => text(raw, key, 500)?,
+            "zip_code" => {
+                let zip = raw.trim();
+                if zip.is_empty() {
+                    None
+                } else if valid_zip(zip) {
+                    Some(zip.to_owned())
+                } else {
+                    return Err(bad_field(key, "The ZIP code must be exactly 4 digits."));
+                }
+            }
+            "rdo_code" => {
+                let code = raw.trim().to_ascii_uppercase();
+                if code.is_empty() {
+                    None
+                } else if rdo_codes().contains(&code) {
+                    Some(code)
+                } else {
+                    return Err(bad_field(key, "The RDO code is not in the official list."));
+                }
+            }
+            "phone" => {
+                let phone = text(raw, key, 32)?;
+                match phone {
+                    Some(phone) if valid_phone(&phone) => Some(phone),
+                    Some(_) => {
+                        return Err(bad_field(key, "The phone number must be a Philippine mobile or landline number."));
+                    }
+                    None => None,
+                }
+            }
+            "email" => {
+                let email = raw.trim();
+                if email.is_empty() {
+                    None
+                } else if valid_email(email) {
+                    Some(email.to_owned())
+                } else {
+                    return Err(bad_field(key, "The email address must have the shape name@host.domain."));
+                }
+            }
+            "birth_date" => {
+                let date = raw.trim();
+                if date.is_empty() {
+                    None
+                } else if valid_birth_date(date) {
+                    Some(date.to_owned())
+                } else {
+                    return Err(bad_field(key, "The birth date must be a real YYYY-MM-DD not in the future."));
+                }
+            }
+            _ => unreachable!("unknown fields were refused first"),
+        };
+        if let Some(stored) = stored {
+            output.insert(key.clone(), Value::String(stored));
+        }
+    }
+    if output.contains_key("birth_date") && output.get("taxpayer_type").and_then(Value::as_str) != Some("individual") {
+        return Err(bad_field("birth_date", "A birth date is only for an individual taxpayer type."));
+    }
+    Ok(ValidatedDetails { fields: output, registered_name, trade_name })
+}
+
+fn bad_name(notice: Notice, registered_name: &str) -> ApiError {
+    match notice {
+        Notice::NameMissing => bad_field("registered_name", notice.message()),
+        Notice::NameTooLong => {
+            let field = if registered_name.trim().len() > MAX_NAME_BYTES { "registered_name" } else { "trade_name" };
+            bad_field(field, notice.message())
+        }
+        _ => bad_field("registered_name", notice.message()),
+    }
+}
+
+async fn stored_details(
+    connection: &mut PgConnection,
+    key: &[u8; 32],
+    account_id: Uuid,
+    tin_root: &str,
+    branch_code: &str,
+) -> Result<Details, ApiError> {
+    let stored_row: Option<Sealed> = sqlx::query_as(
+        "SELECT version, nonce, ciphertext, updated_at FROM claim_details
+         WHERE account_id = $1 AND tin_root = $2 AND branch_code = $3 FOR UPDATE",
+    )
+    .bind(account_id)
+    .bind(tin_root)
+    .bind(branch_code)
+    .fetch_optional(connection)
+    .await?;
+    match stored_row {
+        Some(sealed) => Ok(decrypt(key, account_id, tin_root, branch_code, sealed)?),
+        None => Ok(Details::empty()),
+    }
+}
+
+fn version_conflict(registered_name: &str, trade_name: &str, current: &Details) -> ApiError {
+    with_fields(
+        StatusCode::CONFLICT,
+        "version_conflict",
+        VERSION_CONFLICT,
+        [("current", answer_json(registered_name, trade_name, current))],
+    )
+}
+
+/// `PUT /api/tax-profiles/{id}/details`: replace the whole object at the
+/// version the writer read. The version check and increment happen in one
+/// transaction under an advisory key lock, so two devices cannot both win.
+pub async fn put_details(
+    State(state): State<AppState>,
+    Path(raw): Path<String>,
+    bearer: Bearer,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    bearer.require_app()?;
+    state.profile_limits.writes.check(bearer.grant_id, OffsetDateTime::now_utc()).map_err(ApiError::rate_limited)?;
+    let row_id = parse_row_id(&raw)?;
+    let (expected, input) = parse_put_body(&body)?;
+    let validated = validate_details(&input)?;
+
+    let mut tx = state.db.begin().await?;
+    let Some(row) = own_live_row_for_update(&mut *tx, bearer.account.id, row_id).await? else {
+        return Err(ApiError::not_found());
+    };
+    let lock_key = format!("{}:{}:{}", bearer.account.id, row.tin_root, row.branch_code);
+    sqlx::query("SELECT pg_advisory_xact_lock(0, hashtext($1))").bind(&lock_key).execute(&mut *tx).await?;
+    let stored =
+        stored_details(&mut tx, &state.config.document_key, bearer.account.id, &row.tin_root, &row.branch_code).await?;
+    let old_trade = row.trade_name.as_deref().unwrap_or("");
+    if stored.version != expected {
+        return Err(version_conflict(&row.registered_name, old_trade, &stored));
+    }
+
+    let input_registered = validated.registered_name.as_deref().unwrap_or(&row.registered_name);
+    let input_trade = match &validated.trade_name {
+        None => old_trade,
+        Some(None) => "",
+        Some(Some(name)) => name,
+    };
+    let (registered_name, trade_database_value) =
+        check_names(input_registered, input_trade).map_err(|notice| bad_name(notice, input_registered))?;
+    let trade_name = trade_database_value.as_deref().unwrap_or("");
+    if row.status != "unverified" && (registered_name != row.registered_name || trade_name != old_trade) {
+        return Err(ApiError::conflict(
+            "name_locked",
+            "The registered and trade names are locked once this tax profile leaves the unverified state.",
+        ));
+    }
+    if row.status == "unverified" && (registered_name != row.registered_name || trade_name != old_trade) {
+        sqlx::query("UPDATE tin_claims SET registered_name = $2, trade_name = $3 WHERE id = $1")
+            .bind(row.id)
+            .bind(&registered_name)
+            .bind(&trade_database_value)
+            .execute(&mut *tx)
+            .await?;
+    }
+
+    let plaintext = serde_json::to_vec(&validated.fields).expect("serializing a JSON object cannot fail");
+    let (nonce, ciphertext) = crypto::seal(
+        &state.config.document_key,
+        &context(bearer.account.id, &row.tin_root, &row.branch_code),
+        &plaintext,
+    )?;
+    // Defend the version check in the statement itself, not only in the
+    // transaction's locks: a first writer inserts only when the tuple is
+    // still empty, and a later writer updates only the version it read.
+    let written: Option<(i32, OffsetDateTime)> = if stored.version == 0 {
+        sqlx::query_as(
+            "INSERT INTO claim_details (account_id, tin_root, branch_code, version, nonce, ciphertext, written_by)
+             VALUES ($1, $2, $3, 1, $4, $5, $6) ON CONFLICT DO NOTHING RETURNING version, updated_at",
+        )
+        .bind(bearer.account.id)
+        .bind(&row.tin_root)
+        .bind(&row.branch_code)
+        .bind(&nonce)
+        .bind(&ciphertext)
+        .bind(bearer.grant_id)
+        .fetch_optional(&mut *tx)
+        .await?
+    } else {
+        sqlx::query_as(
+            "UPDATE claim_details SET version = version + 1, nonce = $4, ciphertext = $5, written_by = $6, updated_at = now()
+             WHERE account_id = $1 AND tin_root = $2 AND branch_code = $3 AND version = $7 RETURNING version, updated_at",
+        )
+        .bind(bearer.account.id)
+        .bind(&row.tin_root)
+        .bind(&row.branch_code)
+        .bind(&nonce)
+        .bind(&ciphertext)
+        .bind(bearer.grant_id)
+        .bind(i32::try_from(expected).expect("the version was checked to fit the integer column"))
+        .fetch_optional(&mut *tx)
+        .await?
+    };
+    let Some((version, updated_at)) = written else {
+        let current =
+            stored_details(&mut tx, &state.config.document_key, bearer.account.id, &row.tin_root, &row.branch_code)
+                .await?;
+        return Err(version_conflict(&row.registered_name, old_trade, &current));
+    };
+    tx.commit().await?;
+    let details = Details { version: i64::from(version), updated_at: Some(updated_at), fields: validated.fields };
+    Ok(answer(&registered_name, trade_name, &details))
+}
+
+/// One profile of the `include=all` list, with the row facts details need
+/// but the public answer does not expose. The names come from the same
+/// query and snapshot as the profile itself.
+pub struct ProfileListEntry {
+    pub json: Value,
+    pub id: Uuid,
+    pub tin_root: String,
+    pub branch_code: String,
+    pub registered_name: String,
+    pub trade_name: String,
+}
+
+/// Add `details`, `details_version` and `details_updated_at` to every
+/// profile of a tax-profile list. Rows are fetched and decrypted once per
+/// list, not once per profile. One row that cannot be decrypted leaves only
+/// that profile's details out: the list itself and every other profile
+/// still answer.
+pub async fn add_details_to_profiles(
+    db: &PgPool,
+    key: &[u8; 32],
+    account_id: Uuid,
+    profiles: &mut [ProfileListEntry],
+) -> Result<(), ApiError> {
+    #[derive(sqlx::FromRow)]
+    struct Row {
+        tin_root: String,
+        branch_code: String,
+        version: i32,
+        nonce: Vec<u8>,
+        ciphertext: Vec<u8>,
+        updated_at: OffsetDateTime,
+    }
+    let rows: Vec<Row> = sqlx::query_as(
+        "SELECT tin_root, branch_code, version, nonce, ciphertext, updated_at
+         FROM claim_details WHERE account_id = $1",
+    )
+    .bind(account_id)
+    .fetch_all(db)
+    .await?;
+    let mut stored = HashMap::new();
+    for row in rows {
+        let key_tuple = (row.tin_root.clone(), row.branch_code.clone());
+        let details = decrypt(
+            key,
+            account_id,
+            &row.tin_root,
+            &row.branch_code,
+            Sealed { version: row.version, nonce: row.nonce, ciphertext: row.ciphertext, updated_at: row.updated_at },
+        );
+        stored.insert(key_tuple, details);
+    }
+    for profile in profiles {
+        let details = match stored.remove(&(profile.tin_root.clone(), profile.branch_code.clone())) {
+            Some(Ok(details)) => details,
+            Some(Err(error)) => {
+                tracing::warn!(
+                    profile_id = %profile.id,
+                    error = ?error,
+                    "tax profile details left out of the list: decrypting the stored row failed"
+                );
+                continue;
+            }
+            None => Details::empty(),
+        };
+        profile.json["details"] =
+            Value::Object(details_object(&profile.registered_name, &profile.trade_name, &details.fields));
+        profile.json["details_version"] = json!(details.version);
+        profile.json["details_updated_at"] = json!(details.updated_at.map(OffsetDateTime::unix_timestamp));
+    }
+    Ok(())
+}
+
+/// The hourly upkeep: details go once the account has no live row for
+/// their TIN root and branch. Account deletion itself uses the foreign-key
+/// cascade, so it never waits an hour.
+pub async fn upkeep(db: &PgPool) -> anyhow::Result<u64> {
+    let done = sqlx::query(&format!(
+        "DELETE FROM claim_details d
+         WHERE NOT EXISTS (
+             SELECT 1 FROM tin_claims c
+             WHERE c.account_id = d.account_id AND c.tin_root = d.tin_root AND c.branch_code = d.branch_code
+               AND c.{}
+         )",
+        gate::LIVE_SQL
+    ))
+    .execute(db)
+    .await?;
+    Ok(done.rows_affected())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn validate(input: Value) -> Result<ValidatedDetails, ApiError> {
+        validate_details(input.as_object().unwrap())
+    }
+
+    #[test]
+    fn validation_refuses_unknown_and_secret_like_fields() {
+        for field in ["pin", "totp_secret", "private_key", "app_password", "unknown"] {
+            let error = validate(json!({ field: "x" })).unwrap_err();
+            assert!(matches!(error, ApiError::WithFields { code: "unknown_field", .. }), "{field}: {error:?}");
+        }
+    }
+
+    #[test]
+    fn validation_checks_each_format() {
+        assert!(validate(json!({ "zip_code": "1600" })).is_ok());
+        assert!(validate(json!({ "zip_code": "160" })).is_err());
+        assert!(validate(json!({ "rdo_code": "040" })).is_ok());
+        assert!(validate(json!({ "rdo_code": "999" })).is_err());
+        assert!(validate(json!({ "email": "juan@example.test" })).is_ok());
+        assert!(validate(json!({ "email": "not-an-email" })).is_err());
+        assert!(validate(json!({ "phone": "09170000000" })).is_ok());
+        assert!(validate(json!({ "phone": "02 8123 4567" })).is_ok());
+        assert!(validate(json!({ "phone": "(032) 123 4567" })).is_ok());
+        assert!(validate(json!({ "phone": "+632 8123 4567" })).is_ok());
+        assert!(validate(json!({ "phone": "123" })).is_err());
+        assert!(validate(json!({ "taxpayer_type": "individual", "birth_date": "1900-01-01" })).is_ok());
+        assert!(validate(json!({ "taxpayer_type": "individual", "birth_date": "1899-12-31" })).is_err());
+        assert!(validate(json!({ "taxpayer_type": "individual", "birth_date": "1990-01-15" })).is_ok());
+        assert!(validate(json!({ "taxpayer_type": "corporation", "birth_date": "1990-01-15" })).is_err());
+        assert!(validate(json!({ "taxpayer_type": "Individual" })).is_err());
+    }
+}

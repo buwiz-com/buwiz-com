@@ -325,6 +325,15 @@ fn embedded_through(version: i64) -> Vec<i64> {
     embedded().into_iter().filter(|embedded| *embedded <= version).collect()
 }
 
+/// Migrations land in number order: this build embeds 1 with no gap and
+/// no duplicate.
+#[test]
+fn migrations_are_numbered_without_a_gap() {
+    let versions = embedded();
+    let newest = versions.last().copied().unwrap_or(0);
+    assert_eq!(versions, (1..=newest).collect::<Vec<_>>());
+}
+
 /// Takes back, as sqlx does, every migration this build embeds above 25,
 /// so that down files run by hand can start at 25.
 async fn back_to_25(db: &PgPool) {
@@ -2412,16 +2421,17 @@ async fn audit_lines_from_the_app_block_going_back_to_23(db: PgPool) {
     exec(&db, &audit_line(ana, "app")).await;
     fails_with(&db, &audit_line(ana, "phone"), "claim_audit_source_check").await;
     assert_eq!(audit_lines(&db).await, ["app", "auto", "seed", "web"]);
-    let check_24: String = sqlx::query_scalar(SOURCE_CHECK).fetch_one(&db).await.unwrap();
-    assert!(check_24.contains("'app'"), "{check_24}");
-
     // The release before refuses to start on 24, whatever the rows hold.
     let refused = release_23().run(&db).await.unwrap_err();
     assert!(matches!(refused, sqlx::migrate::MigrateError::VersionMissing(24)), "{refused}");
 
     // Back to 23: refused while a line from the app exists; nothing changes.
-    // (25 goes back first, on its own: with no PIN reset it never refuses.)
+    // (25 goes back first, on its own: with no PIN reset it never refuses.
+    // A newer migration goes before it, on its own too, so 24's own check
+    // is only read once they have.)
     MIGRATOR.undo(&db, 24).await.unwrap();
+    let check_24: String = sqlx::query_scalar(SOURCE_CHECK).fetch_one(&db).await.unwrap();
+    assert!(check_24.contains("'app'"), "{check_24}");
     let refused = MIGRATOR.undo(&db, 23).await.unwrap_err().to_string();
     assert!(refused.contains("1 claim_audit line(s) came from the app"), "{refused}");
     for words in ["Stop the rollback", "Do not delete or change these lines", "Go forward instead"] {
@@ -2716,6 +2726,205 @@ async fn migration_25_fails_behind_a_long_transaction_and_recovers(db: PgPool) {
         stray.rollback().await.unwrap();
     }
     buwiz_cloud::migrate(&db).await.unwrap();
+    assert_eq!(versions(&db).await, embedded());
+}
+
+fn release_25() -> Migrator {
+    Migrator {
+        migrations: Cow::Owned(MIGRATOR.iter().filter(|migration| migration.version <= 25).cloned().collect()),
+        ..Migrator::DEFAULT
+    }
+}
+
+/// Migration 26: the hand-off table and the widened claim-audit checks.
+/// Up, the new actions and source hold and the table carries a link;
+/// down refuses while a hand-off row or a hand-off audit line the old
+/// release cannot hold exists, and otherwise puts the checks back word
+/// for word and drops its own version row.
+#[sqlx::test(migrations = false)]
+async fn migration_26_up_and_down(db: PgPool) {
+    release_25().run(&db).await.unwrap();
+    let schema_25 = schema(&db).await;
+    MIGRATOR.run(&db).await.unwrap();
+    assert_eq!(versions(&db).await, embedded());
+    MIGRATOR.undo(&db, 26).await.unwrap();
+
+    // The table and the wider checks: a link row, and audit lines with
+    // the new actions and the new source.
+    let account: Uuid = sqlx::query_scalar("INSERT INTO accounts (email) VALUES ('ana@example.test') RETURNING id")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    let claim: Uuid = sqlx::query_scalar(
+        "INSERT INTO tin_claims (account_id, kind, tin_root, branch_code, registered_name, status) VALUES ($1, 'personal', '123456789', '00000', 'ANA', 'unverified') RETURNING id",
+    )
+    .bind(account)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    exec(&db, &format!("INSERT INTO oauth_grants (account_id, client_id) VALUES ('{account}', 'buwiz-ebirforms')"))
+        .await;
+    let grant: Uuid = sqlx::query_scalar("SELECT id FROM oauth_grants WHERE account_id = $1")
+        .bind(account)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    exec(
+        &db,
+        &format!(
+            "INSERT INTO claim_handoffs (claim_id, account_id, grant_id, token_hash, kinds, expires_at)
+             VALUES ('{claim}', '{account}', '{grant}', decode('03', 'hex'), '{{tin_id}}', now() + interval '10 minutes')"
+        ),
+    )
+    .await;
+    exec(
+        &db,
+        &format!(
+            "INSERT INTO claim_audit
+                 (claim_id, account_id, tin_masked, action, claim_status, actor_id, actor_email, reason, source, claim_kind)
+             VALUES ('{claim}', '{account}', '***-***-789-00000', 'handoff_created', 'new', '{account}', 'ana@example.test',
+                     'added from the app', 'app', 'personal'),
+                    ('{claim}', '{account}', '***-***-789-00000', 'file_added', 'new', '{account}', 'ana@example.test',
+                     'added from the app', 'handoff', 'personal')"
+        ),
+    )
+    .await;
+
+    // Down refuses while those rows the old release cannot hold exist.
+    let refused = MIGRATOR.undo(&db, 25).await.unwrap_err().to_string();
+    assert!(
+        refused.contains(
+            "refusing to roll back: 2 claim_audit line(s) are of a phone handoff (action handoff_created or file_added, or source handoff), which the release before this one cannot hold. Stop the rollback. Do not delete or change these lines: they are the record of handoff links and the files that arrived by them. Go forward instead. docs/deploy.md (Migration 26) says what to do."
+        ),
+        "{refused}"
+    );
+    assert_eq!(versions(&db).await, embedded_through(26));
+
+    // With the audit lines gone it puts the old checks back word for word
+    // and drops its own version row — the links themselves stay: a live
+    // link dies with the rollback and never blocks it (docs/deploy.md).
+    // The new actions then fail the old check.
+    exec(&db, "DELETE FROM claim_audit WHERE action IN ('handoff_created', 'file_added')").await;
+    MIGRATOR.undo(&db, 25).await.unwrap();
+    assert_eq!(versions(&db).await, embedded_through(25));
+    assert_eq!(schema(&db).await, schema_25);
+    let blocked = sqlx::query(&format!(
+        "INSERT INTO claim_audit
+             (claim_id, account_id, tin_masked, action, claim_status, actor_id, actor_email, reason, source, claim_kind)
+         VALUES ('{claim}', '{account}', '***-***-789-00000', 'file_added', 'new', '{account}', 'ana@example.test',
+                 'added from the app', 'handoff', 'personal')"
+    ))
+    .execute(&db)
+    .await
+    .unwrap_err()
+    .to_string();
+    assert!(blocked.contains("check"), "{blocked}");
+    MIGRATOR.run(&db).await.unwrap();
+    assert_eq!(versions(&db).await, embedded());
+}
+
+/// The migrations embedded by the release before tax profile details.
+fn release_before_27() -> Migrator {
+    Migrator {
+        migrations: Cow::Owned(MIGRATOR.iter().filter(|migration| migration.version < 27).cloned().collect()),
+        ..Migrator::DEFAULT
+    }
+}
+
+/// Migration 27: `claim_details` holds one encrypted details object per
+/// account, TIN root and branch, with a positive version, a 12-byte nonce
+/// and the writing sign-in's id. It deletes with its account. Going back
+/// refuses while a row exists, deleting and changing nothing; empty, it
+/// drops only this table and its own migration row, and the release before
+/// starts. The way up works again.
+#[sqlx::test(migrations = false)]
+async fn claim_details_block_going_back_to_26(db: PgPool) {
+    release_before_27().run(&db).await.unwrap();
+    let schema_26 = schema(&db).await;
+    let ana = id(&db, "INSERT INTO accounts (email) VALUES ('ana@example.test') RETURNING id").await;
+    let grant = id(
+        &db,
+        &format!("INSERT INTO oauth_grants (account_id, client_id, scope) VALUES ('{ana}', 'buwiz-desktop', 'app') RETURNING id"),
+    )
+    .await;
+
+    MIGRATOR.run(&db).await.unwrap();
+    assert_eq!(versions(&db).await, embedded());
+    MIGRATOR.undo(&db, 27).await.unwrap();
+    assert_eq!(versions(&db).await, embedded_through(27));
+    let refused = release_before_27().run(&db).await.unwrap_err();
+    assert!(matches!(refused, sqlx::migrate::MigrateError::VersionMissing(27)), "{refused}");
+
+    let details = |account: Uuid, writer: Uuid| {
+        format!(
+            "INSERT INTO claim_details (account_id, tin_root, branch_code, version, nonce, ciphertext, written_by)
+             VALUES ('{account}', '123456789', '00000', 1, decode(repeat('ab', 12), 'hex'), decode(repeat('cd', 16), 'hex'), '{writer}')"
+        )
+    };
+    exec(&db, &details(ana, grant)).await;
+    for sql in [
+        format!(
+            "INSERT INTO claim_details (account_id, tin_root, branch_code, version, nonce, ciphertext, written_by)
+             VALUES ('{ana}', '12345678', '00001', 1, decode(repeat('ab', 12), 'hex'), decode('aa', 'hex'), '{grant}')"
+        ),
+        format!(
+            "INSERT INTO claim_details (account_id, tin_root, branch_code, version, nonce, ciphertext, written_by)
+             VALUES ('{ana}', '123456780', '0000', 1, decode(repeat('ab', 12), 'hex'), decode('aa', 'hex'), '{grant}')"
+        ),
+        format!(
+            "INSERT INTO claim_details (account_id, tin_root, branch_code, version, nonce, ciphertext, written_by)
+             VALUES ('{ana}', '123456780', '00001', 0, decode(repeat('ab', 12), 'hex'), decode('aa', 'hex'), '{grant}')"
+        ),
+        format!(
+            "INSERT INTO claim_details (account_id, tin_root, branch_code, version, nonce, ciphertext, written_by)
+             VALUES ('{ana}', '123456780', '00001', 1, decode('ab', 'hex'), decode('aa', 'hex'), '{grant}')"
+        ),
+    ] {
+        assert!(sqlx::raw_sql(&sql).execute(&db).await.is_err(), "{sql}");
+    }
+    exec(&db, &format!("DELETE FROM accounts WHERE id = '{ana}'")).await;
+    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM claim_details").fetch_one(&db).await.unwrap();
+    assert_eq!(left, 0, "the details went with their account");
+
+    let bob = id(&db, "INSERT INTO accounts (email) VALUES ('bob@example.test') RETURNING id").await;
+    let bobs = id(
+        &db,
+        &format!("INSERT INTO oauth_grants (account_id, client_id, scope) VALUES ('{bob}', 'buwiz-desktop', 'app') RETURNING id"),
+    )
+    .await;
+    exec(&db, &details(bob, bobs)).await;
+    let schema_27 = schema(&db).await;
+    let refused = MIGRATOR.undo(&db, 26).await.unwrap_err().to_string();
+    assert!(refused.contains("refusing to roll back: 1 claim_details row(s) exist"), "{refused}");
+    assert!(refused.contains("taxpayer registration details"), "{refused}");
+    assert_eq!(versions(&db).await, embedded_through(27));
+    assert_eq!(schema(&db).await, schema_27, "the refusal changed nothing");
+    let mut tx = db.begin().await.unwrap();
+    let by_hand =
+        sqlx::raw_sql(include_str!("../migrations/0027_claim_details.down.sql")).execute(&mut *tx).await.unwrap_err();
+    assert!(by_hand.to_string().contains("refusing to roll back"), "{by_hand}");
+    drop(tx);
+
+    exec(&db, "DELETE FROM claim_details").await;
+    MIGRATOR.undo(&db, 26).await.unwrap();
+    assert_eq!(versions(&db).await, embedded_through(26));
+    assert_eq!(schema(&db).await, schema_26, "only claim_details went");
+    release_before_27().run(&db).await.unwrap();
+
+    // Up again, then back by hand as the runbook does.
+    MIGRATOR.run(&db).await.unwrap();
+    assert_eq!(versions(&db).await, embedded());
+    MIGRATOR.undo(&db, 27).await.unwrap();
+    assert_eq!(versions(&db).await, embedded_through(27));
+    let mut tx = db.begin().await.unwrap();
+    sqlx::raw_sql(include_str!("../migrations/0027_claim_details.down.sql")).execute(&mut *tx).await.unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(versions(&db).await, embedded_through(26));
+    assert_eq!(schema(&db).await, schema_26);
+    MIGRATOR.run(&db).await.unwrap();
+    assert_eq!(versions(&db).await, embedded());
+    MIGRATOR.undo(&db, 27).await.unwrap();
+    assert_eq!(versions(&db).await, embedded_through(27));
     assert_eq!(versions(&db).await, embedded());
 }
 

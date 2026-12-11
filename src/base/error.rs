@@ -3,7 +3,7 @@
 use axum::Json;
 use axum::response::{IntoResponse, Response};
 use http::{HeaderValue, StatusCode, header};
-use serde_json::json;
+use serde_json::{Map, Value, json};
 
 /// An error with the shape the Buwiz apps read:
 /// `{"error":{"code":"…","message":"…"}}`.
@@ -15,6 +15,10 @@ pub enum ApiError {
     /// reasons, say).
     #[error("{message}")]
     Refused { status: StatusCode, code: &'static str, message: String },
+    /// The same shape plus the top-level members one endpoint's contract
+    /// names, such as `field` or `current`.
+    #[error("{message}")]
+    WithFields { status: StatusCode, code: &'static str, message: String, fields: Map<String, Value> },
     /// Missing, expired or revoked access token. Answers 401 with
     /// `WWW-Authenticate`.
     #[error("sign in again")]
@@ -69,6 +73,14 @@ impl IntoResponse for ApiError {
             }
             Self::Refused { status, code, message } => {
                 (status, Json(json!({ "error": { "code": code, "message": message } }))).into_response()
+            }
+            Self::WithFields { status, code, message, fields } => {
+                let mut body = json!({ "error": { "code": code, "message": message } });
+                let object = body.as_object_mut().expect("the error body is an object");
+                for (key, value) in fields {
+                    object.insert(key, value);
+                }
+                (status, Json(body)).into_response()
             }
             Self::InvalidToken => {
                 let body = json!({ "error": { "code": "invalid_token", "message": "sign in again" } });

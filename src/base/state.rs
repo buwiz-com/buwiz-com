@@ -11,6 +11,7 @@ use crate::account::guard::SignInGuard;
 use crate::account::mail::Mailer;
 use crate::account::pin_reset::PinResetLimits;
 use crate::account::sharing::RequestLimits;
+use crate::account::tin_claims_api::ClaimLimits;
 use crate::account::verify::Verification;
 use crate::base::config::Config;
 use crate::base::storage::DocumentStore;
@@ -46,6 +47,8 @@ pub struct Inner {
     pub token_slots: tokio::sync::Semaphore,
     /// The limits on `GET` and `POST /api/tax-profiles`, per sign-in.
     pub profile_limits: ProfileLimits,
+    /// The limits on the app's per-TIN writes under `/api/tax-profiles`, per sign-in.
+    pub claim_limits: ClaimLimits,
     /// The limits on `POST /api/pin-reset/start` and `/verify` kept in
     /// memory, per device and per account.
     pub pin_reset_limits: PinResetLimits,
@@ -116,6 +119,7 @@ impl AppState {
             verify_slots: tokio::sync::Semaphore::new(crate::account::app_sign_in::VERIFY_SLOTS),
             token_slots: tokio::sync::Semaphore::new(crate::account::agents::TOKEN_SLOTS),
             profile_limits: ProfileLimits::default(),
+            claim_limits: ClaimLimits::default(),
             pin_reset_limits: PinResetLimits::default(),
             request_limits: RequestLimits::default(),
             documents,

@@ -61,6 +61,29 @@ impl FakeReleases {
     }
 }
 
+/// A manifest server that never answers, counting every attempt. Store
+/// redirects must not even try it.
+async fn hanging_releases() -> (Arc<Mutex<usize>>, String) {
+    let hits = Arc::new(Mutex::new(0usize));
+    let serve = |shared: Arc<Mutex<usize>>| {
+        axum::routing::get(move || {
+            let shared = shared.clone();
+            async move {
+                *shared.lock().unwrap() += 1;
+                tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                StatusCode::NOT_FOUND
+            }
+        })
+    };
+    let app = axum::Router::new()
+        .route("/latest.json", serve(hits.clone()))
+        .route("/ebirforms/latest.json", serve(hits.clone()));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (hits, url)
+}
+
 const SHA_MAC: &str = "1111111111111111111111111111111111111111111111111111111111111111";
 const SHA_DEB: &str = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd";
 const SHA_RPM: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
@@ -88,7 +111,7 @@ fn latest_json(extra: &[Value]) -> Vec<u8> {
 }
 
 /// The rest of what the CI uploads: the MSI, ARM64 debs, rpms and tarballs
-/// for both processors, the Linux install script and the signed APK.
+/// for both processors, and the Linux install script.
 fn later_files() -> Vec<Value> {
     let other = "0".repeat(64);
     vec![
@@ -99,7 +122,6 @@ fn later_files() -> Vec<Value> {
         release_file("linux", "x64", "targz", "Buwiz-1.2.0-linux-x64.tar.gz", 57_000_000, &other),
         release_file("linux", "arm64", "targz", "Buwiz-1.2.0-linux-arm64.tar.gz", 56_500_000, &other),
         release_file("linux", "universal", "sh", "Buwiz-1.2.0-linux-install.sh", 4_000, &other),
-        release_file("android", "arm64", "apk", "Buwiz-1.2.0-android-arm64.apk", 40_000_000, &other),
     ]
 }
 
@@ -146,12 +168,15 @@ async fn downloads_go_to_the_released_installer_without_caching(db: PgPool) {
         &[
             ("/download/mac", file("Buwiz-1.2.0-macos-universal.dmg")),
             ("/download/mac?arch=arm64", file("Buwiz-1.2.0-macos-universal.dmg")),
-            ("/download/windows", file("Buwiz-1.2.0-windows-x64-setup.exe")),
+            ("/download/windows", "https://apps.microsoft.com/detail/9N1V7GD74NBG".into()),
+            ("/download/windows?kind=", "https://apps.microsoft.com/detail/9N1V7GD74NBG".into()),
+            ("/download/windows?arch=", "https://apps.microsoft.com/detail/9N1V7GD74NBG".into()),
             ("/download/windows?kind=exe&arch=x64", file("Buwiz-1.2.0-windows-x64-setup.exe")),
             // Linux is the x64 deb unless asked otherwise, and anything it
             // does not know is too.
             ("/download/linux", file("buwiz_1.2.0_amd64.deb")),
             ("/download/linux?kind=deb&arch=x64", file("buwiz_1.2.0_amd64.deb")),
+            ("/download/linux?kind=", file("buwiz_1.2.0_amd64.deb")),
             ("/download/linux?kind=nonsense&arch=nonsense", file("buwiz_1.2.0_amd64.deb")),
             ("/download/linux?kind=msi", file("buwiz_1.2.0_amd64.deb")),
             // No such file: the platform on the download page, with the
@@ -165,7 +190,16 @@ async fn downloads_go_to_the_released_installer_without_caching(db: PgPool) {
         ],
     )
     .await;
-    for path in ["/download/ios", "/download/macos", "/download/mac/extra"] {
+    assert_redirects(
+        &site,
+        [
+            ("/download/ios", "https://apps.apple.com/ph/app/ebirforms/id6767850225".into()),
+            ("/download/ios?kind=ipa", "https://apps.apple.com/ph/app/ebirforms/id6767850225".into()),
+        ]
+        .as_slice(),
+    )
+    .await;
+    for path in ["/download/macos", "/download/mac/extra"] {
         assert_eq!(download_from(&site, path).await.status(), StatusCode::NOT_FOUND, "{path}");
     }
     for host in ["account.buwiz.com", "api.buwiz.com"] {
@@ -196,7 +230,7 @@ async fn downloads_go_to_the_released_installer_without_caching(db: PgPool) {
     assert_redirects(
         &site,
         &[
-            ("/download/windows", file("Buwiz-1.2.0-windows-x64-setup.exe")),
+            ("/download/windows", "https://apps.microsoft.com/detail/9N1V7GD74NBG".into()),
             ("/download/windows?kind=msi", file("Buwiz-1.2.0-windows-x64.msi")),
             ("/download/linux", file("buwiz_1.2.0_amd64.deb")),
             ("/download/linux?kind=deb&arch=arm64", file("buwiz_1.2.0_arm64.deb")),
@@ -205,11 +239,76 @@ async fn downloads_go_to_the_released_installer_without_caching(db: PgPool) {
             ("/download/linux?kind=rpm&arch=arm64", file("Buwiz-1.2.0-linux-arm64.rpm")),
             ("/download/linux?kind=targz&arch=x64", file("Buwiz-1.2.0-linux-x64.tar.gz")),
             ("/download/linux?kind=targz&arch=arm64", file("Buwiz-1.2.0-linux-arm64.tar.gz")),
-            ("/download/android", file("Buwiz-1.2.0-android-arm64.apk")),
+            ("/download/android", "/download#android".into()),
             ("/install-linux.sh", file("Buwiz-1.2.0-linux-install.sh")),
         ],
     )
     .await;
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn platform_redirects_follow_each_live_store_and_count_store_clicks(db: PgPool) {
+    let (releases, url) = FakeReleases::start().await;
+    releases.set_latest(&latest_json(&later_files()));
+    let file = |name: &str| format!("{url}/releases/v1.2.0/{name}");
+    let apple = "https://apps.apple.com/ph/app/ebirforms/id6767850225";
+    let microsoft = "https://apps.microsoft.com/detail/9N1V7GD74NBG";
+    let play = "https://play.google.com/store/apps/details?id=dev.goldcoders.bir";
+    let site = Site::with_downloads(db.clone(), &url);
+    assert_redirects(
+        &site,
+        &[
+            ("/download/ios", apple.into()),
+            ("/download/windows", microsoft.into()),
+            ("/download/android", "/download#android".into()),
+            ("/download/mac", file("Buwiz-1.2.0-macos-universal.dmg")),
+            ("/download/linux", file("buwiz_1.2.0_amd64.deb")),
+        ],
+    )
+    .await;
+
+    let apple_off = Site::with_downloads_config(db.clone(), &url, |config| config.stores.app_store.live = false);
+    assert_redirects(&apple_off, &[("/download/ios", "/download#ios".into())]).await;
+    let play_on = Site::with_downloads_config(db.clone(), &url, |config| config.stores.google_play.live = true);
+    assert_redirects(&play_on, &[("/download/android", play.into()), ("/download/android?kind=apk", play.into())])
+        .await;
+    let microsoft_off =
+        Site::with_downloads_config(db.clone(), &url, |config| config.stores.microsoft_store.live = false);
+    assert_redirects(&microsoft_off, &[("/download/windows", file("Buwiz-1.2.0-windows-x64-setup.exe"))]).await;
+    let mac_store_on = Site::with_downloads_config(db.clone(), &url, |config| config.stores.mac_app_store.live = true);
+    assert_redirects(
+        &mac_store_on,
+        &[
+            ("/download/mac", apple.into()),
+            // An explicit desktop installer choice stays a file download.
+            ("/download/mac?kind=dmg", file("Buwiz-1.2.0-macos-universal.dmg")),
+            ("/download/windows?kind=exe&arch=x64", file("Buwiz-1.2.0-windows-x64-setup.exe")),
+        ],
+    )
+    .await;
+    assert_redirects(&mac_store_on, &[("/download/android?kind=apk", "/download#android".into())]).await;
+
+    // Real browser user agents count the two live-store clicks as store
+    // clicks, distinct from file downloads without a migration.
+    browse(&site, "/download/ios", IPHONE).await;
+    browse(&site, "/download/windows", WINDOWS).await;
+    browse(&play_on, "/download/android", ANDROID).await;
+    browse(&mac_store_on, "/download/mac", MAC).await;
+    let rows: Vec<(String, String, String, i64)> = sqlx::query_as(
+        "SELECT platform, arch, kind, count FROM download_counts WHERE arch = 'store' ORDER BY platform",
+    )
+    .fetch_all(&db)
+    .await
+    .unwrap();
+    assert_eq!(
+        rows,
+        vec![
+            ("android".to_owned(), "store".to_owned(), "google-play".to_owned(), 1),
+            ("ios".to_owned(), "store".to_owned(), "app-store".to_owned(), 1),
+            ("macos".to_owned(), "store".to_owned(), "mac-app-store".to_owned(), 1),
+            ("windows".to_owned(), "store".to_owned(), "microsoft-store".to_owned(), 1),
+        ]
+    );
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -287,15 +386,18 @@ async fn ebirforms_reads_its_own_latest_json_or_else_the_root_one_and_counts_bot
     assert!(page.contains("Version 1.3.0,") && !page.contains("1.2.0"), "{page}");
     assert!(!page.contains(&url), "never straight to the bucket");
 
-    // One Download button per device: one per card, the visitor's marked once.
+    // One main action per device card, the visitor's marked once. Windows
+    // is a store badge first, with its installer secondary.
     let cards = platform_cards(&page);
     assert_eq!(cards.len(), 5);
     assert_eq!(cards.iter().filter(|card| card.starts_with(" yours\"")).count(), 1);
-    for name in ["macOS", "Windows", "Linux"] {
+    for name in ["macOS", "Linux"] {
         let card = card(&cards, name);
         assert_eq!(card.matches("btn-solid").count(), 1, "{card}");
         assert_eq!(card.matches("Download for").count(), 1, "{card}");
     }
+    let windows = card(&cards, "Windows");
+    assert!(windows.contains("store-badge") && windows.contains("Or download the Windows installer"), "{windows}");
     for name in ["Android", "iOS"] {
         assert!(!card(&cards, name).contains("btn-solid"), "{name}");
     }
@@ -364,13 +466,12 @@ async fn the_download_page_lists_the_release_and_highlights_the_visitors_platfor
     releases.set_latest(&latest_json(&[]));
     let site = Site::with_downloads(db.clone(), &url);
     let page = text(browse(&site, "/download", MAC).await).await;
-    assert!(page.contains("<title>Download Buwiz for Windows, macOS, Linux and Android</title>"), "{page}");
+    assert!(page.contains("<title>Download Buwiz</title>"), "{page}");
     assert!(page.contains(r#"<link rel="canonical" href="https://ebirforms.buwiz.com/download">"#));
     assert!(!page.contains("noindex"));
     assert!(page.contains("Version 1.2.0, released November 2, 2026."));
-    // One card per platform, the Mac one marked as the visitor's, each with
-    // one button through the counted route, its version and size, and its
-    // SHA-256 in small print.
+    // One card per platform, the Mac one marked as the visitor's. Desktop
+    // cards have installer facts and SHA-256; a live store badge comes first.
     let cards = platform_cards(&page);
     assert_eq!(cards.len(), 5);
     assert_eq!(cards.iter().filter(|card| card.starts_with(" yours\"")).count(), 1);
@@ -379,31 +480,45 @@ async fn the_download_page_lists_the_release_and_highlights_the_visitors_platfor
     assert!(mac.contains(r#"<span class="dl-yours">Your device</span>"#), "{mac}");
     for (name, href, label, facts, sha) in [
         ("macOS", "/download/mac", "Download for Mac", "Version 1.2.0 · .dmg · 84.2 MB", SHA_MAC),
-        (
-            "Windows",
-            "/download/windows",
-            "Download for Windows",
-            "Version 1.2.0 · .exe · x64 · 60.0 MB",
-            &"0".repeat(64),
-        ),
         ("Linux", "/download/linux", "Download for Linux", "Version 1.2.0 · .deb · x64 · 55.0 MB", SHA_DEB),
     ] {
         let card = card(&cards, name);
-        assert_eq!(card.matches("<a ").count(), 1, "one link: {card}");
+        assert_eq!(card.matches("<a ").count(), 1, "one installer link: {card}");
         assert!(card.contains(&format!(r#"<a class="btn btn-solid" href="{href}">"#)), "{card}");
         assert!(card.contains(&format!("</span>{label}</a>")), "{card}");
         assert!(card.contains(&format!(r#"<p class="dl-facts">{facts}</p>"#)), "{card}");
         assert!(card.contains(&format!("<code>{sha}</code>")), "{card}");
     }
-    // Android has no file yet; iOS will come from the App Store.
-    let android = card(&cards, "Android");
+
+    // Windows is store-first, with the desktop installer secondary.
+    let windows = card(&cards, "Windows");
     assert!(
-        android.contains(r#"<span class="soon-tag">Coming soon</span>"#) && !android.contains("href="),
-        "{android}"
+        windows.contains(
+            r#"<a class="store-badge" href="/download/windows"><img src="/assets/stores/microsoft-store.svg" alt="Get it from the Microsoft Store"></a>"#
+        ),
+        "{windows}"
     );
+    assert!(
+        windows.contains(r#"<a href="/download/windows?kind=exe&amp;arch=x64">Or download the Windows installer</a>"#),
+        "{windows}"
+    );
+    assert!(windows.contains("Version 1.2.0 · .exe · x64 · 60.0 MB"), "{windows}");
+
+    // Phones are store-only: the live App Store is a badge, Google Play is
+    // hidden until live, and neither card offers an installer.
     let ios = card(&cards, "iOS");
-    assert!(ios.contains("Coming to the App Store") && !ios.contains("href=") && !ios.contains("btn"), "{ios}");
-    assert!(!page.contains("Buwiz.ipa") && !page.contains("/download/android"));
+    assert_eq!(ios.matches("<a ").count(), 1, "store only: {ios}");
+    assert!(
+        ios.contains(
+            r#"<a class="store-badge" href="/download/ios"><img src="/assets/stores/app-store.svg" alt="Download on the App Store"></a>"#
+        ),
+        "{ios}"
+    );
+    assert!(!ios.contains("Or download the installer") && !ios.contains("SHA-256"), "{ios}");
+    let android = card(&cards, "Android");
+    assert!(android.contains("Coming to Google Play") && !android.contains("href="), "{android}");
+    assert!(!android.contains("Or download the installer") && !android.contains("SHA-256"), "{android}");
+    assert!(!page.contains("Buwiz.ipa") && !page.contains("google-play.svg") && !page.contains("/download/android"));
     assert!(!page.contains(&url), "never straight to the bucket");
     for gone in
         ["<form", "<fieldset", r#"type="radio""#, "dl-terminal", "data-copy", "<script src=\"/assets/download.js"]
@@ -449,7 +564,7 @@ async fn the_home_page_has_one_download_button_for_the_visitors_device(db: PgPoo
         assert!(row.contains(r#"<li class="platform soon" title="Android, coming soon">"#), "{row}");
         assert!(
             row.contains(
-                r#"<p class="visually-hidden">Available for Windows, macOS and Linux; Android and iOS coming soon</p>"#
+                r#"<p class="visually-hidden">Available for Windows, macOS, Linux and iOS; Android coming soon</p>"#
             ),
             "{row}"
         );
@@ -458,17 +573,19 @@ async fn the_home_page_has_one_download_button_for_the_visitors_device(db: PgPoo
     check(&site, MAC, "/download/mac", "Download for Mac").await;
     check(&site, WINDOWS, "/download/windows", "Download for Windows").await;
     check(&site, LINUX, "/download/linux", "Download for Linux").await;
-    // No file of their own: the download page.
-    for agent in [IPHONE, CHROMEBOOK, ANDROID, "curl/8.7.1"] {
+    check(&site, IPHONE, "/download/ios", "Download for iOS").await;
+    // Android's store is not live; Chromebooks and unknown devices get the
+    // download page.
+    for agent in [CHROMEBOOK, ANDROID, "curl/8.7.1"] {
         check(&site, agent, "/download", "Download").await;
     }
 
-    // With an APK out, Android gets its button.
+    // When Google Play goes live, Android gets its store-first button.
     releases.set_latest(&latest_json(&later_files()));
-    let site = Site::with_downloads(db.clone(), &url);
+    let site = Site::with_downloads_config(db.clone(), &url, |config| config.stores.google_play.live = true);
     let home = text(browse(&site, "/", ANDROID).await).await;
     assert!(hero_downloads(&home).contains(&button("/download/android", "Download for Android")), "{home}");
-    assert!(platform_row(&home).contains("Available for Windows, macOS, Linux and Android; iOS coming soon"));
+    assert!(platform_row(&home).contains("Available for Windows, macOS, Linux, Android and iOS"));
     assert!(!home.contains("install-line"), "Linux only");
     // With the install script out, a Linux visitor gets its command to copy
     // under the button; nobody else does.
@@ -520,6 +637,7 @@ async fn the_download_page_lists_other_files_as_plain_links(db: PgPool) {
         assert!(linux.contains(&format!(r#"<a href="{route}">{label}</a>"#)), "{label}: {linux}");
     }
     assert!(!linux.contains("/download/linux?kind=deb&amp;arch=x64"), "the button's file is not listed again");
+    assert!(linux.contains(r#"<ul class="dl-others" aria-label="Other files for Linux">"#), "{linux}");
     for gone in ["<form", "<fieldset", r#"type="radio""#, "dl-terminal"] {
         assert!(!linux.contains(gone), "{gone}: {linux}");
     }
@@ -527,16 +645,50 @@ async fn the_download_page_lists_other_files_as_plain_links(db: PgPool) {
     assert!(linux.contains(INSTALL_LINE), "{linux}");
     assert_eq!(page.matches("install-line").count(), 1, "Linux only: {page}");
 
-    // Windows: the installer is the button, the MSI a small link.
+    // Windows: its store badge is first, the installer is secondary, and
+    // the MSI stays a small link.
     let windows = card(&cards, "Windows");
-    assert!(windows.contains(r#"<a class="btn btn-solid" href="/download/windows">"#), "{windows}");
+    assert!(windows.contains(r#"<a class="store-badge" href="/download/windows">"#), "{windows}");
+    assert!(
+        windows.contains(r#"<a href="/download/windows?kind=exe&amp;arch=x64">Or download the Windows installer</a>"#),
+        "{windows}"
+    );
     assert!(
         windows.contains(r#"<a href="/download/windows?kind=msi&amp;arch=x64">.msi (for IT) · x64</a>"#),
         "{windows}"
     );
+    assert!(windows.contains(r#"<ul class="dl-others" aria-label="Other files for Windows">"#), "{windows}");
+    assert!(!windows.contains("btn-solid"), "store first, no installer button: {windows}");
     let android = card(&cards, "Android");
-    assert!(android.contains(r#"<a class="btn btn-solid" href="/download/android">"#), "{android}");
+    assert!(android.contains("Coming to Google Play") && !android.contains("href="), "{android}");
     assert!(!page.contains(&url), "never straight to the bucket");
+
+    // Once Google Play is live its official badge appears, still without an
+    // installer.
+    let play_on = Site::with_downloads_config(db.clone(), &url, |config| config.stores.google_play.live = true);
+    let page = text(browse(&play_on, "/download", ANDROID).await).await;
+    let android = card(&platform_cards(&page), "Android");
+    assert!(
+        android.contains(
+            r#"<a class="store-badge" href="/download/android"><img src="/assets/stores/google-play.svg" alt="Get it on Google Play"></a>"#
+        ),
+        "{android}"
+    );
+    assert!(!android.contains("Or download the installer") && !android.contains("SHA-256"), "{android}");
+
+    // Once the Mac App Store is live its badge is first and the .dmg is
+    // the desktop-only secondary installer.
+    let mac_store_on = Site::with_downloads_config(db.clone(), &url, |config| config.stores.mac_app_store.live = true);
+    let page = text(browse(&mac_store_on, "/download", MAC).await).await;
+    let mac = card(&platform_cards(&page), "macOS");
+    assert!(
+        mac.contains(
+            r#"<a class="store-badge" href="/download/mac"><img src="/assets/stores/mac-app-store.svg" alt="Download on the Mac App Store"></a>"#
+        ),
+        "{mac}"
+    );
+    assert!(mac.contains(r#"<a href="/download/mac?kind=dmg">Or download the macOS installer</a>"#), "{mac}");
+    assert!(mac.contains("SHA-256"), "{mac}");
 
     // A Linux release without an x64 deb: the button is its best file.
     let other = "0".repeat(64);
@@ -555,44 +707,131 @@ async fn the_download_page_lists_other_files_as_plain_links(db: PgPool) {
     assert!(hero_downloads(&home).contains(r#"<a class="btn btn-solid btn-get" href="/download">"#), "{home}");
 }
 
-/// What every page says while nothing is released.
-async fn assert_coming_soon(site: &Site, why: &str) {
-    let response = download_from(site, "/download/windows").await;
-    assert_eq!(response.status(), StatusCode::FOUND, "{why}");
-    assert_eq!(location(&response), "/download", "{why}");
-    assert_eq!(cache_control(&response), "no-store", "{why}");
+/// What every page says when the installer manifest is missing or unusable:
+/// live stores still work, but no installer is offered or indexed.
+async fn assert_stores_without_installers(site: &Site, why: &str) {
+    assert_redirects(
+        site,
+        &[
+            ("/download/windows", "https://apps.microsoft.com/detail/9N1V7GD74NBG".into()),
+            ("/download/ios", "https://apps.apple.com/ph/app/ebirforms/id6767850225".into()),
+            ("/download/mac", "/download".into()),
+            ("/download/linux", "/download".into()),
+            ("/download/android", "/download#android".into()),
+        ],
+    )
+    .await;
     let script = browse(site, "/install-linux.sh", LINUX).await;
     assert_eq!(location(&script), "/download#linux", "{why}");
 
     let page = download_from(site, "/download").await;
     assert_eq!(page.status(), StatusCode::OK, "{why}");
     let page = text(page).await;
-    assert!(page.contains("Buwiz is coming soon to Windows, macOS, Linux and Android"), "{why}");
-    assert_eq!(page.matches(r#"<span class="soon-tag">Coming soon</span>"#).count(), 4, "{why}");
-    assert!(page.contains("Coming to the App Store"), "{why}");
-    assert!(!page.contains("href=\"/download/") && !page.contains("releases/v"), "{why}");
-    assert!(page.contains(r#"<meta name="robots" content="noindex">"#), "{why}");
-
-    let home = text(site.on_host(FORMS_HOST, "/").await).await;
     assert!(
-        home.contains(r#"<div class="platforms rise d3"><span class="soon-tag">Coming soon</span><p class="visually-hidden">Coming soon to Windows, macOS, Linux, Android and iOS</p><ul aria-hidden="true"><li class="platform" title="Windows, coming soon"><svg"#),
+        page.contains(
+            "Get Buwiz from the App Store and the Microsoft Store. Desktop installers will be here when a version is released."
+        ),
         "{why}"
     );
-    assert!(!home.contains("/download") && !home.contains("btn-get"), "{why}");
+    assert!(page.contains(r#"href="/download/windows"><img src="/assets/stores/microsoft-store.svg""#), "{why}");
+    assert!(page.contains(r#"href="/download/ios"><img src="/assets/stores/app-store.svg""#), "{why}");
+    assert!(page.contains("Coming to Google Play"), "{why}");
+    assert!(!page.contains("Or download the") && !page.contains("dl-sha") && !page.contains("releases/v"), "{why}");
+    assert!(!page.contains(r#"<meta name="robots" content="noindex">"#), "{why}");
+
+    let home = text(site.on_host(FORMS_HOST, "/").await).await;
+    assert!(home.contains(r#"<a class="btn btn-solid btn-get" href="/download">"#), "{why}");
+    assert!(home.contains("Available for Windows and iOS; macOS, Linux and Android coming soon"), "{why}");
+    assert!(!home.contains("releases/v"), "{why}");
 
     let sitemap = text(site.on_host(FORMS_HOST, "/sitemap.xml").await).await;
-    assert!(!sitemap.contains("/download"), "{why}");
+    assert!(sitemap.contains("/download"), "{why}");
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn nothing_is_released_until_latest_json_exists(db: PgPool) {
+async fn download_is_noindex_and_out_of_the_sitemap_without_a_live_store_or_desktop_release(db: PgPool) {
     let (_releases, url) = FakeReleases::start().await;
-    assert_coming_soon(&Site::with_downloads(db, &url), "no latest.json").await;
+    let site = Site::with_downloads_config(db, &url, |config| {
+        config.stores.app_store.live = false;
+        config.stores.mac_app_store.live = false;
+        config.stores.microsoft_store.live = false;
+        config.stores.google_play.live = false;
+    });
+
+    let page = text(download_from(&site, "/download").await).await;
+    assert!(page.contains(r#"<meta name="robots" content="noindex">"#), "{page}");
+    let sitemap = text(site.on_host(FORMS_HOST, "/sitemap.xml").await).await;
+    assert!(!sitemap.contains("/download"), "{sitemap}");
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn a_broken_or_unreachable_manifest_means_coming_soon(db: PgPool) {
-    assert_coming_soon(&Site::new(db.clone()), "unreachable").await;
+async fn a_desktop_release_makes_download_indexable_without_a_live_store(db: PgPool) {
+    let (releases, url) = FakeReleases::start().await;
+    releases.set_own_latest(&latest_json(&[]));
+    let site = Site::with_downloads_config(db, &url, |config| {
+        config.stores.app_store.live = false;
+        config.stores.mac_app_store.live = false;
+        config.stores.microsoft_store.live = false;
+        config.stores.google_play.live = false;
+    });
+
+    let page = text(download_from(&site, "/download").await).await;
+    assert!(!page.contains(r#"<meta name="robots" content="noindex">"#), "{page}");
+    let sitemap = text(site.on_host(FORMS_HOST, "/sitemap.xml").await).await;
+    assert!(sitemap.contains("/download"), "{sitemap}");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_store_redirect_never_reads_the_manifest_and_counts_an_empty_version_before_one_is_known(db: PgPool) {
+    let (hits, url) = hanging_releases().await;
+    let site = Site::with_downloads(db.clone(), &url);
+    let started = std::time::Instant::now();
+    let response = browse(&site, "/download/ios", IPHONE).await;
+    assert_eq!(response.status(), StatusCode::FOUND);
+    assert_eq!(location(&response), "https://apps.apple.com/ph/app/ebirforms/id6767850225");
+    assert!(started.elapsed() < std::time::Duration::from_secs(2), "store redirect waited for latest.json");
+    assert_eq!(*hits.lock().unwrap(), 0, "the store redirect touched latest.json");
+
+    let version: String = sqlx::query_scalar(
+        "SELECT version FROM download_counts WHERE platform = 'ios' AND arch = 'store' AND kind = 'app-store'",
+    )
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert_eq!(version, "", "no release version was known");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_store_click_is_counted_under_the_last_known_version(db: PgPool) {
+    let (releases, url) = FakeReleases::start().await;
+    releases.set_own_latest(&latest_json(&[]));
+    let site = Site::with_downloads(db.clone(), &url);
+
+    // A desktop installer request reads the manifest first; the phone's
+    // later store redirect uses the version already in memory.
+    let installer = browse(&site, "/download/linux", MAC).await;
+    assert_eq!(installer.status(), StatusCode::FOUND);
+    let store = browse(&site, "/download/ios", IPHONE).await;
+    assert_eq!(store.status(), StatusCode::FOUND);
+
+    let version: String = sqlx::query_scalar(
+        "SELECT version FROM download_counts WHERE platform = 'ios' AND arch = 'store' AND kind = 'app-store'",
+    )
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert_eq!(version, "1.2.0");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn live_stores_do_not_wait_for_latest_json(db: PgPool) {
+    let (_releases, url) = FakeReleases::start().await;
+    assert_stores_without_installers(&Site::with_downloads(db, &url), "no latest.json").await;
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_broken_or_unreachable_manifest_only_disables_installers(db: PgPool) {
+    assert_stores_without_installers(&Site::new(db.clone()), "unreachable").await;
     let sha = "0".repeat(64);
     let path_trick = serde_json::json!({
         "version": "1.2.0",
@@ -605,7 +844,7 @@ async fn a_broken_or_unreachable_manifest_means_coming_soon(db: PgPool) {
     {
         let (releases, url) = FakeReleases::start().await;
         releases.set_latest(latest.as_bytes());
-        assert_coming_soon(&Site::with_downloads(db.clone(), &url), why).await;
+        assert_stores_without_installers(&Site::with_downloads(db.clone(), &url), why).await;
     }
 }
 

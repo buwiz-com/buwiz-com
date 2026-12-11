@@ -7,7 +7,8 @@
 //! gets the install script's command to copy, once it is released.
 
 use super::*;
-use crate::sites::downloads::{Arch, Device, Kind, Platform, Release, guess_device};
+use crate::base::config::StoreLinks;
+use crate::sites::downloads::{self, Arch, Device, Kind, Platform, Release, guess_device};
 use http::header;
 use std::sync::Arc;
 
@@ -202,8 +203,7 @@ pub(super) type Logo = &'static [(&'static str, &'static str)];
 /// a 24 × 24 box, each with a transform). Logos only, so the row fits one
 /// line on a phone. Apple, Linux (Tux) and Android are from Simple Icons
 /// (simpleicons.org, CC0); Windows is four panes, and iOS a phone with the
-/// Apple logo, so it reads apart from macOS. iOS will come from the App
-/// Store, so it has no downloads.
+/// Apple logo, so it reads apart from macOS.
 pub(super) const PLATFORMS: [(&str, Option<Platform>, Logo); 5] = [
     (
         "Windows",
@@ -229,7 +229,7 @@ pub(super) const PLATFORMS: [(&str, Option<Platform>, Logo); 5] = [
     ),
     (
         "iOS",
-        None,
+        Some(Platform::Ios),
         &[
             (
                 "M8 1h8a3 3 0 0 1 3 3v16a3 3 0 0 1-3 3H8a3 3 0 0 1-3-3V4a3 3 0 0 1 3-3zm0 1.6A1.4 1.4 0 0 0 6.6 4v16A1.4 1.4 0 0 0 8 21.4h8a1.4 1.4 0 0 0 1.4-1.4V4A1.4 1.4 0 0 0 16 2.6z",
@@ -305,13 +305,14 @@ pub async fn home_page(cx: &Cx) -> Result<impl View> {
     let forms_origin = state(cx).config.forms_origin.clone();
     let signed_in = current(cx).await?.is_some();
     let release = state(cx).downloads.latest().await;
+    let stores = state(cx).config.stores.clone();
     let user_agent = headers(cx).get(header::USER_AGENT).and_then(|value| value.to_str().ok()).unwrap_or_default();
     let yours = guess_device(user_agent);
     let (sign_in, sign_up) = (account_url(cx, "/login"), account_url(cx, "/signup"));
     Ok(view! {
         <link rel="stylesheet" href="/assets/demo.css">
         <main class="home landing">
-            hero(release: release, yours: yours, forms_origin: forms_origin)
+            hero(release: release, yours: yours, forms_origin: forms_origin, stores: stores)
             tour()
             account_section(signed_in: signed_in, sign_in: sign_in, sign_up: sign_up)
             agents_section()
@@ -338,49 +339,68 @@ async fn account_actions(signed_in: bool, sign_in: String, sign_up: String) -> R
 }
 
 /// The hero's one Download button for `device`: its label and its counted
-/// link. Anything without a file of its own in the release (an iPhone, a
-/// Chromebook, a device we cannot tell) gets the download page.
-fn download_button(release: &Release, device: Option<Device>) -> (&'static str, String) {
+/// link. A store that is not live is not shown; phones then have nothing
+/// direct to download, so they get the download page, as does a Chromebook
+/// or a device we cannot tell.
+fn download_button(release: Option<&Release>, device: Option<Device>, stores: &StoreLinks) -> (&'static str, String) {
     let platform = match device {
         Some(Device::Platform(platform)) => platform,
+        Some(Device::Ios) => Platform::Ios,
         _ => return ("Download", "/download".to_owned()),
     };
-    // `/download/linux` is the x64 deb; the others are whatever `pick` gives.
-    let released = match platform {
-        Platform::Linux => release.pick(Platform::Linux, Some(Kind::Deb), Some(Arch::X64)).is_some(),
-        _ => release.pick(platform, None, None).is_some(),
+    let store_live = downloads::store_link(platform, stores).is_some_and(|store| store.live);
+    // `/download/linux` is the x64 deb; the other installers are whatever
+    // `pick` gives. Phones have no direct installer: their stores alone count.
+    let installer = match platform {
+        Platform::Linux => {
+            release.is_some_and(|release| release.pick(Platform::Linux, Some(Kind::Deb), Some(Arch::X64)).is_some())
+        }
+        Platform::Android | Platform::Ios => false,
+        _ => release.is_some_and(|release| release.pick(platform, None, None).is_some()),
     };
     let label = match platform {
         Platform::Mac => "Download for Mac",
         Platform::Windows => "Download for Windows",
         Platform::Linux => "Download for Linux",
         Platform::Android => "Download for Android",
+        Platform::Ios => "Download for iOS",
     };
-    if released { (label, format!("/download/{}", platform.slug())) } else { ("Download", "/download".to_owned()) }
+    if store_live || installer {
+        (label, format!("/download/{}", platform.slug()))
+    } else {
+        ("Download", "/download".to_owned())
+    }
 }
 
-/// The hero: "Coming soon" until a version is released, then one Download
-/// button for the visitor's device (guessed from `User-Agent`) and a quiet
-/// link to the other platforms. The row of platform logos only says where
-/// Buwiz runs; nothing in it is a link.
+/// The hero: one Download button for the visitor's device (guessed from
+/// `User-Agent`) once a live store or released installer can serve it, and a
+/// quiet link to the other platforms. The row of platform logos only says
+/// where Buwiz runs; nothing in it is a link.
 #[component]
-async fn hero(release: Option<Arc<Release>>, yours: Option<Device>, forms_origin: String) -> Result<impl View> {
-    let button = release.as_deref().map(|release| download_button(release, yours));
-    let released = release.is_some();
+async fn hero(
+    release: Option<Arc<Release>>,
+    yours: Option<Device>,
+    forms_origin: String,
+    stores: StoreLinks,
+) -> Result<impl View> {
+    let logos: Vec<(&str, Logo, bool)> = PLATFORMS
+        .iter()
+        .map(|(name, platform, paths)| {
+            let available = platform.is_some_and(|platform| {
+                downloads::store_link(platform, &stores).is_some_and(|store| store.live)
+                    || release.as_deref().is_some_and(|release| release.pick(platform, None, None).is_some())
+            });
+            (*name, *paths, available)
+        })
+        .collect();
+    // Stores are available independently of the installer manifest: they
+    // already hold the app, so they do not wait for a latest.json.
+    let released = logos.iter().any(|(.., available)| *available);
+    let button = released.then(|| download_button(release.as_deref(), yours, &stores));
     // The install script's line, for a Linux visitor, once it is released.
     let script = yours == Some(Device::Platform(Platform::Linux))
         && button.as_ref().is_some_and(|(_, href)| href == "/download/linux")
         && release.as_deref().is_some_and(has_install_script);
-    let logos: Vec<(&str, Logo, bool)> = PLATFORMS
-        .iter()
-        .map(|(name, platform, paths)| {
-            let available = release
-                .as_deref()
-                .zip(*platform)
-                .is_some_and(|(release, platform)| release.pick(platform, None, None).is_some());
-            (*name, *paths, available)
-        })
-        .collect();
     let names = |available: bool| {
         let names: Vec<&str> = logos.iter().filter(|(.., ok)| *ok == available).map(|(name, ..)| *name).collect();
         match names.split_last() {

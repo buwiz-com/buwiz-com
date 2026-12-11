@@ -83,6 +83,17 @@ impl Site {
         Self::configured_with(db, store, downloads_url, admin_emails, Verification::from_env())
     }
 
+    /// A site as in production, with `Secure` on its cookies: the cookie
+    /// flags a test proves are the ones production browsers get.
+    pub fn secure(db: PgPool) -> Self {
+        let mut config = test_config(NO_DOWNLOADS, vec![STAFF.into()]);
+        config.secure_cookies = true;
+        let key = ed25519_dalek::SigningKey::from_bytes(&[9; 32]);
+        let sender = SenderLink::new("http://127.0.0.1:9", Zeroizing::new("unused".into()));
+        let state = AppState::new(config, db.clone(), DocumentStore::Database, key, sender);
+        Self { db, router: buwiz_cloud::app(state.clone()), state }
+    }
+
     /// A site whose Sender is at `sender_url` (a test's own fake, or
     /// nothing) with `secret`, and BIR uptime as `uptime` says.
     pub fn with_sender(db: PgPool, sender_url: &str, secret: &str, uptime: Uptime) -> Self {
@@ -103,6 +114,16 @@ impl Site {
             secret_key: TURNSTILE_SECRET_KEY.into(),
             verify_url: verify_url.into(),
         });
+        let key = ed25519_dalek::SigningKey::from_bytes(&[9; 32]);
+        let sender = SenderLink::new("http://127.0.0.1:9", Zeroizing::new("unused".into()));
+        let state = AppState::new(config, db.clone(), DocumentStore::Database, key, sender);
+        Self { db, router: buwiz_cloud::app(state.clone()), state }
+    }
+
+    /// [`Site::with_downloads`] with its settings changed by `change`.
+    pub fn with_downloads_config(db: PgPool, downloads_url: &str, change: impl FnOnce(&mut Config)) -> Self {
+        let mut config = test_config(downloads_url, vec![STAFF.into()]);
+        change(&mut config);
         let key = ed25519_dalek::SigningKey::from_bytes(&[9; 32]);
         let sender = SenderLink::new("http://127.0.0.1:9", Zeroizing::new("unused".into()));
         let state = AppState::new(config, db.clone(), DocumentStore::Database, key, sender);
@@ -302,6 +323,7 @@ fn test_config(downloads_url: &str, admin_emails: Vec<String>) -> Config {
         github_api_url: "http://127.0.0.1:9".into(),
         app_sign_in_minutes: 5,
         sign_in_limits: Default::default(),
+        stores: Default::default(),
     }
 }
 

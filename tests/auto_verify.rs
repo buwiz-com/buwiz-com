@@ -40,6 +40,7 @@ async fn sent(site: &Site, email: &str, root: &'static str) -> (Uuid, String, Uu
         ("tin", Text(root)),
         ("registered_name", Text(NAME)),
         ("tin_id", File("card.png", PNG)),
+        ("selfie", File("me.png", PNG)),
     ];
     assert_eq!(location(&site.upload("/tins/claims", &cookie, &parts).await), "/tins?notice=claim_submitted");
     let claim = site.newest_claim(account).await;
@@ -162,7 +163,7 @@ async fn a_clear_tin_id_activates_by_itself_and_waits_for_a_staff_check(db: PgPo
     assert_eq!(check["outcome"], "activated");
     assert_eq!(check["document_id"], document.to_string());
     // The papers are kept for a person to look at.
-    assert_eq!(papers(&site.db, claim).await, (1, 1));
+    assert_eq!(papers(&site.db, claim).await, (2, 1));
     let lines = claim_audit_lines(&site.db, ana).await;
     assert_eq!(
         lines,
@@ -443,7 +444,7 @@ async fn an_activation_removed_or_revoked_stays_listed_with_its_papers(db: PgPoo
     let removed = site.post(&format!("/tins/claims/{claim}/remove"), &cookie, "").await;
     assert_eq!(location(&removed), "/tins?notice=tin_removed");
     assert_eq!(row(&site.db, claim).await.0, "removed");
-    assert_eq!(papers(&site.db, claim).await, (1, 1));
+    assert_eq!(papers(&site.db, claim).await, (2, 1));
     assert!(auto_tab(&site, &admin).await.contains(&format!("<tr data-id=\"{claim}\"")));
 
     // Adding it again never activates by itself.
@@ -459,7 +460,7 @@ async fn an_activation_removed_or_revoked_stays_listed_with_its_papers(db: PgPoo
     assert_eq!(consider(&site, document).await, Outcome::Activated(claim));
     let revoked = site.post(&format!("/staff/claims/{claim}/revoke"), &admin, "reason=Not+the+owner").await;
     assert_eq!(location(&revoked), format!("/staff/claims/{claim}?notice=ownership_revoked"));
-    assert_eq!(papers(&site.db, claim).await, (1, 1));
+    assert_eq!(papers(&site.db, claim).await, (2, 1));
     assert!(auto_tab(&site, &admin).await.contains(&format!("<tr data-id=\"{claim}\"")));
     // An Admin confirms it after looking: then the papers go.
     let response = site.post(&format!("/staff/claims/{claim}/confirm"), &admin, "").await;
@@ -495,7 +496,7 @@ async fn an_activation_nobody_confirms_in_30_days_is_paused_with_its_papers(db: 
         (line.0.as_str(), line.3.as_str(), line.4.as_deref()),
         ("paused", "auto", Some(verify::UNCONFIRMED_PAUSE))
     );
-    assert_eq!(papers(&site.db, claim).await, (1, 1));
+    assert_eq!(papers(&site.db, claim).await, (2, 1));
     let tin = Tin::parse("000123501", "").unwrap();
     assert_eq!(gate::own(&site.db, ana, &tin).await.unwrap(), gate::Standing::Paused);
     // Once.
@@ -541,6 +542,7 @@ async fn only_an_automatic_activation_of_someone_else_can_be_confirmed(db: PgPoo
         ("tin", Text("000123512")),
         ("registered_name", Text(NAME)),
         ("tin_id", File("card.png", PNG)),
+        ("selfie", File("me.png", PNG)),
     ];
     site.upload("/tins/claims", &session, &parts).await;
     let own = site.newest_claim(helper).await;

@@ -30,6 +30,7 @@ mod app_sign_in;
 mod bir_status;
 mod delete;
 mod download;
+mod handoff;
 mod home;
 mod privacy;
 mod staff;
@@ -55,6 +56,9 @@ pub fn router(state: AppState) -> Router {
         .page(app_sign_in::app_sign_in_page)
         .page(app_check::app_check_page)
         .page(app_check::app_check_done_page)
+        .page(handoff::handoff_link_page)
+        .page(handoff::handoff_page)
+        .page(handoff::handoff_done_page)
         .page(delete::delete_page)
         .page(authorize_page)
         .page(tins::tins_page)
@@ -193,9 +197,18 @@ async fn root_layout(cx: &Cx, slot: Slot<'_>) -> Result<impl View> {
     if path == "/oauth/authorize" && query(cx, "client_id").is_some_and(|id| oauth::client_name(&id).is_some()) {
         head.title = "Sign in to eBIRForms · Buwiz";
     }
-    // Search engines find the download page once there is something on it.
-    if path == "/download" && state(cx).downloads.latest().await.is_none() {
-        head.index = false;
+    // Search engines find the download page once there is something on it:
+    // a live store link or a desktop installer release.
+    if path == "/download" {
+        let desktop_release = state(cx)
+            .downloads
+            .latest()
+            .await
+            .as_deref()
+            .is_some_and(crate::sites::downloads::Release::has_desktop_file);
+        if !state(cx).config.stores.any_live() && !desktop_release {
+            head.index = false;
+        }
     }
     // The BIR status page (from `BIR_UPTIME=public`), and its look for the
     // My TINs banner.

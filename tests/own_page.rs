@@ -20,6 +20,7 @@ async fn papers(site: &Site, cookie: &str, tin: &'static str) -> Uuid {
         ("tin", Text(tin)),
         ("registered_name", Text("Juan Dela Cruz")),
         ("tin_id", File("tin.png", PNG)),
+        ("selfie", File("me.png", PNG)),
     ];
     assert_eq!(location(&site.upload("/tins/claims", cookie, &parts).await), "/tins?notice=claim_submitted");
     sqlx::query_scalar("SELECT id FROM tin_claims WHERE tin_root = $1").bind(tin).fetch_one(&site.db).await.unwrap()

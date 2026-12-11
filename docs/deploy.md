@@ -1605,10 +1605,12 @@ nonce and ciphertext; the writing sign-in's id; and created/updated times.
 No existing table or row changes. Rows delete with their account; because
 a TIN's row can end and be added again, there is deliberately no foreign
 key to `tin_claims`, and the hourly upkeep deletes a details row once the
-account has no live row for that TIN and branch. The new table's reference
-to `accounts` can hold back writes to that small table until the short
-migration transaction commits; the wait is bounded by the 10-second lock
-timeout.
+account has no live row for that TIN and branch. Its foreign key to
+`accounts` briefly locks `accounts` against writes (sign-ups, sign-ins
+that update the account, deletions) until the short migration transaction
+commits; reads go on, and waiting for the lock is bounded by the 10-second
+lock timeout. The migration only creates the empty table: keep it short,
+with no backfill inside it.
 
 **Before you deploy.** Migrations land in number order, so migration 26 is
 already in. The database is at 26 (read-only, expected `26`):

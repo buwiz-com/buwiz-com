@@ -182,8 +182,8 @@ async fn a_view_grant_refuses_sends_with_tin_view_only(db: PgPool) {
     assert_eq!(row["can_send"], false);
 
     // The gate refuses with the grant's refusal (tin_view_only): the row
-    // is unverified — it has no papers of its own, and verifying is not
-    // open to it while bob owns the TIN (D31). The list still shows the
+    // is unverified — it has no papers of its own, so there is no
+    // standing of its own worth keeping (D31). The list still shows the
     // row's own state; the two agree on can_send.
     let device = TestDevice::new(&site.db, ana).await;
     let ticket = json!({
@@ -1581,8 +1581,9 @@ async fn deleting_a_grantee_row_writes_ended(db: PgPool) {
 
 /// The owner's pause reaches a grantee whose row is unverified as
 /// `tin_paused` on the send path — for a file grantee and a view one
-/// alike (D31): the row has no papers of its own, and verifying is not
-/// open to it while the owner holds the TIN.
+/// alike (D31): the row has no papers of its own, so there is no
+/// standing of its own worth keeping. (Verifying stays open to it — a
+/// true owner's way to contest.)
 #[sqlx::test(migrations = "./migrations")]
 async fn the_owners_pause_reaches_an_unverified_grantee_as_tin_paused(db: PgPool) {
     let site = Site::new(db);

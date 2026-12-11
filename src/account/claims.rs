@@ -1366,6 +1366,20 @@ pub async fn delete(
     if !DELETABLE.contains(&claim.status.as_str()) {
         return Err(DecideError::Refused(Notice::ClaimNotDeletable));
     }
+    // A row with a ticket or a return of its own stays with them: since
+    // sharing, a grantee's deletable row can carry sends made through a
+    // file grant on its own id (D31), and neither table's reference
+    // cascades. The website says so with its own notice; the api answers
+    // claim_not_deletable, so the closed list doesn't change.
+    let keeps_returns: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM submissions WHERE claim_id = $1) OR EXISTS (SELECT 1 FROM tickets WHERE claim_id = $1)",
+    )
+    .bind(claim_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if keeps_returns {
+        return Err(DecideError::Refused(Notice::ClaimKeepsReturns));
+    }
     let objects: Vec<String> = sqlx::query_scalar(
         "SELECT object_key FROM claim_documents WHERE claim_id = $1 AND purged_at IS NULL AND object_key IS NOT NULL",
     )

@@ -28,6 +28,7 @@ use crate::account::mcp;
 use crate::account::notice::Notice;
 use crate::account::oauth;
 use crate::account::pin_reset;
+use crate::account::profile_details;
 use crate::account::roles::{self, Power, Role, Staff};
 use crate::account::tin::Tin;
 use crate::base::state::AppState;
@@ -139,6 +140,10 @@ pub fn router(state: AppState, pages: topcoat::router::Router) -> Router {
         // The TIN list, and the BIR app's add of a TIN as not verified
         // (only from its "Activate this TIN to send" button).
         .route("/api/tax-profiles", signed(&state, get(claims::tax_profiles).post(claims::add_tax_profile)))
+        .route(
+            "/api/tax-profiles/{id}/details",
+            signed(&state, get(profile_details::get_details).put(profile_details::put_details)),
+        )
         // Submission relay.
         .route(
             "/api/submissions",

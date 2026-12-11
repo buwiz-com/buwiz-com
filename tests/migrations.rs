@@ -308,6 +308,11 @@ async fn versions(db: &PgPool) -> Vec<i64> {
     sqlx::query_scalar("SELECT version FROM _sqlx_migrations ORDER BY version").fetch_all(db).await.unwrap()
 }
 
+/// The newest migration this build embeds.
+fn newest() -> i64 {
+    MIGRATOR.iter().map(|migration| migration.version).max().expect("there are migrations")
+}
+
 /// `sql` breaks a NOT NULL column: a writer must name the value itself.
 async fn fails_not_null(db: &PgPool, sql: &str) {
     match sqlx::raw_sql(sql).execute(db).await {
@@ -330,7 +335,7 @@ async fn rows_from_migration_10_survive(db: PgPool) {
     let before = rows(&db).await;
 
     MIGRATOR.run(&db).await.unwrap();
-    assert_eq!(versions(&db).await, (1..=25).collect::<Vec<_>>());
+    assert_eq!(versions(&db).await, (1..=newest()).collect::<Vec<_>>());
     let after = rows(&db).await;
     assert_eq!(only_columns_at_10(&after, &before), before, "no row or old column changed");
 
@@ -925,7 +930,7 @@ async fn a_stray_open_transaction_fails_the_migration_instead_of_hanging(db: PgP
     assert_eq!(versions(&db).await, (1..=10).collect::<Vec<_>>());
     stray.rollback().await.unwrap();
     MIGRATOR.run(&db).await.unwrap();
-    assert_eq!(versions(&db).await, (1..=25).collect::<Vec<_>>());
+    assert_eq!(versions(&db).await, (1..=newest()).collect::<Vec<_>>());
 }
 
 /// Migration 13: a test TIN (root 000-000-000) is only ever one an Admin or
@@ -1002,7 +1007,7 @@ async fn test_tins_are_admin_rows_and_block_a_rollback(db: PgPool) {
             .unwrap();
     assert_eq!(checks, 0);
     MIGRATOR.run(&db).await.unwrap();
-    assert_eq!(versions(&db).await, (1..=25).collect::<Vec<_>>());
+    assert_eq!(versions(&db).await, (1..=newest()).collect::<Vec<_>>());
 }
 
 /// The migrations of the release before BIR uptime: 1 to 13.
@@ -1051,7 +1056,7 @@ async fn bir_uptime_goes_back_to_13_and_its_history_comes_back(db: PgPool) {
     release_13().run(&db).await.unwrap();
     let schema_13 = schema(&db).await;
     MIGRATOR.run(&db).await.unwrap();
-    assert_eq!(versions(&db).await, (1..=25).collect::<Vec<_>>());
+    assert_eq!(versions(&db).await, (1..=newest()).collect::<Vec<_>>());
 
     // What a try may hold: a live failure has a class and a kind, a lab
     // try neither and is never counted, times are to the minute, keys are
@@ -1306,7 +1311,7 @@ async fn a_stray_open_transaction_fails_migration_14(db: PgPool, table: &str) {
     assert_eq!(versions(&db).await, (1..=13).collect::<Vec<_>>(), "{table}");
     stray.rollback().await.unwrap();
     MIGRATOR.run(&db).await.unwrap();
-    assert_eq!(versions(&db).await, (1..=25).collect::<Vec<_>>());
+    assert_eq!(versions(&db).await, (1..=newest()).collect::<Vec<_>>());
     let validated: bool =
         sqlx::query_scalar("SELECT convalidated FROM pg_constraint WHERE conname = 'tickets_bir_admission_check'")
             .fetch_one(&db)
@@ -1345,7 +1350,7 @@ async fn fixed_codes_live_on_test_accounts_and_go_back_to_14(db: PgPool) {
     let ana = id(&db, "INSERT INTO accounts (email) VALUES ('ana@example.test') RETURNING id").await;
     let boss = id(&db, "INSERT INTO accounts (email, role) VALUES ('boss@example.test', 'admin') RETURNING id").await;
     MIGRATOR.run(&db).await.unwrap();
-    assert_eq!(versions(&db).await, (1..=25).collect::<Vec<_>>());
+    assert_eq!(versions(&db).await, (1..=newest()).collect::<Vec<_>>());
 
     let hash = "decode(repeat('ab', 32), 'hex')";
     let set = |columns: &str| format!("UPDATE accounts SET {columns} WHERE id = '{ana}'");
@@ -1444,7 +1449,7 @@ async fn account_deletion_goes_back_to_15(db: PgPool) {
     let code = "INSERT INTO email_codes (email, code_hash, expires_at) VALUES ('ana@example.test', decode('01', 'hex'), now())";
     exec(&db, code).await;
     MIGRATOR.run(&db).await.unwrap();
-    assert_eq!(versions(&db).await, (1..=25).collect::<Vec<_>>());
+    assert_eq!(versions(&db).await, (1..=newest()).collect::<Vec<_>>());
     let purposes: Vec<String> = sqlx::query_scalar("SELECT purpose FROM email_codes").fetch_all(&db).await.unwrap();
     assert_eq!(purposes, ["sign_in"]);
 
@@ -1524,7 +1529,7 @@ async fn in_app_sign_in_goes_back_to_16(db: PgPool) {
     let code = "INSERT INTO email_codes (email, code_hash, expires_at) VALUES ('ana@example.test', decode('01', 'hex'), now())";
     exec(&db, code).await;
     MIGRATOR.run(&db).await.unwrap();
-    assert_eq!(versions(&db).await, (1..=25).collect::<Vec<_>>());
+    assert_eq!(versions(&db).await, (1..=newest()).collect::<Vec<_>>());
 
     let request = |intent: &str, platform: &str, hash_bytes: usize| {
         format!(
@@ -1631,7 +1636,7 @@ async fn one_device_row_per_install_goes_back_to_17(db: PgPool) {
     )
     .await;
     MIGRATOR.run(&db).await.unwrap();
-    assert_eq!(versions(&db).await, (1..=25).collect::<Vec<_>>());
+    assert_eq!(versions(&db).await, (1..=newest()).collect::<Vec<_>>());
     // No row was rewritten: an earlier device reads its sign-in as its
     // creation.
     let (signed_in, install): (Option<String>, Option<String>) =
@@ -1743,7 +1748,7 @@ async fn migration_20_fails_behind_a_long_transaction_and_recovers(db: PgPool) {
     // ... and works once it is dropped.
     exec(&db, "DROP INDEX CONCURRENTLY IF EXISTS devices_grant_id").await;
     buwiz_cloud::migrate(&db).await.unwrap();
-    assert_eq!(versions(&db).await, (1..=25).collect::<Vec<_>>());
+    assert_eq!(versions(&db).await, (1..=newest()).collect::<Vec<_>>());
     let valid: bool = sqlx::query_scalar(
         "SELECT i.indisvalid FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid WHERE c.relname = 'devices_grant_id'",
     )
@@ -1824,7 +1829,7 @@ async fn app_codes_go_back_to_20(db: PgPool) {
     let before = rows(db.clone()).await;
 
     MIGRATOR.run(&db).await.unwrap();
-    assert_eq!(versions(&db).await, (1..=25).collect::<Vec<_>>());
+    assert_eq!(versions(&db).await, (1..=newest()).collect::<Vec<_>>());
     assert_eq!(rows(db.clone()).await, before, "no grant or device changed");
     exec(&db, &code("02", "buwiz-desktop", "'install-phone-0001', 'ios'")).await;
     fails_with(&db, &code("03", "buwiz-desktop", "'short', 'ios'"), "oauth_codes_install_id_check").await;
@@ -1926,7 +1931,7 @@ async fn migration_22_validates_21s_checks_and_goes_back_to_21(db: PgPool) {
     fails_with(&db, "UPDATE devices SET removed_by = 'someone'", "devices_removed_by_check").await;
 
     MIGRATOR.run(&db).await.unwrap();
-    assert_eq!(versions(&db).await, (1..=25).collect::<Vec<_>>());
+    assert_eq!(versions(&db).await, (1..=newest()).collect::<Vec<_>>());
     assert_eq!(checks_validated(&db).await, valid);
 
     MIGRATOR.undo(&db, 21).await.unwrap();
@@ -2018,7 +2023,7 @@ async fn migration_21_fails_behind_a_long_transaction_and_recovers(db: PgPool) {
     }
 
     buwiz_cloud::migrate(&db).await.unwrap();
-    assert_eq!(versions(&db).await, (1..=25).collect::<Vec<_>>());
+    assert_eq!(versions(&db).await, (1..=newest()).collect::<Vec<_>>());
     for _ in 0..db.size() {
         let setting: String = sqlx::query_scalar("SHOW lock_timeout").fetch_one(&db).await.unwrap();
         assert_eq!(setting, "0", "the pool's connections keep the default");
@@ -2055,7 +2060,7 @@ async fn reserved_test_roots_go_back_to_22(db: PgPool) {
     // A zero-root test TIN from 13 stays as it is.
     let zeros = id(&db, &admin_test_row(ana, "000000000", "00000", "approved", "admin")).await;
     MIGRATOR.run(&db).await.unwrap();
-    assert_eq!(versions(&db).await, (1..=25).collect::<Vec<_>>());
+    assert_eq!(versions(&db).await, (1..=newest()).collect::<Vec<_>>());
     let validated: bool =
         sqlx::query_scalar("SELECT convalidated FROM pg_constraint WHERE conname = 'tin_claims_test_tin_check'")
             .fetch_one(&db)
@@ -2201,7 +2206,7 @@ async fn migration_23_refuses_a_real_claim_on_a_reserved_root(db: PgPool) {
     exec(&db, &format!("DELETE FROM submissions WHERE claim_id = '{activated}'")).await;
     exec(&db, "DELETE FROM tin_claims WHERE tin_root = '111111114'").await;
     MIGRATOR.run(&db).await.unwrap();
-    assert_eq!(versions(&db).await, (1..=25).collect::<Vec<_>>());
+    assert_eq!(versions(&db).await, (1..=newest()).collect::<Vec<_>>());
 }
 
 /// A sent return on `claim`.
@@ -2370,7 +2375,7 @@ async fn audit_lines_from_the_app_block_going_back_to_23(db: PgPool) {
     fails_with(&db, &audit_line(ana, "app"), "claim_audit_source_check").await;
 
     MIGRATOR.run(&db).await.unwrap();
-    assert_eq!(versions(&db).await, (1..=25).collect::<Vec<_>>());
+    assert_eq!(versions(&db).await, (1..=newest()).collect::<Vec<_>>());
     let validated: bool =
         sqlx::query_scalar("SELECT convalidated FROM pg_constraint WHERE conname = 'claim_audit_source_check'")
             .fetch_one(&db)
@@ -2430,7 +2435,7 @@ async fn audit_lines_from_the_app_block_going_back_to_23(db: PgPool) {
     assert_eq!(versions(&db).await, (1..=23).collect::<Vec<_>>());
     assert_eq!(schema(&db).await, schema_23);
     MIGRATOR.run(&db).await.unwrap();
-    assert_eq!(versions(&db).await, (1..=25).collect::<Vec<_>>());
+    assert_eq!(versions(&db).await, (1..=newest()).collect::<Vec<_>>());
 }
 
 /// Migration 24 runs under its own lock_timeout: behind a transaction open
@@ -2453,7 +2458,7 @@ async fn migration_24_fails_behind_a_long_transaction_and_recovers(db: PgPool) {
     assert_eq!(schema(&db).await, schema_23, "nothing of migration 24 is left");
     stray.rollback().await.unwrap();
     buwiz_cloud::migrate(&db).await.unwrap();
-    assert_eq!(versions(&db).await, (1..=25).collect::<Vec<_>>());
+    assert_eq!(versions(&db).await, (1..=newest()).collect::<Vec<_>>());
 }
 
 /// The migrations of the release before migration 25: 1 to 24.
@@ -2511,7 +2516,7 @@ async fn going_back_to_24_is_refused(db: &PgPool, what: &str) {
         sqlx::raw_sql(include_str!("../migrations/0025_pin_resets.down.sql")).execute(&mut *tx).await.unwrap_err();
     assert!(by_hand.to_string().contains(what), "{by_hand}");
     drop(tx);
-    assert_eq!(versions(db).await, (1..=25).collect::<Vec<_>>());
+    assert_eq!(versions(db).await, (1..=newest()).collect::<Vec<_>>());
     assert_eq!(schema(db).await, schema_25, "the refusal changed nothing");
 }
 
@@ -2537,7 +2542,7 @@ async fn pin_resets_block_going_back_to_24(db: PgPool) {
     fails_with(&db, &account_line(ana, "signed_out", "app"), "account_audit_source_check").await;
 
     MIGRATOR.run(&db).await.unwrap();
-    assert_eq!(versions(&db).await, (1..=25).collect::<Vec<_>>());
+    assert_eq!(versions(&db).await, (1..=newest()).collect::<Vec<_>>());
     let checks_25 = pin_reset_checks(&db).await;
     assert!(checks_25.iter().all(|(_, _, validated)| *validated), "{checks_25:?}");
     assert!(checks_25[0].1.contains("'pin_reset_verified'") && checks_25[1].1.contains("'app'"), "{checks_25:?}");
@@ -2654,7 +2659,7 @@ async fn pin_resets_block_going_back_to_24(db: PgPool) {
     assert_eq!(versions(&db).await, (1..=24).collect::<Vec<_>>());
     assert_eq!(schema(&db).await, schema_24);
     MIGRATOR.run(&db).await.unwrap();
-    assert_eq!(versions(&db).await, (1..=25).collect::<Vec<_>>());
+    assert_eq!(versions(&db).await, (1..=newest()).collect::<Vec<_>>());
 }
 
 /// Migration 25 runs under its own lock_timeout: behind a transaction open
@@ -2681,5 +2686,103 @@ async fn migration_25_fails_behind_a_long_transaction_and_recovers(db: PgPool) {
         stray.rollback().await.unwrap();
     }
     buwiz_cloud::migrate(&db).await.unwrap();
-    assert_eq!(versions(&db).await, (1..=25).collect::<Vec<_>>());
+    assert_eq!(versions(&db).await, (1..=newest()).collect::<Vec<_>>());
+}
+
+/// The migrations of the release before tax profile details: 1 to 26.
+fn release_26() -> Migrator {
+    Migrator {
+        migrations: Cow::Owned(MIGRATOR.iter().filter(|migration| migration.version <= 26).cloned().collect()),
+        ..Migrator::DEFAULT
+    }
+}
+
+/// Migration 27: `claim_details` holds one encrypted details object per
+/// account, TIN root and branch, with a positive version, a 12-byte nonce
+/// and the writing sign-in's id. It deletes with its account. Going back
+/// refuses while a row exists, deleting and changing nothing; empty, it
+/// drops only this table and its own migration row, and the release before
+/// starts. The way up works again.
+#[sqlx::test(migrations = false)]
+async fn claim_details_block_going_back_to_26(db: PgPool) {
+    release_26().run(&db).await.unwrap();
+    let schema_26 = schema(&db).await;
+    let ana = id(&db, "INSERT INTO accounts (email) VALUES ('ana@example.test') RETURNING id").await;
+    let grant = id(
+        &db,
+        &format!("INSERT INTO oauth_grants (account_id, client_id, scope) VALUES ('{ana}', 'buwiz-desktop', 'app') RETURNING id"),
+    )
+    .await;
+
+    MIGRATOR.run(&db).await.unwrap();
+    assert_eq!(versions(&db).await, (1..=newest()).collect::<Vec<_>>());
+    let refused = release_26().run(&db).await.unwrap_err();
+    assert!(matches!(refused, sqlx::migrate::MigrateError::VersionMissing(27)), "{refused}");
+
+    let details = |account: Uuid, writer: Uuid| {
+        format!(
+            "INSERT INTO claim_details (account_id, tin_root, branch_code, version, nonce, ciphertext, written_by)
+             VALUES ('{account}', '123456789', '00000', 1, decode(repeat('ab', 12), 'hex'), decode(repeat('cd', 16), 'hex'), '{writer}')"
+        )
+    };
+    exec(&db, &details(ana, grant)).await;
+    for sql in [
+        format!(
+            "INSERT INTO claim_details (account_id, tin_root, branch_code, version, nonce, ciphertext, written_by)
+             VALUES ('{ana}', '12345678', '00001', 1, decode(repeat('ab', 12), 'hex'), decode('aa', 'hex'), '{grant}')"
+        ),
+        format!(
+            "INSERT INTO claim_details (account_id, tin_root, branch_code, version, nonce, ciphertext, written_by)
+             VALUES ('{ana}', '123456780', '0000', 1, decode(repeat('ab', 12), 'hex'), decode('aa', 'hex'), '{grant}')"
+        ),
+        format!(
+            "INSERT INTO claim_details (account_id, tin_root, branch_code, version, nonce, ciphertext, written_by)
+             VALUES ('{ana}', '123456780', '00001', 0, decode(repeat('ab', 12), 'hex'), decode('aa', 'hex'), '{grant}')"
+        ),
+        format!(
+            "INSERT INTO claim_details (account_id, tin_root, branch_code, version, nonce, ciphertext, written_by)
+             VALUES ('{ana}', '123456780', '00001', 1, decode('ab', 'hex'), decode('aa', 'hex'), '{grant}')"
+        ),
+    ] {
+        assert!(sqlx::raw_sql(&sql).execute(&db).await.is_err(), "{sql}");
+    }
+    exec(&db, &format!("DELETE FROM accounts WHERE id = '{ana}'")).await;
+    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM claim_details").fetch_one(&db).await.unwrap();
+    assert_eq!(left, 0, "the details went with their account");
+
+    let bob = id(&db, "INSERT INTO accounts (email) VALUES ('bob@example.test') RETURNING id").await;
+    let bobs = id(
+        &db,
+        &format!("INSERT INTO oauth_grants (account_id, client_id, scope) VALUES ('{bob}', 'buwiz-desktop', 'app') RETURNING id"),
+    )
+    .await;
+    exec(&db, &details(bob, bobs)).await;
+    let schema_27 = schema(&db).await;
+    let refused = MIGRATOR.undo(&db, 26).await.unwrap_err().to_string();
+    assert!(refused.contains("refusing to roll back: 1 claim_details row(s) exist"), "{refused}");
+    assert!(refused.contains("taxpayer registration details"), "{refused}");
+    assert_eq!(versions(&db).await, (1..=newest()).collect::<Vec<_>>());
+    assert_eq!(schema(&db).await, schema_27, "the refusal changed nothing");
+    let mut tx = db.begin().await.unwrap();
+    let by_hand =
+        sqlx::raw_sql(include_str!("../migrations/0027_claim_details.down.sql")).execute(&mut *tx).await.unwrap_err();
+    assert!(by_hand.to_string().contains("refusing to roll back"), "{by_hand}");
+    drop(tx);
+
+    exec(&db, "DELETE FROM claim_details").await;
+    MIGRATOR.undo(&db, 26).await.unwrap();
+    assert_eq!(versions(&db).await, (1..=26).collect::<Vec<_>>());
+    assert_eq!(schema(&db).await, schema_26, "only claim_details went");
+    release_26().run(&db).await.unwrap();
+
+    // Up again, then back by hand as the runbook does.
+    MIGRATOR.run(&db).await.unwrap();
+    assert_eq!(versions(&db).await, (1..=newest()).collect::<Vec<_>>());
+    let mut tx = db.begin().await.unwrap();
+    sqlx::raw_sql(include_str!("../migrations/0027_claim_details.down.sql")).execute(&mut *tx).await.unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(versions(&db).await, (1..=26).collect::<Vec<_>>());
+    assert_eq!(schema(&db).await, schema_26);
+    MIGRATOR.run(&db).await.unwrap();
+    assert_eq!(versions(&db).await, (1..=newest()).collect::<Vec<_>>());
 }

@@ -1622,32 +1622,24 @@ pub async fn tax_profiles(
     // Other scopes read the list as before, without the 1.0.1 details fields.
     let wants_details = include.contains(&"all") && include.contains(&"details") && full;
     if include.contains(&"all") {
-        let mut profiles = all_profiles(&state.db, bearer.account.id, full, &state.config.account_origin).await?;
+        let mut entries = all_profiles(&state.db, bearer.account.id, full, &state.config.account_origin).await?;
         if wants_details {
             profile_details::add_details_to_profiles(
                 &state.db,
                 &state.config.document_key,
                 bearer.account.id,
-                &mut profiles,
+                &mut entries,
             )
             .await?;
         }
+        let profiles: Vec<Value> = entries.into_iter().map(|entry| entry.json).collect();
         return Ok(Json(json!({ "include": "all", "profiles": profiles })));
     }
-    let mut profiles = if include.contains(&"pending") {
+    let profiles = if include.contains(&"pending") {
         profiles_with_open(&state.db, bearer.account.id, full).await?
     } else {
         active_profiles(&state.db, bearer.account.id, full).await?
     };
-    if wants_details {
-        profile_details::add_details_to_profiles(
-            &state.db,
-            &state.config.document_key,
-            bearer.account.id,
-            &mut profiles,
-        )
-        .await?;
-    }
     Ok(Json(json!({ "profiles": profiles })))
 }
 
@@ -1803,6 +1795,7 @@ struct ListedClaim {
     tin_root: String,
     branch_code: String,
     registered_name: String,
+    trade_name: Option<String>,
     status: String,
     paused: bool,
     decided_at: Option<OffsetDateTime>,
@@ -1817,7 +1810,12 @@ struct ListedClaim {
 /// can send come first, then paused ones, both in the order they became
 /// active; then the rest, oldest first. Only the BIR app (`full`) gets the
 /// TIN, filing permissions, the links and the staff's note.
-async fn all_profiles(db: &PgPool, account_id: Uuid, full: bool, origin: &str) -> sqlx::Result<Vec<Value>> {
+async fn all_profiles(
+    db: &PgPool,
+    account_id: Uuid,
+    full: bool,
+    origin: &str,
+) -> sqlx::Result<Vec<profile_details::ProfileListEntry>> {
     let rows: Vec<ListedClaim> = sqlx::query_as(&format!(
         "SELECT {LISTED_COLUMNS} FROM tin_claims
          WHERE account_id = $1 AND {}
@@ -1835,11 +1833,25 @@ async fn all_profiles(db: &PgPool, account_id: Uuid, full: bool, origin: &str) -
         gate::Standing::Paused => (1, row.decided_at),
         _ => (2, None),
     });
-    Ok(listed.into_iter().map(|(standing, row)| listed_json(&standing, &row, full, origin)).collect())
+    Ok(listed
+        .into_iter()
+        .map(|(standing, row)| {
+            let json = listed_json(&standing, &row, full, origin);
+            profile_details::ProfileListEntry {
+                json,
+                id: row.id,
+                tin_root: row.tin_root.clone(),
+                branch_code: row.branch_code.clone(),
+                registered_name: row.registered_name.clone(),
+                trade_name: row.trade_name.clone().unwrap_or_default(),
+            }
+        })
+        .collect())
 }
 
 /// The columns of a [`ListedClaim`].
-const LISTED_COLUMNS: &str = "id, tin_root, branch_code, registered_name, status, paused_at IS NOT NULL AS paused,
+const LISTED_COLUMNS: &str =
+    "id, tin_root, branch_code, registered_name, trade_name, status, paused_at IS NOT NULL AS paused,
      decided_at, fix_reasons, fix_note";
 
 /// One claim of this account as `include=all` lists it.

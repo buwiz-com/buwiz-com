@@ -157,6 +157,7 @@ async fn validation_refuses_unknown_fields_and_each_bad_value(db: PgPool) {
         ("email", json!("bad\u{7}@example.test")),
         ("line_of_business", json!(long(201))),
         ("birth_date", json!("1990-02-30")),
+        ("birth_date", json!("1899-12-31")),
         ("birth_date", json!("2999-01-01")),
         ("birth_date", json!(15)),
     ] {
@@ -360,6 +361,54 @@ async fn include_all_details_syncs_rows_in_one_call(db: PgPool) {
         let rows = profiles(&site, &app, path).await;
         assert!(rows.as_array().unwrap().iter().all(|row| row.get("details").is_none()), "{path}: {rows}");
     }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn one_corrupt_details_row_does_not_fail_the_whole_list(db: PgPool) {
+    let site = Site::new(db.clone());
+    let owner = account(&db, "owner@example.test").await;
+    let corrupt = claim(&db, owner, "123456789", "00000", "approved").await;
+    let good = claim(&db, owner, "123456780", "00000", "approved").await;
+    let app = app_token(&db, owner).await;
+
+    for row in [corrupt, good] {
+        let response = put_details(&site, Some(&app), &details_path(row), &put_body(0, valid_details())).await;
+        assert_eq!(response.status(), 200, "{}", text(response).await);
+    }
+    sqlx::query(
+        "UPDATE claim_details SET ciphertext = decode('00', 'hex')
+         WHERE account_id = $1 AND tin_root = '123456789' AND branch_code = '00000'",
+    )
+    .bind(owner)
+    .execute(&db)
+    .await
+    .unwrap();
+
+    let rows = profiles(&site, &app, "/api/tax-profiles?include=all,details").await;
+    let rows = rows.as_array().unwrap();
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    let corrupt_json = rows.iter().find(|row| row["id"] == json!(corrupt)).unwrap();
+    assert!(corrupt_json.get("details").is_none(), "{corrupt_json}");
+    assert!(corrupt_json.get("details_version").is_none(), "{corrupt_json}");
+    assert!(corrupt_json.get("details_updated_at").is_none(), "{corrupt_json}");
+    let good_json = rows.iter().find(|row| row["id"] == json!(good)).unwrap();
+    assert_eq!(good_json["details_version"], 1);
+    assert_eq!(good_json["details"]["zip_code"], "1600");
+
+    // The damaged row is never overwritten as if it were empty: a write
+    // still reads and decrypts it first, so it is refused and its version
+    // stays where the last good write left it.
+    let response = put_details(&site, Some(&app), &details_path(corrupt), &put_body(1, valid_details())).await;
+    assert_ne!(response.status(), 200);
+    let version: i32 = sqlx::query_scalar(
+        "SELECT version FROM claim_details
+         WHERE account_id = $1 AND tin_root = '123456789' AND branch_code = '00000'",
+    )
+    .bind(owner)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert_eq!(version, 1);
 }
 
 #[sqlx::test(migrations = "./migrations")]

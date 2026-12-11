@@ -723,7 +723,7 @@ list of fields:
 | `trade_name` | at most 200 bytes; an empty string means none |
 | `registered_address` | at most 500 bytes |
 | `zip_code` | exactly 4 digits |
-| `rdo_code` | a code in the official RDO list; split offices end in `A` or `B` |
+| `rdo_code` | a code in the official RDO list; split offices end in a letter |
 | `phone` | a Philippine mobile or landline number, at most 32 characters as written |
 | `email` | `name@host.domain` shape, at most 254 bytes |
 | `line_of_business` | at most 200 bytes |

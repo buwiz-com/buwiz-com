@@ -327,7 +327,7 @@ fn valid_birth_date(raw: &str) -> bool {
         2 => 28,
         _ => return false,
     };
-    if day < 1 || day > days {
+    if year < 1900 || day < 1 || day > days {
         return false;
     }
     let today = OffsetDateTime::now_utc().date();
@@ -599,88 +599,74 @@ pub async fn put_details(
     Ok(answer(&registered_name, trade_name, &details))
 }
 
-struct ListDetails {
-    registered_name: String,
-    trade_name: String,
-    version: i64,
-    updated_at: Option<OffsetDateTime>,
-    fields: Map<String, Value>,
+/// One profile of the `include=all` list, with the row facts details need
+/// but the public answer does not expose. The names come from the same
+/// query and snapshot as the profile itself.
+pub struct ProfileListEntry {
+    pub json: Value,
+    pub id: Uuid,
+    pub tin_root: String,
+    pub branch_code: String,
+    pub registered_name: String,
+    pub trade_name: String,
 }
 
 /// Add `details`, `details_version` and `details_updated_at` to every
 /// profile of a tax-profile list. Rows are fetched and decrypted once per
-/// list, not once per profile.
+/// list, not once per profile. One row that cannot be decrypted leaves only
+/// that profile's details out: the list itself and every other profile
+/// still answer.
 pub async fn add_details_to_profiles(
     db: &PgPool,
     key: &[u8; 32],
     account_id: Uuid,
-    profiles: &mut [Value],
+    profiles: &mut [ProfileListEntry],
 ) -> Result<(), ApiError> {
     #[derive(sqlx::FromRow)]
     struct Row {
-        id: Uuid,
         tin_root: String,
         branch_code: String,
-        registered_name: String,
-        trade_name: Option<String>,
-        version: Option<i32>,
-        nonce: Option<Vec<u8>>,
-        ciphertext: Option<Vec<u8>>,
-        updated_at: Option<OffsetDateTime>,
+        version: i32,
+        nonce: Vec<u8>,
+        ciphertext: Vec<u8>,
+        updated_at: OffsetDateTime,
     }
-    let rows: Vec<Row> = sqlx::query_as(&format!(
-        "SELECT c.id, c.tin_root, c.branch_code, c.registered_name, c.trade_name,
-                d.version, d.nonce, d.ciphertext, d.updated_at
-         FROM tin_claims c
-         LEFT JOIN claim_details d ON d.account_id = c.account_id
-           AND d.tin_root = c.tin_root AND d.branch_code = c.branch_code
-         WHERE c.account_id = $1 AND {}",
-        gate::LIVE_SQL
-    ))
+    let rows: Vec<Row> = sqlx::query_as(
+        "SELECT tin_root, branch_code, version, nonce, ciphertext, updated_at
+         FROM claim_details WHERE account_id = $1",
+    )
     .bind(account_id)
     .fetch_all(db)
     .await?;
     let mut stored = HashMap::new();
     for row in rows {
-        let details = match (row.version, row.nonce, row.ciphertext, row.updated_at) {
-            (Some(version), Some(nonce), Some(ciphertext), Some(updated_at)) => decrypt(
-                key,
-                account_id,
-                &row.tin_root,
-                &row.branch_code,
-                Sealed { version, nonce, ciphertext, updated_at },
-            )?,
-            _ => Details::empty(),
-        };
-        stored.insert(
-            row.id,
-            ListDetails {
-                registered_name: row.registered_name,
-                trade_name: row.trade_name.unwrap_or_default(),
-                version: details.version,
-                updated_at: details.updated_at,
-                fields: details.fields,
-            },
+        let key_tuple = (row.tin_root.clone(), row.branch_code.clone());
+        let details = decrypt(
+            key,
+            account_id,
+            &row.tin_root,
+            &row.branch_code,
+            Sealed { version: row.version, nonce: row.nonce, ciphertext: row.ciphertext, updated_at: row.updated_at },
         );
+        stored.insert(key_tuple, details);
     }
     for profile in profiles {
-        let empty = ListDetails {
-            registered_name: profile.get("registered_name").and_then(Value::as_str).unwrap_or("").to_owned(),
-            trade_name: String::new(),
-            version: 0,
-            updated_at: None,
-            fields: Map::new(),
+        let details = match stored.remove(&(profile.tin_root.clone(), profile.branch_code.clone())) {
+            Some(Ok(details)) => details,
+            Some(Err(error)) => {
+                tracing::warn!(
+                    profile_id = %profile.id,
+                    error = ?error,
+                    "tax profile details left out of the list: decrypting the stored row failed"
+                );
+                continue;
+            }
+            None => Details::empty(),
         };
-        let details = profile
-            .get("id")
-            .and_then(Value::as_str)
-            .and_then(|raw| Uuid::parse_str(raw).ok())
-            .and_then(|id| stored.remove(&id))
-            .unwrap_or(empty);
-        profile["details"] =
-            Value::Object(details_object(&details.registered_name, &details.trade_name, &details.fields));
-        profile["details_version"] = json!(details.version);
-        profile["details_updated_at"] = json!(details.updated_at.map(OffsetDateTime::unix_timestamp));
+        profile.json["details"] =
+            Value::Object(details_object(&profile.registered_name, &profile.trade_name, &details.fields));
+        profile.json["details_version"] = json!(details.version);
+        profile.json["details_updated_at"] = json!(details.updated_at.map(OffsetDateTime::unix_timestamp));
     }
     Ok(())
 }
@@ -733,6 +719,8 @@ mod tests {
         assert!(validate(json!({ "phone": "(032) 123 4567" })).is_ok());
         assert!(validate(json!({ "phone": "+632 8123 4567" })).is_ok());
         assert!(validate(json!({ "phone": "123" })).is_err());
+        assert!(validate(json!({ "taxpayer_type": "individual", "birth_date": "1900-01-01" })).is_ok());
+        assert!(validate(json!({ "taxpayer_type": "individual", "birth_date": "1899-12-31" })).is_err());
         assert!(validate(json!({ "taxpayer_type": "individual", "birth_date": "1990-01-15" })).is_ok());
         assert!(validate(json!({ "taxpayer_type": "corporation", "birth_date": "1990-01-15" })).is_err());
         assert!(validate(json!({ "taxpayer_type": "Individual" })).is_err());

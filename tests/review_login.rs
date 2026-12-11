@@ -224,15 +224,15 @@ async fn changing_it_closes_the_old_one(db: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn a_ban_or_a_staff_role_makes_the_next_code_random_and_mailed(db: PgPool) {
+async fn a_ban_or_a_stored_staff_role_makes_the_next_code_random_and_mailed(db: PgPool) {
     let (site, _, admin) = site_with_admin(db).await;
     let reviewer = test_account(&site, REVIEWER).await;
     set_code(&site, &admin, reviewer, CODE).await;
     assert_eq!(practice(&site, reviewer).await, Some(true));
 
-    // A staff role: the code stays stored but stands in for nothing.
-    let role = site.post(&format!("/staff/users/{reviewer}/role"), &admin, "role=support&reason=Joins").await;
-    assert_eq!(location(&role), page(reviewer, "role_changed"));
+    // A stored staff role from before roles were refused here: the code
+    // stays stored but stands in for nothing.
+    sqlx::query("UPDATE accounts SET role = 'support' WHERE id = $1").bind(reviewer).execute(&site.db).await.unwrap();
     ask(&site, REVIEWER).await;
     assert_eq!(mailed(&site, REVIEWER).len(), 1);
     assert!(!signed_in(&verify(&site, REVIEWER, CODE).await) || mailed(&site, REVIEWER)[0] == CODE);

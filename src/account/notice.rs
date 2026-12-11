@@ -117,6 +117,7 @@ notices! {
     RoleUnknown = "role_unknown" => error "Pick Admin, Support or No staff role.",
     LastAdmin = "last_admin" => error "Buwiz needs at least one admin. Make someone else an admin first.",
     RoleFromServer = "role_from_server" => error "This person is an admin through the server setting ADMIN_EMAILS. Change it there.",
+    PracticeAccount = "practice_account" => error "This is a practice account. Practice accounts never hold a staff role.",
     AccountMissing = "account_missing" => error "That account does not exist.",
     AccountBanned = "account_banned" => error "This account can't be used on Buwiz. If you think this is a mistake, write to support@buwiz.com.",
     AccountBannedStaff = "account_banned_staff" => info "Account banned. It can't sign in or send until you lift the ban.",

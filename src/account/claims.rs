@@ -219,7 +219,7 @@ pub fn fix_reason(code: &str) -> Option<(&'static str, &'static str)> {
 }
 
 /// A file as uploaded, before it is stored.
-#[derive(Clone)]
+#[derive()]
 pub struct Upload {
     pub kind: DocumentKind,
     pub filename: String,
@@ -322,9 +322,9 @@ fn missing_notice(document: DocumentKind) -> Notice {
     }
 }
 
-/// The documents of `kind` missing from `uploads`, as the notice to show.
-fn check_required(kind: ClaimKind, uploads: &[Upload]) -> Result<(), Notice> {
-    match kind.required().iter().find(|required| !uploads.iter().any(|upload| upload.kind == **required)) {
+/// The documents of `kind` missing from `kinds`, as the notice to show.
+fn check_required(kind: ClaimKind, kinds: &[DocumentKind]) -> Result<(), Notice> {
+    match kind.required().iter().find(|required| !kinds.contains(*required)) {
         Some(missing) => Err(missing_notice(*missing)),
         None => Ok(()),
     }
@@ -378,7 +378,7 @@ async fn save(
     let uploads = if papers_later { Vec::new() } else { uploads };
     let checked = check_uploads(kind, uploads).map_err(SubmitError::Invalid)?;
     if !papers_later {
-        check_required(kind, &checked.iter().map(|(upload, _)| upload.clone()).collect::<Vec<_>>())
+        check_required(kind, &checked.iter().map(|(upload, _)| upload.kind).collect::<Vec<_>>())
             .map_err(SubmitError::Invalid)?;
     }
 
@@ -499,7 +499,7 @@ pub async fn send_papers(
     let (registered_name, trade_name) =
         check_names(&papers.registered_name, &papers.trade_name).map_err(SubmitError::Invalid)?;
     let checked = check_uploads(kind, papers.uploads).map_err(SubmitError::Invalid)?;
-    check_required(kind, &checked.iter().map(|(upload, _)| upload.clone()).collect::<Vec<_>>())
+    check_required(kind, &checked.iter().map(|(upload, _)| upload.kind).collect::<Vec<_>>())
         .map_err(SubmitError::Invalid)?;
     sqlx::query(
         "UPDATE tin_claims SET status = 'pending', submitted_at = now(), registered_name = $2, trade_name = $3
@@ -1623,7 +1623,7 @@ const API_OPEN: [&str; 3] = ["unverified", "pending", "needs_fix"];
 
 /// The claimant's own open claim for an API or handoff file change, or why
 /// it cannot be touched: not theirs or no such claim ([`Notice::ClaimMissing`]),
-/// decided or ended ([`Notice::ClaimClosed`]).
+/// decided or ended ([`Notice::FilesLocked`], as sections 8.2 and 8.5 promise).
 async fn lock_api_open(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     account_id: Uuid,
@@ -1634,7 +1634,7 @@ async fn lock_api_open(
         .filter(|claim| claim.account_id == account_id)
         .ok_or(SubmitError::Invalid(Notice::ClaimMissing))?;
     if !API_OPEN.contains(&claim.status.as_str()) {
-        return Err(SubmitError::Invalid(Notice::ClaimClosed));
+        return Err(SubmitError::Invalid(Notice::FilesLocked));
     }
     Ok(claim)
 }
@@ -1711,9 +1711,7 @@ pub async fn remove_document_by_kind(
     let kind = ClaimKind::parse(&claim.kind).expect("stored kinds are valid");
     // A required kind is locked only once the papers are in review: on an
     // unverified row any draft may be removed (the review of #94).
-    if matches!(claim.status.as_str(), "pending" | "needs_fix")
-        && kind.required().iter().any(|required| *required == document_kind)
-    {
+    if matches!(claim.status.as_str(), "pending" | "needs_fix") && kind.required().contains(&document_kind) {
         return Err(SubmitError::Invalid(Notice::FileRequired));
     }
     let file = OpenFile { claim, kind: document_kind.as_str().to_owned(), object_key: None };
@@ -1801,7 +1799,10 @@ pub async fn submit_stored(
         Some(None) => None,
         None => old_trade.clone(),
     };
-    check_names(&registered_name, trade_name.as_deref().unwrap_or_default()).map_err(SubmitError::Invalid)?;
+    // Store what check_names normalises, as send_papers does: the app's
+    // correction path must not keep a spelling the site would clean.
+    let (registered_name, trade_name) =
+        check_names(&registered_name, trade_name.as_deref().unwrap_or_default()).map_err(SubmitError::Invalid)?;
     let present = present_kinds(&mut tx, claim_id).await?;
     check_required_present(kind, &present).map_err(SubmitError::Invalid)?;
     if status == "needs_fix" && !files_changed && registered_name == old_name && trade_name == old_trade {
@@ -1839,23 +1840,43 @@ pub const HANDOFF_TTL: Duration = Duration::minutes(10);
 /// deleted — row and object — 30 days after upload (the server design,
 /// D20; the privacy policy says so).
 pub async fn upkeep(db: &PgPool, store: &DocumentStore) -> sqlx::Result<()> {
+    // Hand-off links died long before their rows prune: a week past expiry.
+    sqlx::query("DELETE FROM claim_handoffs WHERE expires_at < now() - make_interval(days => 7)").execute(db).await?;
     loop {
         let mut tx = db.begin().await?;
-        let keys: Vec<Option<String>> = sqlx::query_scalar(
-            "UPDATE claim_documents d SET ciphertext = NULL, nonce = NULL, purged_at = now()
-             FROM tin_claims c WHERE c.id = d.claim_id AND c.status = 'unverified'
-                 AND d.created_at < now() - make_interval(days => 30) AND d.purged_at IS NULL
-                 AND d.id IN (SELECT d2.id FROM claim_documents d2 JOIN tin_claims c2 ON c2.id = d2.claim_id
-                     WHERE c2.status = 'unverified' AND d2.created_at < now() - make_interval(days => 30)
-                         AND d2.purged_at IS NULL LIMIT 50)
-             RETURNING d.object_key",
+        // A send-for-review can land between reading the status and purging:
+        // lock the claim row FOR SHARE and recheck before touching its drafts.
+        let claims: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT DISTINCT c.id FROM tin_claims c JOIN claim_documents d ON d.claim_id = c.id
+             WHERE c.status = 'unverified' AND d.created_at < now() - make_interval(days => 30) AND d.purged_at IS NULL
+             LIMIT 10",
         )
         .fetch_all(&mut *tx)
         .await?;
-        tx.commit().await?;
-        if keys.is_empty() {
+        if claims.is_empty() {
+            tx.commit().await?;
             break;
         }
+        let mut keys: Vec<Option<String>> = Vec::new();
+        for claim_id in claims {
+            let status: Option<String> = sqlx::query_scalar("SELECT status FROM tin_claims WHERE id = $1 FOR SHARE")
+                .bind(claim_id)
+                .fetch_optional(&mut *tx)
+                .await?;
+            if status.as_deref() != Some("unverified") {
+                continue;
+            }
+            let rows: Vec<Option<String>> = sqlx::query_scalar(
+                "UPDATE claim_documents SET ciphertext = NULL, nonce = NULL, purged_at = now()
+                 WHERE claim_id = $1 AND created_at < now() - make_interval(days => 30) AND purged_at IS NULL
+                 RETURNING object_key",
+            )
+            .bind(claim_id)
+            .fetch_all(&mut *tx)
+            .await?;
+            keys.extend(rows);
+        }
+        tx.commit().await?;
         store.delete_all(&keys.into_iter().flatten().collect::<Vec<_>>()).await;
     }
     Ok(())
@@ -1877,11 +1898,15 @@ pub async fn create_handoff(
     let kinds = if kinds.is_empty() {
         let present = present_kinds(&mut tx, claim_id).await?;
         let kind = ClaimKind::parse(&claim.kind).expect("stored kinds are valid");
-        kind.required()
+        let missing: Vec<DocumentKind> = kind
+            .required()
             .iter()
             .copied()
             .filter(|required| !present.iter().any(|present| present == required.as_str()))
-            .collect()
+            .collect();
+        // Nothing missing: the default is the required kinds themselves
+        // (section 8.5), so the phone never shows a Done alone.
+        if missing.is_empty() { kind.required().to_vec() } else { missing }
     } else {
         kinds
     };
@@ -1989,11 +2014,13 @@ pub async fn use_handoff(db: &PgPool, handoff_id: Uuid) -> sqlx::Result<bool> {
 /// Where the row's latest phone link stands, for the computer's polling:
 /// `waiting` unopened, `opened` bound to a phone, `done` used up,
 /// `expired` out of time. `None` when the row never had one.
+type HandoffStatusRow = (Option<OffsetDateTime>, Option<OffsetDateTime>, OffsetDateTime, Vec<String>);
+
 pub async fn handoff_status(
     db: &PgPool,
     claim_id: Uuid,
 ) -> sqlx::Result<Option<(String, OffsetDateTime, Vec<String>)>> {
-    let row: Option<(Option<OffsetDateTime>, Option<OffsetDateTime>, OffsetDateTime, Vec<String>)> = sqlx::query_as(
+    let row: Option<HandoffStatusRow> = sqlx::query_as(
         "SELECT opened_at, used_at, expires_at, received FROM claim_handoffs WHERE claim_id = $1 ORDER BY created_at DESC LIMIT 1",
     )
     .bind(claim_id)
@@ -2028,6 +2055,16 @@ pub async fn take_handoff_upload(db: &PgPool, handoff_id: Uuid) -> sqlx::Result<
     Ok(rows > 0)
 }
 
+/// A refused phone upload gives its slot back, so only a file that lands
+/// counts toward the link's 20 (the review of #97).
+pub async fn refund_handoff_upload(db: &PgPool, handoff_id: Uuid) -> sqlx::Result<()> {
+    sqlx::query("UPDATE claim_handoffs SET uploads = greatest(uploads - 1, 0) WHERE id = $1")
+        .bind(handoff_id)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
 /// A paper the phone added through the link: the kind joins `received`,
 /// for the computer's polling.
 pub async fn note_handoff_received(db: &PgPool, handoff_id: Uuid, kind: &str) -> sqlx::Result<()> {
@@ -2039,23 +2076,6 @@ pub async fn note_handoff_received(db: &PgPool, handoff_id: Uuid, kind: &str) ->
     .execute(db)
     .await?;
     Ok(())
-}
-
-/// The claim the phone page works on: its kind, status and required and
-/// present kinds, for any account — the link alone admits the phone, so
-/// this reads by claim id only, never exposing names or the TIN.
-pub async fn handoff_claim(db: &PgPool, claim_id: Uuid) -> sqlx::Result<Option<(String, String, Vec<String>)>> {
-    let row: Option<(String, String)> =
-        sqlx::query_as("SELECT kind, status FROM tin_claims WHERE id = $1").bind(claim_id).fetch_optional(db).await?;
-    let Some((kind, status)) = row else {
-        return Ok(None);
-    };
-    let present: Vec<String> =
-        sqlx::query_scalar("SELECT DISTINCT kind FROM claim_documents WHERE claim_id = $1 AND purged_at IS NULL")
-            .bind(claim_id)
-            .fetch_all(db)
-            .await?;
-    Ok(Some((kind, status, present)))
 }
 
 /// `GET /api/tax-profiles`: the account's active TINs. The Buwiz apps treat

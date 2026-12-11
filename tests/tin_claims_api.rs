@@ -26,7 +26,14 @@ async fn api(site: &Site, method: Method, path: &str, token: &str, body: Body) -
 }
 
 async fn api_json(site: &Site, method: Method, path: &str, token: &str, body: Value) -> (StatusCode, Value) {
-    let response = api(site, method, path, token, Body::from(serde_json::to_vec(&body).unwrap())).await;
+    let request = Request::builder()
+        .method(method)
+        .uri(path)
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(serde_json::to_vec(&body).unwrap()))
+        .unwrap();
+    let response = site.send(request).await;
     let status = response.status();
     let text = text(response).await;
     (status, serde_json::from_str(&text).unwrap_or(json!({"raw": text})))
@@ -63,15 +70,40 @@ async fn make_link(site: &Site, token: &str, claim: Uuid) -> String {
     url.rsplit('/').next().unwrap().to_owned()
 }
 
-/// The phone's first open of a link: the redirect and the binder cookie.
+/// The phone's open of a link, as the design has it: the GET only renders
+/// the "Continue on this phone" button — no cookie, no TIN — and the
+/// button's same-origin POST binds the link, answers 303 and sets the
+/// binder cookie.
 async fn open_link(site: &Site, token: &str) -> String {
     let response = site.on_host(ACCOUNT_HOST, &format!("/handoff/{token}")).await;
-    assert_eq!(response.status(), StatusCode::SEE_OTHER, "the first open redirects");
+    assert_eq!(response.status(), StatusCode::OK, "the link's page renders");
+    assert!(response.headers().get(header::SET_COOKIE).is_none(), "the GET binds nothing");
+    let page = text(response).await;
+    assert!(page.contains("Continue on this phone"), "{page}");
+    assert!(!page.contains("789"), "no TIN on the link's page: {page}");
+    let request = Request::post("/handoff/bind")
+        .header(header::ORIGIN, ORIGIN)
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::from(format!("token={token}")))
+        .unwrap();
+    let response = site.send(request).await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER, "the bind redirects");
     let cookie =
         response.headers().get(header::SET_COOKIE).expect("the binder cookie is set").to_str().unwrap().to_owned();
     assert!(cookie.contains("buwiz_handoff=bwb_"), "{cookie}");
     assert!(cookie.contains("SameSite=Lax"), "{cookie}");
     cookie.split(';').next().unwrap().to_owned()
+}
+
+/// The phone's POST of the link's button. Dead cases redirect to the dead
+/// page without a cookie.
+async fn bind_link(site: &Site, token: &str) -> axum::response::Response {
+    let request = Request::post("/handoff/bind")
+        .header(header::ORIGIN, ORIGIN)
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::from(format!("token={token}")))
+        .unwrap();
+    site.send(request).await
 }
 
 /// The phone page with a binder cookie.
@@ -108,7 +140,7 @@ async fn every_endpoint_needs_the_apps_scope(db: PgPool) {
         (Method::POST, format!("/api/tax-profiles/{claim}/handoff")),
         (Method::GET, format!("/api/tax-profiles/{claim}/handoff")),
     ] {
-        let body = if method == Method::PUT { Body::from(&PNG[..]) } else { Body::from("{}") };
+        let body = if method == Method::PUT { Body::from(PNG) } else { Body::from("{}") };
         let response = api(&site, method.clone(), &path, &agent, body).await;
         assert_eq!(response.status(), StatusCode::FORBIDDEN, "{method} {path}");
         let answer: Value = serde_json::from_str(&text(response).await).unwrap();
@@ -126,7 +158,7 @@ async fn every_endpoint_needs_the_apps_scope(db: PgPool) {
         (Method::POST, format!("/api/tax-profiles/{claim}/handoff")),
         (Method::GET, format!("/api/tax-profiles/{claim}/handoff")),
     ] {
-        let body = if method == Method::PUT { Body::from(&PNG[..]) } else { Body::from("{}") };
+        let body = if method == Method::PUT { Body::from(PNG) } else { Body::from("{}") };
         let response = api(&site, method.clone(), &path, &other_app, body).await;
         assert_eq!(response.status(), StatusCode::NOT_FOUND, "{method} {path}");
     }
@@ -231,7 +263,7 @@ async fn the_file_checks_hold(db: PgPool) {
 
     // An unknown kind is a 404, like any id not the caller's own.
     let path = format!("/api/tax-profiles/{claim}/documents/made_up");
-    let response = api(&site, Method::PUT, &path, &app, Body::from(&PNG[..])).await;
+    let response = api(&site, Method::PUT, &path, &app, Body::from(PNG)).await;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
 
     // Something that is no file at all.
@@ -525,6 +557,201 @@ async fn dead_foreign_and_other_browser_links_read_alike(db: PgPool) {
         .await
         .unwrap();
     assert_eq!(rows, 0, "the other row got nothing");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_trade_name_clears_on_null(db: PgPool) {
+    let site = Site::new(db);
+    let (ana, _) = site.person("ana@example.test").await;
+    let app = app_token(&site.db, ana).await;
+    let claim = create(&site, &app, "123456789", "personal").await;
+    put(&site, &app, claim, "tin_id", PNG).await;
+    put(&site, &app, claim, "selfie", PNG).await;
+
+    // Set a trade name, then null: the row reads none.
+    let (status, answer) = send_for_review(&site, &app, claim, json!({"trade_name": "SANTOS STORE"})).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let stored: Option<String> = sqlx::query_scalar("SELECT trade_name FROM tin_claims WHERE id = $1")
+        .bind(claim)
+        .fetch_one(&site.db)
+        .await
+        .unwrap();
+    assert_eq!(stored.as_deref(), Some("SANTOS STORE"));
+
+    // Back to a draft so the row opens again, then send with null.
+    sqlx::query(
+        "UPDATE tin_claims SET status = 'needs_fix', sent_back_at = now() - interval '1 hour', files_changed_at = now() WHERE id = $1",
+    )
+        .bind(claim)
+        .execute(&site.db)
+        .await
+        .unwrap();
+    let (status, answer) = send_for_review(&site, &app, claim, json!({"trade_name": null})).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let stored: Option<String> = sqlx::query_scalar("SELECT trade_name FROM tin_claims WHERE id = $1")
+        .bind(claim)
+        .fetch_one(&site.db)
+        .await
+        .unwrap();
+    assert_eq!(stored, None, "null cleared the trade name");
+
+    // And left out keeps whatever the row has.
+    sqlx::query(
+        "UPDATE tin_claims SET status = 'needs_fix', sent_back_at = now() - interval '1 hour', files_changed_at = now(), trade_name = 'KEPT' WHERE id = $1",
+    )
+        .bind(claim)
+        .execute(&site.db)
+        .await
+        .unwrap();
+    let (status, answer) = send_for_review(&site, &app, claim, json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let stored: Option<String> = sqlx::query_scalar("SELECT trade_name FROM tin_claims WHERE id = $1")
+        .bind(claim)
+        .fetch_one(&site.db)
+        .await
+        .unwrap();
+    assert_eq!(stored.as_deref(), Some("KEPT"), "left out means unchanged");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_write_to_a_decided_row_is_409_files_locked(db: PgPool) {
+    let site = Site::new(db);
+    let (ana, _) = site.person("ana@example.test").await;
+    let app = app_token(&site.db, ana).await;
+    let claim = create(&site, &app, "123456789", "personal").await;
+    sqlx::query("UPDATE tin_claims SET status = 'rejected', decided_at = now() WHERE id = $1")
+        .bind(claim)
+        .execute(&site.db)
+        .await
+        .unwrap();
+
+    let (status, answer) = put(&site, &app, claim, "tin_id", PNG).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{answer}");
+    assert_eq!(answer["error"]["code"], "files_locked", "{answer}");
+
+    // A hand-off link on the decided row reads the same.
+    let (status, answer) =
+        api_json(&site, Method::POST, &format!("/api/tax-profiles/{claim}/handoff"), &app, json!({})).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{answer}");
+    assert_eq!(answer["error"]["code"], "files_locked", "{answer}");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn no_kinds_and_nothing_missing_defaults_to_required(db: PgPool) {
+    let site = Site::new(db);
+    let (ana, _) = site.person("ana@example.test").await;
+    let app = app_token(&site.db, ana).await;
+    let claim = create(&site, &app, "123456789", "personal").await;
+    put(&site, &app, claim, "tin_id", PNG).await;
+    put(&site, &app, claim, "selfie", PNG).await;
+
+    // Every required paper is present: the link still takes the required
+    // kinds, never an empty list.
+    let (status, answer) =
+        api_json(&site, Method::POST, &format!("/api/tax-profiles/{claim}/handoff"), &app, json!({})).await;
+    assert_eq!(status, StatusCode::CREATED, "{answer}");
+    let kinds: Vec<String> = sqlx::query_scalar("SELECT kinds FROM claim_handoffs WHERE claim_id = $1")
+        .bind(claim)
+        .fetch_one(&site.db)
+        .await
+        .unwrap();
+    let mut kinds = kinds;
+    kinds.sort();
+    assert_eq!(kinds, ["selfie", "tin_id"], "the required kinds, though none is missing");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn empty_uploads_show_no_success_and_keep_the_link(db: PgPool) {
+    let site = Site::new(db);
+    let (ana, _) = site.person("ana@example.test").await;
+    let app = app_token(&site.db, ana).await;
+    let claim = create(&site, &app, "123456789", "personal").await;
+    let token = make_link(&site, &app, claim).await;
+    let binder = open_link(&site, &token).await;
+
+    // An empty file part: no success notice, the link still answers.
+    let parts = [("tin_id", File("empty.png", b""))];
+    let response = phone_upload(&site, &binder, &parts).await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_ne!(location(&response), "/handoff?notice=files_added", "no success without an upload");
+    let (_, answer) =
+        api_json(&site, Method::GET, &format!("/api/tax-profiles/{claim}/handoff"), &app, json!({})).await;
+    assert_eq!(answer["handoff"]["state"], "opened", "the link is still live");
+
+    // A real file still lands after it.
+    let parts = [("tin_id", File("id.png", PNG))];
+    let response = phone_upload(&site, &binder, &parts).await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(location(&response), "/handoff?notice=files_added");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_refused_file_costs_no_upload_slot(db: PgPool) {
+    let site = Site::new(db);
+    let (ana, _) = site.person("ana@example.test").await;
+    let app = app_token(&site.db, ana).await;
+    let claim = create(&site, &app, "123456789", "personal").await;
+    let token = make_link(&site, &app, claim).await;
+    let binder = open_link(&site, &token).await;
+
+    // Twenty refused files — a PDF where only a photo goes — then the one
+    // real file still lands: the refused ones used no slot.
+    for round in 0..20 {
+        let name = format!("bad{round}.png");
+        let parts = [("selfie", File(Box::leak(name.into_boxed_str()), PDF))];
+        phone_upload(&site, &binder, &parts).await;
+    }
+    let uploads: i16 = sqlx::query_scalar("SELECT uploads FROM claim_handoffs WHERE claim_id = $1")
+        .bind(claim)
+        .fetch_one(&site.db)
+        .await
+        .unwrap();
+    assert_eq!(uploads, 0, "the refused files used no slot");
+    let parts = [("tin_id", File("id.png", PNG))];
+    let response = phone_upload(&site, &binder, &parts).await;
+    assert_eq!(location(&response), "/handoff?notice=files_added", "the real file still lands");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn the_link_page_binds_only_on_its_post(db: PgPool) {
+    let site = Site::new(db);
+    let (ana, _) = site.person("ana@example.test").await;
+    let app = app_token(&site.db, ana).await;
+    let claim = create(&site, &app, "123456789", "personal").await;
+    let token = make_link(&site, &app, claim).await;
+
+    // A GET alone leaves the link unbound and shows no TIN.
+    let response = site.on_host(ACCOUNT_HOST, &format!("/handoff/{token}")).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(response.headers().get(header::SET_COOKIE).is_none());
+    let page = text(response).await;
+    assert!(page.contains("Continue on this phone"), "{page}");
+    assert!(!page.contains("789"), "{page}");
+    let opened: bool = sqlx::query_scalar("SELECT opened_at IS NOT NULL FROM claim_handoffs WHERE claim_id = $1")
+        .bind(claim)
+        .fetch_one(&site.db)
+        .await
+        .unwrap();
+    assert!(!opened, "the GET left the link unbound");
+
+    // The POST binds and redirects.
+    let response = bind_link(&site, &token).await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(location(&response), "/handoff");
+    assert!(response.headers().get(header::SET_COOKIE).is_some());
+    let opened: bool = sqlx::query_scalar("SELECT opened_at IS NOT NULL FROM claim_handoffs WHERE claim_id = $1")
+        .bind(claim)
+        .fetch_one(&site.db)
+        .await
+        .unwrap();
+    assert!(opened, "the POST bound the link");
+
+    // A second browser's POST after the bind gets the dead page: a
+    // redirect to /handoff, no cookie.
+    let response = bind_link(&site, &token).await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(location(&response), "/handoff");
+    assert!(response.headers().get(header::SET_COOKIE).is_none(), "no binding for the second browser");
 }
 
 #[sqlx::test(migrations = "./migrations")]

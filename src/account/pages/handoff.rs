@@ -81,6 +81,51 @@ fn label(kind: &str) -> &'static str {
     }
 }
 
+/// `GET /handoff/{token}` — the link's page shows only the "Continue on
+/// this phone" button while the link is live and unopened: no TIN, no
+/// kinds, so a chat app's previewer or a scanner neither uses the link up
+/// nor learns anything (the server design, D22/D35). The button posts the
+/// token — the one phone-page post that carries it, with no cookie — and
+/// that same-origin post binds the link. Every dead case reads as the one
+/// dead page, in place.
+#[page("/handoff/{token}")]
+pub async fn handoff_link_page(cx: &Cx) -> Result<impl View> {
+    let token = uri(cx).path().rsplit('/').next().unwrap_or_default().to_owned();
+    let live = match claims::handoff_by_token(&state(cx).db, &token).await {
+        Ok(Some(handoff)) => !handoff.opened,
+        Ok(None) => false,
+        Err(error) => return Err(fail(error)),
+    };
+    if !live {
+        return Ok(view! {
+            <main class="home auth">
+                <section class="auth-card">
+                    <h1>"This link no longer works"</h1>
+                    <p class="lead">"This link no longer works. Make a new one on your computer."</p>
+                    <p class="fine">"Phone links live for ten minutes and one use, for one TIN only."</p>
+                </section>
+            </main>
+        }
+        .boxed());
+    }
+    Ok(view! {
+        <main class="home auth">
+            <section class="auth-card">
+                <h1>"Photograph your papers"</h1>
+                <p class="lead">
+                    "Your computer made this one-time link so the phone can photograph the papers it asks for."
+                </p>
+                <p class="fine">"The link lives for ten minutes and one use. Nothing shows here until you continue."</p>
+                <form method="post" action="/handoff/bind">
+                    <input type="hidden" name="token" value=(token)>
+                    <p><button type="submit" class="btn btn-solid">"Continue on this phone"</button></p>
+                </form>
+            </section>
+        </main>
+    }
+    .boxed())
+}
+
 #[page("/handoff")]
 pub async fn handoff_page(cx: &Cx) -> Result<impl View> {
     let notice = notice(cx);

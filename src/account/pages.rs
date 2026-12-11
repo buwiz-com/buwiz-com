@@ -56,6 +56,7 @@ pub fn router(state: AppState) -> Router {
         .page(app_sign_in::app_sign_in_page)
         .page(app_check::app_check_page)
         .page(app_check::app_check_done_page)
+        .page(handoff::handoff_link_page)
         .page(handoff::handoff_page)
         .page(handoff::handoff_done_page)
         .page(delete::delete_page)

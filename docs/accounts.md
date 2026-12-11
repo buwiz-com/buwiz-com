@@ -358,9 +358,7 @@ The person says whose TIN it is, and uploads its papers
 - **Personal:** a TIN ID, either the card or the ORUS digital TIN ID, **and**
   a selfie, so the reviewer can see the TIN is the claimant's own. A photo of
   the National ID is optional, and it makes the check stronger. The
-  photographic papers — the TIN ID, the selfie, the National ID and a
-  government ID — are images only, never a PDF; Form 2303 and proof of
-  authority also take a PDF.
+  papers take an image or a PDF — only the selfie is image-only.
 - **Business:** BIR Form 2303 and a government ID. When the 2303 is in a
   company's name, add proof of authority: a secretary's certificate, a board
   resolution or an SPA.
@@ -380,7 +378,7 @@ the person already has it.
 
 Everything the add-a-TIN form does, the BIR app can do without the website
 (`src/account/tin_claims_api.rs`, documented for the app team in
-[relay-protocol.md](relay-protocol.md#8-tin-claim-documents-from-the-app),
+[relay-protocol.md](relay-protocol.md#8-papers-from-the-app-s1),
 section 8). The claim row is still made by `POST /api/tax-profiles` with its
 kind; every per-TIN call hangs off `/api/tax-profiles/{id}`, always the
 caller's own row: upload, replace or remove a document by kind (the selfie
@@ -394,8 +392,10 @@ write, and test TINs take no papers at all.
 A desktop has no camera, so the app can ask for a **phone handoff** link
 (`POST /api/tax-profiles/{id}/handoff`): ten minutes, one live link per row
 (making one ends the one before), the token stored hashed, no sign-in on
-the phone. The first browser to open `/handoff/{token}` binds the link with
-a second secret in an HttpOnly cookie and is redirected to the tokenless
+the phone. `/handoff/{token}` shows only a "Continue on this phone" button —
+no TIN, no kinds, so a link previewer neither uses the link up nor learns
+anything — and the button's same-origin POST binds the link with a second
+secret in an HttpOnly cookie, answering a redirect to the tokenless
 `/handoff`: a small page in the account site's look with a camera input for
 each missing paper. Unknown, used, expired and other-browser all answer the
 same dead-link page. The photos land in the claim (audit source `handoff`)

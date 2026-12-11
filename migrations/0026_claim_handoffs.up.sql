@@ -56,3 +56,5 @@ CREATE TABLE claim_handoffs (
     used_at     timestamptz
 );
 CREATE INDEX claim_handoffs_claim ON claim_handoffs (claim_id, created_at);
+-- The binder cookie's hash admits every phone request.
+CREATE INDEX claim_handoffs_binder ON claim_handoffs (binder_hash) WHERE binder_hash IS NOT NULL;

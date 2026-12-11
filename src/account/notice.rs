@@ -99,7 +99,6 @@ notices! {
     FilesLocked = "files_locked" => error "Files can change only while a TIN is not verified yet, its claim is being checked, or it is waiting for a fix.",
     ClaimClosed = "claim_closed" => error "This claim is decided: its files cannot change any more.",
     LinkSpent = "link_spent" => error "This link has taken all the uploads it can. Make a new one on your computer.",
-    HandoffDead = "handoff_dead" => error "This link is used up or expired. Ask the computer for a new one.",
     DocumentMissing = "document_missing" => error "That file is no longer on the claim.",
     FileRequired = "file_required" => error "This document is required. Replace it with a new file instead.",
     ChooseFile = "choose_file" => error "Choose a file to upload.",

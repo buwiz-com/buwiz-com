@@ -153,9 +153,12 @@ pub fn router(state: AppState, pages: topcoat::router::Router) -> Router {
             "/api/tax-profiles/{claim_id}/handoff",
             signed(&state, post(tin_claims_api::create_handoff).get(tin_claims_api::get_handoff)),
         )
-        // The phone hand-off: the link's first open binds its one phone;
-        // the posts admit the binder cookie, never the token.
-        .route("/handoff/{token}", get(handoff::open_link))
+        // The phone hand-off: the link's page is a Topcoat page (the
+        // fallback) with only a "Continue on this phone" button; its post
+        // — the one phone-page post carrying the token, no cookie — binds
+        // the one phone. The other posts admit the binder cookie, never
+        // the token.
+        .route("/handoff/bind", post(handoff::bind_link))
         .route("/handoff/documents", post(handoff::post_documents).layer(DefaultBodyLimit::max(CLAIM_BODY_LIMIT)))
         .route("/handoff/done", post(handoff::post_done))
         // Submission relay.

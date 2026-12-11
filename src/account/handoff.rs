@@ -1,14 +1,17 @@
 //! The phone hand-off's working endpoints (docs/relay-protocol.md, "The
-//! phone hand-off"). `GET /handoff/{token}` is the link's first open: it
-//! binds the link to this one browser — a second secret in an `HttpOnly`
-//! cookie — and sends it on to `/handoff`, an address without the token.
-//! Every dead case redirects there without a cookie, so unknown, used,
-//! expired and other-browser all land on the same dead page. The posts
-//! admit the binder cookie, never the token, and check the same origin as
-//! every form of the site. No log line carries the token: the address
-//! that holds it answers a redirect and nothing else.
+//! phone hand-off"). `GET /handoff/{token}` only renders a page with one
+//! "Continue on this phone" button — never the TIN or a kind — so a chat
+//! app's previewer or a scanner neither uses the link up nor learns
+//! anything. The button's same-origin POST is the one phone-page post
+//! that carries the token, with no cookie: it binds the link to this one
+//! browser — a second secret in an `HttpOnly` cookie — and answers 303 to
+//! `/handoff`, an address without the token. Every dead case lands on the
+//! same dead page there, so unknown, used, expired and other-browser all
+//! read alike. The other posts admit the binder cookie, never the token,
+//! and check the same origin as every form of the site. No log line
+//! carries the token: its addresses read `/handoff/…` in the trace span.
 
-use axum::extract::{Multipart, Path, State};
+use axum::extract::{Multipart, State};
 use axum::http::{HeaderMap, HeaderValue, header};
 use axum::response::{IntoResponse, Redirect, Response};
 use time::OffsetDateTime;
@@ -66,20 +69,25 @@ fn posts_limited(state: &AppState, headers: &HeaderMap) -> bool {
     state.claim_limits.phone_posts.check(network_of(headers), OffsetDateTime::now_utc()).is_err()
 }
 
-/// `GET /handoff/{token}` — the link's first open. Live and unopened: the
-/// link binds to this browser and the phone goes on to `/handoff`. Every
-/// other case — unknown token, already bound (any browser), used, expired —
-/// goes on to `/handoff` unbound, where the one dead page waits. Both are
-/// the same redirect, so a watcher of the phone's traffic cannot tell a
-/// live link from a dead one by its shape.
-pub async fn open_link(State(state): State<AppState>, headers: HeaderMap, Path(token): Path<String>) -> Response {
+/// `POST /handoff/bind` — the button of the link's page, the one
+/// phone-page post that carries the token and no cookie. Live and
+/// unopened: the link binds to this browser and the answer is a 303 to
+/// `/handoff`. Every other case — unknown token, already bound (any
+/// browser), used, expired — goes on to `/handoff` unbound, where the one
+/// dead page waits, so a second phone's post reads exactly as a live
+/// one's landing. The bind counts as an open in the per-network limit.
+pub async fn bind_link(State(state): State<AppState>, headers: HeaderMap, body: axum::body::Bytes) -> Response {
+    if let Err(response) = super::web::same_origin(&state, &headers) {
+        return response;
+    }
     if opens_limited(&state, &headers) {
         return Redirect::to("/handoff").into_response();
     }
+    let token = form_field(&body, "token").unwrap_or_default();
     // A live, never-opened link binds to this browser. The atomic update
-    // decides: two first opens race, one wins, the other reads dead.
-    if let Ok(Some(handoff)) = claims::handoff_by_token(&state.db, &token).await {
-        if !handoff.opened {
+    // decides: two first binds race, one wins, the other reads dead.
+    match claims::handoff_by_token(&state.db, &token).await {
+        Ok(Some(handoff)) if !handoff.opened => {
             let secret = crypto::new_token("bwb_");
             match claims::bind_handoff(&state.db, handoff.id, &secret).await {
                 Ok(true) => {
@@ -91,16 +99,33 @@ pub async fn open_link(State(state): State<AppState>, headers: HeaderMap, Path(t
                 Err(error) => return internal(error),
             }
         }
+        Ok(_) => {}
+        Err(error) => {
+            tracing::warn!(error = ?error, "a hand-off bind's token lookup failed");
+            return internal(error);
+        }
     }
     Redirect::to("/handoff").into_response()
+}
+
+/// One field of a urlencoded form body, the only shape the bind post has.
+fn form_field(body: &[u8], wanted: &str) -> Option<String> {
+    let body = std::str::from_utf8(body).ok()?;
+    for pair in body.split('&') {
+        let (key, value) = pair.split_once('=')?;
+        if key == wanted {
+            return Some(value.replace('+', " "));
+        }
+    }
+    None
 }
 
 /// The live handoff of the phone's binder cookie, or the dead page. A
 /// kind outside the link's kinds is never admitted, whatever the form
 /// carries.
-async fn live(state: &AppState, headers: &HeaderMap) -> Result<Option<claims::OpenHandoff>, Response> {
+async fn live(state: &AppState, headers: &HeaderMap) -> Result<Option<claims::OpenHandoff>, Box<Response>> {
     let Some(binder) = binder(headers) else { return Ok(None) };
-    claims::handoff_by_binder(&state.db, &binder).await.map_err(internal)
+    claims::handoff_by_binder(&state.db, &binder).await.map_err(|error| Box::new(internal(error)))
 }
 
 /// `POST /handoff/documents` — the phone's photos, each field a document
@@ -116,7 +141,7 @@ pub async fn post_documents(State(state): State<AppState>, headers: HeaderMap, m
     }
     let Some(handoff) = (match live(&state, &headers).await {
         Ok(live) => live,
-        Err(response) => return response,
+        Err(response) => return *response,
     }) else {
         return Redirect::to("/handoff").into_response();
     };
@@ -130,26 +155,28 @@ pub async fn post_documents(State(state): State<AppState>, headers: HeaderMap, m
         Err(error) => return internal(error),
     };
     let mut multipart = multipart;
-    let mut notice = Notice::FilesAdded;
+    // No success notice until a paper has really landed: an empty post
+    // must not read as received, and the link stays usable after it.
+    let mut notice: Option<Notice> = None;
     loop {
         let field = match multipart.next_field().await {
             Ok(Some(field)) => field,
             Ok(None) => break,
-            Err(_) => {
-                notice = Notice::FileTooBig;
+            Err(error) => {
+                notice = Some(multipart_notice(&error));
                 break;
             }
         };
         let Some(kind) = field.name().and_then(DocumentKind::parse) else { continue };
         if kind == DocumentKind::Supporting || !handoff.kinds.iter().any(|allowed| allowed == kind.as_str()) {
-            notice = Notice::WrongDocuments;
+            notice = Some(Notice::WrongDocuments);
             continue;
         }
         let filename = field.file_name().map(str::to_owned);
         let bytes = match field.bytes().await {
             Ok(bytes) => bytes,
-            Err(_) => {
-                notice = Notice::FileTooBig;
+            Err(error) => {
+                notice = Some(multipart_notice(&error));
                 continue;
             }
         };
@@ -159,7 +186,7 @@ pub async fn post_documents(State(state): State<AppState>, headers: HeaderMap, m
         match claims::take_handoff_upload(&state.db, handoff.id).await {
             Ok(true) => {}
             Ok(false) => {
-                notice = Notice::LinkSpent;
+                notice = Some(Notice::LinkSpent);
                 break;
             }
             Err(error) => return internal(error),
@@ -178,6 +205,7 @@ pub async fn post_documents(State(state): State<AppState>, headers: HeaderMap, m
         .await
         {
             Ok((_document_id, _)) => {
+                notice = Some(Notice::FilesAdded);
                 if let Err(error) = claims::note_handoff_received(&state.db, handoff.id, kind.as_str()).await {
                     tracing::warn!(error = ?error, "a phone upload's received kind was not noted");
                 }
@@ -191,11 +219,25 @@ pub async fn post_documents(State(state): State<AppState>, headers: HeaderMap, m
                     crate::ocr::queue_claim(&state, handoff.claim_id).await;
                 }
             }
-            Err(claims::SubmitError::Invalid(failed)) => notice = failed,
+            Err(claims::SubmitError::Invalid(failed)) => {
+                // A refused file costs none of the link's 20 upload
+                // slots: the slot goes back (the review of #97).
+                if let Err(error) = claims::refund_handoff_upload(&state.db, handoff.id).await {
+                    tracing::warn!(error = ?error, "a refused phone upload's slot was not given back");
+                }
+                notice = Some(failed);
+            }
             Err(claims::SubmitError::Internal(error)) => return internal(error),
         }
     }
-    Redirect::to(&link("/handoff", Some(notice), &[])).into_response()
+    Redirect::to(&link("/handoff", notice, &[])).into_response()
+}
+
+/// A multipart failure as the phone's notice: the size limit reads as
+/// `file_too_big`, every other parse or read failure — a body cut off
+/// mid-transfer among them — as the upload not finishing.
+fn multipart_notice(error: &axum::extract::multipart::MultipartError) -> Notice {
+    if error.status() == http::StatusCode::PAYLOAD_TOO_LARGE { Notice::FileTooBig } else { Notice::BadUpload }
 }
 
 /// `POST /handoff/done` — Done on the phone: the link never works again,
@@ -209,7 +251,7 @@ pub async fn post_done(State(state): State<AppState>, headers: HeaderMap) -> Res
     }
     let Some(handoff) = (match live(&state, &headers).await {
         Ok(live) => live,
-        Err(response) => return response,
+        Err(response) => return *response,
     }) else {
         return Redirect::to("/handoff").into_response();
     };

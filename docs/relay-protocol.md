@@ -874,7 +874,7 @@ The body is optional: `{"kinds": ["tin_id", "selfie"]}` limits what the
 phone may add or retake — each a kind the row's kind of TIN takes, else
 `400 wrong_documents` — by default the row's missing required kinds, or
 all the required ones when none is missing. A link takes at most 20
-uploads.
+uploads; a file the checks refuse costs no slot.
 Answer `201`:
 
 ```json
@@ -891,9 +891,14 @@ Answer `201`:
   is checked before the database. No log line carries it.
 - The link works 10 minutes from when it is made, whatever happens. There
   is **one live link per row**: making one ends the one before.
-- **One phone.** The first open binds the link to that browser — a second
+- **One phone.** `GET /handoff/{token}` shows only a "Continue on this
+  phone" button — no TIN, no kinds — so a chat app's previewer or a
+  security scanner neither uses the link up nor learns anything. The
+  button's same-origin POST is the one phone-page post that carries the
+  token, with no cookie: it binds the link to that browser — a second
   secret in an `HttpOnly; Secure; SameSite=Lax; Path=/handoff` cookie —
-  and redirects to an address without the token. Any other browser, and
+  and answers 303 to `/handoff`, an address without the token. The bind
+  counts as an open in the per-network limit. Any other browser, and
   every request after Done or expiry, gets one page, same status, same
   body: "This link no longer works. Make a new one on your computer."
   Unknown, used, expired and other-browser cannot be told apart.

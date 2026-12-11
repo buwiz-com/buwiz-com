@@ -330,8 +330,26 @@ pub async fn delete_document(
 pub struct SendBody {
     #[serde(default)]
     registered_name: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "some_option")]
     trade_name: Option<Option<String>>,
+}
+
+/// serde reads a JSON `null` in an `Option<Option<String>>` as the outer
+/// `None` — the same as a key left out — so a trade name could never be
+/// cleared. Reading the inner option and wrapping it keeps null apart
+/// from absent (the review of #97).
+impl SendBody {
+    #[cfg(test)]
+    fn trade_name(&self) -> &Option<Option<String>> {
+        &self.trade_name
+    }
+}
+
+fn some_option<'de, D>(deserializer: D) -> Result<Option<Option<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<String>::deserialize(deserializer).map(Some)
 }
 
 /// `POST /api/tax-profiles/{id}/send-for-review` — papers are never
@@ -475,5 +493,20 @@ impl ClaimLimits {
 impl Default for ClaimLimits {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SendBody;
+
+    #[test]
+    fn trade_name_null_is_some_none() {
+        let parsed: SendBody = serde_json::from_str(r#"{"trade_name": null}"#).unwrap();
+        assert!(matches!(parsed.trade_name(), Some(None)), "null must read Some(None)");
+        let parsed: SendBody = serde_json::from_str(r#"{"trade_name": "X"}"#).unwrap();
+        assert!(matches!(parsed.trade_name(), Some(Some(_))));
+        let parsed: SendBody = serde_json::from_str(r"{}").unwrap();
+        assert!(parsed.trade_name().is_none());
     }
 }

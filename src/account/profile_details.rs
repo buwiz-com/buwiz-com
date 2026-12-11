@@ -134,6 +134,23 @@ fn answer(registered_name: &str, trade_name: &str, details: &Details) -> Respons
     Json(answer_json(registered_name, trade_name, details)).into_response()
 }
 
+/// Read `account_id`'s stored details for one TIN and answer them in the
+/// shape of `GET /api/tax-profiles/{id}/details`. Sharing uses this for the
+/// owner's row; a row that cannot be decrypted is an internal error rather
+/// than a partial answer.
+pub(crate) async fn details_response(
+    db: impl sqlx::PgExecutor<'_>,
+    key: &[u8; 32],
+    account_id: Uuid,
+    tin_root: &str,
+    branch_code: &str,
+    registered_name: &str,
+    trade_name: &str,
+) -> Result<Response, ApiError> {
+    let details = read_details(db, key, account_id, tin_root, branch_code).await?;
+    Ok(answer(registered_name, trade_name, &details))
+}
+
 fn with_fields(
     status: StatusCode,
     code: &'static str,
@@ -210,9 +227,16 @@ pub async fn get_details(
     let Some(row) = own_live_row(&state.db, bearer.account.id, row_id).await? else {
         return Err(ApiError::not_found());
     };
-    let details =
-        read_details(&state.db, &state.config.document_key, bearer.account.id, &row.tin_root, &row.branch_code).await?;
-    Ok(answer(&row.registered_name, row.trade_name.as_deref().unwrap_or(""), &details))
+    details_response(
+        &state.db,
+        &state.config.document_key,
+        bearer.account.id,
+        &row.tin_root,
+        &row.branch_code,
+        &row.registered_name,
+        row.trade_name.as_deref().unwrap_or(""),
+    )
+    .await
 }
 
 fn parse_put_body(body: &[u8]) -> Result<(i64, Map<String, Value>), ApiError> {

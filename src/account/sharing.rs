@@ -27,6 +27,7 @@ use uuid::Uuid;
 
 use crate::account::accounts::normalize_email;
 use crate::account::oauth::Bearer;
+use crate::account::profile_details;
 use crate::account::roles;
 use crate::account::tin::Tin;
 use crate::base::error::ApiError;
@@ -1682,20 +1683,54 @@ pub async fn accept_invite(
 }
 
 // ---------------------------------------------------------------------
-// The owner-details read: owed after S2's store lands (D36). The route
-// answers `404` until `claim_details` exists; the lead's review accepts
-// the endpoint landing after #96.
+// The owner-details read.
 
-/// `GET /api/tax-profiles/{id}/owner-details`: the owner's details on a
-/// row with a live grant. Landed after S2's `claim_details` (D36): until
-/// then every call is `404 not_found`, as a row without details is.
+/// The owner row facts needed to answer its details.
+#[derive(sqlx::FromRow)]
+struct OwnerProfile {
+    account_id: Uuid,
+    tin_root: String,
+    branch_code: String,
+    registered_name: String,
+    trade_name: Option<String>,
+}
+
+/// `GET /api/tax-profiles/{id}/owner-details`: the owner's details on the
+/// caller's own row while a live grant joins the rows. A grant whose owner
+/// is banned is not live for this read either, so nothing of the owner's is
+/// shown while the ban stands.
 pub async fn owner_details(
-    State(_state): State<AppState>,
+    State(state): State<AppState>,
     bearer: Bearer,
-    Path(_claim_id): Path<Uuid>,
+    Path(claim_id): Path<Uuid>,
 ) -> Result<Response, ApiError> {
     bearer.require_app()?;
-    Err(ApiError::not_found())
+    state.profile_limits.reads.check(bearer.grant_id, OffsetDateTime::now_utc()).map_err(ApiError::rate_limited)?;
+    let grants = grants_for_claim(&state.db, bearer.account.id, claim_id).await?;
+    let Some(grant) = grants.iter().find(|row| grant_live(row) && !row.owner_banned) else {
+        return Err(ApiError::not_found());
+    };
+    let Some(owner) = sqlx::query_as::<_, OwnerProfile>(&format!(
+        "SELECT account_id, tin_root, branch_code, registered_name, trade_name FROM tin_claims
+         WHERE id = $1 AND {}",
+        gate::LIVE_SQL
+    ))
+    .bind(grant.owner_claim_id)
+    .fetch_optional(&state.db)
+    .await?
+    else {
+        return Err(ApiError::not_found());
+    };
+    profile_details::details_response(
+        &state.db,
+        &state.config.document_key,
+        owner.account_id,
+        &owner.tin_root,
+        &owner.branch_code,
+        &owner.registered_name,
+        owner.trade_name.as_deref().unwrap_or(""),
+    )
+    .await
 }
 
 // ---------------------------------------------------------------------

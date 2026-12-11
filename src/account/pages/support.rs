@@ -129,12 +129,14 @@ pub async fn delete_account_page(cx: &Cx) -> Result<impl View> {
                         <li>"Every TIN on the account, with the documents you sent to verify it and what we read from them."</li>
                         <li>"The details kept for each TIN, such as its address and RDO code."</li>
                         <li>"The records of the returns you sent through Buwiz, with their receipts."</li>
+                        <li>"Every share of a TIN: invites, asks to file, and access given or received."</li>
                         <li>"Our records of the sign-in codes we emailed you."</li>
                     </ul>
 
                     <h2>"What is kept, and why"</h2>
                     <ul>
                         <li>"Our staff's audit log keeps its lines about your account and TINs, naming the account by an id only and a TIN only masked (for example ***-***-789-00000), so we can answer for what our staff did."</li>
+                        <li>"A record of each sharing step, naming accounts by id only, never by email."</li>
                         <li>"Records of the BIR's uptime keep, for 90 days, a code that cannot be traced back to your account."</li>
                         <li>"Our server's logs, which name accounts by id only, are kept for 30 days."</li>
                         <li>"Our database provider's backups hold a copy for their limited time, then it is gone."</li>

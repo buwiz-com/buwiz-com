@@ -175,6 +175,15 @@ pub async fn delete(
     .await?;
     sqlx::query("DELETE FROM email_codes WHERE email = $1").bind(&email).execute(&mut *tx).await?;
     sqlx::query("DELETE FROM app_sign_ins WHERE email = $1").bind(&email).execute(&mut *tx).await?;
+    // Every row of the account ends with it: the live grants on them
+    // write `ended` here, in the deletion's transaction (D34).
+    let rows: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM tin_claims WHERE account_id = $1")
+        .bind(account_id)
+        .fetch_all(&mut *tx)
+        .await?;
+    for claim_id in rows {
+        crate::account::sharing::audit_grants_ended(&mut tx, claim_id).await?;
+    }
     sqlx::query("DELETE FROM accounts WHERE id = $1").bind(account_id).execute(&mut *tx).await?;
     let me = accounts::Account { id: account_id, email: String::new() };
     let line =

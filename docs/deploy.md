@@ -1710,6 +1710,64 @@ order:
    starts instead, it runs migration 27 again, and the rollback starts
    over at 1.
 
+## Migration 28 (sharing a TIN)
+
+The release with sharing a TIN (docs/relay-protocol.md section 10: asks to
+file, invites and grants) runs migration 28 when it starts. It adds tables
+only — nothing on `claim_audit`, `tin_claims`, `tickets` or `submissions`:
+- `claim_grants` joins the owner's approved row to the grantee's own row
+  of the same TIN and branch, with `role` `view` or `file`, one live grant
+  per pair of rows, both rows `ON DELETE CASCADE` with their claims;
+- `claim_access_requests` is an ask to file on the asker's own row against
+  the owner's, one open per row;
+- `claim_invites` is the owner's invite of an email address, storing only
+  the HMAC-SHA-256 of the normalised address and its hint, one open per
+  row and address;
+- `grant_audit` is the sharing audit: no foreign keys, account and row ids
+  only, never an email.
+
+No existing row changes. In one transaction that holds only the new
+tables' own locks plus the references' short holdback on `tin_claims`,
+bounded by the 10-second lock timeout as migration 25's is. The release
+before it (at 25) refuses to start on a database at 28, as every release
+refuses a version it does not know.
+
+**Before you deploy.** Migrations 26 and 27 are other releases' (they may
+or may not be in already; 28 does not need them):
+```sql
+SELECT max(version) FROM _sqlx_migrations;                           -- 25, 26 or 27
+```
+Then deploy as above (keep the previous binaries, check 6, `deploy.sh`).
+
+**Rolling back.** The way back is forward only once the first share is
+made; unmade tables are empty and the down file then succeeds. The release
+before this one cannot hold any sharing row, so the down file refuses,
+deleting and changing nothing, while any row exists in `claim_grants`,
+`claim_access_requests`, `claim_invites` or `grant_audit`. Sharing rows
+are never deleted by the release itself — they end in place — and the
+audit is kept forever, so after one share the refusal is for good. Do not
+delete or change the blocking rows to get past it; a fix goes forward, in
+a new release. First, read-only:
+```sql
+SELECT (SELECT count(*) FROM claim_grants)
+     + (SELECT count(*) FROM claim_access_requests)
+     + (SELECT count(*) FROM claim_invites)
+     + (SELECT count(*) FROM grant_audit);                            -- 0
+```
+If that is 0:
+1. Stop the service running this release, so nothing writes while the down
+   file runs, as migration 25's rollback does.
+2. Run the down file, with a lock timeout set first:
+   ```sh
+   python3 /root/buwiz-psql.py down migrations/0028_sharing.down.sql
+   ```
+   It drops the four tables and deletes this migration's own
+   `_sqlx_migrations` row. If it refuses, stop as above.
+3. Put the previous binaries back and start them, as
+   [above](#putting-the-previous-binaries-back). If this release's binary
+   starts instead, it runs migration 28 again, and the rollback starts
+   over at 1.
+
 ## Cloudflare rules for sign-in
 
 Set in the Cloudflare dashboard on the buwiz.com zone, not by this

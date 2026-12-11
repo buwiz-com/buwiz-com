@@ -19,6 +19,7 @@ pub mod pin_reset;
 pub mod profile_details;
 pub mod roles;
 pub mod seed;
+pub mod sharing;
 pub mod staff;
 pub mod tin;
 pub mod tin_claims_api;

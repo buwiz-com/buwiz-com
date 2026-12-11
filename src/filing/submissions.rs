@@ -141,6 +141,9 @@ pub async fn create(
     let claim_id = gate::own(&state.db, bearer.account.id, &name.tin).await?.sendable()?;
     let id = Uuid::new_v4();
     let (nonce, ciphertext) = crypto::seal(&state.config.document_key, &xml_context(id), xml)?;
+    // The return and its grant audit write in one transaction: neither
+    // lands without the other.
+    let mut tx = state.db.begin().await?;
     let inserted = sqlx::query(
         "INSERT INTO submissions (id, account_id, claim_id, idempotency_key, form_type, period, filename,
              xml_sha256, xml_nonce, xml_ciphertext, status)
@@ -156,7 +159,7 @@ pub async fn create(
     .bind(crypto::sha256(xml))
     .bind(nonce)
     .bind(ciphertext)
-    .execute(&state.db)
+    .execute(&mut *tx)
     .await;
     if let Err(sqlx::Error::Database(error)) = &inserted
         && error.is_unique_violation()
@@ -164,6 +167,36 @@ pub async fn create(
         return Err(ApiError::conflict("duplicate", "this idempotency_key is already in use; retry the request"));
     }
     inserted?;
+    // A v1 return made under a grant (D34): the claim is the sender's own
+    // row, so a grant made the send possible exactly when that row is not
+    // itself approved.
+    if let Some(grant) = crate::account::sharing::live_file_grant(&mut *tx, claim_id).await? {
+        let own_row: Option<String> = sqlx::query_scalar("SELECT status FROM tin_claims WHERE id = $1")
+            .bind(claim_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+        if own_row.as_deref() != Some("approved") {
+            let owner_account: Option<Uuid> = sqlx::query_scalar("SELECT account_id FROM tin_claims WHERE id = $1")
+                .bind(grant.owner_claim_id)
+                .fetch_optional(&mut *tx)
+                .await?;
+            crate::account::sharing::audit(
+                &mut *tx,
+                "filed",
+                crate::account::sharing::Audit {
+                    owner_account_id: owner_account,
+                    grantee_account_id: Some(bearer.account.id),
+                    owner_claim_id: Some(grant.owner_claim_id),
+                    grantee_claim_id: Some(claim_id),
+                    grant_id: Some(grant.id),
+                    submission_id: Some(id),
+                    ..crate::account::sharing::Audit::default()
+                },
+            )
+            .await?;
+        }
+    }
+    tx.commit().await?;
     tracing::info!(submission = %id, account = %bearer.account.id, form = %name.form_type, "submission created");
     let view = find(&state.db, bearer.account.id, id).await?.ok_or_else(ApiError::not_found)?;
     Ok((StatusCode::CREATED, Json(view)).into_response())
@@ -301,6 +334,10 @@ pub async fn create_v2(State(state): State<AppState>, signed: Signed<NewSubmissi
         return Err(ApiError::forbidden("ticket_mismatch", "the ticket was issued to another device"));
     }
     let envelope = serde_json::to_string(&request.envelope).map_err(anyhow::Error::from)?;
+    // The account may have become a practice one, or the TIN stopped being
+    // active, since the ticket: checked before the ticket is spent, and the
+    // relay checks again at send time (its lock is grant-aware, D31).
+    gate::account_sends(&state.db, bearer.account.id).await?;
     let mut tx = state.db.begin().await?;
     let spent: Option<SpentTicket> = sqlx::query_as(
         "UPDATE tickets SET used_at = now()
@@ -315,11 +352,11 @@ pub async fn create_v2(State(state): State<AppState>, signed: Signed<NewSubmissi
     let Some(spent) = spent else {
         return Err(ApiError::conflict("ticket_used", "this ticket was already used; ask for a new one"));
     };
-    // The account may have become a practice one, or the TIN stopped being
-    // active, since the ticket. Refusing drops the transaction, so the
-    // ticket is not spent.
-    gate::account_sends(&mut *tx, bearer.account.id).await?;
-    gate::of_claim(&mut *tx, bearer.account.id, spent.claim_id).await?.sendable()?;
+    // The claim the ticket names, re-validated inside the spend's own
+    // transaction: a grant revoked since the ticket was made refuses here
+    // as `tin_share_ended`, and the refusal rolls the spend back, so the
+    // ticket is not used up by a send that never happens.
+    gate::of_claim_tx(&mut tx, bearer.account.id, spent.claim_id).await?.sendable()?;
     let id = Uuid::new_v4();
     let filename = claims.filename();
     sqlx::query(
@@ -422,6 +459,14 @@ pub enum RelayStart {
     Answer(Control),
 }
 
+/// The condition on a claim `c` that may send through the relay: its own
+/// approved, unpaused row, or a live `file` grant joining it to the
+/// owner's approved, unpaused row (D31). The grantee's row keeps its own
+/// claim id, so the join `c.account_id = s.account_id` still holds.
+fn grant_sendable_sql() -> String {
+    format!("({} OR {})", gate::SENDABLE_SQL, crate::account::sharing::GRANT_SENDABLE_SQL)
+}
+
 /// Locks a submission for one send, or says why it cannot go now. Runs once
 /// the relay's socket is open, so a ban or a change to the TIN after the
 /// request's token check still stops the send.
@@ -442,7 +487,7 @@ pub async fn claim_for_relay(db: &PgPool, account_id: Uuid, id: Uuid) -> anyhow:
                    (SELECT t.jws FROM tickets t WHERE t.jti = s.ticket_jti) AS ticket,
                    c.tin_root, c.branch_code,
                    (SELECT t.bir_admission FROM tickets t WHERE t.jti = s.ticket_jti) AS admission",
-        gate::SENDABLE_SQL,
+        grant_sendable_sql(),
         gate::PRACTICE_SQL
     ))
     .bind(id)

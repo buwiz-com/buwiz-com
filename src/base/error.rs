@@ -52,6 +52,11 @@ impl ApiError {
     pub fn not_found() -> Self {
         Self::Client { status: StatusCode::NOT_FOUND, code: "not_found", message: "not found" }
     }
+
+    /// A `404` with its own code and words, as the apps read them.
+    pub fn not_found_msg(code: &'static str, message: &'static str) -> Self {
+        Self::Client { status: StatusCode::NOT_FOUND, code, message }
+    }
 }
 
 impl From<sqlx::Error> for ApiError {

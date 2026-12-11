@@ -403,11 +403,24 @@ async fn save(
     if papers_later {
         // Locks the account, so requests at once count one after another.
         sqlx::query("SELECT 1 FROM accounts WHERE id = $1 FOR UPDATE").bind(account_id).execute(&mut *tx).await?;
-        let waiting: i64 =
-            sqlx::query_scalar("SELECT count(*) FROM tin_claims WHERE account_id = $1 AND status = 'unverified'")
-                .bind(account_id)
-                .fetch_one(&mut *tx)
-                .await?;
+        // Rows with a live grant do not count (D32): the grantee cannot
+        // verify them — another account owns the TIN — so they must not
+        // block adds. A grant is live only while its owner row lives and
+        // the owner's account is unbanned (D30): one that died with the
+        // owner row does not exempt the row.
+        let waiting: i64 = sqlx::query_scalar(&format!(
+            "SELECT count(*) FROM tin_claims c WHERE c.account_id = $1 AND c.status = 'unverified'
+             AND NOT EXISTS (SELECT 1 FROM claim_grants g
+                             JOIN tin_claims ogc ON ogc.id = g.owner_claim_id
+                             JOIN accounts oa ON oa.id = ogc.account_id
+                             WHERE g.grantee_claim_id = c.id
+                               AND g.revoked_at IS NULL AND g.left_at IS NULL
+                               AND ogc.{live} AND oa.banned_at IS NULL)",
+            live = gate::LIVE_SQL
+        ))
+        .bind(account_id)
+        .fetch_one(&mut *tx)
+        .await?;
         if waiting >= MAX_UNVERIFIED {
             return Err(SubmitError::Invalid(Notice::TooManyUnverified));
         }
@@ -1004,6 +1017,9 @@ pub async fn decide(
     }
     let objects = purge_documents(&mut tx, claim_id).await?;
     audit(&mut tx, &claim, reviewer, status, None, Some(note).filter(|note| !note.is_empty()), "web").await?;
+    if status == "rejected" {
+        crate::account::sharing::audit_grants_ended(&mut tx, claim_id).await?;
+    }
     tx.commit().await?;
     store.delete_all(&objects).await;
     tracing::info!(%claim_id, reviewer = %reviewer.id, status, "tin claim decided");
@@ -1214,6 +1230,9 @@ pub async fn withdraw(db: &PgPool, store: &DocumentStore, claim_id: Uuid, accoun
     .execute(&mut *tx)
     .await?;
     let objects = if updated.rows_affected() == 1 { purge_documents(&mut tx, claim_id).await? } else { Vec::new() };
+    if updated.rows_affected() == 1 {
+        crate::account::sharing::audit_grants_ended(&mut tx, claim_id).await?;
+    }
     tx.commit().await?;
     store.delete_all(&objects).await;
     Ok(updated.rows_affected() == 1)
@@ -1354,6 +1373,10 @@ pub async fn delete(
     .fetch_all(&mut *tx)
     .await?;
     // The document rows go with it (ON DELETE CASCADE).
+    // A live grant ends with the row it joined, in the same transaction
+    // (D34) — the row may join a grant as its owner or as its grantee.
+    // Before the delete: the audit's join reads the row.
+    crate::account::sharing::audit_grants_ended(&mut tx, claim_id).await?;
     sqlx::query("DELETE FROM tin_claims WHERE id = $1").bind(claim_id).execute(&mut *tx).await?;
     audit(&mut tx, &claim, actor, "deleted", None, reason.as_deref(), "web").await?;
     tx.commit().await?;
@@ -1400,6 +1423,7 @@ pub async fn end_ownership(db: &PgPool, claim_id: Uuid, actor: &Account, by: By<
     .execute(&mut *tx)
     .await?;
     audit(&mut tx, &claim, actor, status, None, reason.as_deref(), "web").await?;
+    crate::account::sharing::audit_grants_ended(&mut tx, claim_id).await?;
     tx.commit().await?;
     tracing::info!(%claim_id, actor = %actor.id, status, "tin ownership ended");
     Ok(notice)
@@ -2321,10 +2345,23 @@ async fn all_profiles(
         gate::Standing::Paused => (1, row.decided_at),
         _ => (2, None),
     });
+    let sharing = if full {
+        sharing_of(db, &listed.iter().map(|(_, row)| row.id).collect::<Vec<_>>()).await?
+    } else {
+        std::collections::HashMap::new()
+    };
     Ok(listed
         .into_iter()
         .map(|(standing, row)| {
-            let json = listed_json(&standing, &row, full, origin);
+            let mut json = match sharing.get(&row.id).and_then(|sharing| sharing.standing.as_ref()) {
+                Some(overridden) => listed_json(overridden, &row, full, origin),
+                None => listed_json(&standing, &row, full, origin),
+            };
+            if let Some(sharing) = sharing.get(&row.id) {
+                json["owned_elsewhere"] = json!(sharing.owned_elsewhere);
+                json["access_request"] = sharing.access_request.clone();
+                json["shared"] = sharing.shared.clone();
+            }
             profile_details::ProfileListEntry {
                 json,
                 id: row.id,
@@ -2335,6 +2372,104 @@ async fn all_profiles(
             }
         })
         .collect())
+}
+
+/// The sharing fields of one `include=all` row (D29), and the standing
+/// the row takes through them (D31): a live `file` grant on an approved,
+/// unpaused owner row makes the grantee's own row sendable — it reads
+/// `approved` and `can_send` true, as the gate answers for it. Anything
+/// less (a view grant, the owner's pause, a share that ended) changes
+/// nothing of how the row reads: it keeps its own state.
+struct Sharing {
+    owned_elsewhere: bool,
+    access_request: Value,
+    shared: Value,
+    /// The live file grant's standing override, when one applies.
+    standing: Option<gate::Standing>,
+}
+
+/// The sharing of every row `id` of this account, for `include=all`.
+/// App scope only (D5, D33): callers of the plain and pending lists never
+/// reach this.
+async fn sharing_of(db: &PgPool, ids: &[Uuid]) -> sqlx::Result<std::collections::HashMap<Uuid, Sharing>> {
+    use std::collections::HashMap;
+    let mut map = HashMap::new();
+    if ids.is_empty() {
+        return Ok(map);
+    }
+    // owned_elsewhere: another account holds the same TIN and branch approved.
+    let owned: Vec<(Uuid,)> = sqlx::query_as(
+        "SELECT c.id FROM tin_claims c
+         WHERE c.id = ANY($1) AND c.status <> 'approved' AND EXISTS (
+             SELECT 1 FROM tin_claims o WHERE o.tin_root = c.tin_root AND o.branch_code = c.branch_code
+               AND o.status = 'approved' AND o.account_id <> c.account_id)",
+    )
+    .bind(ids)
+    .fetch_all(db)
+    .await?;
+    let owned: std::collections::HashSet<Uuid> = owned.into_iter().map(|(id,)| id).collect();
+    // The latest access request of each row.
+    let requests: Vec<(Uuid, String, OffsetDateTime, Option<OffsetDateTime>)> = sqlx::query_as(
+        "SELECT DISTINCT ON (claim_id) claim_id, state, asked_at, answered_at
+         FROM claim_access_requests WHERE claim_id = ANY($1) ORDER BY claim_id, asked_at DESC",
+    )
+    .bind(ids)
+    .fetch_all(db)
+    .await?;
+    // Live grants joining each row as the grantee.
+    // `grant_live`'s conditions, as the gate reads them (D30): not
+    // revoked, not left, the owner's account unbanned — and both rows
+    // live. The grantee side matters where a row is read ended, as the
+    // single-row read reads it: an ended row never reads sendable through
+    // a grant that outlived it, so the list and the gate agree.
+    let grants: Vec<(Uuid, String, OffsetDateTime, String, bool)> = sqlx::query_as(&format!(
+        "SELECT g.grantee_claim_id, g.role, g.created_at, oc.status, oc.paused_at IS NOT NULL
+         FROM claim_grants g
+         JOIN tin_claims oc ON oc.id = g.owner_claim_id
+         JOIN tin_claims gc ON gc.id = g.grantee_claim_id
+         WHERE g.grantee_claim_id = ANY($1) AND g.revoked_at IS NULL AND g.left_at IS NULL
+           AND gc.{live}
+           AND NOT EXISTS (SELECT 1 FROM accounts oa WHERE oa.id = oc.account_id AND oa.banned_at IS NOT NULL)
+         ORDER BY g.created_at DESC",
+        live = gate::LIVE_SQL
+    ))
+    .bind(ids)
+    .fetch_all(db)
+    .await?;
+    for id in ids {
+        let mut sharing = Sharing {
+            owned_elsewhere: owned.contains(id),
+            access_request: Value::Null,
+            shared: Value::Null,
+            standing: None,
+        };
+        if let Some((_, state, asked_at, answered_at)) = requests.iter().find(|(cid, _, _, _)| cid == id) {
+            // An open ask expires 30 days after it was made; the lazy
+            // expiry writes it on the next write, but the list already
+            // reads it as expired.
+            let expired = state == "open" && *asked_at < OffsetDateTime::now_utc() - time::Duration::days(30);
+            sharing.access_request = json!({
+                "state": if expired { "expired" } else { state.as_str() },
+                "asked_at": asked_at.unix_timestamp(),
+                "answered_at": answered_at.map(OffsetDateTime::unix_timestamp),
+            });
+        }
+        if let Some((_, role, since, owner_status, owner_paused)) = grants.iter().find(|(cid, _, _, _, _)| cid == id) {
+            // The grant counts as shared only while its rows live: the
+            // row itself is live here (it is listed), so ask the owner's.
+            // The standing override applies exactly when the grant makes
+            // the row sendable — anything less and the row keeps its own
+            // fix or wait state, so the list and the send never disagree.
+            if owner_status == "approved" {
+                sharing.shared = json!({ "role": role, "since": since.unix_timestamp() });
+                if role == "file" && !owner_paused {
+                    sharing.standing = Some(gate::Standing::Sendable { claim_id: *id });
+                }
+            }
+        }
+        map.insert(*id, sharing);
+    }
+    Ok(map)
 }
 
 /// The columns of a [`ListedClaim`].
@@ -2356,10 +2491,26 @@ async fn listed_profile(
             .bind(account_id)
             .fetch_optional(db)
             .await?;
-    Ok(row.map(|row| {
-        let standing = gate::classify(row.id, &row.status, row.paused, &row.fix_reasons);
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let standing = gate::classify(row.id, &row.status, row.paused, &row.fix_reasons);
+    let json = if full {
+        let sharing = sharing_of(db, &[row.id]).await?;
+        let mut base = match sharing.get(&row.id).and_then(|sharing| sharing.standing.as_ref()) {
+            Some(overridden) => listed_json(overridden, &row, full, origin),
+            None => listed_json(&standing, &row, full, origin),
+        };
+        if let Some(sharing) = sharing.get(&row.id) {
+            base["owned_elsewhere"] = json!(sharing.owned_elsewhere);
+            base["access_request"] = sharing.access_request.clone();
+            base["shared"] = sharing.shared.clone();
+        }
+        base
+    } else {
         listed_json(&standing, &row, full, origin)
-    }))
+    };
+    Ok(Some(json))
 }
 
 /// One claim of this account as the TIN list shows it — the one builder

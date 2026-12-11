@@ -276,7 +276,12 @@ async fn adding_without_papers_looks_the_same_for_a_tin_owned_elsewhere(db: PgPo
         let row = listed.as_array().unwrap().iter().find(|row| row["id"] == id.as_str()).unwrap();
         row.to_string().replace(&id, "ID").replace(tin, "TIN").replace(&tin[8..11], "LAST")
     };
-    assert_eq!(row("000123461", "000-123-461-00000"), row("000123462", "000-123-462-00000"));
+    // Apart from the bounded reveal (D33): the approved-elsewhere row says
+    // `owned_elsewhere`, the free one does not; everything else is the same.
+    let without_reveal =
+        |root: &str, tin: &str| row(root, tin).replace("\"owned_elsewhere\":true", "\"owned_elsewhere\":false");
+    assert_eq!(without_reveal("000123461", "000-123-461-00000"), row("000123462", "000-123-462-00000"));
+    assert!(row("000123461", "000-123-461-00000").contains("\"owned_elsewhere\":true"));
 
     // Every one of them is a row of its own; carl still owns it.
     let rows: Vec<(Uuid, String)> = sqlx::query_as(

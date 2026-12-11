@@ -2926,3 +2926,171 @@ async fn claim_details_block_going_back_to_26(db: PgPool) {
     MIGRATOR.undo(&db, 27).await.unwrap();
     assert_eq!(versions(&db).await, embedded_through(27));
 }
+
+/// The migrations embedded by the release before sharing.
+fn release_before_28() -> Migrator {
+    Migrator {
+        migrations: Cow::Owned(MIGRATOR.iter().filter(|migration| migration.version < 28).cloned().collect()),
+        ..Migrator::DEFAULT
+    }
+}
+
+/// Migration 28 (sharing a TIN): its tables, its one-live indexes, the
+/// audit without foreign keys, the refused undo while rows exist, and the
+/// empty undo restoring exactly the schema before it. The release before
+/// never starts on it. The way up works again.
+#[sqlx::test(migrations = false)]
+async fn sharing_tables_block_going_back_to_27(db: PgPool) {
+    release_before_28().run(&db).await.unwrap();
+    let schema_before = schema(&db).await;
+
+    MIGRATOR.run(&db).await.unwrap();
+    assert_eq!(versions(&db).await, embedded());
+    MIGRATOR.undo(&db, 28).await.unwrap();
+    assert_eq!(versions(&db).await, embedded_through(28));
+    let refused = release_before_28().run(&db).await.unwrap_err();
+    assert!(matches!(refused, sqlx::migrate::MigrateError::VersionMissing(28)), "{refused}");
+
+    // The four tables are there, the audit with no foreign keys.
+    for table in ["claim_grants", "claim_access_requests", "claim_invites", "grant_audit"] {
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM pg_tables WHERE tablename = $1")
+            .bind(table)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(count, 1, "{table} missing");
+    }
+    let audit_fks: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM information_schema.table_constraints
+         WHERE table_name = 'grant_audit' AND constraint_type = 'FOREIGN KEY'",
+    )
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert_eq!(audit_fks, 0, "the audit outlives rows and accounts: no foreign keys");
+    // The audit names no email ever: there is no column for one.
+    let columns: Vec<String> =
+        sqlx::query_scalar("SELECT column_name FROM information_schema.columns WHERE table_name = 'grant_audit'")
+            .fetch_all(&db)
+            .await
+            .unwrap();
+    assert!(!columns.iter().any(|column| column.contains("email")), "{columns:?}");
+
+    // Rows: a grant, an ask, an invite, audit lines — all without emails.
+    let ana = id(&db, "INSERT INTO accounts (email) VALUES ('ana@example.test') RETURNING id").await;
+    let bob = id(&db, "INSERT INTO accounts (email) VALUES ('bob@example.test') RETURNING id").await;
+    let owner_row = id(
+        &db,
+        &format!(
+            "INSERT INTO tin_claims (account_id, kind, tin_root, branch_code, registered_name, status, decided_at, verified_by)
+             VALUES ('{bob}', 'business', '000777001', '00000', 'BOB CORP', 'approved', now(), 'staff') RETURNING id"
+        ),
+    )
+    .await;
+    let ana_row = id(
+        &db,
+        &format!(
+            "INSERT INTO tin_claims (account_id, kind, tin_root, branch_code, registered_name, status)
+             VALUES ('{ana}', 'business', '000777001', '00000', 'ANA CORP', 'unverified') RETURNING id"
+        ),
+    )
+    .await;
+    let grant = id(
+        &db,
+        &format!("INSERT INTO claim_grants (owner_claim_id, grantee_claim_id, role) VALUES ('{owner_row}', '{ana_row}', 'file') RETURNING id"),
+    )
+    .await;
+    let request = id(
+        &db,
+        &format!("INSERT INTO claim_access_requests (claim_id, owner_claim_id) VALUES ('{ana_row}', '{owner_row}') RETURNING id"),
+    )
+    .await;
+    let invite = id(
+        &db,
+        &format!(
+            "INSERT INTO claim_invites (owner_claim_id, email_hash, email_hint, role)
+             VALUES ('{owner_row}', decode(repeat('ab', 32), 'hex'), 'r***@example.test', 'view') RETURNING id"
+        ),
+    )
+    .await;
+    exec(
+        &db,
+        &format!(
+            "INSERT INTO grant_audit (action, owner_account_id, grantee_account_id, owner_claim_id, grantee_claim_id, grant_id, request_id, invite_id)
+             VALUES ('asked', '{bob}', '{ana}', '{owner_row}', '{ana_row}', '{grant}', '{request}', '{invite}')"
+        ),
+    )
+    .await;
+
+    // One live grant per pair of rows; one open ask per row; one open
+    // invite per row and address.
+    fails_unique(
+        &db,
+        &format!("INSERT INTO claim_grants (owner_claim_id, grantee_claim_id, role) VALUES ('{owner_row}', '{ana_row}', 'view')"),
+    )
+    .await;
+    fails_unique(
+        &db,
+        &format!("INSERT INTO claim_access_requests (claim_id, owner_claim_id) VALUES ('{ana_row}', '{owner_row}')"),
+    )
+    .await;
+    fails_unique(
+        &db,
+        &format!(
+            "INSERT INTO claim_invites (owner_claim_id, email_hash, email_hint, role)
+             VALUES ('{owner_row}', decode(repeat('ab', 32), 'hex'), 'r***@example.test', 'file')"
+        ),
+    )
+    .await;
+    // A revoked grant does not block a new one.
+    exec(&db, &format!("UPDATE claim_grants SET revoked_at = now() WHERE id = '{grant}'")).await;
+    exec(
+        &db,
+        &format!("INSERT INTO claim_grants (owner_claim_id, grantee_claim_id, role) VALUES ('{owner_row}', '{ana_row}', 'view')"),
+    )
+    .await;
+
+    // The undo refuses while rows exist, changing nothing.
+    let schema_28 = schema(&db).await;
+    let refused = MIGRATOR.undo(&db, 27).await.unwrap_err().to_string();
+    assert!(refused.contains("refusing to roll back"), "{refused}");
+    assert_eq!(versions(&db).await, embedded_through(28));
+    assert_eq!(schema(&db).await, schema_28, "the refusal changed nothing");
+    let mut tx = db.begin().await.unwrap();
+    let by_hand =
+        sqlx::raw_sql(include_str!("../migrations/0028_sharing.down.sql")).execute(&mut *tx).await.unwrap_err();
+    assert!(by_hand.to_string().contains("refusing to roll back"), "{by_hand}");
+    drop(tx);
+
+    // Every row out, then the undo takes the migration back and the schema
+    // before it is restored exactly; the release before starts.
+    for table in ["grant_audit", "claim_invites", "claim_access_requests", "claim_grants"] {
+        exec(&db, &format!("DELETE FROM {table}")).await;
+    }
+    MIGRATOR.undo(&db, 27).await.unwrap();
+    assert_eq!(versions(&db).await, embedded_through(27));
+    assert_eq!(schema(&db).await, schema_before, "the schema before 28 is restored exactly");
+    release_before_28().run(&db).await.unwrap();
+
+    // Up again, then back by hand as the runbook does.
+    MIGRATOR.run(&db).await.unwrap();
+    assert_eq!(versions(&db).await, embedded());
+    MIGRATOR.undo(&db, 28).await.unwrap();
+    let mut tx = db.begin().await.unwrap();
+    sqlx::raw_sql(include_str!("../migrations/0028_sharing.down.sql")).execute(&mut *tx).await.unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(versions(&db).await, embedded_through(27));
+    assert_eq!(schema(&db).await, schema_before);
+    MIGRATOR.run(&db).await.unwrap();
+    assert_eq!(versions(&db).await, embedded());
+    MIGRATOR.undo(&db, 28).await.unwrap();
+    assert_eq!(versions(&db).await, embedded_through(28));
+}
+
+/// A statement that must fail on a unique index or constraint.
+async fn fails_unique(db: &PgPool, sql: &str) {
+    match sqlx::raw_sql(sql).execute(db).await {
+        Err(sqlx::Error::Database(error)) => assert_eq!(error.code().as_deref(), Some("23505"), "{sql}: {error}"),
+        other => panic!("{sql} should break a unique index: {other:?}"),
+    }
+}

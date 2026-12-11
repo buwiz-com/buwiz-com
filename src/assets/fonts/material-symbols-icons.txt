@@ -37,6 +37,7 @@ face
 gavel
 folder_open
 graphic_eq
+group
 help
 hourglass_top
 id_card

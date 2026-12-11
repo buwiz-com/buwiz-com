@@ -8,7 +8,7 @@
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, FromRequest, Multipart, Path, Query, State};
 use axum::response::{IntoResponse, Redirect, Response};
-use axum::routing::{MethodRouter, any, get, post, put};
+use axum::routing::{MethodRouter, any, delete, get, post, put};
 use axum::{Form, Router};
 use http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use serde::Deserialize;
@@ -31,6 +31,7 @@ use crate::account::oauth;
 use crate::account::pin_reset;
 use crate::account::profile_details;
 use crate::account::roles::{self, Power, Role, Staff};
+use crate::account::sharing;
 use crate::account::tin::Tin;
 use crate::account::tin_claims_api;
 use crate::base::state::AppState;
@@ -166,6 +167,20 @@ pub fn router(state: AppState, pages: topcoat::router::Router) -> Router {
             "/api/tax-profiles/{id}/details",
             signed(&state, get(profile_details::get_details).put(profile_details::put_details)),
         )
+        // Sharing a TIN (docs/relay-protocol.md, section 10): asks to
+        // file, grants and invites, all app scope only.
+        .route("/api/tax-profiles/{id}/access-request", post(sharing::ask).delete(sharing::take_back))
+        .route("/api/access-requests", get(sharing::list_requests))
+        .route("/api/access-requests/{request_id}/answer", post(sharing::answer))
+        .route("/api/tax-profiles/{id}/grants", get(sharing::list_grants))
+        .route("/api/tax-profiles/{id}/grants/{grant_id}", put(sharing::change_grant).delete(sharing::revoke_grant))
+        .route("/api/tax-profiles/{id}/grant", delete(sharing::leave_grant))
+        .route("/api/tax-profiles/{id}/invites", post(sharing::create_invite).get(sharing::list_invites))
+        .route("/api/tax-profiles/{id}/invites/{invite_id}", delete(sharing::revoke_invite))
+        .route("/api/invites", get(sharing::my_invites))
+        .route("/api/invites/{invite_id}/accept", post(sharing::accept_invite))
+        .route("/api/invites/{invite_id}/decline", post(sharing::decline_invite))
+        .route("/api/tax-profiles/{id}/owner-details", get(sharing::owner_details))
         // Submission relay.
         .route(
             "/api/submissions",
@@ -252,6 +267,11 @@ pub fn router(state: AppState, pages: topcoat::router::Router) -> Router {
         .route("/admin", any(moved_to_staff))
         .route("/admin/{*rest}", any(moved_to_staff))
         .route("/devices/{device_id}/revoke", post(revoke_device))
+        // Sharing a TIN, the owner side on My TINs: answer an ask to file,
+        // change a role, revoke an access (docs/relay-protocol.md section 10).
+        .route("/tins/claims/{claim_id}/requests/{request_id}/answer", post(answer_request_web))
+        .route("/tins/claims/{claim_id}/grants/{grant_id}/revoke", post(revoke_grant_web))
+        .route("/tins/claims/{claim_id}/grants/{grant_id}/role", post(change_grant_web))
         .route("/apps/{grant_id}/sign-out", post(sign_out_own_app));
     // BIR uptime's reads exist from `public`; below it they are not routed,
     // so they answer the site's own 404 as before.
@@ -1529,6 +1549,96 @@ async fn revoke_device(State(state): State<AppState>, headers: HeaderMap, Path(d
         Ok(false) => see_other(link("/tins", None, &[])),
         Err(error) => internal(error),
     }
+}
+
+/// My TINs, the asks to file: the owner answers Decline, Allow view or
+/// Allow filing. Allowing makes the grant joining the two rows, exactly as
+/// the app's answer endpoint does (docs/relay-protocol.md section 10).
+async fn answer_request_web(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((claim_id, request_id)): Path<(Uuid, Uuid)>,
+    Form(form): Form<AnswerRequestForm>,
+) -> Response {
+    if let Err(refused) = same_origin(&state, &headers) {
+        return refused;
+    }
+    let account = match require_session(&state, &headers, "/tins").await {
+        Ok(account) => account,
+        Err(redirect) => return redirect,
+    };
+    if !["decline", "view", "file"].contains(&form.answer.as_str()) {
+        return see_other(link("/tins", Some(Notice::ShareGone), &[]));
+    }
+    if let Err(refused) = sharing::practice_check(&state.db, account.id).await {
+        return refused.into_response();
+    }
+    let notice = match sharing::answer_web(&state.db, account.id, claim_id, request_id, &form.answer).await {
+        Ok(sharing::WebAnswer::Done) => Notice::ShareAnswered,
+        Ok(sharing::WebAnswer::Gone) => Notice::ShareGone,
+        Ok(sharing::WebAnswer::TooMany) => Notice::ShareTooMany,
+        Err(error) => return internal(error),
+    };
+    see_other(link("/tins", Some(notice), &[]))
+}
+
+#[derive(Deserialize)]
+pub struct AnswerRequestForm {
+    answer: String,
+}
+
+/// My TINs, the People section: the owner revokes an access.
+async fn revoke_grant_web(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((claim_id, grant_id)): Path<(Uuid, Uuid)>,
+) -> Response {
+    if let Err(refused) = same_origin(&state, &headers) {
+        return refused;
+    }
+    let account = match require_session(&state, &headers, "/tins").await {
+        Ok(account) => account,
+        Err(redirect) => return redirect,
+    };
+    let notice = match sharing::revoke_web(&state.db, account.id, claim_id, grant_id).await {
+        Ok(true) => Notice::ShareRevoked,
+        Ok(false) => Notice::ShareGone,
+        Err(error) => return internal(error),
+    };
+    see_other(link("/tins", Some(notice), &[]))
+}
+
+/// My TINs, the People section: the owner changes an access's role.
+async fn change_grant_web(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((claim_id, grant_id)): Path<(Uuid, Uuid)>,
+    Form(form): Form<ChangeGrantForm>,
+) -> Response {
+    if let Err(refused) = same_origin(&state, &headers) {
+        return refused;
+    }
+    let account = match require_session(&state, &headers, "/tins").await {
+        Ok(account) => account,
+        Err(redirect) => return redirect,
+    };
+    if !["view", "file"].contains(&form.role.as_str()) {
+        return see_other(link("/tins", Some(Notice::ShareGone), &[]));
+    }
+    if let Err(refused) = sharing::practice_check(&state.db, account.id).await {
+        return refused.into_response();
+    }
+    let notice = match sharing::change_role_web(&state.db, account.id, claim_id, grant_id, &form.role).await {
+        Ok(true) => Notice::ShareRoleChanged,
+        Ok(false) => Notice::ShareGone,
+        Err(error) => return internal(error),
+    };
+    see_other(link("/tins", Some(notice), &[]))
+}
+
+#[derive(Deserialize)]
+pub struct ChangeGrantForm {
+    role: String,
 }
 
 /// The person logs out one of their app sign-ins that has no device yet

@@ -91,6 +91,9 @@ pub struct Config {
     pub sign_in_limits: SignInLimits,
     /// Official store listings for the download links ([`store_links`]).
     pub stores: StoreLinks,
+    /// The BIR-confirmation push's shared secret (`TIN_PUSH_SECRET`).
+    /// Unset keeps the push dark (relay-protocol.md §11).
+    pub tin_push_secret: Option<Zeroizing<String>>,
 }
 
 #[derive(Clone, Debug)]
@@ -184,6 +187,7 @@ impl Config {
             app_sign_in_minutes: app_sign_in_minutes(optional("APP_SIGN_IN_MINUTES").as_deref())?,
             sign_in_limits: sign_in_limits(optional)?,
             stores: store_links(optional)?,
+            tin_push_secret: tin_push_secret()?,
         })
     }
 
@@ -493,6 +497,21 @@ pub fn sender_url(public: bool) -> anyhow::Result<Option<(String, Zeroizing<Stri
             Ok(Some((url, secret)))
         }
         None if public => bail!("SENDER_URL and SENDER_SECRET are required on a public deployment"),
+        None => Ok(None),
+    }
+}
+
+/// `TIN_PUSH_SECRET`, empty as unset: at least 32 characters when set, as
+/// `SENDER_SECRET` is.
+pub fn tin_push_secret() -> anyhow::Result<Option<Zeroizing<String>>> {
+    match std::env::var("TIN_PUSH_SECRET").ok().filter(|value| !value.is_empty()) {
+        Some(secret) => {
+            let secret = Zeroizing::new(secret);
+            if secret.len() < 32 {
+                bail!("TIN_PUSH_SECRET must be at least 32 characters");
+            }
+            Ok(Some(secret))
+        }
         None => Ok(None),
     }
 }

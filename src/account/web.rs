@@ -163,6 +163,7 @@ pub fn router(state: AppState, pages: topcoat::router::Router) -> Router {
         // — the one phone-page post carrying the token, no cookie — binds
         // the one phone. The other posts admit the binder cookie, never
         // the token.
+        .route("/hooks/bir-confirmations", post(crate::filing::confirmations::push))
         .route("/handoff/bind", post(handoff::bind_link))
         .route("/handoff/documents", post(handoff::post_documents).layer(DefaultBodyLimit::max(CLAIM_BODY_LIMIT)))
         .route("/handoff/done", post(handoff::post_done))
@@ -930,7 +931,7 @@ fn sign_in_kind(state: &AppState, headers: &HeaderMap) -> Option<bool> {
 }
 
 /// Whether a `Host` header names this machine itself, whatever the port.
-fn is_loopback_host(host: &str) -> bool {
+pub(crate) fn is_loopback_host(host: &str) -> bool {
     let name = match host.strip_prefix('[') {
         // An IPv6 literal: up to its closing bracket.
         Some(rest) => rest.split_once(']').map_or("", |(address, _)| address),

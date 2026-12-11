@@ -15,6 +15,7 @@ use crate::account::tin_claims_api::ClaimLimits;
 use crate::account::verify::Verification;
 use crate::base::config::Config;
 use crate::base::storage::DocumentStore;
+use crate::filing::bir_mail;
 use crate::filing::link::SenderLink;
 use crate::ocr::Reader;
 use crate::sites::downloads::{self, Downloads};
@@ -74,6 +75,10 @@ pub struct Inner {
     /// BIR uptime (`BIR_UPTIME`, [`crate::uptime`]): day keys, rate
     /// limiters, the record's settings.
     pub uptime: Arc<Uptime>,
+    /// The BIR-confirmation push's DKIM checker (`TIN_PUSH_SECRET`,
+    /// [`crate::filing::bir_mail`]). `None` while the secret is unset: the
+    /// push stays dark.
+    pub bir_mail: Option<Arc<bir_mail::Checker>>,
     /// Set when the server is told to stop: a request that would start a
     /// send is refused from then on ([`crate::account::web`]).
     pub stopping: Stopping,
@@ -131,6 +136,7 @@ impl AppState {
             bot_downloads,
             stars,
             uptime,
+            bir_mail: None,
             stopping: Stopping::default(),
         }))
     }
@@ -155,6 +161,14 @@ impl AppState {
     /// before the state is shared (cloned).
     pub fn with_uptime(mut self, uptime: Uptime) -> Self {
         Arc::get_mut(&mut self.0).expect("set before the state is shared").uptime = Arc::new(uptime);
+        self
+    }
+
+    /// The same state with the push's DKIM checker set. At start-up when
+    /// `TIN_PUSH_SECRET` is set; never with a system-DNS checker in tests.
+    /// Only before the state is shared (cloned).
+    pub fn with_bir_mail(mut self, checker: bir_mail::Checker) -> Self {
+        Arc::get_mut(&mut self.0).expect("set before the state is shared").bir_mail = Some(Arc::new(checker));
         self
     }
 }

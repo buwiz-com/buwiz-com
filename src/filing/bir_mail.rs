@@ -1,0 +1,512 @@
+//! D44: reading and checking the BIR's confirmation mail as it arrived
+//! (docs/design/1.0.1-account-profiles.md §9, relay-protocol.md §11). The
+//! header checks and the candidate filter need no key; the DKIM key lookup
+//! is the only part that is not pure, and it goes through [`Checker`]'s key
+//! source, so a test never reaches DNS.
+//!
+//! The BIR's lines (`File name:`, the receipt date and time) are read only
+//! from the signed body, each label at most once: a label on more than one
+//! line reads as not readable, so text echoed from a return can never add
+//! a line that wins.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+use base64::Engine as _;
+use mail_auth::crypto::Algorithm;
+use mail_auth::dkim::record::VerifySignature;
+use mail_auth::dkim::{DkimError, DomainKey, Signature};
+use mail_auth::dns::TxtRecordParser;
+use mail_auth::hickory_resolver::config::{ResolverConfig, ResolverOpts};
+use mail_auth::hickory_resolver::proto::rr::RData;
+use mail_auth::{
+    AuthenticatedMessage, DkimResult, DnsCache, MessageAuthenticator, NoCache, Parameters, ResolverCache, TxtRecord,
+};
+use rsa::RsaPublicKey;
+use rsa::pkcs1::DecodeRsaPublicKey;
+use rsa::pkcs8::DecodePublicKey;
+use rsa::traits::PublicKeyParts;
+use time::{Date, Duration, Month, OffsetDateTime, Time};
+
+use crate::account::tin::Tin;
+use crate::uptime::keys::MANILA;
+
+/// What a push's raw mail reads as.
+pub enum Answer {
+    /// D44 accepted it: a candidate signature verified.
+    Accepted(Box<Accepted>),
+    /// A refusal: not the BIR's mail (D44). The answer waits for the
+    /// repeat check (relay-protocol.md §11.2).
+    NotBir,
+    /// A key lookup failed for now: the push answers `503 try_later`.
+    TryLater,
+}
+
+/// An accepted mail: the repeat key and the BIR's lines.
+pub struct Accepted {
+    /// The accepted signature's decoded `b=` bytes: the repeat key and
+    /// the stored `signature` (D45).
+    pub signature: Vec<u8>,
+    /// The accepted signature's `d=` (`bir.gov.ph` when it counts).
+    pub signing_domain: String,
+    /// The BIR's lines, read from the signed body.
+    pub lines: Lines,
+}
+
+/// The BIR's lines as read, each label at most once.
+pub struct Lines {
+    /// The text after `File name:` on the first such line, trimmed; none
+    /// when the label is missing.
+    pub file_name: Option<String>,
+    /// The file name read as `{TIN}-{form}-{period}`, or none when the
+    /// label is missing, unreadable or repeated (D44: nine digits
+    /// included).
+    pub name: Option<FileName>,
+    /// The BIR's receipt minute in Manila time, or none when either line
+    /// is missing, unreadable or repeated.
+    pub bir_received_at: Option<OffsetDateTime>,
+}
+
+/// A file name that reads (D44).
+pub struct FileName {
+    /// The TIN as read: root and 5-digit branch.
+    pub tin: Tin,
+    pub form_type: String,
+    pub period: String,
+}
+
+/// The answer one key name gives.
+#[derive(Clone)]
+pub enum KeyAnswer {
+    /// TXT records as pushed, each with its character strings joined.
+    Found(Vec<Vec<u8>>),
+    /// NXDOMAIN or no TXT data: a final answer.
+    NotFound,
+    /// A lookup that failed for now (a timeout, SERVFAIL).
+    Failed,
+}
+
+/// The DKIM checker held in state: the authenticator and the key source.
+/// Production's source is system DNS; a test's is a fixed map on an
+/// authenticator with no name servers, so any query mail-auth makes on
+/// its own fails inside the process.
+pub struct Checker {
+    authenticator: MessageAuthenticator,
+    keys: Keys,
+}
+
+enum Keys {
+    Dns,
+    Fixed(HashMap<String, KeyAnswer>),
+}
+
+impl Checker {
+    /// The production checker, on system DNS.
+    pub fn system() -> anyhow::Result<Self> {
+        Ok(Self { authenticator: MessageAuthenticator::new_system_conf()?, keys: Keys::Dns })
+    }
+
+    /// A test checker: `keys` answers every lookup, and the authenticator
+    /// has no name servers.
+    pub fn for_tests(keys: HashMap<String, KeyAnswer>) -> Self {
+        let authenticator = MessageAuthenticator::new(ResolverConfig::from_parts(None, vec![], vec![]), ResolverOpts::default())
+            .expect("a resolver without name servers builds");
+        Self { authenticator, keys: Keys::Fixed(keys) }
+    }
+}
+
+/// The TXT-only DNS cache of one push, fresh each time so nothing in it
+/// goes stale. Only the keys this module measured go in, so `verify_dkim`
+/// asks DNS for no key.
+pub struct TxtCache(Mutex<HashMap<Box<str>, (TxtRecord, Instant)>>);
+
+impl Default for TxtCache {
+    fn default() -> Self {
+        Self(Mutex::new(HashMap::new()))
+    }
+}
+
+impl ResolverCache<Box<str>, TxtRecord> for TxtCache {
+    fn get<Q>(&self, name: &Q) -> Option<TxtRecord>
+    where
+        Box<str>: std::borrow::Borrow<Q>,
+        Q: std::hash::Hash + Eq + ?Sized,
+    {
+        let map = self.0.lock().unwrap();
+        let (value, expires) = map.get(name)?;
+        (*expires > Instant::now()).then(|| value.clone())
+    }
+
+    fn remove<Q>(&self, name: &Q) -> Option<TxtRecord>
+    where
+        Box<str>: std::borrow::Borrow<Q>,
+        Q: std::hash::Hash + Eq + ?Sized,
+    {
+        self.0.lock().unwrap().remove(name).map(|(value, _)| value)
+    }
+
+    fn insert(&self, key: Box<str>, value: TxtRecord, valid_until: Instant) {
+        self.0.lock().unwrap().insert(key, (value, valid_until));
+    }
+}
+
+pub struct Caches {
+    txt: TxtCache,
+}
+
+impl DnsCache for Caches {
+    type Txt = TxtCache;
+    type Mx = NoCache;
+    type Ipv4 = NoCache;
+    type Ipv6 = NoCache;
+    type Ptr = NoCache;
+
+    fn txt(&self) -> Option<&Self::Txt> {
+        Some(&self.txt)
+    }
+    fn mx(&self) -> Option<&Self::Mx> {
+        None
+    }
+    fn ipv4(&self) -> Option<&Self::Ipv4> {
+        None
+    }
+    fn ipv6(&self) -> Option<&Self::Ipv6> {
+        None
+    }
+    fn ptr(&self) -> Option<&Self::Ptr> {
+        None
+    }
+}
+
+/// A DKIM signature that can count for the BIR's mail (D44): `d=` is
+/// exactly `bir.gov.ph` as DNS names compare, the algorithm is
+/// `rsa-sha256` or `ed25519-sha256` (never `rsa-sha1`, RFC 8301), there
+/// is no `l=` tag, and `h=` covers `From`, `To` and `Date`, plus
+/// `Content-Type` and `Content-Transfer-Encoding` when the mail has them.
+pub fn candidate(signature: &Signature, has_content_type: bool, has_cte: bool) -> bool {
+    if !signature.d.eq_ignore_ascii_case("bir.gov.ph") {
+        return false;
+    }
+    if !matches!(signature.a, Algorithm::RsaSha256 | Algorithm::Ed25519Sha256) {
+        return false;
+    }
+    if signature.l != 0 {
+        return false;
+    }
+    let has = |name: &str| signature.h.iter().any(|signed| signed.eq_ignore_ascii_case(name));
+    if !has("from") || !has("to") || !has("date") {
+        return false;
+    }
+    if has_content_type && !has("content-type") {
+        return false;
+    }
+    if has_cte && !has("content-transfer-encoding") {
+        return false;
+    }
+    true
+}
+
+/// The strength D44 asks of a key record, measured on the record's own
+/// bytes: `k=rsa` (or no `k=`) whose `p=` decodes, as SubjectPublicKeyInfo
+/// or PKCS#1, to a modulus of 2048 bits or more, or `k=ed25519` with a
+/// 32-byte key.
+fn strong_enough(record: &[u8]) -> bool {
+    let text = match std::str::from_utf8(record) {
+        Ok(text) => text,
+        Err(_) => return false,
+    };
+    let mut kind = "rsa";
+    let mut p = None;
+    for tag in text.split(';') {
+        let tag = tag.trim();
+        if let Some((name, value)) = tag.split_once('=') {
+            match name.trim().to_ascii_lowercase().as_str() {
+                "k" => kind = value.trim(),
+                "p" => p = Some(value.trim()),
+                _ => {}
+            }
+        }
+    }
+    let Some(p) = p else { return false };
+    let Ok(key) = base64::engine::general_purpose::STANDARD.decode(p) else { return false };
+    match kind.to_ascii_lowercase().as_str() {
+        "rsa" => {
+            let key = RsaPublicKey::from_public_key_der(&key)
+                .or_else(|_| RsaPublicKey::from_pkcs1_der(&key));
+            match key {
+                Ok(key) => key.n().bits() >= 2048,
+                Err(_) => false,
+            }
+        }
+        "ed25519" => key.len() == 32,
+        _ => false,
+    }
+}
+
+/// The first record `DomainKey` accepts, when it is strong enough: the key
+/// measured is the key used.
+fn domain_key(records: &[Vec<u8>]) -> Option<DomainKey> {
+    for record in records {
+        if let Ok(key) = DomainKey::parse(record) {
+            return strong_enough(record).then_some(key);
+        }
+    }
+    None
+}
+
+/// One name's key records, from the checker's source. Production joins
+/// each TXT record's strings as mail-auth's own `query_txt` does.
+async fn lookup(checker: &Checker, name: &str) -> KeyAnswer {
+    match &checker.keys {
+        Keys::Fixed(map) => map.get(name).cloned().unwrap_or(KeyAnswer::NotFound),
+        Keys::Dns => {
+            use mail_auth::hickory_resolver::proto::rr::Name;
+            let Ok(name) = Name::from_str_relaxed(name) else { return KeyAnswer::NotFound };
+            match checker.authenticator.resolver().txt_lookup(name).await {
+                Ok(lookup) => {
+                    let mut entry = Vec::new();
+                    for record in lookup.answers() {
+                        if let RData::TXT(txt) = &record.data {
+                            let mut data = Vec::new();
+                            for chunk in txt.txt_data.iter() {
+                                data.extend_from_slice(chunk);
+                            }
+                            entry.push(data);
+                        }
+                    }
+                    if entry.is_empty() { KeyAnswer::NotFound } else { KeyAnswer::Found(entry) }
+                }
+                Err(error) => {
+                    if error.is_no_records_found() { KeyAnswer::NotFound } else { KeyAnswer::Failed }
+                }
+            }
+        }
+    }
+}
+
+/// D44's check of the raw mail: the header checks and the candidate
+/// filter first, the keys after, the verification last. The BIR's lines
+/// are read only when a candidate verifies.
+pub async fn check(checker: &Checker, raw: &[u8], envelope_to: &str, received_at: OffsetDateTime) -> Answer {
+    let Some(parsed) = mail_parser::MessageParser::default().parse(raw) else { return Answer::NotBir };
+    let mut message = AuthenticatedMessage::from_parsed(&parsed, raw, true);
+
+    // Headers, no key needed. Names compare without regard to case; the
+    // addresses come from the structured parse.
+    let root = parsed.root_part();
+    let count = |name: &str| root.headers().iter().filter(|header| header.name().as_str().eq_ignore_ascii_case(name)).count();
+    let (froms, tos, dates, cts, ctes) =
+        (count("from"), count("to"), count("date"), count("content-type"), count("content-transfer-encoding"));
+    if froms != 1 || tos != 1 || dates != 1 || cts > 1 || ctes > 1 {
+        return Answer::NotBir;
+    }
+    let one_address = |list: Option<mail_parser::AddressList<'_>>, want: &str| {
+        list.is_some_and(|list| {
+            let mut mailboxes = list.mailboxes();
+            mailboxes.next().is_some()
+                && mailboxes.next().is_none()
+                && list
+                    .mailboxes()
+                    .next()
+                    .and_then(|mailbox| mailbox.address())
+                    .is_some_and(|address| address.eq_ignore_ascii_case(want))
+        })
+    };
+    if !one_address(parsed.from(), "ebirforms-noreply@bir.gov.ph") || !one_address(parsed.to(), envelope_to) {
+        return Answer::NotBir;
+    }
+    let Some(date) = parsed.date() else { return Answer::NotBir };
+    let date = date.to_timestamp();
+    let accepted = received_at.unix_timestamp();
+    if date < accepted - 2 * 86_400 || date > accepted + 3_600 {
+        return Answer::NotBir;
+    }
+
+    // Candidates, no key needed. With none, no key is fetched.
+    let (has_ct, has_cte) = (cts == 1, ctes == 1);
+    let candidates: Vec<String> = message
+        .dkim_signatures()
+        .iter()
+        .filter(|header| candidate(&header.header, has_ct, has_cte))
+        .map(|header| header.header.domain_key())
+        .collect();
+    if candidates.is_empty() {
+        return Answer::NotBir;
+    }
+
+    // Keys. Each candidate's record is measured on its own bytes and the
+    // same bytes fill the cache, so the key measured is the key used. All
+    // lookups together have 10 seconds; a timeout fails for now.
+    let caches = Caches { txt: TxtCache::default() };
+    let mut any_failed = false;
+    let lookups = async {
+        for name in &candidates {
+            if caches.txt.get(name.as_str()).is_some() {
+                continue;
+            }
+            match lookup(checker, name).await {
+                KeyAnswer::Found(records) => {
+                    if let Some(key) = domain_key(&records) {
+                        caches.txt.insert(
+                            name.as_str().into(),
+                            TxtRecord::DomainKey(Arc::new(key)),
+                            Instant::now() + Duration::minutes(5),
+                        );
+                    }
+                }
+                KeyAnswer::NotFound => {}
+                KeyAnswer::Failed => any_failed = true,
+            }
+        }
+    };
+    if tokio::time::timeout(std::time::Duration::from_secs(10), lookups).await.is_err() {
+        any_failed = true;
+    }
+
+    // Only candidates whose key is in the cache stay, so mail-auth asks
+    // DNS for no key. The report and ATPS lookups it can still make fail
+    // inside the process on a test's no-server authenticator; the tests
+    // use neither tag.
+    message.retain_dkim_signatures(|signature| {
+        if candidate(signature, has_ct, has_cte) && caches.txt.get(signature.domain_key().as_str()).is_some() {
+            Ok(())
+        } else {
+            Err(DkimError::UnsupportedKeyType)
+        }
+    });
+    let outputs = checker.authenticator.verify_dkim(Parameters::new(&message).with_cache(&caches)).await;
+    for output in &outputs {
+        if output.result() == &DkimResult::Pass {
+            let Some(signature) = output.signature() else { continue };
+            if !candidate(signature, has_ct, has_cte) {
+                continue;
+            }
+            return Answer::Accepted(Box::new(Accepted {
+                signature: signature.b.clone(),
+                signing_domain: signature.d.clone(),
+                lines: read_lines(&parsed),
+            }));
+        }
+    }
+    if any_failed { Answer::TryLater } else { Answer::NotBir }
+}
+
+/// The signed body's text: the mail's own text or, in a multipart mail,
+/// its first `text/plain` part, else its first `text/html` part read as
+/// text, each decoded as its `Content-Type` and `Content-Transfer-Encoding`
+/// say.
+fn body_text<'x>(parsed: &'x mail_parser::Message<'x>) -> Option<std::borrow::Cow<'x, str>> {
+    parsed.body_text(0).or_else(|| parsed.body_html(0))
+}
+
+/// The BIR's lines from the signed body, each label read at most once: a
+/// label on more than one line reads as not readable.
+pub fn read_lines(parsed: &mail_parser::Message<'_>) -> Lines {
+    let text = body_text(parsed);
+    let mut file_names = Vec::new();
+    let mut dates = Vec::new();
+    let mut times = Vec::new();
+    if let Some(text) = &text {
+        for line in text.lines() {
+            let line = line.trim();
+            for (label, into) in [
+                ("File name:", &mut file_names),
+                ("Date received by BIR:", &mut dates),
+                ("Time received by BIR:", &mut times),
+            ] {
+                if let Some(rest) = line.strip_prefix(label) {
+                    into.push(rest.trim().to_owned());
+                }
+            }
+        }
+    }
+    let file_name = file_names.first().cloned();
+    let name = if file_names.len() == 1 { read_file_name(&file_names[0]) } else { None };
+    let bir_received_at = match (dates.len(), times.len()) {
+        (1, 1) => read_received(&dates[0], &times[0]),
+        _ => None,
+    };
+    Lines { file_name, name, bir_received_at }
+}
+
+/// `File name:`'s text as `{TIN}-{form}-{period}`: a final `.xml` (any
+/// case) and a trailing `#…#` part dropped, 12 or 14 digits, the form and
+/// period each 1 to 24 ASCII letters, digits or `_`, as
+/// `submissions::parse_filename`'s `word` reads them.
+pub fn read_file_name(text: &str) -> Option<FileName> {
+    let mut rest = text.trim();
+    if rest.len() >= 4 && rest[rest.len() - 4..].eq_ignore_ascii_case(".xml") {
+        rest = rest[..rest.len() - 4].trim_end();
+    }
+    if rest.ends_with('#')
+        && let Some(at) = rest.find('#')
+    {
+        rest = rest[..at].trim_end();
+    }
+    let mut parts = rest.splitn(3, '-');
+    let (Some(digits), Some(form_type), Some(period)) = (parts.next(), parts.next(), parts.next()) else {
+        return None;
+    };
+    if !matches!(digits.len(), 12 | 14) || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let word = |text: &str| {
+        (1..=24).contains(&text.len()) && text.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+    };
+    if !word(form_type) || !word(period) {
+        return None;
+    }
+    let tin = Tin::parse_any(&digits[..9], &digits[9..]).ok()?;
+    Some(FileName { tin, form_type: form_type.to_owned(), period: period.to_owned() })
+}
+
+/// The receipt minute: `3 November 2026` and `10:43 AM`, in Manila time.
+/// `12:xx AM` is 00:xx.
+pub fn read_received(date: &str, time: &str) -> Option<OffsetDateTime> {
+    let months = [
+        ("january", Month::January),
+        ("february", Month::February),
+        ("march", Month::March),
+        ("april", Month::April),
+        ("may", Month::May),
+        ("june", Month::June),
+        ("july", Month::July),
+        ("august", Month::August),
+        ("september", Month::September),
+        ("october", Month::October),
+        ("november", Month::November),
+        ("december", Month::December),
+    ];
+    let mut date_parts = date.split_whitespace();
+    let (Some(day), Some(month), Some(year), None) =
+        (date_parts.next(), date_parts.next(), date_parts.next(), date_parts.next())
+    else {
+        return None;
+    };
+    let day: u8 = day.parse().ok()?;
+    let month = months.iter().find(|(name, _)| *name == month.to_ascii_lowercase())?.1;
+    let year: i32 = year.parse().ok()?;
+    let date = Date::from_calendar_date(year, month, day).ok()?;
+
+    let time = time.trim();
+    let (clock, half) = time.split_once(' ')?;
+    if time.split_whitespace().count() != 2 {
+        return None;
+    }
+    let (hour, minute) = clock.split_once(':')?;
+    let hour: u8 = hour.parse().ok()?;
+    let minute: u8 = minute.parse().ok()?;
+    if !(1..=12).contains(&hour) || minute > 59 {
+        return None;
+    }
+    let hour24 = match (hour, half.to_ascii_uppercase().as_str()) {
+        (12, "AM") => 0,
+        (h, "AM") => h,
+        (12, "PM") => 12,
+        (h, "PM") => h + 12,
+        _ => return None,
+    };
+    let time = Time::from_hms(hour24, minute, 0).ok()?;
+    Some(date.with_time(time).assume_offset(MANILA))
+}

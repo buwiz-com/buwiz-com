@@ -1,0 +1,45 @@
+[package]
+edition = "2021"
+name = "sqlx"
+version = "0.8.6"
+authors = [
+    "Ryan Leckey <leckey.ryan@gmail.com>",
+    "Austin Bonander <austin.bonander@gmail.com>",
+    "Chloe Ross <orangesnowfox@gmail.com>",
+    "Daniel Akhterov <akhterovd@gmail.com>",
+]
+description = "The Rust SQL Toolkit, vendored without the MySQL or SQLite drivers."
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/launchbadge/sqlx"
+
+[dependencies.sqlx-core]
+version = "=0.8.6"
+features = ["offline", "migrate"]
+
+[dependencies.sqlx-macros]
+version = "=0.8.6"
+optional = true
+
+[dependencies.sqlx-postgres]
+version = "=0.8.6"
+optional = true
+
+[features]
+default = []
+_rt-async-std = []
+_rt-tokio = []
+_sqlite = []
+any = []
+derive = ["sqlx-macros/derive"]
+json = ["sqlx-core/json", "sqlx-macros?/json", "sqlx-postgres?/json"]
+macros = ["derive", "sqlx-macros/macros"]
+migrate = ["sqlx-core/migrate", "sqlx-macros?/migrate", "sqlx-postgres?/migrate"]
+mysql = []
+postgres = ["sqlx-postgres", "sqlx-macros?/postgres"]
+runtime-tokio = ["_rt-tokio", "sqlx-core/_rt-tokio", "sqlx-macros?/_rt-tokio"]
+sqlite = []
+sqlite-preupdate-hook = []
+sqlite-unbundled = []
+time = ["sqlx-core/time", "sqlx-macros?/time", "sqlx-postgres?/time"]
+tls-rustls-ring-webpki = ["sqlx-core/_tls-rustls-ring-webpki", "sqlx-macros?/_tls-rustls-ring-webpki"]
+uuid = ["sqlx-core/uuid", "sqlx-macros?/uuid", "sqlx-postgres?/uuid"]

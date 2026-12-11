@@ -132,6 +132,11 @@ tokio = { version = "1", features = ["test-util"] }
 tower = { version = "0.5", features = ["util"] }
 
 # oar-ocr 0.10.2 with zip raised to 9.0.5 (vendor/oar-ocr/VENDORED.md): upstream
-# still requires zip 8.x, which has security advisories.
+# still requires zip 8.x, which has security advisories. sqlx 0.8.6 and
+# sqlx-macros-core 0.8.6 with the unused MySQL and SQLite driver dependencies
+# omitted (vendor/sqlx*/VENDORED.md): optional dependencies stay in Cargo.lock
+# even when their features are off.
 [patch.crates-io]
 oar-ocr = { path = "vendor/oar-ocr" }
+sqlx = { path = "vendor/sqlx" }
+sqlx-macros-core = { path = "vendor/sqlx-macros-core" }

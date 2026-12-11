@@ -465,3 +465,100 @@ async fn details_are_sealed_deleted_with_account_and_cleaned_after_rows_end(db: 
         .unwrap();
     assert_eq!(left, 0);
 }
+
+fn cache_control(response: &Response) -> String {
+    response.headers().get(header::CACHE_CONTROL).map(|value| value.to_str().unwrap().to_owned()).unwrap_or_default()
+}
+
+/// Every /api JSON answer carries `Cache-Control: no-store` unless the
+/// endpoint set its own: the TIN list (TINs and names), the details both
+/// ways, and an error answer; the public BIR status keeps its own short
+/// public caching.
+#[sqlx::test(migrations = "./migrations")]
+async fn api_answers_are_no_store_unless_they_say_otherwise(db: PgPool) {
+    let site = Site::new(db.clone());
+    let owner = account(&db, "owner@example.test").await;
+    let row = claim(&db, owner, "123456789", "00000", "approved").await;
+    let app = app_token(&db, owner).await;
+    let path = details_path(row);
+
+    // The TIN list.
+    let request = Request::get("/api/tax-profiles")
+        .header(header::AUTHORIZATION, format!("Bearer {app}"))
+        .body(Body::empty())
+        .unwrap();
+    let response = site.send(request).await;
+    assert_eq!(cache_control(&response), "no-store", "the TIN list");
+
+    // PUT and GET /details.
+    let response = put_details(&site, Some(&app), &path, &put_body(0, valid_details())).await;
+    assert_eq!(response.status(), 200, "the put lands");
+    assert_eq!(cache_control(&response), "no-store", "PUT /details");
+    let response = get_details(&site, Some(&app), &path).await;
+    assert_eq!(cache_control(&response), "no-store", "GET /details");
+
+    // An error answer.
+    let response = get_details(&site, None, &path).await;
+    assert_eq!(response.status(), 401);
+    assert_eq!(cache_control(&response), "no-store", "an error answer");
+
+    // An answer with its own Cache-Control keeps it: the public BIR status
+    // is meant to be cached, briefly.
+    let uptime = buwiz_cloud::uptime::Uptime::new(
+        buwiz_cloud::uptime::Level::Public,
+        vec![22],
+        false,
+        time::OffsetDateTime::now_utc(),
+    );
+    let site =
+        Site::with_sender(db.clone(), "http://127.0.0.1:9", "a made-up Sender secret, 32 characters or more", uptime);
+    buwiz_cloud::uptime::start(&site.state).await;
+    let request = Request::get("/api/bir/status").body(Body::empty()).unwrap();
+    let response = site.send(request).await;
+    assert_eq!(cache_control(&response), "public, max-age=15, stale-while-revalidate=30", "its own header wins");
+
+    // The token and account answers outside /api carry it too.
+    let token = Request::post("/oauth/token")
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::from("grant_type=authorization_code&code=nope"))
+        .unwrap();
+    let response = site.send(token).await;
+    assert!(response.status().is_client_error(), "a bad grant is refused");
+    assert_eq!(cache_control(&response), "no-store", "/oauth/token's error answer");
+
+    // A successful token answer: OAuthError sets no-store on its own, so
+    // only a 200 proves the layer. A refresh grant, redeemed.
+    let grant: Uuid = sqlx::query_scalar(
+        "INSERT INTO oauth_grants (account_id, client_id, scope) VALUES ($1, 'buwiz-desktop', 'app') RETURNING id",
+    )
+    .bind(owner)
+    .fetch_one(&site.db)
+    .await
+    .unwrap();
+    let refresh_token = format!("bwr_{}", "a".repeat(43));
+    sqlx::query("INSERT INTO oauth_refresh_tokens (grant_id, token_hash, expires_at) VALUES ($1, $2, now() + interval '30 days')")
+        .bind(grant)
+        .bind(buwiz_cloud::base::crypto::hash(&refresh_token))
+        .execute(&site.db)
+        .await
+        .unwrap();
+    let token = Request::post("/oauth/token")
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::from(format!("grant_type=refresh_token&client_id=buwiz-desktop&refresh_token={refresh_token}")))
+        .unwrap();
+    let response = site.send(token).await;
+    assert_eq!(response.status(), 200, "the refresh grant is redeemed");
+    assert_eq!(cache_control(&response), "no-store", "a successful token answer");
+
+    let request =
+        Request::get("/me").header(header::AUTHORIZATION, format!("Bearer {app}")).body(Body::empty()).unwrap();
+    let response = site.send(request).await;
+    assert_eq!(cache_control(&response), "no-store", "/me");
+
+    // /.well-known is unchanged: meant to be cached, no no-store appears.
+    let request = Request::get("/.well-known/oauth-protected-resource/mcp").body(Body::empty()).unwrap();
+    let response = site.send(request).await;
+    assert_eq!(response.status(), 200);
+    assert_ne!(cache_control(&response), "no-store", "/.well-known is left as it is");
+    assert!(cache_control(&response).is_empty(), "no Cache-Control appears on it at all");
+}

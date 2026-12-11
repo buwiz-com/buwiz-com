@@ -149,6 +149,7 @@ fn config() -> Config {
         github_api_url: "http://127.0.0.1:9".into(),
         app_sign_in_minutes: 5,
         sign_in_limits: Default::default(),
+        stores: Default::default(),
     }
 }
 

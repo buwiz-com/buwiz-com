@@ -162,7 +162,7 @@ mod tests {
 
     #[test]
     fn the_sitemap_lists_the_download_page_once_released() {
-        let manifest = br#"{"version":"1.2.0","published_at":"2026-11-02T01:00:00Z","files":[{"platform":"android","arch":"universal","kind":"apk","file":"Buwiz.apk","size":1,"sha256":"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"}]}"#;
+        let manifest = br#"{"version":"1.2.0","published_at":"2026-11-02T01:00:00Z","files":[{"platform":"macos","arch":"universal","kind":"dmg","file":"Buwiz.dmg","size":1,"sha256":"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"}]}"#;
         let release = Release::parse(manifest, "https://downloads.buwiz.com").unwrap();
         let sitemap = sitemap_xml("https://buwiz.com", PAGES, Some(&release));
         assert!(

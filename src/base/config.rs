@@ -11,6 +11,38 @@ use crate::base::storage::{DocumentStore, ObjectStore};
 use crate::bir;
 use crate::sender::{Mode, RelaySettings};
 
+/// One store listing. `live` is configuration, not code: a store in
+/// review stays out of the site until its flag is set.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoreLink {
+    pub url: String,
+    pub live: bool,
+}
+
+/// The official stores the apps are or will be in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoreLinks {
+    pub app_store: StoreLink,
+    pub mac_app_store: StoreLink,
+    pub microsoft_store: StoreLink,
+    pub google_play: StoreLink,
+}
+
+impl Default for StoreLinks {
+    fn default() -> Self {
+        let apple = "https://apps.apple.com/ph/app/ebirforms/id6767850225";
+        Self {
+            app_store: StoreLink { url: apple.into(), live: true },
+            mac_app_store: StoreLink { url: apple.into(), live: false },
+            microsoft_store: StoreLink { url: "https://apps.microsoft.com/detail/9N1V7GD74NBG".into(), live: true },
+            google_play: StoreLink {
+                url: "https://play.google.com/store/apps/details?id=dev.goldcoders.bir".into(),
+                live: false,
+            },
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Config {
     pub host: String,
@@ -50,6 +82,8 @@ pub struct Config {
     /// a full map, and when staff are told of refusals
     /// ([`sign_in_limits`]).
     pub sign_in_limits: SignInLimits,
+    /// Official store listings for the download links ([`store_links`]).
+    pub stores: StoreLinks,
 }
 
 #[derive(Clone, Debug)]
@@ -133,6 +167,7 @@ impl Config {
             github_api_url: origin(&var_or("GITHUB_API_URL", "https://api.github.com")).context("GITHUB_API_URL")?,
             app_sign_in_minutes: app_sign_in_minutes(optional("APP_SIGN_IN_MINUTES").as_deref())?,
             sign_in_limits: sign_in_limits(optional)?,
+            stores: store_links(optional)?,
         })
     }
 
@@ -200,6 +235,33 @@ pub fn app_sign_in_minutes(raw: Option<&str>) -> anyhow::Result<i64> {
         Ok(minutes) if (1..=30).contains(&minutes) => Ok(minutes),
         _ => bail!("APP_SIGN_IN_MINUTES must be a whole number of minutes from 1 to 30, not `{raw}`"),
     }
+}
+
+/// The store links as set. Every URL has the listed default; every `live`
+/// is `true` or `false`, with today's state when unset. `var` reads a
+/// setting (trimmed, `None` when unset).
+pub fn store_links(var: impl Fn(&str) -> Option<String>) -> anyhow::Result<StoreLinks> {
+    let today = StoreLinks::default();
+    let read = |url_name: &str, live_name: &str, today: &StoreLink| -> anyhow::Result<StoreLink> {
+        let url = var(url_name).unwrap_or_else(|| today.url.clone());
+        let parsed = url::Url::parse(&url).with_context(|| format!("{url_name} must be an absolute URL"))?;
+        if !matches!(parsed.scheme(), "https" | "http") {
+            bail!("{url_name} must be an http or https URL");
+        }
+        let live = match var(live_name).as_deref() {
+            None => today.live,
+            Some("true") => true,
+            Some("false") => false,
+            Some(raw) => bail!("{live_name} must be true or false, not `{raw}`"),
+        };
+        Ok(StoreLink { url, live })
+    };
+    Ok(StoreLinks {
+        app_store: read("APP_STORE_URL", "APP_STORE_LIVE", &today.app_store)?,
+        mac_app_store: read("MAC_APP_STORE_URL", "MAC_APP_STORE_LIVE", &today.mac_app_store)?,
+        microsoft_store: read("MICROSOFT_STORE_URL", "MICROSOFT_STORE_LIVE", &today.microsoft_store)?,
+        google_play: read("GOOGLE_PLAY_URL", "GOOGLE_PLAY_LIVE", &today.google_play)?,
+    })
 }
 
 /// `SECURE_COOKIES` as read: when unset, on for an https account origin.
@@ -498,6 +560,38 @@ mod tests {
         ] {
             let error = from(&[(name, bad)]).unwrap_err().to_string();
             assert!(error.starts_with(name) && error.contains(bad), "{name}={bad}: {error}");
+        }
+    }
+
+    #[test]
+    fn store_links_are_todays_state_unless_configured() {
+        let from = |pairs: &[(&str, &str)]| {
+            let pairs: Vec<(String, String)> = pairs.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect();
+            store_links(move |name| pairs.iter().find(|(key, _)| key == name).map(|(_, value)| value.clone()))
+        };
+        let today = from(&[]).unwrap();
+        assert!(today.app_store.live);
+        assert!(!today.mac_app_store.live);
+        assert!(today.microsoft_store.live);
+        assert!(!today.google_play.live);
+        assert_eq!(today.app_store.url, "https://apps.apple.com/ph/app/ebirforms/id6767850225");
+
+        let set = from(&[
+            ("GOOGLE_PLAY_LIVE", "true"),
+            ("MAC_APP_STORE_LIVE", "true"),
+            ("MICROSOFT_STORE_LIVE", "false"),
+            ("APP_STORE_URL", "https://apps.apple.com/us/app/example/id1"),
+        ])
+        .unwrap();
+        assert!(set.google_play.live && set.mac_app_store.live && !set.microsoft_store.live);
+        assert_eq!(set.app_store.url, "https://apps.apple.com/us/app/example/id1");
+        for (name, value) in [
+            ("GOOGLE_PLAY_LIVE", "yes"),
+            ("APP_STORE_URL", "not a url"),
+            ("MICROSOFT_STORE_URL", "ftp://example.test/app"),
+        ] {
+            let error = from(&[(name, value)]).unwrap_err().to_string();
+            assert!(error.starts_with(name), "{name}: {error}");
         }
     }
 

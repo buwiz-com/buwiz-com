@@ -66,6 +66,9 @@ def sha256_file(path: Path) -> str:
 def classify_installer(name: str, version: str) -> dict[str, str] | None:
     """Return manifest metadata for a public installer asset, or None for other assets."""
     escaped = re.escape(version)
+    # Android is store-only: release APKs are never copied to the downloads bucket.
+    if name.lower().endswith(".apk"):
+        return None
     if re.fullmatch(rf"eBIRForms-macOS-universal-{escaped}\.dmg", name):
         return {"platform": "macos", "arch": "universal", "kind": "dmg", "file": name}
     if re.fullmatch(rf"eBIRForms-Windows-x64-{escaped}-Setup\.exe", name):

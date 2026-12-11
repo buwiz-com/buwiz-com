@@ -41,6 +41,7 @@ def fixture_files() -> dict[str, bytes]:
         "eBIRForms-Linux-x64-0.2.0.rpm",
         "eBIRForms-Linux-x64-0.2.0.tar.gz",
         "install-linux.sh",
+        "eBIRForms-Android-arm64-0.2.0.apk",
         "eBIRForms-Windows-x64-0.2.0.msix",
         "eBIRForms-0.2.0-linux-x86_64.tar.gz",
         "eBIRForms-0.2.0-windows-x86_64.zip",
@@ -171,6 +172,7 @@ class PublishDownloadsTests(unittest.TestCase):
             ],
         )
         forbidden = {
+            "eBIRForms-Android-arm64-0.2.0.apk",
             "eBIRForms-Windows-x64-0.2.0.msix",
             "eBIRForms-0.2.0-linux-x86_64.tar.gz",
             "eBIRForms-0.2.0-windows-x86_64.zip",

@@ -769,7 +769,7 @@ practice account and `404` for rows that are not the caller's.
 POST   /api/tax-profiles/{id}/access-request
 DELETE /api/tax-profiles/{id}/access-request
 GET    /api/access-requests                    → {"requests": […]}
-POST   /api/access-requests/{request_id}/answer  {"decision": "decline"|"view"|"file"}
+POST   /api/access-requests/{request_id}/answer  {"answer": "decline"|"view"|"file"}
 ```
 
 The account asks on its **own live row that is not approved** (`{id}`),
@@ -787,11 +787,11 @@ owner is, in any answer. `DELETE` takes the asker's own open request
 back.
 
 A request as the owner reads it in `GET /api/access-requests`:
-`{"id", "profile_id", "state", "asked_at", "answered_at",
-"asker_email"}`, where `profile_id` is the owner's own row the ask is
-against; times are Unix seconds, `answered_at` null while open. The
-asker reads its own asks on the row's `access_request` (above); no
-answer ever names the owner.
+`{"id", "requester_email", "tax_profile_id", "tin_masked", "state",
+"asked_at", "answered_at"}`, where `tax_profile_id` is the asker's own
+row the ask is on and `tin_masked` its masked TIN; times are Unix
+seconds, `answered_at` null while open. The asker reads its own asks on
+the row's `access_request` (above); no answer ever names the owner.
 
 The owner answers once: `decline`, or `view` / `file` for the two allows.
 An allow makes the grant on the two rows in the same step and the row's
@@ -841,13 +841,14 @@ or once accepted, the grant. The owner sees `open`, `accepted`,
 `declined` or `expired`: only the invitee's own act, or time, changes the
 state.
 
-An invite in the owner's list is `{"id", "hint", "role", "state",
-"made_at", "expires_at"}`; in `GET /api/invites` it is `{"id", "tin",
-"registered_name", "role", "inviter_email", "expires_at"}` — the TIN and
-registered name of the owner's row and the inviting account's email, as
-the owner chose that address. Times are Unix seconds. A second invite to
-the same address on the same row answers the open invite again (`201`,
-the same body, its expiry unchanged).
+An invite in the owner's list is `{"id", "email_hint", "role", "state",
+"created_at", "expires_at", "answered_at"}`; in `GET /api/invites` it is
+`{"id", "tin_masked", "registered_name", "role", "inviter_email",
+"created_at", "expires_at"}` — the masked TIN and registered name of the
+owner's row and the inviting account's email, as the owner chose that
+address. Times are Unix seconds. A second invite to the same address on
+the same row answers the open invite again (`201`, the same body, its
+expiry unchanged).
 
 Only an account whose address is proven (it signed in with a code mailed
 there) and hashes to the invite's sees it in `GET /api/invites` and can
@@ -859,6 +860,24 @@ already joins the two rows, the answer is `409 share_exists`. An open
 invite ends when the owner's row ends, and accepting or declining it then
 is `404 not_found`, which covers unknown, expired, other-account and
 already-answered invites alike on the accept and decline paths.
+
+| HTTP | `code` | When |
+|---|---|---|
+| 400 | `test_tin` | A test TIN takes no sharing |
+| 403 | `account_practice` | A practice account never invites, accepts or lists |
+| 403 | `insufficient_scope` | Not the BIR app's token |
+| 404 | `not_found` | No such row of this account, or no such invite for this address |
+| 409 | `too_many_invites` | 20 open invites on this row already |
+| 409 | `too_many_shares` | The owner row's 20 live grants are all taken |
+| 429 | `rate_limited` | Over 10 invites per sign-in in an hour, or 30 in a day (`Retry-After`) |
+
+While the owner's account is banned, a share does nothing: a grant
+neither sends nor reads in the lists, and the owner's invites answer
+`404` as on an ended row. The ban is read when the share is used, so
+lifting it brings the share back. Whatever ends a row that has a live
+grant — withdraw, staff, the owner ending it, account deletion — writes
+the grant audit's `ended` line in the same transaction, and an open ask
+on the row ends with it.
 
 ### Grants
 
@@ -893,10 +912,12 @@ grant-aware. A row is sendable when it is itself approved and not paused,
 as before, or when a live `file` grant joins it to an owner's row that is
 approved and not paused:
 
-- the owner's row paused answers `tin_paused`;
-- a live `view` grant answers `403 tin_view_only`;
-- the grant ended (revoked, left, or either row ended) with none live
-  answers `403 tin_share_ended`;
+- a row in a fix or wait state of its own (`unverified`, `pending`,
+  `needs_fix`, its own pause) keeps that standing, so the list and the
+  send never disagree: the refusal is the row's own;
+- otherwise the owner's row paused answers `tin_paused`, a live `view`
+  grant answers `403 tin_view_only`, and the grant ended (revoked, left,
+  or either row ended) with none live answers `403 tin_share_ended`;
 - never shared at all reads `tin_not_active`, as before.
 
 A ticket made under a `file` grant is checked again when it is spent (the

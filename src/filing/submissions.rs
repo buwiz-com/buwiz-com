@@ -141,6 +141,9 @@ pub async fn create(
     let claim_id = gate::own(&state.db, bearer.account.id, &name.tin).await?.sendable()?;
     let id = Uuid::new_v4();
     let (nonce, ciphertext) = crypto::seal(&state.config.document_key, &xml_context(id), xml)?;
+    // The return and its grant audit write in one transaction: neither
+    // lands without the other.
+    let mut tx = state.db.begin().await?;
     let inserted = sqlx::query(
         "INSERT INTO submissions (id, account_id, claim_id, idempotency_key, form_type, period, filename,
              xml_sha256, xml_nonce, xml_ciphertext, status)
@@ -156,7 +159,7 @@ pub async fn create(
     .bind(crypto::sha256(xml))
     .bind(nonce)
     .bind(ciphertext)
-    .execute(&state.db)
+    .execute(&mut *tx)
     .await;
     if let Err(sqlx::Error::Database(error)) = &inserted
         && error.is_unique_violation()
@@ -167,18 +170,18 @@ pub async fn create(
     // A v1 return made under a grant (D34): the claim is the sender's own
     // row, so a grant made the send possible exactly when that row is not
     // itself approved.
-    if let Some(grant) = crate::account::sharing::live_file_grant(&state.db, claim_id).await? {
+    if let Some(grant) = crate::account::sharing::live_file_grant(&mut *tx, claim_id).await? {
         let own_row: Option<String> = sqlx::query_scalar("SELECT status FROM tin_claims WHERE id = $1")
             .bind(claim_id)
-            .fetch_optional(&state.db)
+            .fetch_optional(&mut *tx)
             .await?;
         if own_row.as_deref() != Some("approved") {
             let owner_account: Option<Uuid> = sqlx::query_scalar("SELECT account_id FROM tin_claims WHERE id = $1")
                 .bind(grant.owner_claim_id)
-                .fetch_optional(&state.db)
+                .fetch_optional(&mut *tx)
                 .await?;
             crate::account::sharing::audit(
-                &state.db,
+                &mut *tx,
                 "filed",
                 crate::account::sharing::Audit {
                     owner_account_id: owner_account,
@@ -193,6 +196,7 @@ pub async fn create(
             .await?;
         }
     }
+    tx.commit().await?;
     tracing::info!(submission = %id, account = %bearer.account.id, form = %name.form_type, "submission created");
     let view = find(&state.db, bearer.account.id, id).await?.ok_or_else(ApiError::not_found)?;
     Ok((StatusCode::CREATED, Json(view)).into_response())
@@ -334,15 +338,6 @@ pub async fn create_v2(State(state): State<AppState>, signed: Signed<NewSubmissi
     // active, since the ticket: checked before the ticket is spent, and the
     // relay checks again at send time (its lock is grant-aware, D31).
     gate::account_sends(&state.db, bearer.account.id).await?;
-    // The claim the ticket names, re-validated at spend time: a grant
-    // revoked since the ticket was made refuses here as `tin_share_ended`.
-    let ticket_claim: Option<Uuid> = sqlx::query_scalar("SELECT claim_id FROM tickets WHERE jti = $1")
-        .bind(claims.jti)
-        .fetch_optional(&state.db)
-        .await?;
-    if let Some(claim_id) = ticket_claim {
-        gate::of_claim(&state.db, bearer.account.id, claim_id).await?.sendable()?;
-    }
     let mut tx = state.db.begin().await?;
     let spent: Option<SpentTicket> = sqlx::query_as(
         "UPDATE tickets SET used_at = now()
@@ -357,6 +352,11 @@ pub async fn create_v2(State(state): State<AppState>, signed: Signed<NewSubmissi
     let Some(spent) = spent else {
         return Err(ApiError::conflict("ticket_used", "this ticket was already used; ask for a new one"));
     };
+    // The claim the ticket names, re-validated inside the spend's own
+    // transaction: a grant revoked since the ticket was made refuses here
+    // as `tin_share_ended`, and the refusal rolls the spend back, so the
+    // ticket is not used up by a send that never happens.
+    gate::of_claim_tx(&mut tx, bearer.account.id, spent.claim_id).await?.sendable()?;
     let id = Uuid::new_v4();
     let filename = claims.filename();
     sqlx::query(

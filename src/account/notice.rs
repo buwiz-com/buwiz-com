@@ -122,6 +122,7 @@ notices! {
     ShareRevoked = "share_revoked" => info "Access revoked. That account can no longer use this TIN.",
     ShareRoleChanged = "share_role_changed" => info "Access changed.",
     ShareGone = "share_gone" => error "That request or access is no longer open.",
+    ShareTooMany = "share_too_many" => error "This TIN is shared with too many accounts already.",
     TestUnmarked = "test_unmarked" => info "No longer marked as a test account.",
     PausedLocked = "paused_locked" => error "This TIN is paused. Write to support@buwiz.com to remove it.",
     TinIsPaused = "tin_is_paused" => error "This TIN is on My TINs, and sending for it is paused. Write to support@buwiz.com.",

@@ -391,12 +391,19 @@ async fn save(
         sqlx::query("SELECT 1 FROM accounts WHERE id = $1 FOR UPDATE").bind(account_id).execute(&mut *tx).await?;
         // Rows with a live grant do not count (D32): the grantee cannot
         // verify them — another account owns the TIN — so they must not
-        // block adds.
-        let waiting: i64 = sqlx::query_scalar(
+        // block adds. A grant is live only while its owner row lives and
+        // the owner's account is unbanned (D30): one that died with the
+        // owner row does not exempt the row.
+        let waiting: i64 = sqlx::query_scalar(&format!(
             "SELECT count(*) FROM tin_claims c WHERE c.account_id = $1 AND c.status = 'unverified'
-             AND NOT EXISTS (SELECT 1 FROM claim_grants g WHERE g.grantee_claim_id = c.id
-                             AND g.revoked_at IS NULL AND g.left_at IS NULL)",
-        )
+             AND NOT EXISTS (SELECT 1 FROM claim_grants g
+                             JOIN tin_claims ogc ON ogc.id = g.owner_claim_id
+                             JOIN accounts oa ON oa.id = ogc.account_id
+                             WHERE g.grantee_claim_id = c.id
+                               AND g.revoked_at IS NULL AND g.left_at IS NULL
+                               AND ogc.{live} AND oa.banned_at IS NULL)",
+            live = gate::LIVE_SQL
+        ))
         .bind(account_id)
         .fetch_one(&mut *tx)
         .await?;
@@ -995,6 +1002,9 @@ pub async fn decide(
     }
     let objects = purge_documents(&mut tx, claim_id).await?;
     audit(&mut tx, &claim, reviewer, status, None, Some(note).filter(|note| !note.is_empty())).await?;
+    if status == "rejected" {
+        crate::account::sharing::audit_grants_ended(&mut tx, claim_id).await?;
+    }
     tx.commit().await?;
     store.delete_all(&objects).await;
     tracing::info!(%claim_id, reviewer = %reviewer.id, status, "tin claim decided");
@@ -1205,6 +1215,9 @@ pub async fn withdraw(db: &PgPool, store: &DocumentStore, claim_id: Uuid, accoun
     .execute(&mut *tx)
     .await?;
     let objects = if updated.rows_affected() == 1 { purge_documents(&mut tx, claim_id).await? } else { Vec::new() };
+    if updated.rows_affected() == 1 {
+        crate::account::sharing::audit_grants_ended(&mut tx, claim_id).await?;
+    }
     tx.commit().await?;
     store.delete_all(&objects).await;
     Ok(updated.rows_affected() == 1)
@@ -1389,6 +1402,7 @@ pub async fn end_ownership(db: &PgPool, claim_id: Uuid, actor: &Account, by: By<
     .execute(&mut *tx)
     .await?;
     audit(&mut tx, &claim, actor, status, None, reason.as_deref()).await?;
+    crate::account::sharing::audit_grants_ended(&mut tx, claim_id).await?;
     tx.commit().await?;
     tracing::info!(%claim_id, actor = %actor.id, status, "tin ownership ended");
     Ok(notice)
@@ -1877,6 +1891,7 @@ async fn sharing_of(db: &PgPool, ids: &[Uuid]) -> sqlx::Result<std::collections:
         "SELECT g.grantee_claim_id, g.role, g.created_at, oc.status, oc.paused_at IS NOT NULL
          FROM claim_grants g JOIN tin_claims oc ON oc.id = g.owner_claim_id
          WHERE g.grantee_claim_id = ANY($1) AND g.revoked_at IS NULL AND g.left_at IS NULL
+           AND NOT EXISTS (SELECT 1 FROM accounts oa WHERE oa.id = oc.account_id AND oa.banned_at IS NOT NULL)
          ORDER BY g.created_at DESC",
     )
     .bind(ids)
@@ -1890,8 +1905,12 @@ async fn sharing_of(db: &PgPool, ids: &[Uuid]) -> sqlx::Result<std::collections:
             standing: None,
         };
         if let Some((_, state, asked_at, answered_at)) = requests.iter().find(|(cid, _, _, _)| cid == id) {
+            // An open ask expires 30 days after it was made; the lazy
+            // expiry writes it on the next write, but the list already
+            // reads it as expired.
+            let expired = state == "open" && *asked_at < OffsetDateTime::now_utc() - time::Duration::days(30);
             sharing.access_request = json!({
-                "state": state,
+                "state": if expired { "expired" } else { state.as_str() },
                 "asked_at": asked_at.unix_timestamp(),
                 "answered_at": answered_at.map(OffsetDateTime::unix_timestamp),
             });
@@ -1899,14 +1918,13 @@ async fn sharing_of(db: &PgPool, ids: &[Uuid]) -> sqlx::Result<std::collections:
         if let Some((_, role, since, owner_status, owner_paused)) = grants.iter().find(|(cid, _, _, _, _)| cid == id) {
             // The grant counts as shared only while its rows live: the
             // row itself is live here (it is listed), so ask the owner's.
+            // The standing override applies exactly when the grant makes
+            // the row sendable — anything less and the row keeps its own
+            // fix or wait state, so the list and the send never disagree.
             if owner_status == "approved" {
                 sharing.shared = json!({ "role": role, "since": since.unix_timestamp() });
-                if role == "file" {
-                    sharing.standing = Some(if *owner_paused {
-                        gate::Standing::Paused
-                    } else {
-                        gate::Standing::Sendable { claim_id: *id }
-                    });
+                if role == "file" && !owner_paused {
+                    sharing.standing = Some(gate::Standing::Sendable { claim_id: *id });
                 }
             }
         }

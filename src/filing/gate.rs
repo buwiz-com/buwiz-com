@@ -165,10 +165,14 @@ pub async fn own(db: &sqlx::PgPool, account_id: Uuid, tin: &Tin) -> sqlx::Result
             return Ok(standing);
         }
         let grants = crate::account::sharing::grants_for_claim(db, account_id, id).await?;
-        if let Some(shared) = crate::account::sharing::grant_standing(&grants, id) {
-            return Ok(shared);
+        // A grant that makes the row sendable overrides the row's own
+        // standing; one that does not (a view grant, an owner's pause, a
+        // share that ended) does not: the row keeps its fix or wait state,
+        // so the list and the send never disagree.
+        match crate::account::sharing::grant_standing(&grants, id) {
+            Some(shared) if shared.can_send() || matches!(standing, Standing::NotActive) => return Ok(shared),
+            _ => return Ok(standing),
         }
-        return Ok(standing);
     }
     // No live row of its own: a grant may still join an ended row, and
     // reads `tin_share_ended` rather than `tin_not_active` (D31).
@@ -197,7 +201,42 @@ pub async fn of_claim(db: &sqlx::PgPool, account_id: Uuid, claim_id: Uuid) -> sq
         return Ok(standing);
     }
     let grants = crate::account::sharing::grants_for_claim(db, account_id, claim_id).await?;
-    Ok(crate::account::sharing::grant_standing(&grants, claim_id).unwrap_or(standing))
+    // The same precedence as [`own`]: only a grant that sends overrides
+    // the row's own fix or wait state; an ended row yields to the share's
+    // state, as D31 reads.
+    match crate::account::sharing::grant_standing(&grants, claim_id) {
+        Some(shared) if shared.can_send() || matches!(standing, Standing::NotActive) => Ok(shared),
+        _ => Ok(standing),
+    }
+}
+
+/// [`of_claim`] inside a transaction: the spend-time re-validation of a
+/// ticket runs in the spend's own transaction, so a revocation cannot
+/// slip between the check and the spend.
+pub async fn of_claim_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    account_id: Uuid,
+    claim_id: Uuid,
+) -> sqlx::Result<Standing> {
+    let row: Option<Row> = sqlx::query_as(
+        "SELECT id, status, paused_at IS NOT NULL, fix_reasons FROM tin_claims WHERE id = $1 AND account_id = $2",
+    )
+    .bind(claim_id)
+    .bind(account_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some((id, status, paused, reasons)) = row else {
+        return Ok(Standing::NotActive);
+    };
+    let standing = classify(id, &status, paused, &reasons);
+    if standing.can_send() {
+        return Ok(standing);
+    }
+    let grants = crate::account::sharing::grants_for_claim(&mut **tx, account_id, claim_id).await?;
+    match crate::account::sharing::grant_standing(&grants, claim_id) {
+        Some(shared) if shared.can_send() || matches!(standing, Standing::NotActive) => Ok(shared),
+        _ => Ok(standing),
+    }
 }
 
 impl Standing {

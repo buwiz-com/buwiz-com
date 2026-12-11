@@ -1469,9 +1469,13 @@ async fn answer_request_web(
     if !["decline", "view", "file"].contains(&form.answer.as_str()) {
         return see_other(link("/tins", Some(Notice::ShareGone), &[]));
     }
+    if let Err(refused) = sharing::practice_check(&state.db, account.id).await {
+        return refused.into_response();
+    }
     let notice = match sharing::answer_web(&state.db, account.id, claim_id, request_id, &form.answer).await {
-        Ok(true) => Notice::ShareAnswered,
-        Ok(false) => Notice::ShareGone,
+        Ok(sharing::WebAnswer::Done) => Notice::ShareAnswered,
+        Ok(sharing::WebAnswer::Gone) => Notice::ShareGone,
+        Ok(sharing::WebAnswer::TooMany) => Notice::ShareTooMany,
         Err(error) => return internal(error),
     };
     see_other(link("/tins", Some(notice), &[]))
@@ -1519,6 +1523,9 @@ async fn change_grant_web(
     };
     if !["view", "file"].contains(&form.role.as_str()) {
         return see_other(link("/tins", Some(Notice::ShareGone), &[]));
+    }
+    if let Err(refused) = sharing::practice_check(&state.db, account.id).await {
+        return refused.into_response();
     }
     let notice = match sharing::change_role_web(&state.db, account.id, claim_id, grant_id, &form.role).await {
         Ok(true) => Notice::ShareRoleChanged,

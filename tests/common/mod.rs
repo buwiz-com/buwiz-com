@@ -83,6 +83,17 @@ impl Site {
         Self::configured_with(db, store, downloads_url, admin_emails, Verification::from_env())
     }
 
+    /// A site as in production, with `Secure` on its cookies: the cookie
+    /// flags a test proves are the ones production browsers get.
+    pub fn secure(db: PgPool) -> Self {
+        let mut config = test_config(NO_DOWNLOADS, vec![STAFF.into()]);
+        config.secure_cookies = true;
+        let key = ed25519_dalek::SigningKey::from_bytes(&[9; 32]);
+        let sender = SenderLink::new("http://127.0.0.1:9", Zeroizing::new("unused".into()));
+        let state = AppState::new(config, db.clone(), DocumentStore::Database, key, sender);
+        Self { db, router: buwiz_cloud::app(state.clone()), state }
+    }
+
     /// A site whose Sender is at `sender_url` (a test's own fake, or
     /// nothing) with `secret`, and BIR uptime as `uptime` says.
     pub fn with_sender(db: PgPool, sender_url: &str, secret: &str, uptime: Uptime) -> Self {

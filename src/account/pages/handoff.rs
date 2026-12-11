@@ -163,17 +163,33 @@ pub async fn handoff_page(cx: &Cx) -> Result<impl View> {
                                                     <span class="zone-title">(label(&kind))</span>
                                                     <span class="zone-hint">
                                                         <span>(hint(&kind))</span>
-                                                        <span class="zone-formats">"JPG or PNG, up to 10 MB"</span>
+                                                        <span class="zone-formats">
+                                                            if kind == "selfie" {
+                                                                "JPG or PNG, up to 10 MB"
+                                                            } else {
+                                                                "JPG, PNG or PDF, up to 10 MB"
+                                                            }
+                                                        </span>
                                                     </span>
                                                 </span>
-                                                <input
-                                                    id=(format!("phone-{kind}"))
-                                                    class="zone-input"
-                                                    type="file"
-                                                    name=(kind.clone())
-                                                    accept="image/*"
-                                                    capture="environment"
-                                                />
+                                                if kind == "selfie" {
+                                                    <input
+                                                        id=(format!("phone-{kind}"))
+                                                        class="zone-input"
+                                                        type="file"
+                                                        name=(kind.clone())
+                                                        accept="image/*"
+                                                        capture="user"
+                                                    />
+                                                } else {
+                                                    <input
+                                                        id=(format!("phone-{kind}"))
+                                                        class="zone-input"
+                                                        type="file"
+                                                        name=(kind.clone())
+                                                        accept="image/*,application/pdf"
+                                                    />
+                                                }
                                             </label>
                                         </div>
                                     </div>

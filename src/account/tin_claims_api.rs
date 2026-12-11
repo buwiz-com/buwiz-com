@@ -36,9 +36,6 @@ use crate::base::state::AppState;
 use crate::ocr;
 use crate::uptime::keys::RateLimiter;
 
-/// The reads of one sign-in in ten minutes, as the TIN list's own.
-const READS_PER_SIGN_IN: u32 = 120;
-
 /// A refusal, in the shape of every API error, with `Retry-After` where it
 /// applies. Never cached. (As pin_reset's, which this mirrors.)
 #[derive(Debug)]
@@ -190,7 +187,7 @@ pub async fn get_profile(
     Path(claim_id): Path<Uuid>,
 ) -> Result<Response, Refusal> {
     bearer.require_app()?;
-    if let Err(wait) = state.claim_limits.reads.check(bearer.grant_id, OffsetDateTime::now_utc()) {
+    if let Err(wait) = state.profile_limits.reads.check(bearer.grant_id, OffsetDateTime::now_utc()) {
         return Err(too_many(wait));
     }
     let Some(mut profile) =
@@ -462,7 +459,6 @@ pub struct ClaimLimits {
     pub writes: RateLimiter<Uuid>,
     pub submits: RateLimiter<Uuid>,
     pub handoffs: RateLimiter<Uuid>,
-    pub reads: RateLimiter<Uuid>,
     /// The hand-off's own read, for the computer's polling: 300 in 10
     /// minutes per sign-in.
     pub handoff_reads: RateLimiter<Uuid>,
@@ -482,7 +478,6 @@ impl ClaimLimits {
             writes: per_sign_in(60, 3600),
             submits: per_sign_in(10, 3600),
             handoffs: per_sign_in(5, 3600),
-            reads: per_sign_in(READS_PER_SIGN_IN, 600),
             handoff_reads: per_sign_in(300, 600),
             phone_opens: RateLimiter::with_overflow_budget(30, Duration::seconds(600), 100),
             phone_posts: RateLimiter::with_overflow_budget(60, Duration::seconds(600), 100),

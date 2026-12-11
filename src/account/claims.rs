@@ -1867,7 +1867,7 @@ pub async fn upkeep(db: &PgPool, store: &DocumentStore) -> sqlx::Result<()> {
                 continue;
             }
             let rows: Vec<Option<String>> = sqlx::query_scalar(
-                "UPDATE claim_documents SET ciphertext = NULL, nonce = NULL, purged_at = now()
+                "DELETE FROM claim_documents
                  WHERE claim_id = $1 AND created_at < now() - make_interval(days => 30) AND purged_at IS NULL
                  RETURNING object_key",
             )
@@ -1955,8 +1955,14 @@ fn handoff_row(row: HandoffRow) -> OpenHandoff {
     OpenHandoff { id, claim_id, account_id, kinds, opened }
 }
 
-const LIVE_HANDOFF: &str = "SELECT id, claim_id, account_id, kinds, opened_at IS NOT NULL FROM claim_handoffs
-     WHERE used_at IS NULL AND expires_at > now()";
+// A link ends early when the account is banned or the sign-in that made
+// it is revoked (the server design, D22): both read dead, as every dead
+// case does.
+const LIVE_HANDOFF: &str =
+    "SELECT h.id, h.claim_id, h.account_id, h.kinds, h.opened_at IS NOT NULL FROM claim_handoffs h
+     JOIN accounts a ON a.id = h.account_id AND a.banned_at IS NULL
+     JOIN oauth_grants g ON g.id = h.grant_id AND g.revoked_at IS NULL
+     WHERE h.used_at IS NULL AND h.expires_at > now()";
 
 /// The live link of a token, whatever its binding. `None` for an unknown,
 /// used-up, superseded or expired token — the phone cannot tell them

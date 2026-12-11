@@ -1626,13 +1626,15 @@ SELECT max(version) FROM _sqlx_migrations;                           -- 25
 ```
 Then deploy as above (keep the previous binaries, check 6, `deploy.sh`).
 
-**Rolling back to 25.** The way back is forward only once the first
-phone link is used: the release before this one cannot hold a hand-off's
-audit lines, and they are the only record that a link was made and what
-the phone added. Precisely, the down file refuses, deleting and changing
-nothing, while any `claim_audit` line is one only this release writes:
-action `handoff_created` or `file_added`, or source `handoff`. Audit
-lines are kept forever, so after one hand-off the refusal is for good.
+**Rolling back to 25.** The way back is forward only once the app's API
+adds a paper or a phone link is made or used: the release before this one
+cannot hold their audit lines, and they are the only record of what the
+app or the phone added. Precisely, the down file refuses, deleting and
+changing nothing, while any `claim_audit` line is one only this release
+writes: action `handoff_created` or `file_added` — the app's own uploads
+write `file_added` too, not only the phone's — or source `handoff`. Audit
+lines are kept forever, so after one upload or hand-off the refusal is
+for good.
 The `claim_handoffs` rows themselves do not block: a link lives ten
 minutes at most, so a live one dies with the rollback and the app simply
 makes another on the way back up. Do not delete or change the blocking
@@ -1651,7 +1653,7 @@ Then, the release stopped:
    python3 /root/buwiz-psql.py ro "SELECT max(version) FROM _sqlx_migrations"   # must be 25
    ```
    It drops `claim_handoffs` and puts the two checks back exactly. If it
-   refuses (a link was made since the query), stop as above.
+   refuses (a paper was added or a link was made since the query), stop as above.
 3. Put the previous binaries back and start them, as
    [above](#putting-the-previous-binaries-back). If this release's binary
    starts instead, it runs migration 26 again, and the rollback starts

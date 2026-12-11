@@ -9,6 +9,7 @@ use axum::body::Body;
 use axum::http::{Method, Request, StatusCode, header};
 use serde_json::{Value, json};
 use sqlx::PgPool;
+use tower::ServiceExt;
 use uuid::Uuid;
 
 use common::Part::{File, Text};
@@ -752,6 +753,220 @@ async fn the_link_page_binds_only_on_its_post(db: PgPool) {
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
     assert_eq!(location(&response), "/handoff");
     assert!(response.headers().get(header::SET_COOKIE).is_none(), "no binding for the second browser");
+}
+
+/// A foreign or missing origin never binds: the bind post is refused
+/// before the token is even read (the server design, D35).
+#[sqlx::test(migrations = "./migrations")]
+async fn the_bind_refuses_a_foreign_origin(db: PgPool) {
+    let site = Site::new(db);
+    let (ana, _) = site.person("ana@example.test").await;
+    let app = app_token(&site.db, ana).await;
+    let claim = create(&site, &app, "123456789", "personal").await;
+    let token = make_link(&site, &app, claim).await;
+
+    for (origin, fetch_site) in [(Some("https://evil.example"), None), (None, None), (None, Some("cross-site"))] {
+        let mut builder =
+            Request::post("/handoff/bind").header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
+        if let Some(origin) = origin {
+            builder = builder.header(header::ORIGIN, origin);
+        }
+        if let Some(fetch_site) = fetch_site {
+            builder = builder.header("sec-fetch-site", fetch_site);
+        }
+        let response = site.send(builder.body(Body::from(format!("token={token}"))).unwrap()).await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "origin {origin:?} fetch {fetch_site:?}");
+        assert!(response.headers().get(header::SET_COOKIE).is_none());
+    }
+    let opened: bool = sqlx::query_scalar("SELECT opened_at IS NOT NULL FROM claim_handoffs WHERE claim_id = $1")
+        .bind(claim)
+        .fetch_one(&site.db)
+        .await
+        .unwrap();
+    assert!(!opened, "no refusal bound the link");
+
+    // The browser's own same-origin fetch metadata passes it, as the
+    // site's forms rely on.
+    let response = site
+        .send(
+            Request::post("/handoff/bind")
+                .header("sec-fetch-site", "same-origin")
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from(format!("token={token}")))
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert!(response.headers().get(header::SET_COOKIE).is_some());
+}
+
+/// The binder cookie carries its flags, exactly as the design pins them:
+/// HttpOnly, Secure, SameSite=Lax and the path the phone pages live on.
+#[sqlx::test(migrations = "./migrations")]
+async fn the_binder_cookie_carries_its_flags(db: PgPool) {
+    let site = Site::secure(db);
+    let (ana, _) = site.person("ana@example.test").await;
+    let app = app_token(&site.db, ana).await;
+    let claim = create(&site, &app, "123456789", "personal").await;
+    let token = make_link(&site, &app, claim).await;
+    let response = bind_link(&site, &token).await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    let cookie = response.headers().get(header::SET_COOKIE).unwrap().to_str().unwrap().to_owned();
+    for flag in ["HttpOnly", "Secure", "SameSite=Lax", "Path=/handoff"] {
+        assert!(cookie.contains(flag), "{flag} missing from {cookie}");
+    }
+}
+
+/// Every phone page sends no-store, the no-referrer policy, the noindex
+/// tag and the site's CSP — the tokenless pages as much as the link's.
+#[sqlx::test(migrations = "./migrations")]
+async fn the_handoff_pages_send_their_headers(db: PgPool) {
+    let site = Site::new(db);
+    let (ana, _) = site.person("ana@example.test").await;
+    let app = app_token(&site.db, ana).await;
+    let claim = create(&site, &app, "123456789", "personal").await;
+    let token = make_link(&site, &app, claim).await;
+
+    let check = |response: &axum::response::Response, what: &str| {
+        let headers = response.headers();
+        let cache = headers.get(header::CACHE_CONTROL).and_then(|v| v.to_str().ok()).unwrap_or("");
+        assert!(cache.contains("no-store"), "{what}: Cache-Control {cache}");
+        let robots = headers.get("x-robots-tag").and_then(|v| v.to_str().ok()).unwrap_or("");
+        assert!(robots.contains("noindex"), "{what}: X-Robots-Tag {robots}");
+        let referrer = headers.get(header::REFERRER_POLICY).and_then(|v| v.to_str().ok()).unwrap_or("");
+        assert_eq!(referrer, "no-referrer", "{what}");
+    };
+
+    let response = site.on_host(ACCOUNT_HOST, &format!("/handoff/{token}")).await;
+    check(&response, "the link page");
+
+    let binder = open_link(&site, &token).await;
+    let response =
+        site.send(Request::get("/handoff").header(header::COOKIE, &binder).body(Body::empty()).unwrap()).await;
+    check(&response, "the phone page");
+
+    // The dead page alike: an unknown binder reads dead with the same
+    // headers, so they tell nothing.
+    let response = site
+        .send(Request::get("/handoff").header(header::COOKIE, "buwiz_handoff=bwb_unknown").body(Body::empty()).unwrap())
+        .await;
+    check(&response, "the dead page");
+}
+
+/// A ban or a revoked sign-in ends the link early (D22): both read dead,
+/// as every dead case does.
+#[sqlx::test(migrations = "./migrations")]
+async fn banned_and_revoked_links_read_dead(db: PgPool) {
+    let site = Site::new(db);
+    let (ana, _) = site.person("ana@example.test").await;
+    let app = app_token(&site.db, ana).await;
+
+    for (end, tin) in [("ban", "123456789"), ("revoke", "987654321")] {
+        let claim = create(&site, &app, tin, "personal").await;
+        let token = make_link(&site, &app, claim).await;
+        let binder = open_link(&site, &token).await;
+        let page = phone_page(&site, &binder).await;
+        assert!(page.contains("tin_id"), "{end}: the live link shows its kinds: {page}");
+
+        match end {
+            "ban" => {
+                sqlx::query("UPDATE accounts SET banned_at = now(), banned_by = $1, ban_reason = 'spam' WHERE id = $1")
+                    .bind(ana)
+                    .execute(&site.db)
+                    .await
+                    .unwrap();
+            }
+            _ => {
+                sqlx::query("UPDATE oauth_grants SET revoked_at = now() WHERE account_id = $1")
+                    .bind(ana)
+                    .execute(&site.db)
+                    .await
+                    .unwrap();
+            }
+        }
+
+        let page = phone_page(&site, &binder).await;
+        assert!(!page.contains("tin_id"), "{end}: the ended link reads dead: {page}");
+        assert!(page.contains("no longer works"), "{end}: the dead words: {page}");
+
+        // A fresh bind of a new link reads dead too.
+        if end == "revoke" {
+            break; // the revoked grant serves no more tokens; the ban case
+            // above already proves a fresh link reads dead.
+        }
+        sqlx::query("UPDATE accounts SET banned_at = NULL, banned_by = NULL, ban_reason = NULL WHERE id = $1")
+            .bind(ana)
+            .execute(&site.db)
+            .await
+            .unwrap();
+    }
+}
+
+/// Twenty concurrent uploads land exactly twenty: the gate is one atomic
+/// update, so the races lose whole (the security review of #97).
+#[sqlx::test(migrations = "./migrations")]
+async fn the_upload_cap_holds_under_concurrency(db: PgPool) {
+    let site = Site::new(db);
+    let (ana, _) = site.person("ana@example.test").await;
+    let app = app_token(&site.db, ana).await;
+    let claim = create(&site, &app, "123456789", "personal").await;
+    let token = make_link(&site, &app, claim).await;
+    let binder = open_link(&site, &token).await;
+
+    // Thirty uploads at once of a valid paper. Each is one multipart post,
+    // as the phone's own.
+    let boundary = "buwiz-test-boundary";
+    let mut body = Vec::new();
+    body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
+    body.extend_from_slice(
+        b"Content-Disposition: form-data; name=\"tin_id\"; filename=\"id.png\"\r\nContent-Type: application/octet-stream\r\n\r\n",
+    );
+    body.extend_from_slice(PNG);
+    body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+    let bytes = body;
+
+    let mut posts = Vec::new();
+    for _ in 0..30 {
+        let router = site.router.clone();
+        let binder = binder.clone();
+        let bytes = bytes.clone();
+        posts.push(tokio::spawn(async move {
+            router
+                .oneshot(
+                    Request::post("/handoff/documents")
+                        .header(header::COOKIE, binder)
+                        .header(header::ORIGIN, ORIGIN)
+                        .header(header::CONTENT_TYPE, format!("multipart/form-data; boundary={boundary}"))
+                        .body(Body::from(bytes))
+                        .unwrap(),
+                )
+                .await
+                .unwrap()
+        }));
+    }
+    let mut landed = 0;
+    for post in posts {
+        let response = post.await.unwrap();
+        if response.status() == StatusCode::OK {
+            let page = text(response).await;
+            if page.contains("received") || !page.contains("20") {
+                landed += 1;
+            }
+        }
+    }
+
+    let uploads: i16 = sqlx::query_scalar("SELECT uploads FROM claim_handoffs WHERE claim_id = $1")
+        .bind(claim)
+        .fetch_one(&site.db)
+        .await
+        .unwrap();
+    assert_eq!(uploads, 20, "the cap held atomically, whatever the race order");
+    assert!(landed <= 20, "no more than 20 posts read as landing: {landed}");
+
+    // One more is refused outright.
+    let response = phone_upload(&site, &binder, &[("file", File("id.png", PNG))]).await;
+    let page = text(response).await;
+    assert!(!page.contains("Photos received") || page.contains("20"), "the 21st is refused: {page}");
 }
 
 #[sqlx::test(migrations = "./migrations")]

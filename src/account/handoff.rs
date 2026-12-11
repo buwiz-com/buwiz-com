@@ -173,13 +173,31 @@ pub async fn post_documents(State(state): State<AppState>, headers: HeaderMap, m
             continue;
         }
         let filename = field.file_name().map(str::to_owned);
-        let bytes = match field.bytes().await {
-            Ok(bytes) => bytes,
-            Err(error) => {
-                notice = Some(multipart_notice(&error));
-                continue;
+        // A part is read in chunks and refused the moment it passes the
+        // file's limit: a 41 MB body never buffers whole for a 10 MB file.
+        let mut field = field;
+        let mut bytes = Vec::new();
+        let mut failed: Option<Notice> = None;
+        loop {
+            match field.chunk().await {
+                Ok(Some(chunk)) => {
+                    if bytes.len() + chunk.len() > claims::MAX_FILE_BYTES {
+                        failed = Some(Notice::FileTooBig);
+                        break;
+                    }
+                    bytes.extend_from_slice(&chunk);
+                }
+                Ok(None) => break,
+                Err(error) => {
+                    failed = Some(multipart_notice(&error));
+                    break;
+                }
             }
-        };
+        }
+        if let Some(failed) = failed {
+            notice = Some(failed);
+            continue;
+        }
         if bytes.is_empty() {
             continue;
         }

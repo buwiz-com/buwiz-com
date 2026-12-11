@@ -2529,8 +2529,6 @@ fn code_of(purpose: &str) -> String {
 /// Migration 25 refuses to go back by sqlx and by hand, changing nothing,
 /// with words that say why.
 async fn going_back_to_24_is_refused(db: &PgPool, what: &str) {
-    // A newer migration goes back first, on its own: the schema the refusal
-    // must leave alone is 25's, not the build's.
     back_to_25(db).await;
     let schema_25 = schema(db).await;
     let refused = MIGRATOR.undo(db, 24).await.unwrap_err().to_string();
@@ -2788,10 +2786,11 @@ async fn migration_26_up_and_down(db: PgPool) {
     assert!(refused.contains("handoff") || refused.contains("0026") || refused.contains("cannot"), "{refused}");
     assert_eq!(versions(&db).await, embedded_through(26));
 
-    // With them gone it puts the old checks back word for word and drops
-    // its own version row; the new actions then fail the old check.
+    // With the audit lines gone it puts the old checks back word for word
+    // and drops its own version row — the links themselves stay: a live
+    // link dies with the rollback and never blocks it (docs/deploy.md).
+    // The new actions then fail the old check.
     exec(&db, "DELETE FROM claim_audit WHERE action IN ('handoff_created', 'file_added')").await;
-    exec(&db, "DELETE FROM claim_handoffs").await;
     MIGRATOR.undo(&db, 25).await.unwrap();
     assert_eq!(versions(&db).await, embedded_through(25));
     assert_eq!(schema(&db).await, schema_25);

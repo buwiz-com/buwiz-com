@@ -183,7 +183,10 @@ row also carries:
   and the Unix seconds it was made, or null. A row with a live `file`
   grant whose owner's row is approved and not paused reads `approved` and
   `can_send` true here ("`approved` exactly when `can_send`" still
-  holds), whatever its own review state.
+  holds), whatever its own review state. While the owner's row is paused
+  it reads `paused` with `can_send` false, as the gate then answers
+  `tin_paused`. A `view` row, and a row whose share ended, read their own
+  state.
 
 The no-include and `include=pending` lists are exactly as before: no
 sharing fields, no shared TINs added.
@@ -783,11 +786,21 @@ asks to the caller's own approved rows); the asker never learns who the
 owner is, in any answer. `DELETE` takes the asker's own open request
 back.
 
+A request as the owner reads it in `GET /api/access-requests`:
+`{"id", "profile_id", "state", "asked_at", "answered_at",
+"asker_email"}`, where `profile_id` is the owner's own row the ask is
+against; times are Unix seconds, `answered_at` null while open. The
+asker reads its own asks on the row's `access_request` (above); no
+answer ever names the owner.
+
 The owner answers once: `decline`, or `view` / `file` for the two allows.
 An allow makes the grant on the two rows in the same step and the row's
 `access_request` reads the role; a second answer is `409
-request_already_answered`. The answer can name a TIN whose owner row has
-since ended: the grant then ends with it (nothing sends).
+request_already_answered`. An open request ends when either row ends,
+and answering it then is `404 not_found`: no grant is ever made on an
+ended row. When the owner's row already has 50 open asks, the asker gets
+`409 owner_queue_full` — others have asked for this TIN — never the
+`rate_limited` of its own limit.
 
 | HTTP | `code` | When |
 |---|---|---|
@@ -799,6 +812,7 @@ since ended: the grant then ends with it (nothing sends).
 | 409 | `request_already_open` | An open ask on this row exists |
 | 409 | `request_too_soon` | Declined less than 7 days ago |
 | 409 | `too_many_requests` | 20 open asks on this account already |
+| 409 | `owner_queue_full` | 50 open asks on the owner's row already: others have asked for this TIN |
 | 409 | `request_already_answered` | The owner already answered |
 | 409 | `share_exists` | A live grant already joins these rows |
 | 429 | `rate_limited` | Over 5 asks per sign-in in an hour |
@@ -828,14 +842,24 @@ or once accepted, the grant. The owner sees `open`, `accepted`,
 `declined` or `expired`: only the invitee's own act, or time, changes the
 state.
 
+An invite in the owner's list is `{"id", "hint", "role", "state",
+"made_at", "expires_at"}`; in `GET /api/invites` it is `{"id", "tin",
+"registered_name", "role", "inviter_email", "expires_at"}` — the TIN and
+registered name of the owner's row and the inviting account's email, as
+the owner chose that address. Times are Unix seconds. A second invite to
+the same address on the same row answers the open invite again (`201`,
+the same body, its expiry unchanged).
+
 Only an account whose address is proven (it signed in with a code mailed
 there) and hashes to the invite's sees it in `GET /api/invites` and can
 accept or decline it — never a practice account, never the owner's own
 account. Accepting uses the account's own live row for that TIN and
 branch, or makes one (not verified, with the owner's kind and registered
-name), then makes the grant with the invite's role. `404 not_found`
-covers unknown, expired, other-account and already-answered invites
-alike on the accept and decline paths.
+name), then makes the grant with the invite's role; when a live grant
+already joins the two rows, the answer is `409 share_exists`. An open
+invite ends when the owner's row ends, and accepting or declining it then
+is `404 not_found`, which covers unknown, expired, other-account and
+already-answered invites alike on the accept and decline paths.
 
 ### Grants
 
@@ -847,9 +871,21 @@ DELETE /api/tax-profiles/{id}/grant
 ```
 
 The owner's side of a row's grants: list, change the role, revoke — at
-most 20 live grants per row. The grantee stops using a share with `DELETE
-/api/tax-profiles/{id}/grant` on **its own** row. Every change writes the
-grant audit.
+most 20 live grants per row. A grant reads `{"id", "role", "since",
+"grantee_email"}`, `since` in Unix seconds. The grantee stops using a
+share with `DELETE /api/tax-profiles/{id}/grant` on **its own** row.
+Every change writes the grant audit.
+
+```
+GET /api/tax-profiles/{id}/owner-details
+```
+
+On the grantee's own row, while a live `view` or `file` grant joins the
+rows: the owner's details, read-only, in the shape of `GET
+/api/tax-profiles/{id}/details` (section 9, S2), which the app needs to
+prepare the owner's returns. Any other row — no grant, a grant that
+ended, a row of another standing — is `404 not_found`. This endpoint
+reads S2's store, so it lands with or after S2.
 
 ### Sending through a grant
 
@@ -863,6 +899,11 @@ approved and not paused:
 - the grant ended (revoked, left, or either row ended) with none live
   answers `403 tin_share_ended`;
 - never shared at all reads `tin_not_active`, as before.
+
+A ticket made under a `file` grant is checked again when it is spent (the
+spend path asks the gate about the claim): a grant revoked or changed to
+`view` between the ticket and the send refuses the send, before the
+ticket is spent.
 
 A grantee's send is audited as every step is: S3's own audit table, with
 no foreign keys and no emails, holding account and row ids only — asked,

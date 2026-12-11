@@ -28,7 +28,7 @@ pub async fn privacy_page(cx: &Cx) -> Result<impl View> {
             <section class="section policy-page">
                 <article class="policy">
                     <h1>"Privacy Policy for eBIRForms"</h1>
-                    <p class="policy-updated"><strong>"Last updated:"</strong>" November 25, 2026"</p>
+                    <p class="policy-updated"><strong>"Last updated:"</strong>" November 28, 2026"</p>
                     <p>
                         "This policy covers eBIRForms for macOS, Windows, Linux, iPhone, iPad and Android, version 1.0.0 and later, published by Goldcoders Corp. It says what the app stores, what it sends, and to whom."
                     </p>
@@ -72,7 +72,7 @@ pub async fn privacy_page(cx: &Cx) -> Result<impl View> {
                     </p>
                     <p>
                         <strong>"Practice accounts."</strong>
-                        " An administrator can mark an account as a practice account (the kind app-store reviewers use). The app then only simulates sending: nothing from that account reaches the BIR or our sending service."
+                        " An administrator can mark an account as a practice account (the kind app-store reviewers use). Queue still starts the real filing path, but our server refuses permission for a practice account before the return is sealed or handed to the sending service. Nothing from that account reaches the BIR."
                     </p>
 
                     <h2>"2. What is stored on your device"</h2>
@@ -108,12 +108,12 @@ pub async fn privacy_page(cx: &Cx) -> Result<impl View> {
                         <li><strong>"Returns:"</strong>" drafts, sent copies, amendments, the signed receipt for each send made through Buwiz, and BIR confirmation emails the app has matched to them."</li>
                         <li><strong>"The saved sign-in,"</strong>" and the device's key where the system has no credential store."</li>
                         <li><strong>"Settings and locks:"</strong>" if you set a PIN, a recovery key or an authenticator, the app stores what it needs to check them (a hash for the PIN and the recovery key)."</li>
-                        <li><strong>"Inbox access, if you turn on receipt tracking:"</strong>" the mailbox address and either an app password or the Google sign-in tokens."</li>
+                        <li><strong>"Inbox access, if you turn on receipt tracking:"</strong>" the mailbox address and either an app password or the Google sign-in tokens (from version 0.2)."</li>
                         <li><strong>"Logs:"</strong>" daily files kept for 7 days unless you change that. Passwords and tokens are removed from logs. TINs do appear in them."</li>
                     </ul>
                     <p>
                         <strong>"The database is a standard SQLite file and the app does not encrypt it."</strong>
-                        " Anyone who can read your user account's files can read it, including a saved inbox password or Google token. Protect it the way you protect other private files: a password on your user account and disk encryption (FileVault, BitLocker or LUKS)."
+                        " Anyone who can read your user account's files can read it, including a saved inbox password or Google token. Protect it the way you protect other private files: a password on your user account and disk encryption (FileVault, BitLocker or LUKS). On iPhone, iPad and Android the database is left out of device backups; on a computer, your own backups include it."
                     </p>
                     <p>
                         "To remove everything the app has stored on a device, sign out first (that clears the sign-in and the device's key from the credential store), then delete the folder above."
@@ -158,26 +158,26 @@ pub async fn privacy_page(cx: &Cx) -> Result<impl View> {
                     </ul>
                     <p>
                         <strong>"What does not go through us."</strong>
-                        " The app's own dry run (a simulation you can switch on; development builds use it by default) and anything done on a practice account: these send nothing to the BIR and nothing about a return to us."
+                        " The app's own dry run (a simulation you can switch on; development builds use it by default) sends nothing to the BIR and nothing about a return to us. A practice account's permission request does reach our server, which refuses it before the return itself is sent."
                     </p>
 
                     <h2>"4. Receipt tracking (optional)"</h2>
                     <p>
-                        "If you turn on receipt tracking for a taxpayer, the app reads that mailbox for the BIR's confirmation emails, so a return can move to Confirmed and Paid on its own. You choose one of two ways:"
+                        "If you turn on receipt tracking for a taxpayer, the app reads that mailbox for the BIR's confirmation emails, so a return can move to Confirmed on its own. You connect the mailbox with an "
+                        <strong>"app password"</strong>
+                        " you enter. The app has settings for Gmail and Workspace, Yahoo Mail, iCloud Mail, Fastmail and Zoho Mail; "
+                        <strong>"Other"</strong>
+                        " is another IMAP server you name. For Gmail, an app password comes from your Google account and needs 2-Step Verification. An app password lets the app sign in to your whole mailbox, as a mail program does. The app opens only the inbox and reads only messages from "
+                        <code>"ebirforms-noreply@bir.gov.ph"</code>
+                        ", and does not change them. Outlook.com, Hotmail, Live and Microsoft 365 mailboxes cannot be used: Microsoft accepts only its own sign-in for this kind of access, not a password or an app password."
                     </p>
-                    <ul>
-                        <li>
-                            <strong>"Google sign-in."</strong>
-                            " You approve access in your browser. Google's permission for mail access over IMAP ("
-                            <code>"https://mail.google.com/"</code>
-                            ") is broad: it allows reading the whole mailbox. The app uses it only to search for messages from "
-                            <code>"ebirforms-noreply@bir.gov.ph"</code>
-                            ". It also reads the address of the account you connected."
-                        </li>
-                        <li><strong>"Another mailbox over IMAP,"</strong>" with an app password you enter."</li>
-                    </ul>
                     <p>
-                        "The mailbox is read from your device. Nothing from it is sent to Goldcoders. Disconnecting removes the saved password or tokens from your device; it does not change anything Google or your mail provider holds. Google handles the sign-in under its own terms and privacy policy."
+                        "Version 0.2 also offered "
+                        <strong>"Google sign-in"</strong>
+                        ". Version 1.0.0 does not: an inbox connected that way says so, and you can switch it to an app password or disconnect it. If Google sign-in returns in a later version, this policy will describe what it may access before that version is released."
+                    </p>
+                    <p>
+                        "The mailbox is read from your device. Nothing from it is sent to Goldcoders. Disconnecting removes the saved password or tokens from your device; it does not change anything Google or your mail provider holds. Your mail provider handles your mailbox and its app passwords under its own terms and privacy policy."
                     </p>
 
                     <h2>"5. Who else handles this data"</h2>
@@ -211,6 +211,9 @@ pub async fn privacy_page(cx: &Cx) -> Result<impl View> {
                             </tbody>
                         </table>
                     </div>
+                    <p>
+                        "If you turn on receipt tracking, your device connects directly to your own mail provider; we do not use it, and it receives nothing from us."
+                    </p>
                     <p>
                         "The BIR receives the return you send and its file name. We do not sell personal data, and we do not share it for advertising."
                     </p>

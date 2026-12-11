@@ -261,7 +261,7 @@ fn rdo_codes() -> &'static HashSet<String> {
 }
 
 fn valid_email(email: &str) -> bool {
-    if email.len() > 254 || email.chars().any(char::is_whitespace) {
+    if email.len() > 254 || email.chars().any(|ch| ch.is_whitespace() || ch.is_control()) {
         return false;
     }
     let Some((local, domain)) = email.split_once('@') else { return false };
@@ -273,10 +273,13 @@ fn valid_email(email: &str) -> bool {
 }
 
 fn valid_phone(phone: &str) -> bool {
-    if phone.trim().chars().count() > 32 {
+    let phone = phone.trim();
+    if phone.chars().count() > 32
+        || !phone.chars().all(|ch| ch.is_ascii_digit() || matches!(ch, ' ' | '+' | '-' | '(' | ')' | '.'))
+    {
         return false;
     }
-    let compact: String = phone.trim().chars().filter(|ch| ch.is_ascii_digit() || *ch == '+').collect();
+    let compact: String = phone.chars().filter(|ch| ch.is_ascii_digit() || *ch == '+').collect();
     if compact.matches('+').count() > 1 || compact.contains('+') && !compact.starts_with('+') {
         return false;
     }
@@ -615,6 +618,7 @@ pub async fn add_details_to_profiles(
 ) -> Result<(), ApiError> {
     #[derive(sqlx::FromRow)]
     struct Row {
+        id: Uuid,
         tin_root: String,
         branch_code: String,
         registered_name: String,
@@ -625,7 +629,7 @@ pub async fn add_details_to_profiles(
         updated_at: Option<OffsetDateTime>,
     }
     let rows: Vec<Row> = sqlx::query_as(&format!(
-        "SELECT c.tin_root, c.branch_code, c.registered_name, c.trade_name,
+        "SELECT c.id, c.tin_root, c.branch_code, c.registered_name, c.trade_name,
                 d.version, d.nonce, d.ciphertext, d.updated_at
          FROM tin_claims c
          LEFT JOIN claim_details d ON d.account_id = c.account_id
@@ -649,7 +653,7 @@ pub async fn add_details_to_profiles(
             _ => Details::empty(),
         };
         stored.insert(
-            (row.tin_root, row.branch_code),
+            row.id,
             ListDetails {
                 registered_name: row.registered_name,
                 trade_name: row.trade_name.unwrap_or_default(),
@@ -668,10 +672,10 @@ pub async fn add_details_to_profiles(
             fields: Map::new(),
         };
         let details = profile
-            .get("tin")
+            .get("id")
             .and_then(Value::as_str)
-            .and_then(|raw| crate::account::tin::Tin::parse_combined_any(raw).ok())
-            .and_then(|tin| stored.remove(&(tin.root().to_owned(), tin.branch().to_owned())))
+            .and_then(|raw| Uuid::parse_str(raw).ok())
+            .and_then(|id| stored.remove(&id))
             .unwrap_or(empty);
         profile["details"] =
             Value::Object(details_object(&details.registered_name, &details.trade_name, &details.fields));
@@ -685,14 +689,15 @@ pub async fn add_details_to_profiles(
 /// their TIN root and branch. Account deletion itself uses the foreign-key
 /// cascade, so it never waits an hour.
 pub async fn upkeep(db: &PgPool) -> anyhow::Result<u64> {
-    let done = sqlx::query(
+    let done = sqlx::query(&format!(
         "DELETE FROM claim_details d
          WHERE NOT EXISTS (
              SELECT 1 FROM tin_claims c
              WHERE c.account_id = d.account_id AND c.tin_root = d.tin_root AND c.branch_code = d.branch_code
-               AND c.status IN ('unverified', 'pending', 'needs_fix', 'approved')
+               AND c.{}
          )",
-    )
+        gate::LIVE_SQL
+    ))
     .execute(db)
     .await?;
     Ok(done.rows_affected())

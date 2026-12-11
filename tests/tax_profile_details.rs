@@ -152,7 +152,9 @@ async fn validation_refuses_unknown_fields_and_each_bad_value(db: PgPool) {
         ("zip_code", json!("160")),
         ("rdo_code", json!("999")),
         ("phone", json!("123")),
+        ("phone", json!("call 0917 123 4567")),
         ("email", json!("not-an-email")),
+        ("email", json!("bad\u{7}@example.test")),
         ("line_of_business", json!(long(201))),
         ("birth_date", json!("1990-02-30")),
         ("birth_date", json!("2999-01-01")),
@@ -353,6 +355,11 @@ async fn include_all_details_syncs_rows_in_one_call(db: PgPool) {
     // Books and agents read the list as before, without the 1.0.1 fields.
     let limited = profiles(&site, &books, "/api/tax-profiles?include=all,details").await;
     assert!(limited.as_array().unwrap().iter().all(|row| row.get("details").is_none()));
+    for path in ["/api/tax-profiles", "/api/tax-profiles?include=details", "/api/tax-profiles?include=pending,details"]
+    {
+        let rows = profiles(&site, &app, path).await;
+        assert!(rows.as_array().unwrap().iter().all(|row| row.get("details").is_none()), "{path}: {rows}");
+    }
 }
 
 #[sqlx::test(migrations = "./migrations")]

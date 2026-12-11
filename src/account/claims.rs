@@ -1620,7 +1620,7 @@ pub async fn tax_profiles(
     let include: Vec<&str> =
         query.get("include").map(|include| include.split(',').map(str::trim).collect()).unwrap_or_default();
     // Other scopes read the list as before, without the 1.0.1 details fields.
-    let wants_details = include.contains(&"details") && full;
+    let wants_details = include.contains(&"all") && include.contains(&"details") && full;
     if include.contains(&"all") {
         let mut profiles = all_profiles(&state.db, bearer.account.id, full, &state.config.account_origin).await?;
         if wants_details {

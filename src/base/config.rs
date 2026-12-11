@@ -245,8 +245,17 @@ pub fn store_links(var: impl Fn(&str) -> Option<String>) -> anyhow::Result<Store
     let read = |url_name: &str, live_name: &str, today: &StoreLink| -> anyhow::Result<StoreLink> {
         let url = var(url_name).unwrap_or_else(|| today.url.clone());
         let parsed = url::Url::parse(&url).with_context(|| format!("{url_name} must be an absolute URL"))?;
-        if !matches!(parsed.scheme(), "https" | "http") {
-            bail!("{url_name} must be an http or https URL");
+        if parsed.scheme() != "https" {
+            bail!("{url_name} must be an https URL");
+        }
+        let host = match url_name {
+            "APP_STORE_URL" | "MAC_APP_STORE_URL" => "apps.apple.com",
+            "MICROSOFT_STORE_URL" => "apps.microsoft.com",
+            "GOOGLE_PLAY_URL" => "play.google.com",
+            _ => unreachable!("store_links reads only the store URL settings"),
+        };
+        if parsed.host_str() != Some(host) {
+            bail!("{url_name} must be on {host}");
         }
         let live = match var(live_name).as_deref() {
             None => today.live,
@@ -254,7 +263,10 @@ pub fn store_links(var: impl Fn(&str) -> Option<String>) -> anyhow::Result<Store
             Some("false") => false,
             Some(raw) => bail!("{live_name} must be true or false, not `{raw}`"),
         };
-        Ok(StoreLink { url, live })
+        // Store the serialized URL, not the raw setting: parsing strips
+        // tabs and newlines and completes `https:host`, and the redirect
+        // header must carry the safe resolved form.
+        Ok(StoreLink { url: parsed.to_string(), live })
     };
     Ok(StoreLinks {
         app_store: read("APP_STORE_URL", "APP_STORE_LIVE", &today.app_store)?,
@@ -585,10 +597,18 @@ mod tests {
         .unwrap();
         assert!(set.google_play.live && set.mac_app_store.live && !set.microsoft_store.live);
         assert_eq!(set.app_store.url, "https://apps.apple.com/us/app/example/id1");
+        // The stored redirect target is the serialized URL, never the raw
+        // operator input with its tabs or a missing `//`.
+        let resolved = from(&[("APP_STORE_URL", "https:apps.apple.com/ph/app/ebirforms/id6767850225	")]).unwrap();
+        assert_eq!(resolved.app_store.url, "https://apps.apple.com/ph/app/ebirforms/id6767850225");
         for (name, value) in [
             ("GOOGLE_PLAY_LIVE", "yes"),
             ("APP_STORE_URL", "not a url"),
             ("MICROSOFT_STORE_URL", "ftp://example.test/app"),
+            ("MICROSOFT_STORE_URL", "http://apps.microsoft.com/detail/9N1V7GD74NBG"),
+            ("MICROSOFT_STORE_URL", "https://example.test/detail/9N1V7GD74NBG"),
+            ("APP_STORE_URL", "https://play.google.com/store/apps/details?id=dev.goldcoders.bir"),
+            ("GOOGLE_PLAY_URL", "https://apps.apple.com/ph/app/ebirforms/id6767850225"),
         ] {
             let error = from(&[(name, value)]).unwrap_err().to_string();
             assert!(error.starts_with(name), "{name}: {error}");

@@ -38,14 +38,18 @@ universal DMG, Windows x64 EXE and Linux x64 deb to be present.
 While an app has no `{app}/latest.json`, the root `latest.json` is read
 instead.
 
-Phones are store-only: a store in review is not shown, and no APK is served.
-macOS and Windows show the live store badge first and the installer as a
-secondary desktop link; Linux stays an installer download. Until a version is
-released, desktop installer facts say "Coming soon", but live stores still
-link. Downloads and store clicks are counted per app in `download_counts`; a
-store click uses arch `store` and the store name as kind. The server keeps
-`latest.json` for a minute after each fetch. A failed refresh keeps the last
-good one.
+Phones are store-only: a store in review is not shown, no APK is served, and
+a phone whose store is not live goes back to its card on `/download`
+(`/download#ios` or `/download#android`), never to an installer. macOS and
+Windows show the live store badge first and the installer as a secondary
+desktop link; Linux stays an installer download. Until a version is released,
+desktop installer facts say "Coming soon", but live stores still link.
+Downloads and store clicks are counted per app in `download_counts`; a store
+click uses arch `store` and the store name as kind. A store redirect never
+waits for `latest.json`: its count uses the release version already in memory
+(the last known one), or an empty version when no manifest has been read yet.
+The server keeps `latest.json` for a minute after each fetch. A failed
+refresh keeps the last good one.
 
 ## SEO
 

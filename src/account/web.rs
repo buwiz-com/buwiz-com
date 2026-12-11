@@ -652,6 +652,15 @@ struct DownloadQuery {
     arch: Option<String>,
 }
 
+/// A query value that is present and not empty. `?kind=` and `?arch=`
+/// mean no choice, as the key's absence does.
+fn present(value: Option<&String>) -> Option<&str> {
+    match value {
+        Some(value) if !value.is_empty() => Some(value.as_str()),
+        _ => None,
+    }
+}
+
 /// The platform's official store first, or its released installer when the
 /// store is not live (or on Linux, which has none). `?kind=deb&arch=arm64`
 /// and so on choose an installer explicitly, so the desktop page's
@@ -671,37 +680,33 @@ async fn download(
     let Some(platform) = Platform::from_slug(&platform).filter(|_| !is_app_host(host)) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let release = state.downloads.latest().await;
-    let installer_asked = query.kind.is_some() || query.arch.is_some();
+    let installer_asked = present(query.kind.as_ref()).is_some() || present(query.arch.as_ref()).is_some();
     let phone = matches!(platform, Platform::Android | Platform::Ios);
     if (!installer_asked || phone)
         && let Some(store) = downloads::store_for(platform)
         && store.link(&state.config.stores).live
     {
-        return hand_out_store(
-            &state,
-            &method,
-            &headers,
-            release.as_deref().map_or("unreleased", |r| r.version.as_str()),
-            platform,
-            store,
-        )
-        .await;
+        // A store redirect never waits for `latest.json`. Count it under
+        // the version already in memory; before one is known the version
+        // field is empty, which means exactly that.
+        let version = state.downloads.last_known_version().unwrap_or_default();
+        return hand_out_store(&state, &method, &headers, &version, platform, store).await;
     }
     // Phones are store-only. Until the store is live there is nothing to
     // hand out, not even an APK already in an older manifest.
     if phone {
         return found(&format!("/download#{}", platform.slug()));
     }
-    let Some(release) = release else {
+    let Some(release) = state.downloads.latest().await else {
         return found("/download");
     };
     let linux = platform == Platform::Linux;
-    let arch = match query.arch.as_deref() {
+    let arch = match present(query.arch.as_ref()) {
         Some(name) => Some(Arch::from_name(name).filter(|arch| *arch != Arch::Universal).unwrap_or(Arch::X64)),
         None => linux.then_some(Arch::X64),
     };
-    let asked = query.kind.as_deref().map(|name| Kind::from_name(name).filter(|kind| kind.platform() == platform));
+    let asked =
+        present(query.kind.as_ref()).map(|name| Kind::from_name(name).filter(|kind| kind.platform() == platform));
     // `None` when asked for a kind this platform has not got.
     let kind = match asked {
         _ if linux => Some(Some(asked.flatten().unwrap_or(Kind::Deb))),

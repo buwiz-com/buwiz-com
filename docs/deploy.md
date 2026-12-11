@@ -1955,7 +1955,9 @@ the Linux x64 DEB. Phones are store-only; Android and iOS never fall back
 to a file. `?kind=deb` and so on ask for a particular desktop installer
 file. A desktop platform with no file says "Coming soon". Each download is
 counted per app, version, file and Manila day in `download_counts` (`app` is
-`ebirforms`); store clicks use arch `store` and the store name as kind.
+`ebirforms`); store clicks use arch `store` and the store name as kind. A
+store redirect never waits for `latest.json`; its count uses the last version
+already in memory, or an empty version before one is known.
 
 If the bucket can't be reached or `latest.json` is broken, the server keeps
 the last good one, or says "Coming soon" if it never had one. File names

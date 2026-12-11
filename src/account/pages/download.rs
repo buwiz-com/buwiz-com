@@ -17,8 +17,8 @@ use crate::base::config::StoreLinks;
 use crate::sites::canonical::is_app_host;
 use crate::sites::downloads::{self, Arch, File, Kind, Platform, Release, Store, guess_platform};
 
-pub(super) const TITLE: &str = "Download Buwiz for iPhone, iPad, Windows, macOS, Linux and Android";
-pub(super) const DESCRIPTION: &str = "Get the Buwiz app from the App Store, Microsoft Store or Google Play, or download the desktop installer, with each installer's SHA-256 to check it against.";
+pub(super) const TITLE: &str = "Download Buwiz";
+pub(super) const DESCRIPTION: &str = "Download the Buwiz app.";
 
 #[page("/download")]
 pub async fn download_page(cx: &Cx) -> Result<impl View> {
@@ -34,9 +34,12 @@ pub async fn download_page(cx: &Cx) -> Result<impl View> {
             Some(at) => format!("Version {}, released {}. Free with your Buwiz account.", release.version, date(at)),
             None => format!("Version {}. Free with your Buwiz account.", release.version),
         },
-        None => {
-            "Get Buwiz from its official stores. Desktop installers will be here when a version is released.".to_owned()
-        }
+        None => match live_store_list(&stores) {
+            Some(stores) => {
+                format!("Get Buwiz from {stores}. Desktop installers will be here when a version is released.")
+            }
+            None => "Desktop installers will be here when a version is released.".to_owned(),
+        },
     };
     let released = release.is_some();
     let forms_origin = state(cx).config.forms_origin.clone();
@@ -74,6 +77,30 @@ pub async fn download_page(cx: &Cx) -> Result<impl View> {
             footer()
         </main>
     })
+}
+
+/// The live stores in words, for the no-release lead. This follows the
+/// same live flags as the cards, so a store in review is never promised.
+fn live_store_list(stores: &StoreLinks) -> Option<String> {
+    let mut names = Vec::new();
+    if stores.app_store.live {
+        names.push("the App Store");
+    }
+    if stores.mac_app_store.live {
+        names.push("the Mac App Store");
+    }
+    if stores.microsoft_store.live {
+        names.push("the Microsoft Store");
+    }
+    if stores.google_play.live {
+        names.push("Google Play");
+    }
+    match names.len() {
+        0 => None,
+        1 => Some(names[0].to_owned()),
+        2 => Some(format!("{} and {}", names[0], names[1])),
+        count => Some(format!("{} and {}", names[..count - 1].join(", "), names[count - 1])),
+    }
 }
 
 /// The installer a desktop platform offers, and the explicit counted link
@@ -153,6 +180,7 @@ async fn platform_card(
                         script: script,
                         forms_origin: forms_origin.clone(),
                         button: button.clone(),
+                        platform_name: name,
                     )
                 }
             } else if let Some((file, href, others, version)) = installer {
@@ -165,6 +193,7 @@ async fn platform_card(
                     script: script,
                     forms_origin: forms_origin.clone(),
                     button: button.clone(),
+                    platform_name: name,
                 )
             } else {
                 <p class="dl-soon">(coming)</p>
@@ -197,10 +226,11 @@ async fn installer_details(
     script: bool,
     forms_origin: String,
     button: String,
+    platform_name: &'static str,
 ) -> Result<impl View> {
     Ok(view! {
         if secondary {
-            <p class="dl-or"><a href=(href)>"Or download the installer"</a></p>
+            <p class="dl-or"><a href=(href) aria-label=(format!("Download the {platform_name} installer"))>"Or download the installer"</a></p>
         } else {
             <a class="btn btn-solid" href=(href)>
                 icon(name: "download")
@@ -213,7 +243,7 @@ async fn installer_details(
             install_line(origin: forms_origin)
         }
         if !others.is_empty() {
-            <ul class="dl-others" aria-label="Other installer files">
+            <ul class="dl-others" aria-label=(format!("Other files for {platform_name}"))>
                 for other in others {
                     <li><a href=(other.route())>(short_label(&other))</a> <span>(size(other.size))</span></li>
                 }
@@ -251,7 +281,25 @@ fn size(bytes: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::size;
+    use super::{live_store_list, size};
+    use crate::base::config::StoreLinks;
+
+    #[test]
+    fn the_no_release_store_list_follows_the_live_flags() {
+        let mut stores = StoreLinks::default();
+        assert_eq!(live_store_list(&stores).as_deref(), Some("the App Store and the Microsoft Store"));
+
+        stores.app_store.live = false;
+        stores.microsoft_store.live = false;
+        assert_eq!(live_store_list(&stores), None);
+
+        stores.google_play.live = true;
+        assert_eq!(live_store_list(&stores).as_deref(), Some("Google Play"));
+
+        stores.microsoft_store.live = true;
+        stores.mac_app_store.live = true;
+        assert_eq!(live_store_list(&stores).as_deref(), Some("the Mac App Store, the Microsoft Store and Google Play"));
+    }
 
     #[test]
     fn sizes_read_in_megabytes() {

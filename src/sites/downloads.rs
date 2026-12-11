@@ -547,6 +547,13 @@ impl Downloads {
         self.app
     }
 
+    /// The version already in memory, without asking for `latest.json`.
+    /// Store redirects use this label only: they never wait for the
+    /// manifest. Before the first manifest is known there is no version.
+    pub fn last_known_version(&self) -> Option<String> {
+        self.cache.lock().expect("downloads cache").release.as_ref().map(|release| release.version.clone())
+    }
+
     /// The released version, or `None` while nothing is. A failed refresh
     /// keeps the last good manifest; one request asks at a time, and the
     /// others meanwhile get what is kept.

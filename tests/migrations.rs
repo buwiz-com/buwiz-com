@@ -3233,3 +3233,92 @@ async fn migration_30_up_and_down(db: PgPool) {
     MIGRATOR.run(&db).await.unwrap();
     assert_eq!(versions(&db).await, embedded());
 }
+
+fn release_before_31() -> Migrator {
+    Migrator {
+        migrations: Cow::Owned(MIGRATOR.iter().filter(|migration| migration.version <= 30).cloned().collect()),
+        ..Migrator::DEFAULT
+    }
+}
+
+/// Migration 31 (every accepted signature): up adds the table and gives
+/// each stored confirmation its own signature's row; the down file by hand
+/// restores migration 30's schema exactly, its own versions row with it.
+/// A row with other bytes than its confirmation's signature blocks the
+/// down file, changing nothing; the confirmation's own row does not.
+#[sqlx::test(migrations = false)]
+async fn migration_31_up_and_down(db: PgPool) {
+    release_before_31().run(&db).await.unwrap();
+    let schema_before = schema(&db).await;
+    let ana = id(&db, "INSERT INTO accounts (email) VALUES ('ana@example.test') RETURNING id").await;
+    let claim = id(
+        &db,
+        &format!(
+            "INSERT INTO tin_claims (account_id, kind, tin_root, branch_code, registered_name, status, decided_at, verified_by)
+             VALUES ('{ana}', 'business', '000777001', '00000', 'ANA CORP', 'approved', now(), 'staff') RETURNING id"
+        ),
+    )
+    .await;
+    let confirmation = Uuid::new_v4();
+    exec(
+        &db,
+        &format!(
+            "INSERT INTO tin_confirmations (id, claim_id, delivery_id, signature, raw_nonce, raw_ciphertext,
+                                           file_name, received_at, signing_domain, size_bytes)
+             VALUES ('{confirmation}', '{claim}', 'push-1', '\\x01', '\\x02', '\\x03', 'name', now(), 'bir.gov.ph', 10)"
+        ),
+    )
+    .await;
+
+    // Up: the stored confirmation gets its own signature's row.
+    MIGRATOR.run(&db).await.unwrap();
+    assert_eq!(versions(&db).await, embedded());
+    let rows: Vec<(Vec<u8>, Uuid)> =
+        sqlx::query_as("SELECT signature, confirmation_id FROM tin_confirmation_signatures")
+            .fetch_all(&db)
+            .await
+            .unwrap();
+    assert_eq!(rows, vec![(vec![1u8], confirmation)]);
+    MIGRATOR.undo(&db, 31).await.unwrap();
+    assert_eq!(versions(&db).await, embedded_through(31));
+    let refused = release_before_31().run(&db).await.unwrap_err();
+    assert!(matches!(refused, sqlx::migrate::MigrateError::VersionMissing(31)), "{refused}");
+
+    // A second signature blocks the down file, changing nothing.
+    exec(
+        &db,
+        &format!(
+            "INSERT INTO tin_confirmation_signatures (signature, confirmation_id) VALUES ('\\x09', '{confirmation}')"
+        ),
+    )
+    .await;
+    let mut tx = db.begin().await.unwrap();
+    let by_hand = sqlx::raw_sql(include_str!("../migrations/0031_tin_confirmation_signatures.down.sql"))
+        .execute(&mut *tx)
+        .await
+        .unwrap_err();
+    assert!(by_hand.to_string().contains("refusing to roll back"), "{by_hand}");
+    drop(tx);
+    assert!(
+        schema(&db).await.iter().any(|line| line.contains("tin_confirmation_signatures")),
+        "the refusal changed nothing"
+    );
+    assert_eq!(versions(&db).await, embedded_through(31));
+
+    // That row out, the down file by hand restores the schema before
+    // exactly, its own row with it, and the confirmation stays.
+    exec(&db, "DELETE FROM tin_confirmation_signatures WHERE signature = '\\x09'").await;
+    let mut tx = db.begin().await.unwrap();
+    sqlx::raw_sql(include_str!("../migrations/0031_tin_confirmation_signatures.down.sql"))
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(versions(&db).await, embedded_through(30));
+    assert_eq!(schema(&db).await, schema_before, "the schema before 31 is restored exactly");
+    let kept: i64 = sqlx::query_scalar("SELECT count(*) FROM tin_confirmations").fetch_one(&db).await.unwrap();
+    assert_eq!(kept, 1);
+    release_before_31().run(&db).await.unwrap();
+    MIGRATOR.run(&db).await.unwrap();
+    assert_eq!(versions(&db).await, embedded());
+}

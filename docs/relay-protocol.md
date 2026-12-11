@@ -1416,16 +1416,17 @@ the file name.
 | `201` `{"confirmation":{"id":"…"}}` | Stored, past 1,000 confirmations on the row too (D45) |
 | `503 try_later` | At any step: the BIR's signing key could not be fetched for now (D44), a return the mail may confirm has been `sending` for less than 10 minutes (D45), or the database failed |
 
-"The same mail" means the same signature bytes (the `b=` value decoded) in
-a signature D44 accepts, any of them when it accepts several. A mail D44
-refuses at this push, as after a change of the BIR's key, is also the same
-mail when its `delivery_id` is stored with the bytes of one of its
-`d=bir.gov.ph` signatures: that needs no key, and a key that cannot be
-fetched still answers `503 try_later`. A different mail under a stored
-`delivery_id` is `422 delivery_conflict`. Two pushes of one mail at the
-same time end as one `201` and one `200`. A `2xx` goes out only after the
-commit. The push's signature is compared in constant time, and the body is
-read only up to the limit.
+"The same mail" means a signature D44 accepts whose bytes (the `b=` value
+decoded) are stored: every signature D44 accepts on a mail it stores is
+kept, so a mail signed twice is the same mail by either, even when it
+comes back with only one. A mail D44 refuses at this push, as after a
+change of the BIR's key, is also the same mail when its `delivery_id` is
+stored with the bytes of one of its `d=bir.gov.ph` signatures: that needs
+no key, and a key that cannot be fetched still answers `503 try_later`. A
+different mail under a stored `delivery_id` is `422 delivery_conflict`.
+Two pushes of one mail at the same time end as one `201` and one `200`. A
+`2xx` goes out only after the commit. The push's signature is compared in
+constant time, and the body is read only up to the limit.
 
 ### 11.3 What the mail server does with the answer
 

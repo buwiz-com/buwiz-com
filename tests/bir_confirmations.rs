@@ -1791,3 +1791,24 @@ async fn a_mail_stored_with_one_signature_repeats_when_a_second_comes_first(db: 
     let count: i64 = sqlx::query_scalar("SELECT count(*) FROM tin_confirmations").fetch_one(&site.db).await.unwrap();
     assert_eq!(count, 1);
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_signature_header_given_twice_is_stored_once_and_repeats(db: PgPool) {
+    let (site, _, _) = ready(&db).await;
+    // The same signature header twice verifies twice: its bytes are one
+    // signature, stored once.
+    let raw = plain_mail(&good_body());
+    let signer = DkimSigner::from_key(rsa_key(&keys().rsa2048))
+        .domain("bir.gov.ph")
+        .selector(SELECTOR)
+        .headers(SIGNED.iter().copied());
+    let header = signer.sign(&raw).unwrap().to_header();
+    let mut mail = format!("{header}{header}").into_bytes();
+    mail.extend_from_slice(&raw);
+    let first = push_mail(&site, "twice", &mail).await;
+    assert_eq!(first.status(), StatusCode::CREATED);
+    let id = confirmation_id(first).await;
+    let again = push_mail(&site, "twice-again", &mail).await;
+    assert_eq!(again.status(), StatusCode::OK);
+    assert_eq!(confirmation_id(again).await, id);
+}

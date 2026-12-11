@@ -1883,6 +1883,41 @@ the previous binaries back, as [above](#putting-the-previous-binaries-back).
 **The push stays dark** until `TIN_PUSH_SECRET` is set: set it only once
 the privacy policy's first change for the confirmations is live.
 
+## Migration 31 (every accepted signature)
+
+The release that keeps every signature of a stored confirmation runs
+migration 31 when it starts. It adds one table and changes nothing on an
+existing one:
+
+- `tin_confirmation_signatures` holds the decoded `b=` of each signature
+  D44 accepted on a stored confirmation, each unique, pointing at the
+  confirmation and deleted with it. The migration gives each confirmation
+  already stored the row of its own `signature`.
+
+The locks it needs: the foreign key takes SHARE ROW EXCLUSIVE on
+`tin_confirmations`, which waits for open transactions on it; the
+10-second lock timeout bounds the wait, as with every migration.
+
+**Start order** as for every release.
+
+**Rolling back.** The down file refuses while any row holds bytes other
+than its confirmation's own `signature` — the release before knows a mail
+only by that one, and would store the same mail a second time when it
+comes back with only another. Read-only, the count:
+```sql
+SELECT count(*) FROM tin_confirmation_signatures s
+JOIN tin_confirmations c ON c.id = s.confirmation_id
+WHERE s.signature <> c.signature;
+```
+With rows there, decide: deleting them lets the release before store such
+a mail twice. Then:
+```sh
+python3 /root/buwiz-psql.py down migrations/0031_tin_confirmation_signatures.down.sql
+```
+It drops the table and deletes its own `_sqlx_migrations` row; the
+confirmations stay. Then Migration 30's rollback, or put the previous
+binaries back, as [above](#putting-the-previous-binaries-back).
+
 ## Cloudflare rules for sign-in
 
 Set in the Cloudflare dashboard on the buwiz.com zone, not by this

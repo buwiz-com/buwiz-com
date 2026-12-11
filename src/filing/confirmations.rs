@@ -152,29 +152,34 @@ async fn checked(state: &AppState, request: Request) -> Result<Response, ApiErro
         Answer::TryLater => return Err(try_later()),
     };
 
-    // 7. Repeats: the same mail is the same decoded `b=`, in any of its
-    // signatures that verify, so a mail signed twice is known whichever
-    // signature comes first this time.
-    if let Some(accepted) = &accepted {
-        let row: Option<(Uuid,)> = sqlx::query_as("SELECT id FROM tin_confirmations WHERE signature = ANY($1)")
-            .bind(&accepted.signatures)
-            .fetch_optional(&state.db)
-            .await?;
-        if let Some((id,)) = row {
-            return Ok(stored_response(StatusCode::OK, id));
-        }
+    // 7. Repeats: the same mail is the same decoded `b=`. Every signature
+    // that verified is stored, so a mail signed twice is known by any one
+    // it still carries, whichever comes first this time.
+    if let Some(accepted) = &accepted
+        && let Some(id) = stored_under(&state.db, &accepted.signatures).await?
+    {
+        return Ok(stored_response(StatusCode::OK, id));
     }
-    let by_delivery: Option<(Uuid, Vec<u8>)> =
-        sqlx::query_as("SELECT id, signature FROM tin_confirmations WHERE delivery_id = $1")
-            .bind(&delivery_id)
-            .fetch_optional(&state.db)
-            .await?;
-    if let Some((id, stored)) = by_delivery {
+    let by_delivery: Option<(Uuid,)> = sqlx::query_as("SELECT id FROM tin_confirmations WHERE delivery_id = $1")
+        .bind(&delivery_id)
+        .fetch_optional(&state.db)
+        .await?;
+    if let Some((id,)) = by_delivery {
         // A refused mail can still be the same mail: the key record gone or
-        // the signature's own x= passed, the b= no longer verifies, but the
+        // the signature's own x= passed, the b= no longer verifies, but a
         // stored signature is one of its decoded d=bir.gov.ph b= values.
-        if accepted.is_none() && bir_mail::bir_signatures(&raw).contains(&stored) {
-            return Ok(stored_response(StatusCode::OK, id));
+        if accepted.is_none() {
+            let known: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM tin_confirmation_signatures
+                                WHERE confirmation_id = $1 AND signature = ANY($2))",
+            )
+            .bind(id)
+            .bind(bir_mail::bir_signatures(&raw))
+            .fetch_one(&state.db)
+            .await?;
+            if known {
+                return Ok(stored_response(StatusCode::OK, id));
+            }
         }
         return Err(client(StatusCode::UNPROCESSABLE_ENTITY, "delivery_conflict", "another mail has this delivery id"));
     }
@@ -200,6 +205,14 @@ async fn checked(state: &AppState, request: Request) -> Result<Response, ApiErro
     store(state, delivery_id, received_at, &root, raw, accepted, file_name).await
 }
 
+/// The confirmation stored under any of `signatures` (D45).
+async fn stored_under(db: &PgPool, signatures: &[Vec<u8>]) -> sqlx::Result<Option<Uuid>> {
+    sqlx::query_scalar("SELECT confirmation_id FROM tin_confirmation_signatures WHERE signature = ANY($1) LIMIT 1")
+        .bind(signatures)
+        .fetch_optional(db)
+        .await
+}
+
 /// One approved row of the root, read `FOR SHARE` (D45).
 struct ClaimRow {
     id: Uuid,
@@ -217,9 +230,9 @@ struct Candidate {
 }
 
 /// D45, in one transaction: the row, its lock, the ticket match, the
-/// sealed insert and the cap. A unique violation at insert means another
-/// push stored the mail meanwhile: read the stored row and answer as a
-/// repeat (§11.2).
+/// sealed insert with every accepted signature, and the cap. A unique
+/// violation at insert means another push stored the mail meanwhile: read
+/// the stored row and answer as a repeat (§11.2).
 async fn store(
     state: &AppState,
     delivery_id: String,
@@ -356,7 +369,8 @@ async fn store(
     }
 
     // 5. The insert: the raw mail sealed with the document key, bound to
-    // the confirmation's id and its row (D26).
+    // the confirmation's id and its row (D26), then each signature that
+    // verified, so the mail is known again by any of them.
     let id = Uuid::new_v4();
     let (nonce, ciphertext) =
         crypto::seal(&state.config.document_key, &context(id, claim_id), &raw).map_err(ApiError::Internal)?;
@@ -383,6 +397,19 @@ async fn store(
     .bind(ticket_jti)
     .execute(&mut *tx)
     .await;
+    let inserted = match inserted {
+        Ok(_) => {
+            sqlx::query(
+                "INSERT INTO tin_confirmation_signatures (signature, confirmation_id)
+                 SELECT signature, $2 FROM unnest($1::bytea[]) AS signature",
+            )
+            .bind(&accepted.signatures)
+            .bind(id)
+            .execute(&mut *tx)
+            .await
+        }
+        Err(error) => Err(error),
+    };
     if let Err(error) = inserted {
         let unique = matches!(&error, sqlx::Error::Database(db) if db.is_unique_violation());
         if !unique {
@@ -391,11 +418,7 @@ async fn store(
         // Another push stored the mail meanwhile: answer as a repeat.
         drop(error);
         let _ = tx.rollback().await;
-        let stored: Option<(Uuid,)> = sqlx::query_as("SELECT id FROM tin_confirmations WHERE signature = ANY($1)")
-            .bind(&accepted.signatures)
-            .fetch_optional(&state.db)
-            .await?;
-        if let Some((id,)) = stored {
+        if let Some(id) = stored_under(&state.db, &accepted.signatures).await? {
             return Ok(stored_response(StatusCode::OK, id));
         }
         let conflicting: Option<(Uuid,)> = sqlx::query_as("SELECT id FROM tin_confirmations WHERE delivery_id = $1")

@@ -47,8 +47,9 @@ pub struct Accepted {
     /// The accepted signature's decoded `b=` bytes: the repeat key and
     /// the stored `signature` (D45).
     pub signature: Vec<u8>,
-    /// The decoded `b=` of every signature that counts, the accepted one
-    /// first: a mail signed twice repeats under either (D45).
+    /// The decoded `b=` of every signature that counts, each once, the
+    /// accepted one first: all are stored, so a mail signed twice repeats
+    /// under either (D45).
     pub signatures: Vec<Vec<u8>>,
     /// The accepted signature's `d=` (`bir.gov.ph` when it counts).
     pub signing_domain: String,
@@ -427,9 +428,17 @@ pub async fn check(checker: &Checker, raw: &[u8], envelope_to: &str, received_at
         .filter(|signature| candidate(signature, has_ct, has_cte))
         .collect();
     if let Some(first) = passed.first() {
+        // A signature header given twice verifies twice: its bytes count
+        // once, as each is stored under a unique key.
+        let mut signatures: Vec<Vec<u8>> = Vec::with_capacity(passed.len());
+        for signature in &passed {
+            if !signatures.contains(&signature.b) {
+                signatures.push(signature.b.clone());
+            }
+        }
         return Answer::Accepted(Box::new(Accepted {
             signature: first.b.clone(),
-            signatures: passed.iter().map(|signature| signature.b.clone()).collect(),
+            signatures,
             signing_domain: first.d.clone(),
             lines: read_lines(&parsed),
         }));

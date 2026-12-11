@@ -1409,13 +1409,12 @@ the file name.
 | `200` `{"confirmation":{"id":"…"}}` | The same `delivery_id` with the same mail, or the same mail under another `delivery_id`, is already stored |
 | `422 delivery_conflict` | The same `delivery_id` with a different mail is already stored |
 | `422 not_bir` | Not the BIR's mail (D44) |
-| `422 not_confirmation` | No `File name:` line D44 can read |
-| `422 file_tin_mismatch` | The file name's TIN is not the address's root |
+| `422 not_confirmation` | No `File name:` line (D44) |
+| `422 file_tin_mismatch` | The file name reads (D44) and its TIN is not the address's root |
 | `404 no_address` | No approved row holds the root (D45) |
-| `404 no_owner` | No approved row holds the file name's branch (D45) |
-| `422 too_many` | The row already keeps 1,000 confirmations (D45) |
+| `404 no_owner` | No approved row holds the file name's branch, or the head office for a name that gives none (D45) |
 | `201` `{"confirmation":{"id":"…"}}` | Stored |
-| `503 try_later` | At any step: the BIR's signing key could not be fetched for now (D44), or the database failed |
+| `503 try_later` | At any step: the BIR's signing key could not be fetched for now (D44), a return the mail may confirm is still being sent (D45), or the database failed |
 
 "The same mail" means the same `b=` value in the signature D44 accepts. Two
 pushes of one mail at the same time end as one `201` and one `200`. A `2xx`
@@ -1439,6 +1438,7 @@ nothing as long as both sides match again within those 30 days.
 
 ### 11.4 What the Gatekeeper keeps and logs
 
-It stores the mail as D45 says and keeps it as D46 says. Its log lines
-name the confirmation id and the `delivery_id`, never the root, the
-address, the file name or the mail (D50).
+It stores the mail as D45 says and keeps it as D46 says; a row past 1,000
+confirmations raises a staff alert (D45). Its log lines name the
+confirmation id and the `delivery_id`, never the root, the address, the
+file name or the mail (D50).

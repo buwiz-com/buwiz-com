@@ -234,7 +234,7 @@ fn notice_refusal(notice: Notice) -> Refusal {
         | Notice::Need2303
         | Notice::NeedId => StatusCode::CONFLICT,
         // A PDF selfie is a type refusal of the `file_type` family: the
-        // closed list of section 8.8 knows no photos-only code.
+        // closed list of section 8.7 knows no photos-only code.
         _ => StatusCode::BAD_REQUEST,
     };
     // Photos-only reads as file_type in the API's closed list.
@@ -350,7 +350,7 @@ pub async fn delete_profile(
     claims::delete(&state.db, &state.documents, claim_id, &bearer.account, claims::By::Owner).await.map_err(
         |error| match error {
             claims::DecideError::Refused(notice) => {
-                if notice == Notice::ClaimNotDeletable {
+                if notice == Notice::ClaimNotDeletable || notice == Notice::ClaimKeepsReturns {
                     Refusal::Api(ApiError::conflict("claim_not_deletable", Notice::ClaimNotDeletable.message()))
                 } else {
                     notice_refusal(notice)

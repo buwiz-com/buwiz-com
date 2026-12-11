@@ -752,7 +752,7 @@ there is no second create endpoint.
 Every endpoint here is the BIR app's alone (`Bearer::require_app`): a
 token of any other scope gets `403 insufficient_scope`. Errors have the
 shape `{"error":{"code":"…","message":"…"}}` with a code from the closed
-list of section 8.8. Times are integers, Unix seconds. Types are judged
+list of section 8.7. Times are integers, Unix seconds. Types are judged
 from the file's bytes, never the headers: `selfie` takes an image only
 (JPEG, PNG, WebP, HEIC); every other kind an image or a PDF. At most 10 MB
 a file. The kinds are the stored ones: `tin_id`, `selfie`, `national_id`,
@@ -957,7 +957,21 @@ tin_already_active`, `tin_already_added`, `claim_already_pending`,
 `too_many_unverified`) are as before, and every endpoint of section 8
 works on the row it makes.
 
-### 8.7 Deleting the row
+### 8.7 The error codes
+
+`400`: `bad_request`, `bad_tin`, `name_missing`, `name_too_long`,
+`test_tin`, `wrong_documents`, `file_type`. `403`: `insufficient_scope`,
+`account_practice`, `account_banned`. `404`: `not_found` (any id or kind
+not the caller's own). `409`: `tin_already_active`, `tin_already_added`,
+`claim_already_pending`, `too_many_unverified`, `files_locked`,
+`file_required`, `fix_needs_change`, `need_tin_id`, `need_selfie`,
+`need_2303`, `need_id`, `claim_not_deletable`. `413`: `file_too_big`
+(in the same shape, never plain text). `429`: `rate_limited` with
+`Retry-After`, per sign-in: creates 10/hour, writes 60/hour, sends
+10/hour, hand-offs 5/hour, reads 120/10 minutes, the hand-off's own
+read 300/10 minutes.
+
+### 8.8 Deleting the row
 
 ```http
 DELETE /api/tax-profiles/{id}
@@ -970,22 +984,11 @@ TINs' own — a row `unverified`, `pending`, `needs_fix`, `rejected` or
 row that was ever active stays with the returns sent for it; the website
 removes the TIN instead). An id that is not the caller's own answers
 `404` as everywhere in this section, and a practice account may delete as
-it may add. The row's papers (row and object), phone links and asks go
-with it; its live grants write `ended` first, in the same transaction
-(section 10). Answer `204`, no body.
-
-### 8.8 The error codes
-
-`400`: `bad_request`, `bad_tin`, `name_missing`, `name_too_long`,
-`test_tin`, `wrong_documents`, `file_type`. `403`: `insufficient_scope`,
-`account_practice`, `account_banned`. `404`: `not_found` (any id or kind
-not the caller's own). `409`: `tin_already_active`, `tin_already_added`,
-`claim_already_pending`, `too_many_unverified`, `files_locked`,
-`file_required`, `fix_needs_change`, `need_tin_id`, `need_selfie`,
-`need_2303`, `need_id`, `claim_not_deletable`. `413`: `file_too_big` (in the same shape, never
-plain text). `429`: `rate_limited` with `Retry-After`, per sign-in:
-creates 10/hour, writes 60/hour, sends 10/hour, hand-offs 5/hour, reads
-120/10 minutes, the hand-off's own read 300/10 minutes.
+it may add. A row with a ticket or a return of its own (a grantee's,
+sent through a `file` grant, section 10) stays with them: `409
+claim_not_deletable` there too. The row's papers (row and object), phone
+links and asks go with it; its live grants write `ended` first, in the
+same transaction (section 10). Answer `204`, no body.
 
 ## 9. Tax profile details
 
@@ -1315,5 +1318,3 @@ answered, taken back, invited, invite accepted, declined, revoked or
 expired, an ask expired (the lazy 30-day one, or the row's own end),
 role changed, grant revoked, left, ended, and each ticket or v1 return
 made under a grant (sender, owner, grant, both rows, ticket or return).
-
-

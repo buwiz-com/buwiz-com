@@ -468,7 +468,15 @@ async fn save(
     let stored = store_documents(&mut tx, store, key, claim_id, checked, &mut uploaded).await;
     let committed = match stored {
         Ok(_) => tx.commit().await.map_err(SubmitError::from),
-        Err(error) => Err(error),
+        Err(error) => {
+            // End the transaction before the cleanup, so the cleanup never
+            // holds two pool connections and this transaction's row locks
+            // at once.
+            if let Err(rollback) = tx.rollback().await {
+                tracing::warn!(error = ?rollback, "could not roll back a failed save");
+            }
+            Err(error)
+        }
     };
     if let Err(error) = committed {
         // The rows rolled back; drop the objects that made it to storage.
@@ -528,7 +536,15 @@ pub async fn send_papers(
     let stored = store_documents(&mut tx, store, key, claim_id, checked, &mut uploaded).await;
     let committed = match stored {
         Ok(_) => tx.commit().await.map_err(SubmitError::from),
-        Err(error) => Err(error),
+        Err(error) => {
+            // End the transaction before the cleanup, so the cleanup never
+            // holds two pool connections and this transaction's row locks
+            // at once.
+            if let Err(rollback) = tx.rollback().await {
+                tracing::warn!(error = ?rollback, "could not roll back a failed save");
+            }
+            Err(error)
+        }
     };
     if let Err(error) = committed {
         delete_leftover_objects(db, store, &uploaded).await;
@@ -632,7 +648,15 @@ pub async fn resend(
     let stored = store_documents(&mut tx, store, key, claim_id, checked, &mut uploaded).await;
     let committed = match stored {
         Ok(_) => tx.commit().await.map_err(SubmitError::from),
-        Err(error) => Err(error),
+        Err(error) => {
+            // End the transaction before the cleanup, so the cleanup never
+            // holds two pool connections and this transaction's row locks
+            // at once.
+            if let Err(rollback) = tx.rollback().await {
+                tracing::warn!(error = ?rollback, "could not roll back a failed save");
+            }
+            Err(error)
+        }
     };
     if let Err(error) = committed {
         delete_leftover_objects(db, store, &uploaded).await;
@@ -1950,10 +1974,10 @@ pub async fn upkeep(db: &PgPool, store: &DocumentStore) -> sqlx::Result<()> {
 }
 
 /// Object deletes that failed at their purge, delete or rollback: retry
-/// them now, last in the upkeep so a hung store cannot hold the other
-/// upkeeps up. The oldest untried first, failures to the back of the
-/// rotation — a key that keeps failing can't starve the rest — and the
-/// whole pass within a time budget. A record drops only once the store
+/// them now, last in the upkeep. The oldest untried first, failures to the
+/// back of the rotation — a key that keeps failing can't starve the rest —
+/// and the whole pass within a time budget: the budget is what keeps a
+/// hung store from holding up the upkeeps that follow in the hourly loop. A record drops only once the store
 /// confirms the object is gone — deleting a missing object already
 /// counts as done — so "deleted" holds even against a store that was
 /// down at the worst moment. An error looking up live papers ends the
@@ -2047,7 +2071,7 @@ async fn without_live(db: &PgPool, keys: &[String]) -> sqlx::Result<Vec<String>>
             let id = key.rsplit('/').next().and_then(|last| Uuid::parse_str(last).ok());
             let skip = id.is_some_and(|id| live.contains(&id));
             if skip {
-                tracing::warn!(%key, "not deleting an object a live paper uses; its record is cleared");
+                tracing::warn!(%key, "not deleting an object a live paper uses");
             }
             !skip
         })
@@ -2088,10 +2112,11 @@ pub(crate) async fn delete_objects(db: &PgPool, store: &DocumentStore, keys: &[S
     }
 }
 
-/// Deletes `keys` from the store after a rollback — the rows never landed,
-/// so no trigger saw them: keys the store refuses go into
+/// Deletes `keys` from the store after a rollback — the rows normally
+/// never landed, so no trigger saw them: keys the store refuses go into
 /// `document_object_retries` here, exactly what the trigger writes for the
-/// paths that have a row.
+/// paths that have a row. The live-paper check stays: a key listed before
+/// its PUT can name another claim's live paper.
 pub async fn delete_leftover_objects(db: &PgPool, store: &DocumentStore, keys: &[String]) {
     if keys.is_empty() {
         return;
@@ -2109,7 +2134,11 @@ pub async fn delete_leftover_objects(db: &PgPool, store: &DocumentStore, keys: &
             .execute(db)
             .await
             {
-                tracing::error!(error = ?error, "could not record the leftover object keys");
+                tracing::error!(
+                    error = ?error,
+                    keys = ?keys,
+                    "could not record the leftover object keys; delete each object by hand — check first whether                      the key's document row (the key's last segment) exists and is unpurged: a live paper's object                      is never deleted"
+                );
             }
             return;
         }

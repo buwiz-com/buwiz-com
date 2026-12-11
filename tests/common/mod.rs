@@ -572,6 +572,7 @@ pub struct FakeObjects(
     Arc<Mutex<HashMap<String, Vec<u8>>>>,
     Arc<std::sync::atomic::AtomicBool>,
     Arc<Mutex<std::collections::HashSet<String>>>,
+    Arc<std::sync::atomic::AtomicBool>,
 );
 
 impl FakeObjects {
@@ -583,6 +584,12 @@ impl FakeObjects {
 
     /// Serves the store on a free port; returns it and a [`DocumentStore`]
     /// that talks to it.
+    /// Makes every PUT store the object and then answer 500 (`on` true):
+    /// an answer lost on the wire, for the key-before-the-PUT proof.
+    pub fn lose_put_answers(&self, on: bool) {
+        self.3.store(on, std::sync::atomic::Ordering::Relaxed);
+    }
+
     /// Makes DELETEs of exactly these keys answer 500, however the global
     /// switch stands: the rotation test's lever.
     pub fn fail_keys(&self, keys: &[&str]) {
@@ -597,6 +604,7 @@ impl FakeObjects {
         let shared = objects.0.clone();
         let failing = objects.1.clone();
         let failing_keys = objects.2.clone();
+        let put_lost = objects.3.clone();
         let app = axum::Router::new().route(
             "/{*key}",
             axum::routing::any(move |method: Method, uri: Uri, body: Bytes| {
@@ -606,7 +614,12 @@ impl FakeObjects {
                     let path = uri.path().to_owned();
                     match method {
                         Method::PUT => {
-                            objects.insert(path, body.to_vec());
+                            objects.insert(path.clone(), body.to_vec());
+                            if put_lost.load(std::sync::atomic::Ordering::Relaxed) {
+                                // Stored, but the answer never reaches the
+                                // client: an answer lost on the wire.
+                                return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+                            }
                             StatusCode::OK.into_response()
                         }
                         Method::GET => match objects.get(&path) {

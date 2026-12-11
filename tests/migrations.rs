@@ -3114,6 +3114,10 @@ async fn migration_29_up_and_down(db: PgPool) {
 
     MIGRATOR.run(&db).await.unwrap();
     assert_eq!(versions(&db).await, embedded());
+    MIGRATOR.undo(&db, 29).await.unwrap();
+    assert_eq!(versions(&db).await, embedded_through(29));
+    let refused = release_before_29().run(&db).await.unwrap_err();
+    assert!(matches!(refused, sqlx::migrate::MigrateError::VersionMissing(29)), "{refused}");
     assert!(schema(&db).await.iter().any(|line| line.contains("document_object_retries")));
 
     // A pending record blocks the down file, changing nothing.

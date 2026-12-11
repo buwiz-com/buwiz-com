@@ -121,7 +121,7 @@ async fn a_business_resend_checks_the_required_papers(db: PgPool) {
     let fix_page = format!("/tins/claims/{claim}/fix");
     let names_only = [("registered_name", Text("SANTOS, ANA"))];
     let refused = location(&site.upload(&resend, &cookie, &names_only).await);
-    assert!(refused.starts_with(&format!("{fix_page}?notice=need_")), "{refused}");
+    assert_eq!(refused, format!("{fix_page}?notice=need_2303"), "{refused}");
     assert_eq!(site.claim_status(claim).await, "needs_fix");
 }
 
@@ -384,9 +384,9 @@ async fn a_purges_failed_delete_is_retried_by_the_upkeep(db: PgPool) {
 
 /// The rollback cleanups write their failures into the retry table by hand —
 /// they have no row for the trigger. Here a failing BEFORE INSERT trigger on
-/// claim_documents rolls the transaction back after the first paper's
-/// object is stored; its key lands in the table, and the upkeep clears it
-/// once the store heals.
+/// claim_documents rolls the transaction back after both papers' objects are
+/// stored; both keys land in the table, and the upkeep clears them once the
+/// store heals.
 #[sqlx::test(migrations = "./migrations")]
 async fn a_rollback_cleanups_failed_delete_is_retried(db: PgPool) {
     let (objects, store) = FakeObjects::start().await;
@@ -649,4 +649,115 @@ async fn a_lookup_error_records_every_leftover_key(db: PgPool) {
         sqlx::query_scalar("SELECT count(*) FROM document_object_retries").fetch_one(&site.db).await.unwrap();
     assert_eq!(recorded, 2, "every key is recorded for the upkeep");
     assert!(objects.has(&one) && objects.has(&two), "nothing is deleted");
+}
+
+/// The healthy-store variant: the rollback cleanup deletes both objects and
+/// records nothing — the retry table is only for failures.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_rollback_cleanup_on_a_healthy_store_leaves_nothing(db: PgPool) {
+    let (objects, store) = FakeObjects::start().await;
+    let site = Site::with_store(db, store);
+    let (_ana, cookie) = site.person("ana@example.test").await;
+    sqlx::raw_sql(
+        "CREATE FUNCTION fail_second_paper() RETURNS trigger AS $$
+         BEGIN
+             IF (SELECT count(*) FROM claim_documents WHERE claim_id = NEW.claim_id) >= 1 THEN
+                 RAISE EXCEPTION 'injected failure';
+             END IF;
+             RETURN NEW;
+         END;
+         $$ LANGUAGE plpgsql;
+         CREATE TRIGGER fail_second_paper BEFORE INSERT ON claim_documents FOR EACH ROW EXECUTE FUNCTION fail_second_paper()",
+    )
+    .execute(&site.db)
+    .await
+    .unwrap();
+    let parts = [
+        ("kind", Text("personal")),
+        ("tin", Text("123456789")),
+        ("registered_name", Text("Ana Santos")),
+        ("tin_id", File("id.png", PNG)),
+        ("selfie", File("me.png", PNG)),
+    ];
+    let response = site.upload("/tins/claims", &cookie, &parts).await;
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(objects.of_claim_all().is_empty(), "both objects deleted right after the rollback");
+    let recorded: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM document_object_retries").fetch_one(&site.db).await.unwrap();
+    assert_eq!(recorded, 0, "nothing recorded: nothing failed");
+}
+
+/// The key is listed before its PUT: an answer lost on the wire — the
+/// object stored, the PUT answering 500 — still leaves the key on the
+/// cleanup list, so the cleanup deletes the object the store kept.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_put_answer_lost_on_the_wire_still_cleans_the_object(db: PgPool) {
+    let (objects, store) = FakeObjects::start().await;
+    let site = Site::with_store(db, store);
+    let (_ana, cookie) = site.person("ana@example.test").await;
+    objects.lose_put_answers(true);
+    let parts = [
+        ("kind", Text("personal")),
+        ("tin", Text("123456789")),
+        ("registered_name", Text("Ana Santos")),
+        ("tin_id", File("id.png", PNG)),
+        ("selfie", File("me.png", PNG)),
+    ];
+    let response = site.upload("/tins/claims", &cookie, &parts).await;
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(objects.of_claim_all().is_empty(), "the stored objects went with the cleanup");
+}
+
+/// A failed store with the cleanup running finishes promptly, with a small
+/// pool: the transaction and its row locks end before the cleanup runs, so
+/// no request waits on a second connection while holding its first.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_failed_upload_with_the_cleanup_finishes_promptly_on_a_small_pool(db: PgPool) {
+    let small = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(2)
+        .connect_with((*db.connect_options()).clone())
+        .await
+        .unwrap();
+    let (objects, store) = FakeObjects::start().await;
+    let site = std::sync::Arc::new(Site::with_store(small, store));
+    let (_ana, cookie) = site.person("ana@example.test").await;
+    objects.fail_deletes(true);
+    sqlx::raw_sql(
+        "CREATE FUNCTION fail_second_paper() RETURNS trigger AS $$
+         BEGIN
+             IF (SELECT count(*) FROM claim_documents WHERE claim_id = NEW.claim_id) >= 1 THEN
+                 RAISE EXCEPTION 'injected failure';
+             END IF;
+             RETURN NEW;
+         END;
+         $$ LANGUAGE plpgsql;
+         CREATE TRIGGER fail_second_paper BEFORE INSERT ON claim_documents FOR EACH ROW EXECUTE FUNCTION fail_second_paper()",
+    )
+    .execute(&site.db)
+    .await
+    .unwrap();
+    // Bursts of failed uploads at once: each must finish, none waiting on a
+    // connection another holds.
+    let mut uploads = Vec::new();
+    for _ in 0..4 {
+        let site = site.clone();
+        let cookie = cookie.clone();
+        uploads.push(tokio::spawn(async move {
+            let parts = [
+                ("kind", Text("personal")),
+                ("tin", Text("123456789")),
+                ("registered_name", Text("Ana Santos")),
+                ("tin_id", File("id.png", PNG)),
+                ("selfie", File("me.png", PNG)),
+            ];
+            site.upload("/tins/claims", &cookie, &parts).await.status()
+        }));
+    }
+    let finished = tokio::time::timeout(std::time::Duration::from_secs(20), async move {
+        for upload in uploads {
+            assert_eq!(upload.await.unwrap(), StatusCode::INTERNAL_SERVER_ERROR);
+        }
+    })
+    .await;
+    assert!(finished.is_ok(), "a failed upload held the pool");
 }

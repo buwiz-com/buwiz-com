@@ -1804,8 +1804,8 @@ return is gone; the app makes a new one.
 ## Migration 29 (object delete retries)
 
 The release with the object-delete retry runs migration 29 when it starts.
-It adds one table, one function and one trigger — nothing on existing
-tables:
+It adds one table, one function and one trigger — the trigger on the
+existing `claim_documents`, taking the lock described below:
 
 - `document_object_retries` holds the object key of every purged or
   deleted claim document whose ciphertext object may still be in the
@@ -1823,8 +1823,11 @@ database is quieter, as with every migration.
 
 **Start order** as for every release: the new binary runs the migration
 when it starts, so the previous binaries keep serving until the migration
-is in. Once it is, a release before it does not record keys — deletes
-still happen, but a failed one is only logged — so keep the window short.
+is in. Once it is, the trigger records every purge and delete, whichever
+binary makes it. The previous binaries don't clear a record after a
+delete that works (the new upkeep deletes those objects again; a missing
+object counts as gone), and they don't record their rollback cleanups, so
+keep the window short.
 
 **Before you deploy** (read-only): the backlog this release's upkeep
 retries, expected small (before the migration first runs the table does

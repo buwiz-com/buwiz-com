@@ -9,6 +9,11 @@
 -- for it. A refusal changes nothing.
 SET LOCAL lock_timeout = '10s';
 
+-- Writers wait until this file commits, so the count below sees every
+-- record: claim_documents first, because a purge takes it before its
+-- trigger writes the record table.
+LOCK TABLE claim_documents, document_object_retries IN ACCESS EXCLUSIVE MODE;
+
 DO $$
 DECLARE
     pending bigint := (SELECT count(*) FROM document_object_retries);

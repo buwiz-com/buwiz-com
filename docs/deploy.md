@@ -1781,7 +1781,7 @@ it):
   ([relay-protocol.md](relay-protocol.md#1-create-the-submission));
 - a leftover v1 row's relay never locks it: opening it fails the row with
   `(v1_retired)`, so the app takes it back to a draft;
-- the first hourly upkeep after the deploy drops every leftover v1 row's
+- the upkeep, which runs at startup and then hourly, drops every leftover v1 row's
   XML and fails each row still waiting in `ready` or `failed` with
   `(v1_retired)`. A row mid-send is left to its send.
 

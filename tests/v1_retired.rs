@@ -102,12 +102,6 @@ async fn a_lab_deployment_still_takes_a_v1_send(db: PgPool) {
         .await
         .unwrap();
     assert!(xml_kept);
-    let claim: Uuid = sqlx::query_scalar("SELECT claim_id FROM submissions WHERE id = $1")
-        .bind(id)
-        .fetch_one(&site.db)
-        .await
-        .unwrap();
-    let _ = claim;
     assert!(matches!(
         submissions::claim_for_relay(&site.db, ana, id, Deployment::Lab).await.unwrap(),
         RelayStart::Send(_)

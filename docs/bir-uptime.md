@@ -205,7 +205,7 @@ sign too. A sleeping queue makes no other request.
 | `GET /.well-known/buwiz-trust.json` | header `buwiz-bir`. This response is `Cache-Control: public, max-age=300`, so its sign can be up to 5 minutes old; `seq` tells. |
 | `GET /.well-known/buwiz-hpke.json` | header `buwiz-bir` |
 | `POST /api/tickets` (every answer, 2xx or not) | header `buwiz-bir`; on a hold also body `bir` (full object) |
-| `POST /api/v2/submissions`, `POST /api/submissions` | header `buwiz-bir` |
+| `POST /api/v2/submissions`, `POST /api/submissions` (lab deployments only; a public one retires it with `410 v1_retired`) | header `buwiz-bir` |
 | relay `result` frame | fields `class` and then `bir` (the sign object, live, public times), from `public`. `bir` is the sign from before this try: its record is written after the app has its result (never delaying a send), so the try itself shows in the next sign, not this one. `bir` comes with every result of a live try and every one with a `class`; a lab try, or one whose mode is unknown, gets neither. |
 | `GET /api/tax-profiles` | header `buwiz-bir` |
 | `POST /api/bir/queue`, `POST /api/bir/reports` | body (full object) |
@@ -437,7 +437,8 @@ Why `503` with a new code: every app version that can send treats a ticket
 error whose code is not a TIN refusal as "not sent". What each version then
 does is in §12.
 
-A v1 submission (no ticket) is held when its relay opens: the `result` is
+A v1 submission (no ticket — lab deployments only, since a public one
+retires the v1 path) is held when its relay opens: the `result` is
 `failed` with the same message and **no code in brackets** (so v1 clients
 may retry it), plus `"hold": {"code": "bir_offline", "wait_until": "…"}`,
 `class: "ours"` and `bir`.

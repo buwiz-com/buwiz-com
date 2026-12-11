@@ -8,7 +8,8 @@ eBIRForms.
 There are two versions. **v2** (section 5) is what new apps use: the app
 signs requests with a device key, gets a signed ticket for one return, and
 seals the XML so that only the Sender can read it. **v1** (sections 1 to 3)
-still works for existing clients.
+is retired on a public deployment — `POST /api/submissions` answers `410`
+`v1_retired` there — and works on a lab deployment only.
 
 The server is two processes:
 
@@ -78,6 +79,7 @@ A submission for a test TIN ([Test TINs](#test-tins)) also has
 Any other submission has no such field, and reads as before.
 
 The server keeps the XML, encrypted, until it is sent or 24 hours pass.
+On a public deployment a leftover v1 row's XML is dropped at the next upkeep.
 
 ### Refusals
 
@@ -290,7 +292,7 @@ What the server does over the pipe:
 |---|---|---|
 | `sent` | BIR's server accepted the file. `receipt` is a signed receipt. | Mark the return **Sent** and store the receipt. |
 | `dry_run` | A dry run: the Sender is in dry-run mode, or the return is for a test TIN. Nothing reached BIR. `receipt` is a signed receipt saying `dry_run`. | Treat as a test: show it as a dry run, never as filed. |
-| `failed` | Nothing reached BIR. `error` says why (`relay not built in` from a server built without the `bir` feature). | Retry later by opening the relay again (same submission, within 24 h), unless `error` ends with a refusal code in brackets (below). |
+| `failed` | Nothing reached BIR. `error` says why (`relay not built in` from a server built without the `bir` feature; on a public deployment a leftover v1 row fails with `v1_retired`). | Retry later by opening the relay again (same submission, within 24 h), unless `error` ends with a refusal code in brackets (below). |
 | `unknown` | The connection broke during the upload. BIR may have the file. | Do **not** resend automatically. Ask the person to check for BIR's confirmation email. |
 
 A send the server finds stuck in `sending` for 10 minutes (it stopped
@@ -324,7 +326,8 @@ refusal's message and its code in brackets, for example
 or `"… (account_banned)"`. Nothing reached BIR. Treat it as the same refusal
 as a `403` with that code (section 1, Refusals): back to a draft, no retry.
 A v2 return's envelope is dropped with its ticket; a v1 return may be sent
-again once the TIN can send.
+again once the TIN can send — on a lab deployment: on a public one the v1
+path itself is retired, so its rows fail with `(v1_retired)` and never go.
 
 The Sender checks the return itself again, against the job (v1) or its
 ticket (v2), before it opens anything, with the same rules as

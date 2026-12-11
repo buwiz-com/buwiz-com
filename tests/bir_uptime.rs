@@ -274,7 +274,19 @@ impl Gatekeeper {
 
     /// With the Sender at `sender_url`.
     async fn at(world: &World, uptime: Uptime, sender_url: &str, sender: FakeSender) -> Self {
-        let site = Site::with_sender(world.db.clone(), sender_url, SECRET, uptime);
+        Self::configured(world, uptime, sender_url, sender, |_| {}).await
+    }
+
+    /// [`Gatekeeper::at`] with the site's config changed as `change` says (a
+    /// public deployment's `secure_cookies`, say).
+    async fn configured(
+        world: &World,
+        uptime: Uptime,
+        sender_url: &str,
+        sender: FakeSender,
+        change: impl FnOnce(&mut buwiz_cloud::base::config::Config),
+    ) -> Self {
+        let site = Site::with_sender_config(world.db.clone(), sender_url, SECRET, uptime, change);
         let base = serve(site.router).await;
         Self { base, sender, state: site.state, result_after: Mutex::new(None) }
     }
@@ -1739,7 +1751,7 @@ async fn a_stuck_test_send_is_not_called_a_possible_filing(db: PgPool) {
         .execute(&db)
         .await
         .unwrap();
-    buwiz_cloud::submissions::upkeep(&db).await.unwrap();
+    buwiz_cloud::submissions::upkeep(&db, false).await.unwrap();
     for (id, words, name) in cases {
         let (status, error): (String, Option<String>) =
             sqlx::query_as("SELECT status, error FROM submissions WHERE id = $1")
@@ -1961,7 +1973,33 @@ async fn tries_are_kept_90_days(db: PgPool) {
 #[sqlx::test]
 async fn a_failing_uptime_cleanup_does_not_fail_the_submissions_upkeep(db: PgPool) {
     sqlx::query("DROP TABLE bir_turns").execute(&db).await.unwrap();
-    buwiz_cloud::submissions::upkeep(&db).await.unwrap();
+    buwiz_cloud::submissions::upkeep(&db, false).await.unwrap();
     let site = common::Site::new(db.clone());
     buwiz_cloud::uptime::hourly(&site.state, OffsetDateTime::now_utc()).await;
+}
+
+/// On a public deployment (`secure_cookies`) a v2 send through the relay
+/// works as before: the row is locked, the Sender is fed, the result comes
+/// back. v1 is retired there (tests/v1_retired.rs), v2 is untouched.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_v2_send_through_the_relay_works_on_a_public_deployment(db: PgPool) {
+    let world = World::new(db.clone()).await;
+    let sender = FakeSender::default();
+    let sender_url = serve(fake_router(sender.clone(), true)).await;
+    let gatekeeper = Gatekeeper::configured(
+        &world,
+        Uptime::new(Level::Record, vec![22], false, OffsetDateTime::now_utc()),
+        &sender_url,
+        sender,
+        |config| config.secure_cookies = true,
+    )
+    .await;
+    let (script, answers) = front_desk_down();
+    let id = world.v2(None).await;
+    let got = gatekeeper.send(&world, id, script, &answers, HOME).await;
+    let last = got.last().expect("the relay answered");
+    assert!(matches!(last, Got::Text(text) if text.contains(r#""status":"failed""#)), "{last:?}");
+    let status: String =
+        sqlx::query_scalar("SELECT status FROM submissions WHERE id = $1").bind(id).fetch_one(&db).await.unwrap();
+    assert_eq!(status, "failed", "the send ran its course: the front desk was down, nothing else refused it");
 }

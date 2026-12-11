@@ -728,7 +728,8 @@ every such try would count as one network.
 
 **What a deploy does at stop.** `systemctl stop` and `restart` send
 SIGTERM. The server is first marked stopping: from then on a request that
-would start a send (`POST /api/tickets`, `POST /api/submissions`, `POST
+would start a send (`POST /api/tickets`, `POST /api/submissions` — lab
+deployments only: a public one retires it, see below —, `POST
 /api/v2/submissions`, the relay upgrade `GET /api/submissions/{id}/relay`)
 is answered `503` with code `restarting`, `Retry-After: 30` and `no-store`
 before anything starts, so no app begins a send on a process about to
@@ -1321,8 +1322,9 @@ its reserved route"), before it runs: nothing is sent to the BIR. That
 covers the test TINs on `000-000-000`, and also a real person's claim on
 `111-111-114` made by the release before (the query in "Before you deploy"
 should have found one, and stopped the deploy). Such a claim's send fails
-in the window with that message: a v1 return can be tried again later, a
-v2 one needs a new ticket. Then the new Gatekeeper starts, migration 23
+in the window with that message: a v1 return can be tried again later
+(on a lab deployment — a public one answers the v1 POST `410 v1_retired`,
+so only the lab takes v1 sends at all), a v2 one needs a new ticket. Then the new Gatekeeper starts, migration 23
 refuses that row, and you do as "If it refuses" says. A real TIN on any
 other root is unchanged.
 

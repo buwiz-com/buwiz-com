@@ -95,6 +95,13 @@ pub struct NewSubmission {
     idempotency_key: Option<String>,
 }
 
+/// The refusal a public deployment answers a v1 send with (`secure_cookies`:
+/// an https account origin). No shipped app sends v1 — eBIRForms 0.1.0, 0.2.0
+/// and 1.0.0 use only `/api/tickets` and `/api/v2/submissions` — so the open
+/// XML path is lab-only there.
+pub const V1_RETIRED_MESSAGE: &str =
+    "v1 sends are retired: use eBIRForms 1.0.0 or later, which sends a sealed return through /api/v2/submissions";
+
 /// `POST /api/submissions`.
 pub async fn create(
     State(state): State<AppState>,
@@ -102,6 +109,13 @@ pub async fn create(
     Json(request): Json<NewSubmission>,
 ) -> Result<Response, ApiError> {
     bearer.require_app()?;
+    if state.config.secure_cookies {
+        return Err(ApiError::Refused {
+            status: StatusCode::GONE,
+            code: "v1_retired",
+            message: format!("{V1_RETIRED_MESSAGE} (v1_retired)"),
+        });
+    }
     let name = parse_filename(&request.filename).map_err(|message| ApiError::bad_request("bad_filename", message))?;
     let xml = request.xml.as_bytes();
     if xml.is_empty() || xml.len() > MAX_XML_BYTES {
@@ -469,26 +483,35 @@ fn grant_sendable_sql() -> String {
 
 /// Locks a submission for one send, or says why it cannot go now. Runs once
 /// the relay's socket is open, so a ban or a change to the TIN after the
-/// request's token check still stops the send.
-pub async fn claim_for_relay(db: &PgPool, account_id: Uuid, id: Uuid) -> anyhow::Result<RelayStart> {
+/// request's token check still stops the send. On a public deployment
+/// (`public`) v1 sends are retired: a leftover row that still holds open XML
+/// is never locked, and opening its relay fails it with `v1_retired` instead.
+pub async fn claim_for_relay(db: &PgPool, account_id: Uuid, id: Uuid, public: bool) -> anyhow::Result<RelayStart> {
     // Only one send at a time, and never after `sent` or `unknown`. A v2
     // submission gets one attempt: its ticket works once. The claim must be
     // this account's and sendable, and the account neither banned nor a
     // practice one.
+    let payload = if public {
+        "(s.envelope IS NOT NULL AND s.status = 'ready')".to_owned()
+    } else {
+        "((s.xml_ciphertext IS NOT NULL AND s.status IN ('ready', 'failed'))
+             OR (s.envelope IS NOT NULL AND s.status = 'ready'))"
+            .to_owned()
+    };
     let locked: Option<Locked> = sqlx::query_as(&format!(
         "UPDATE submissions s SET status = 'sending', sending_since = now(), attempts = attempts + 1
          FROM tin_claims c, accounts a
          WHERE s.id = $1 AND s.account_id = $2 AND c.id = s.claim_id AND c.account_id = s.account_id AND {}
            AND a.id = s.account_id AND a.banned_at IS NULL AND NOT ({})
-           AND ((s.xml_ciphertext IS NOT NULL AND s.status IN ('ready', 'failed'))
-             OR (s.envelope IS NOT NULL AND s.status = 'ready'))
+           AND {}
            AND (s.device_id IS NULL OR EXISTS (SELECT 1 FROM devices d WHERE d.id = s.device_id AND d.revoked_at IS NULL))
          RETURNING s.form_type, s.period, s.filename, s.xml_nonce, s.xml_ciphertext, s.envelope,
                    (SELECT t.jws FROM tickets t WHERE t.jti = s.ticket_jti) AS ticket,
                    c.tin_root, c.branch_code,
                    (SELECT t.bir_admission FROM tickets t WHERE t.jti = s.ticket_jti) AS admission",
         grant_sendable_sql(),
-        gate::PRACTICE_SQL
+        gate::PRACTICE_SQL,
+        payload
     ))
     .bind(id)
     .bind(account_id)
@@ -500,9 +523,12 @@ pub async fn claim_for_relay(db: &PgPool, account_id: Uuid, id: Uuid) -> anyhow:
     // A return still waiting whose account was banned or became a practice
     // one, or whose TIN stopped being active since: it is failed with the
     // reason, so the app takes it back to a draft. Only a return still
-    // waiting: one `sending` on another connection keeps its own outcome.
-    let waiting: Option<(Uuid, bool, bool)> = sqlx::query_as(&format!(
-        "SELECT s.claim_id, a.banned_at IS NOT NULL, {} FROM submissions s JOIN accounts a ON a.id = s.account_id
+    // waiting: one `sending` on another connection keeps its own outcome. On
+    // a public deployment a leftover v1 row is failed the same way, so the
+    // app takes it back to a draft instead of polling forever.
+    let waiting: Option<(Uuid, bool, bool, bool)> = sqlx::query_as(&format!(
+        "SELECT s.claim_id, a.banned_at IS NOT NULL, {}, (s.xml_ciphertext IS NOT NULL AND s.envelope IS NULL)
+         FROM submissions s JOIN accounts a ON a.id = s.account_id
          WHERE s.id = $1 AND s.account_id = $2",
         gate::PRACTICE_SQL
     ))
@@ -510,8 +536,10 @@ pub async fn claim_for_relay(db: &PgPool, account_id: Uuid, id: Uuid) -> anyhow:
     .bind(account_id)
     .fetch_optional(db)
     .await?;
-    if let Some((claim_id, banned, practice)) = waiting {
-        let refusal = if banned {
+    if let Some((claim_id, banned, practice, v1_leftover)) = waiting {
+        let refusal = if public && v1_leftover {
+            Some(("v1_retired", format!("{V1_RETIRED_MESSAGE} (v1_retired)")))
+        } else if banned {
             Some(("account_banned", format!("{BANNED_MESSAGE} (account_banned)")))
         } else if practice {
             Some((gate::PRACTICE_CODE, format!("{} ({})", gate::PRACTICE_MESSAGE, gate::PRACTICE_CODE)))
@@ -559,7 +587,7 @@ async fn run_relay(
     id: Uuid,
     context: Option<TryContext>,
 ) -> anyhow::Result<()> {
-    let locked = match claim_for_relay(&state.db, account_id, id).await? {
+    let locked = match claim_for_relay(&state.db, account_id, id, state.config.secure_cookies).await? {
         RelayStart::Send(locked) => locked,
         RelayStart::Answer(result) => {
             let _ = socket.send(Message::Text(serde_json::to_string(&result)?.into())).await;
@@ -1033,8 +1061,10 @@ pub const STOPPED_TEST_SEND: &str =
 /// is deleted, and so is a sealed return whose ticket ran out unsent. (BIR
 /// uptime's retention runs beside it, [`crate::uptime::hourly`].) A test
 /// TIN's send stuck in `sending` gets [`STOPPED_TEST_SEND`], not the words
-/// of a send that may have reached the BIR.
-pub async fn upkeep(db: &PgPool) -> sqlx::Result<()> {
+/// of a send that may have reached the BIR. On a public deployment
+/// (`public`) v1 sends are retired, so the open XML of a leftover v1 row can
+/// never be sent again: the next upkeep drops it whatever its age.
+pub async fn upkeep(db: &PgPool, public: bool) -> sqlx::Result<()> {
     sqlx::query(&format!(
         "UPDATE submissions s SET status = 'unknown',
              error = CASE WHEN EXISTS (SELECT 1 FROM tin_claims c WHERE c.id = s.claim_id AND c.tin_root IN ({}))
@@ -1046,6 +1076,14 @@ pub async fn upkeep(db: &PgPool) -> sqlx::Result<()> {
     .bind(STOPPED_TEST_SEND)
     .execute(db)
     .await?;
+    if public {
+        sqlx::query(
+            "UPDATE submissions SET xml_nonce = NULL, xml_ciphertext = NULL, purged_at = now()
+             WHERE xml_ciphertext IS NOT NULL AND envelope IS NULL AND status <> 'sending'",
+        )
+        .execute(db)
+        .await?;
+    }
     sqlx::query(
         "UPDATE submissions SET status = 'expired', envelope = NULL, purged_at = now()
          WHERE envelope IS NOT NULL AND status = 'ready' AND created_at < now() - interval '10 minutes'",

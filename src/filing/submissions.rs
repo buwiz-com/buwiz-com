@@ -30,6 +30,7 @@ use uuid::Uuid;
 
 use crate::account::oauth::{BANNED_MESSAGE, Bearer};
 use crate::account::tin::Tin;
+use crate::base::config::Config;
 use crate::base::crypto;
 use crate::base::error::ApiError;
 use crate::base::state::AppState;
@@ -102,6 +103,20 @@ pub struct NewSubmission {
 pub const V1_RETIRED_MESSAGE: &str =
     "v1 sends are retired: use eBIRForms 1.0.0 or later, which sends a sealed return through /api/v2/submissions";
 
+/// Public or lab: how the deployment treats v1 sends and their leftover
+/// rows. The one switch is [`Config::public_deployment`]; tests pick a side.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Deployment {
+    Lab,
+    Public,
+}
+
+impl Deployment {
+    pub fn of(config: &Config) -> Self {
+        if config.public_deployment() { Self::Public } else { Self::Lab }
+    }
+}
+
 /// `POST /api/submissions`.
 pub async fn create(
     State(state): State<AppState>,
@@ -109,7 +124,7 @@ pub async fn create(
     Json(request): Json<NewSubmission>,
 ) -> Result<Response, ApiError> {
     bearer.require_app()?;
-    if state.config.secure_cookies {
+    if state.config.public_deployment() {
         return Err(ApiError::Refused {
             status: StatusCode::GONE,
             code: "v1_retired",
@@ -486,12 +501,17 @@ fn grant_sendable_sql() -> String {
 /// request's token check still stops the send. On a public deployment
 /// (`public`) v1 sends are retired: a leftover row that still holds open XML
 /// is never locked, and opening its relay fails it with `v1_retired` instead.
-pub async fn claim_for_relay(db: &PgPool, account_id: Uuid, id: Uuid, public: bool) -> anyhow::Result<RelayStart> {
+pub async fn claim_for_relay(
+    db: &PgPool,
+    account_id: Uuid,
+    id: Uuid,
+    deployment: Deployment,
+) -> anyhow::Result<RelayStart> {
     // Only one send at a time, and never after `sent` or `unknown`. A v2
     // submission gets one attempt: its ticket works once. The claim must be
     // this account's and sendable, and the account neither banned nor a
     // practice one.
-    let payload = if public {
+    let payload = if deployment == Deployment::Public {
         "(s.envelope IS NOT NULL AND s.status = 'ready')".to_owned()
     } else {
         "((s.xml_ciphertext IS NOT NULL AND s.status IN ('ready', 'failed'))
@@ -527,7 +547,8 @@ pub async fn claim_for_relay(db: &PgPool, account_id: Uuid, id: Uuid, public: bo
     // a public deployment a leftover v1 row is failed the same way, so the
     // app takes it back to a draft instead of polling forever.
     let waiting: Option<(Uuid, bool, bool, bool)> = sqlx::query_as(&format!(
-        "SELECT s.claim_id, a.banned_at IS NOT NULL, {}, (s.xml_ciphertext IS NOT NULL AND s.envelope IS NULL)
+        "SELECT s.claim_id, a.banned_at IS NOT NULL, {},
+                (s.envelope IS NULL AND s.ticket_jti IS NULL AND s.status IN ('ready', 'failed'))
          FROM submissions s JOIN accounts a ON a.id = s.account_id
          WHERE s.id = $1 AND s.account_id = $2",
         gate::PRACTICE_SQL
@@ -537,7 +558,7 @@ pub async fn claim_for_relay(db: &PgPool, account_id: Uuid, id: Uuid, public: bo
     .fetch_optional(db)
     .await?;
     if let Some((claim_id, banned, practice, v1_leftover)) = waiting {
-        let refusal = if public && v1_leftover {
+        let refusal = if deployment == Deployment::Public && v1_leftover {
             Some(("v1_retired", format!("{V1_RETIRED_MESSAGE} (v1_retired)")))
         } else if banned {
             Some(("account_banned", format!("{BANNED_MESSAGE} (account_banned)")))
@@ -552,11 +573,12 @@ pub async fn claim_for_relay(db: &PgPool, account_id: Uuid, id: Uuid, public: bo
                 "UPDATE submissions SET status = 'failed', error = $3, envelope = NULL,
                      purged_at = CASE WHEN envelope IS NOT NULL THEN now() ELSE purged_at END
                  WHERE id = $1 AND account_id = $2 AND status IN ('ready', 'failed')
-                   AND (xml_ciphertext IS NOT NULL OR envelope IS NOT NULL)",
+                   AND ($4 OR xml_ciphertext IS NOT NULL OR envelope IS NOT NULL)",
             )
             .bind(id)
             .bind(account_id)
             .bind(&error)
+            .bind(code == "v1_retired")
             .execute(db)
             .await?;
             if failed.rows_affected() == 1 {
@@ -587,7 +609,7 @@ async fn run_relay(
     id: Uuid,
     context: Option<TryContext>,
 ) -> anyhow::Result<()> {
-    let locked = match claim_for_relay(&state.db, account_id, id, state.config.secure_cookies).await? {
+    let locked = match claim_for_relay(&state.db, account_id, id, Deployment::of(&state.config)).await? {
         RelayStart::Send(locked) => locked,
         RelayStart::Answer(result) => {
             let _ = socket.send(Message::Text(serde_json::to_string(&result)?.into())).await;
@@ -1064,7 +1086,7 @@ pub const STOPPED_TEST_SEND: &str =
 /// of a send that may have reached the BIR. On a public deployment
 /// (`public`) v1 sends are retired, so the open XML of a leftover v1 row can
 /// never be sent again: the next upkeep drops it whatever its age.
-pub async fn upkeep(db: &PgPool, public: bool) -> sqlx::Result<()> {
+pub async fn upkeep(db: &PgPool, deployment: Deployment) -> sqlx::Result<()> {
     sqlx::query(&format!(
         "UPDATE submissions s SET status = 'unknown',
              error = CASE WHEN EXISTS (SELECT 1 FROM tin_claims c WHERE c.id = s.claim_id AND c.tin_root IN ({}))
@@ -1076,11 +1098,18 @@ pub async fn upkeep(db: &PgPool, public: bool) -> sqlx::Result<()> {
     .bind(STOPPED_TEST_SEND)
     .execute(db)
     .await?;
-    if public {
+    if deployment == Deployment::Public {
+        // A leftover v1 row can never be sent here: its XML drops, and a row
+        // still waiting to send fails with the reason, so the next relay
+        // opening answers failed with v1_retired instead of sitting 'ready'
+        // with nothing to send.
         sqlx::query(
-            "UPDATE submissions SET xml_nonce = NULL, xml_ciphertext = NULL, purged_at = now()
+            "UPDATE submissions SET xml_nonce = NULL, xml_ciphertext = NULL, purged_at = now(),
+                 status = CASE WHEN status IN ('ready', 'failed') THEN 'failed' ELSE status END,
+                 error = CASE WHEN status IN ('ready', 'failed') THEN $1 ELSE error END
              WHERE xml_ciphertext IS NOT NULL AND envelope IS NULL AND status <> 'sending'",
         )
+        .bind(format!("{V1_RETIRED_MESSAGE} (v1_retired)"))
         .execute(db)
         .await?;
     }

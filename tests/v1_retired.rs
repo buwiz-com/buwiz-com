@@ -9,7 +9,7 @@ mod common;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
-use buwiz_cloud::filing::submissions::{self, RelayStart};
+use buwiz_cloud::filing::submissions::{self, Deployment, RelayStart};
 use buwiz_cloud::relay::Control;
 use common::*;
 use serde_json::{Value, json};
@@ -122,11 +122,14 @@ async fn the_relay_sends_v2_and_fails_a_leftover_v1_row_on_a_public_deployment(d
 
     // The v2 send still works: its row is locked for the send.
     let v2 = v2_row(db, ana, claim).await;
-    assert!(matches!(submissions::claim_for_relay(db, ana, v2, true).await.unwrap(), RelayStart::Send(_)));
+    assert!(matches!(
+        submissions::claim_for_relay(db, ana, v2, Deployment::Public).await.unwrap(),
+        RelayStart::Send(_)
+    ));
 
     // The leftover v1 row is not locked; its relay fails it with the reason.
     let v1 = v1_leftover(db, ana, claim).await;
-    let start = submissions::claim_for_relay(db, ana, v1, true).await.unwrap();
+    let start = submissions::claim_for_relay(db, ana, v1, Deployment::Public).await.unwrap();
     let RelayStart::Answer(Control::Result { status, error, receipt: None }) = start else { panic!("not a refusal") };
     assert_eq!(status, "failed");
     assert!(error.unwrap().contains("(v1_retired)"));
@@ -140,7 +143,7 @@ async fn the_relay_sends_v2_and_fails_a_leftover_v1_row_on_a_public_deployment(d
     assert!(xml_kept, "the failure itself does not drop the XML; the upkeep does");
 
     // The next upkeep drops the XML, whatever the row's age.
-    submissions::upkeep(db, true).await.unwrap();
+    submissions::upkeep(db, Deployment::Public).await.unwrap();
     let xml_kept: bool = sqlx::query_scalar("SELECT xml_ciphertext IS NOT NULL FROM submissions WHERE id = $1")
         .bind(v1)
         .fetch_one(db)
@@ -150,5 +153,37 @@ async fn the_relay_sends_v2_and_fails_a_leftover_v1_row_on_a_public_deployment(d
 
     // On a lab deployment the same row would have been locked for a send.
     let lab = v1_leftover(db, ana, claim).await;
-    assert!(matches!(submissions::claim_for_relay(db, ana, lab, false).await.unwrap(), RelayStart::Send(_)));
+    assert!(matches!(submissions::claim_for_relay(db, ana, lab, Deployment::Lab).await.unwrap(), RelayStart::Send(_)));
+}
+
+/// The upkeep-first ordering: the upkeep runs before the app ever opens the
+/// relay. The row ends `failed` with the v1_retired reason — not `ready`
+/// with nothing to send — and opening the relay then answers failed with
+/// that reason, because a leftover v1 row is one without an envelope and a
+/// ticket, whatever its XML's state.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_leftover_v1_row_is_failed_by_the_upkeep_and_the_relay_answers_the_reason(db: PgPool) {
+    let site = Site::new(db);
+    let db = &site.db;
+    let (ana, _) = site.person("ana@example.test").await;
+    let claim = add_claim(db, ana, "000123453", "approved").await;
+
+    let v1 = v1_leftover(db, ana, claim).await;
+    submissions::upkeep(db, Deployment::Public).await.unwrap();
+    let (status, error, xml_kept): (String, Option<String>, bool) =
+        sqlx::query_as("SELECT status, error, xml_ciphertext IS NOT NULL FROM submissions WHERE id = $1")
+            .bind(v1)
+            .fetch_one(db)
+            .await
+            .unwrap();
+    assert_eq!(status, "failed");
+    assert!(error.unwrap().contains("(v1_retired)"));
+    assert!(!xml_kept);
+
+    // Opening the relay after the upkeep answers failed with the same
+    // reason: the row can never be sent here.
+    let start = submissions::claim_for_relay(db, ana, v1, Deployment::Public).await.unwrap();
+    let RelayStart::Answer(Control::Result { status, error, receipt: None }) = start else { panic!("not a refusal") };
+    assert_eq!(status, "failed");
+    assert!(error.unwrap().contains("(v1_retired)"));
 }

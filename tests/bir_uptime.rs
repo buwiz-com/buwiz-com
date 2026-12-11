@@ -1751,7 +1751,7 @@ async fn a_stuck_test_send_is_not_called_a_possible_filing(db: PgPool) {
         .execute(&db)
         .await
         .unwrap();
-    buwiz_cloud::submissions::upkeep(&db, false).await.unwrap();
+    buwiz_cloud::submissions::upkeep(&db, buwiz_cloud::submissions::Deployment::Lab).await.unwrap();
     for (id, words, name) in cases {
         let (status, error): (String, Option<String>) =
             sqlx::query_as("SELECT status, error FROM submissions WHERE id = $1")
@@ -1973,7 +1973,7 @@ async fn tries_are_kept_90_days(db: PgPool) {
 #[sqlx::test]
 async fn a_failing_uptime_cleanup_does_not_fail_the_submissions_upkeep(db: PgPool) {
     sqlx::query("DROP TABLE bir_turns").execute(&db).await.unwrap();
-    buwiz_cloud::submissions::upkeep(&db, false).await.unwrap();
+    buwiz_cloud::submissions::upkeep(&db, buwiz_cloud::submissions::Deployment::Lab).await.unwrap();
     let site = common::Site::new(db.clone());
     buwiz_cloud::uptime::hourly(&site.state, OffsetDateTime::now_utc()).await;
 }
@@ -1982,7 +1982,7 @@ async fn a_failing_uptime_cleanup_does_not_fail_the_submissions_upkeep(db: PgPoo
 /// works as before: the row is locked, the Sender is fed, the result comes
 /// back. v1 is retired there (tests/v1_retired.rs), v2 is untouched.
 #[sqlx::test(migrations = "./migrations")]
-async fn a_v2_send_through_the_relay_works_on_a_public_deployment(db: PgPool) {
+async fn a_v2_send_reaches_the_relay_on_a_public_deployment(db: PgPool) {
     let world = World::new(db.clone()).await;
     let sender = FakeSender::default();
     let sender_url = serve(fake_router(sender.clone(), true)).await;

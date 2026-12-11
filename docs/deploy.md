@@ -728,13 +728,14 @@ every such try would count as one network.
 
 **What a deploy does at stop.** `systemctl stop` and `restart` send
 SIGTERM. The server is first marked stopping: from then on a request that
-would start a send (`POST /api/tickets`, `POST /api/submissions` — lab
-deployments only: a public one retires it, see below —, `POST
+would start a send (`POST /api/tickets`, `POST /api/submissions`, `POST
 /api/v2/submissions`, the relay upgrade `GET /api/submissions/{id}/relay`)
 is answered `503` with code `restarting`, `Retry-After: 30` and `no-store`
 before anything starts, so no app begins a send on a process about to
 exit (every app reads that code as "not sent" and tries again later; it is
-no TIN refusal, and never an `unknown`). Everything else, and every
+no TIN refusal, and never an `unknown`). Of these endpoints `POST
+/api/submissions` is lab deployments only: a public one retires it, see
+below. Everything else, and every
 request already under way, is still served, and the BIR uptime records of
 tries that end meanwhile are still written. The server waits for those
 records at most 10 seconds (usually none are pending, so it goes on at

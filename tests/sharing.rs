@@ -9,7 +9,7 @@ mod common;
 
 use axum::body::Body;
 use axum::http::{Request, header};
-use buwiz_cloud::filing::submissions::{self, RelayStart};
+use buwiz_cloud::filing::submissions::{self, Deployment, RelayStart};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -262,7 +262,7 @@ async fn a_file_grantee_sends_through_its_own_row_and_the_audit_names_both(db: P
         .fetch_one(&site.db)
         .await
         .unwrap();
-    let start = submissions::claim_for_relay(&site.db, ana, submission, false).await.unwrap();
+    let start = submissions::claim_for_relay(&site.db, ana, submission, Deployment::Lab).await.unwrap();
     assert!(matches!(start, RelayStart::Send(_)), "relay refused a file grantee");
 
     // A ticket under the grant is audited with its jti.
@@ -1244,7 +1244,7 @@ async fn an_ended_grantee_row_can_not_be_relayed_through_a_file_grant(db: PgPool
         .execute(&site.db)
         .await
         .unwrap();
-    let start = submissions::claim_for_relay(&site.db, ana, submission, false).await.unwrap();
+    let start = submissions::claim_for_relay(&site.db, ana, submission, Deployment::Lab).await.unwrap();
     assert!(matches!(start, RelayStart::Answer(_)), "an ended grantee row must not relay through a grant");
 }
 
@@ -1400,7 +1400,7 @@ async fn a_banned_owners_share_does_nothing_until_the_ban_lifts(db: PgPool) {
         .execute(&site.db)
         .await
         .unwrap();
-    let start = submissions::claim_for_relay(&site.db, ana, submission, false).await.unwrap();
+    let start = submissions::claim_for_relay(&site.db, ana, submission, Deployment::Lab).await.unwrap();
     assert!(matches!(start, RelayStart::Answer(_)), "a banned owner's grantee must not relay");
     let tin = buwiz_cloud::account::tin::Tin::parse_combined_any("00022203500000").unwrap();
     let standing = buwiz_cloud::filing::gate::own(&site.db, ana, &tin).await.unwrap();
@@ -1423,7 +1423,7 @@ async fn a_banned_owners_share_does_nothing_until_the_ban_lifts(db: PgPool) {
         .execute(&site.db)
         .await
         .unwrap();
-    let start = submissions::claim_for_relay(&site.db, ana, submission, false).await.unwrap();
+    let start = submissions::claim_for_relay(&site.db, ana, submission, Deployment::Lab).await.unwrap();
     assert!(matches!(start, RelayStart::Send(_)), "lifting the ban must restore the share");
     let (status, body) =
         api_json(api(&site, &carol_token, "POST", &format!("/api/invites/{invite_id}/accept"), None).await).await;

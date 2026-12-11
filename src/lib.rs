@@ -114,7 +114,7 @@ pub async fn run() -> anyhow::Result<()> {
         let state = state.clone();
         async move {
             loop {
-                if let Err(error) = submissions::upkeep(&state.db, state.config.secure_cookies).await {
+                if let Err(error) = submissions::upkeep(&state.db, submissions::Deployment::of(&state.config)).await {
                     tracing::error!(error = ?error, "submission upkeep failed");
                 }
                 if let Err(error) = account::verify::upkeep(&state.db).await {

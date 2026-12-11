@@ -118,6 +118,15 @@ pub struct TurnstileConfig {
 pub const TURNSTILE_VERIFY_URL: &str = "https://challenges.cloudflare.com/turnstile/v0/siteverify";
 
 impl Config {
+    /// The one public/lab switch: a public deployment is one whose account
+    /// origin is https — the same rule that forces object storage for papers
+    /// (`secure_cookies` below). Everything that differs between a public
+    /// deployment and the lab — secure cookies, the papers store, the v1
+    /// retirement — reads this.
+    pub fn public_deployment(&self) -> bool {
+        self.secure_cookies
+    }
+
     pub fn from_env() -> anyhow::Result<Self> {
         let account_origin = origin(&var_or("ACCOUNT_ORIGIN", "http://localhost:3008"))?;
         let secure_cookies = secure_cookies(&account_origin, std::env::var("SECURE_COOKIES").ok().as_deref())?;

@@ -798,9 +798,9 @@ An allow makes the grant on the two rows in the same step and the row's
 `access_request` reads the role; a second answer is `409
 request_already_answered`. An open request ends when either row ends,
 and answering it then is `404 not_found`: no grant is ever made on an
-ended row. When the owner's row already has 50 open asks, the asker gets
-`409 owner_queue_full` — others have asked for this TIN — never the
-`rate_limited` of its own limit.
+ended row. When the owner's row already has 50 open asks, the answer is
+`429 rate_limited` with `Retry-After` of one day: it never tells the
+asker that others asked.
 
 | HTTP | `code` | When |
 |---|---|---|
@@ -812,10 +812,9 @@ ended row. When the owner's row already has 50 open asks, the asker gets
 | 409 | `request_already_open` | An open ask on this row exists |
 | 409 | `request_too_soon` | Declined less than 7 days ago |
 | 409 | `too_many_requests` | 20 open asks on this account already |
-| 409 | `owner_queue_full` | 50 open asks on the owner's row already: others have asked for this TIN |
+| 429 | `rate_limited` | Over 5 asks per sign-in in an hour, or the owner's row already has 50 open asks (`Retry-After` one day) |
 | 409 | `request_already_answered` | The owner already answered |
 | 409 | `share_exists` | A live grant already joins these rows |
-| 429 | `rate_limited` | Over 5 asks per sign-in in an hour |
 
 ### Invites
 

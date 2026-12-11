@@ -125,6 +125,7 @@ async fn an_admin_activates_their_own_tin_without_papers(db: PgPool) {
         ("tin", Text("000123454")),
         ("registered_name", Text("Juan Dela Cruz")),
         ("tin_id", File("tin.png", PNG)),
+        ("selfie", File("me.png", PNG)),
     ];
     site.upload("/tins/claims", &boss_cookie, &parts).await;
     let papers = site.newest_claim(boss).await;
@@ -158,6 +159,7 @@ async fn an_admin_activates_someone_elses_waiting_tin_and_its_papers_go(db: PgPo
         ("tin", Text("000123455")),
         ("registered_name", Text("Ana Reyes")),
         ("tin_id", File("tin.png", PNG)),
+        ("selfie", File("me.png", PNG)),
     ];
     site.upload("/tins/claims", &ana_cookie, &parts).await;
     let claim = site.newest_claim(ana).await;
@@ -212,6 +214,7 @@ async fn activation_is_refused_for_a_tin_owned_elsewhere_and_for_a_banned_accoun
         ("tin", Text("000123458")),
         ("registered_name", Text("Dan Cruz")),
         ("tin_id", File("tin.png", PNG)),
+        ("selfie", File("me.png", PNG)),
     ];
     site.upload("/tins/claims", &dan_cookie, &parts).await;
     let pending = site.newest_claim(dan).await;

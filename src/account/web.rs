@@ -8,7 +8,7 @@
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, FromRequest, Multipart, Path, Query, State};
 use axum::response::{IntoResponse, Redirect, Response};
-use axum::routing::{MethodRouter, any, get, post};
+use axum::routing::{MethodRouter, any, get, post, put};
 use axum::{Form, Router};
 use http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use serde::Deserialize;
@@ -24,12 +24,14 @@ use crate::account::claims::{
 };
 use crate::account::deletion::{self, DeleteError};
 use crate::account::guard::Refused;
+use crate::account::handoff;
 use crate::account::mcp;
 use crate::account::notice::Notice;
 use crate::account::oauth;
 use crate::account::pin_reset;
 use crate::account::roles::{self, Power, Role, Staff};
 use crate::account::tin::Tin;
+use crate::account::tin_claims_api;
 use crate::base::state::AppState;
 use crate::filing::devices;
 use crate::filing::submissions;
@@ -139,6 +141,26 @@ pub fn router(state: AppState, pages: topcoat::router::Router) -> Router {
         // The TIN list, and the BIR app's add of a TIN as not verified
         // (only from its "Activate this TIN to send" button).
         .route("/api/tax-profiles", signed(&state, get(claims::tax_profiles).post(claims::add_tax_profile)))
+        // The BIR app's papers API (docs/relay-protocol.md, section 8):
+        // every endpoint hangs off the caller's own tax-profile row.
+        .route("/api/tax-profiles/{claim_id}", signed(&state, get(tin_claims_api::get_profile)))
+        .route(
+            "/api/tax-profiles/{claim_id}/documents/{kind}",
+            signed(&state, put(tin_claims_api::put_document).delete(tin_claims_api::delete_document)),
+        )
+        .route("/api/tax-profiles/{claim_id}/send-for-review", signed(&state, post(tin_claims_api::send_for_review)))
+        .route(
+            "/api/tax-profiles/{claim_id}/handoff",
+            signed(&state, post(tin_claims_api::create_handoff).get(tin_claims_api::get_handoff)),
+        )
+        // The phone hand-off: the link's page is a Topcoat page (the
+        // fallback) with only a "Continue on this phone" button; its post
+        // — the one phone-page post carrying the token, no cookie — binds
+        // the one phone. The other posts admit the binder cookie, never
+        // the token.
+        .route("/handoff/bind", post(handoff::bind_link))
+        .route("/handoff/documents", post(handoff::post_documents).layer(DefaultBodyLimit::max(CLAIM_BODY_LIMIT)))
+        .route("/handoff/done", post(handoff::post_done))
         // Submission relay.
         .route(
             "/api/submissions",
@@ -244,10 +266,27 @@ pub fn router(state: AppState, pages: topcoat::router::Router) -> Router {
             async move { render_page(&pages, &state, request).await }
         })
         .layer(DefaultBodyLimit::max(64 * 1024))
+        // The phone hand-off's pages tell no referrer (the server design,
+        // D22): the link's token must never travel in one.
+        .layer(axum::middleware::from_fn(|request: axum::extract::Request, next: axum::middleware::Next| async move {
+            let handoff = request.uri().path().starts_with("/handoff");
+            let mut response = next.run(request).await;
+            if handoff {
+                let headers = response.headers_mut();
+                headers.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+                headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+                headers.insert("x-robots-tag", HeaderValue::from_static("noindex"));
+            }
+            response
+        }))
         // The path only: a query can hold an email address or a TIN
-        // (`/login?email=`, `/tins/new?tin=`), and logs carry neither.
+        // (`/login?email=`, `/tins/new?tin=`), and logs carry neither. The
+        // phone hand-off's token never reaches a log line either: its
+        // address reads `/handoff/…` here.
         .layer(TraceLayer::new_for_http().make_span_with(|request: &axum::extract::Request| {
-            tracing::debug_span!("request", method = %request.method(), path = %request.uri().path())
+            let path = request.uri().path();
+            let path = if path.starts_with("/handoff/") { "/handoff/…" } else { path };
+            tracing::debug_span!("request", method = %request.method(), path = %path)
         }))
         .with_state(state)
 }
@@ -807,7 +846,7 @@ fn session_cookie(state: &AppState, value: &str, max_age: i64) -> HeaderValue {
     HeaderValue::from_str(&cookie).expect("cookie is ASCII")
 }
 
-fn internal(error: impl Into<anyhow::Error>) -> Response {
+pub(crate) fn internal(error: impl Into<anyhow::Error>) -> Response {
     tracing::error!(error = ?error.into(), "form post failed");
     (StatusCode::INTERNAL_SERVER_ERROR, "Something went wrong. Try again.").into_response()
 }

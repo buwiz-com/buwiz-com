@@ -68,6 +68,7 @@ async fn target(site: &Site, n: u32) -> Target {
         ("tin", Text(tin)),
         ("registered_name", Text("Juan Dela Cruz")),
         ("tin_id", File("tin.png", PNG)),
+        ("selfie", File("me.png", PNG)),
     ];
     site.upload("/tins/claims", &cookie, &parts).await;
     let open = site.newest_claim(account).await;

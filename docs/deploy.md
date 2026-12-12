@@ -1892,7 +1892,9 @@ existing one:
 - `tin_confirmation_signatures` holds the decoded `b=` of each signature
   D44 accepted on a stored confirmation, each unique, pointing at the
   confirmation and deleted with it. The migration gives each confirmation
-  already stored the row of its own `signature`.
+  already stored the row of its own `signature`, and a repeat is still
+  looked up by that `signature` too, so a confirmation stored without
+  rows is known all the same.
 
 The locks it needs: the foreign key takes SHARE ROW EXCLUSIVE on
 `tin_confirmations`, which waits for open transactions on it; the

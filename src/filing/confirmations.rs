@@ -19,6 +19,7 @@ use crate::base::crypto;
 use crate::base::error::ApiError;
 use crate::base::state::AppState;
 use crate::filing::bir_mail::{self, Answer};
+use crate::filing::submissions;
 use crate::uptime::keys::hmac_sha256;
 
 /// The push's body limit (§11).
@@ -171,7 +172,8 @@ async fn checked(state: &AppState, request: Request) -> Result<Response, ApiErro
         if accepted.is_none() {
             let known: bool = sqlx::query_scalar(
                 "SELECT EXISTS (SELECT 1 FROM tin_confirmation_signatures
-                                WHERE confirmation_id = $1 AND signature = ANY($2))",
+                                WHERE confirmation_id = $1 AND signature = ANY($2))
+                     OR EXISTS (SELECT 1 FROM tin_confirmations WHERE id = $1 AND signature = ANY($2))",
             )
             .bind(id)
             .bind(bir_mail::bir_signatures(&raw))
@@ -205,12 +207,19 @@ async fn checked(state: &AppState, request: Request) -> Result<Response, ApiErro
     store(state, delivery_id, received_at, &root, raw, accepted, file_name).await
 }
 
-/// The confirmation stored under any of `signatures` (D45).
+/// The confirmation stored under any of `signatures` (D45): any of its
+/// kept signatures, or its own `signature`, which is all a release before
+/// migration 31 stores.
 async fn stored_under(db: &PgPool, signatures: &[Vec<u8>]) -> sqlx::Result<Option<Uuid>> {
-    sqlx::query_scalar("SELECT confirmation_id FROM tin_confirmation_signatures WHERE signature = ANY($1) LIMIT 1")
-        .bind(signatures)
-        .fetch_optional(db)
-        .await
+    sqlx::query_scalar(
+        "SELECT confirmation_id FROM tin_confirmation_signatures WHERE signature = ANY($1)
+         UNION ALL
+         SELECT id FROM tin_confirmations WHERE signature = ANY($1)
+         LIMIT 1",
+    )
+    .bind(signatures)
+    .fetch_optional(db)
+    .await
 }
 
 /// One approved row of the root, read `FOR SHARE` (D45).
@@ -438,9 +447,14 @@ async fn store(
     // A stale send is marked `unknown` in this transaction, by the same
     // statement as the hourly upkeep's, so it alerts once: a later
     // confirmation finds it `unknown`, no longer `sending`.
+    // No row changed: the send left `sending` after the read above. When
+    // the hourly upkeep marked it in between, silently, the alert is still
+    // due; a send that finished meanwhile was not stale.
     let mut marked: Vec<Uuid> = Vec::new();
     for jti in stale_sending {
-        if crate::filing::submissions::mark_stale_unknown(&mut *tx, Some(jti)).await? > 0 {
+        if submissions::mark_stale_unknown(&mut *tx, Some(jti)).await? > 0
+            || submissions::stopped_while_sending(&mut *tx, jti).await?
+        {
             marked.push(jti);
         }
     }

@@ -1091,6 +1091,9 @@ pub async fn hpke_key(State(state): State<AppState>) -> Result<Json<Value>, ApiE
 pub const STOPPED_TEST_SEND: &str =
     "the server stopped during this test send; it was a dry run, so nothing was sent to the BIR";
 
+/// What the upkeep stores for any other send stuck in `sending`.
+const STOPPED_SEND: &str = "the server stopped while sending";
+
 /// A send still `sending` 10 minutes after it started becomes `unknown`,
 /// its XML and envelope dropped; a test TIN's gets [`STOPPED_TEST_SEND`] as
 /// its error. The hourly upkeep sweeps every such row (`ticket` `None`); a
@@ -1101,7 +1104,7 @@ pub async fn mark_stale_unknown<'e>(executor: impl sqlx::PgExecutor<'e>, ticket:
     let done = sqlx::query(&format!(
         "UPDATE submissions s SET status = 'unknown',
              error = CASE WHEN EXISTS (SELECT 1 FROM tin_claims c WHERE c.id = s.claim_id AND c.tin_root IN ({}))
-                          THEN $1 ELSE 'the server stopped while sending' END,
+                          THEN $1 ELSE $3 END,
              xml_nonce = NULL, xml_ciphertext = NULL, envelope = NULL, purged_at = now()
          WHERE status = 'sending'
            AND CASE WHEN $2::uuid IS NULL THEN s.sending_since < now() - interval '10 minutes'
@@ -1110,9 +1113,24 @@ pub async fn mark_stale_unknown<'e>(executor: impl sqlx::PgExecutor<'e>, ticket:
     ))
     .bind(STOPPED_TEST_SEND)
     .bind(ticket)
+    .bind(STOPPED_SEND)
     .execute(executor)
     .await?;
     Ok(done.rows_affected())
+}
+
+/// Whether the send of `ticket` is `unknown` as [`mark_stale_unknown`]
+/// leaves it: stopped while sending, by the upkeep or a confirmation.
+pub async fn stopped_while_sending<'e>(executor: impl sqlx::PgExecutor<'e>, ticket: Uuid) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM submissions s JOIN tickets t ON t.submission_id = s.id
+                        WHERE t.jti = $1 AND s.status = 'unknown' AND s.error IN ($2, $3))",
+    )
+    .bind(ticket)
+    .bind(STOPPED_TEST_SEND)
+    .bind(STOPPED_SEND)
+    .fetch_one(executor)
+    .await
 }
 
 /// Startup and hourly upkeep: a send stuck in `sending` for 10 minutes

@@ -1121,8 +1121,9 @@ fn mail_for_now() -> Vec<u8> {
 async fn a_stale_sending_counts_as_unknown_and_staff_are_mailed(db: PgPool) {
     let (site, ana, claim) = ready(&db).await;
     let device = TestDevice::new(&site.db, ana).await;
-    // `sending` for 11 minutes, its span covering the receipt minute: it
-    // counts as `unknown`, and staff are mailed after the commit.
+    // `sending` for 11 minutes: its span ended within a minute before the
+    // receipt minute, inside the 10-minute window, so it fits; it counts as
+    // `unknown`, and staff are mailed after the commit.
     let jti = add_send(
         &site.db,
         ana,
@@ -1811,4 +1812,75 @@ async fn a_signature_header_given_twice_is_stored_once_and_repeats(db: PgPool) {
     let again = push_mail(&site, "twice-again", &mail).await;
     assert_eq!(again.status(), StatusCode::OK);
     assert_eq!(confirmation_id(again).await, id);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_stale_sending_the_upkeep_marks_meanwhile_still_mails_staff(db: PgPool) {
+    let (site, ana, claim) = ready(&db).await;
+    let device = TestDevice::new(&site.db, ana).await;
+    let jti = add_send(
+        &site.db,
+        ana,
+        device.device_id,
+        claim,
+        "1601Cv2018",
+        "102026",
+        "sending",
+        OffsetDateTime::now_utc() - Duration::minutes(11),
+        None,
+    )
+    .await;
+    // The hourly upkeep's statement, run between the push's read of the
+    // send and its own marking: the confirmation's insert fires it.
+    sqlx::raw_sql(
+        "CREATE FUNCTION upkeep_meanwhile() RETURNS trigger AS $$
+         BEGIN
+             UPDATE submissions SET status = 'unknown', error = 'the server stopped while sending',
+                 xml_nonce = NULL, xml_ciphertext = NULL, envelope = NULL, purged_at = now()
+             WHERE status = 'sending' AND sending_since < now() - interval '10 minutes';
+             RETURN NEW;
+         END $$ LANGUAGE plpgsql;
+         CREATE TRIGGER upkeep_meanwhile AFTER INSERT ON tin_confirmations
+             FOR EACH ROW EXECUTE FUNCTION upkeep_meanwhile();",
+    )
+    .execute(&site.db)
+    .await
+    .unwrap();
+    let response = push_mail(&site, "stale-meanwhile", &mail_for_now()).await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let id = confirmation_id(response).await;
+    assert_eq!(named_ticket(&site.db, id).await, Some(jti));
+    assert_marked_unknown(&site.db, jti).await;
+    let alerts = stale_alerts(&site);
+    assert_eq!(alerts.len(), 1, "{alerts:?}");
+    assert!(alerts[0].contains(&format!("Confirmation {id} names ticket {jti} on claim {claim}.")), "{alerts:?}");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_confirmation_without_signature_rows_is_known_by_its_own_signature(db: PgPool) {
+    let (site, _, _) = ready(&db).await;
+    let mail = good_mail();
+    let delivery_id = delivery("no-rows");
+    let body = push_body(&delivery_id, TO, now(), &mail);
+    let first = push(&site, &body).await;
+    assert_eq!(first.status(), StatusCode::CREATED);
+    let id = confirmation_id(first).await;
+    // As a release before migration 31 stores it: the confirmation alone.
+    sqlx::query("DELETE FROM tin_confirmation_signatures").execute(&site.db).await.unwrap();
+    // The same push, the same mail under another delivery id, and the same
+    // push once the key is gone: each is the stored mail.
+    let again = push(&site, &body).await;
+    assert_eq!(again.status(), StatusCode::OK);
+    assert_eq!(confirmation_id(again).await, id);
+    let other = push_mail(&site, "no-rows-other", &mail).await;
+    assert_eq!(other.status(), StatusCode::OK);
+    assert_eq!(confirmation_id(other).await, id);
+    let mut empty = HashMap::new();
+    empty.insert(key_name("bir.gov.ph"), KeyAnswer::NotFound);
+    let gone = Site::with_bir_mail(db.clone(), empty);
+    let refused = push(&gone, &body).await;
+    assert_eq!(refused.status(), StatusCode::OK);
+    assert_eq!(confirmation_id(refused).await, id);
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM tin_confirmations").fetch_one(&site.db).await.unwrap();
+    assert_eq!(count, 1);
 }

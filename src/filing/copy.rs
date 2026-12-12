@@ -293,10 +293,11 @@ pub async fn issue_code(
     email: &str,
     admin_emails: &[String],
     session_id: Uuid,
+    claim_id: Uuid,
 ) -> Result<String, CodeError> {
     let mut tx = db.begin().await?;
     accounts::lock_address(&mut tx, email).await?;
-    match accounts::plan_code(&mut tx, email, admin_emails, accounts::NewAddressBudget::Web).await? {
+    match accounts::plan_code(&mut tx, email, admin_emails, accounts::NewAddressBudget::Copy).await? {
         accounts::Planned::Busy => return Err(CodeError::Busy),
         // Never a fixed code: whoever turns a copy on must read the new
         // address's mailbox, as with a deletion code.
@@ -314,9 +315,10 @@ pub async fn issue_code(
         true,
     )
     .await?;
-    sqlx::query("UPDATE email_codes SET web_session_id = $2 WHERE id = $1")
+    sqlx::query("UPDATE email_codes SET web_session_id = $2, copy_claim_id = $3 WHERE id = $1")
         .bind(id)
         .bind(session_id)
+        .bind(claim_id)
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
@@ -326,9 +328,14 @@ pub async fn issue_code(
 /// Uses up the session's newest open copy code when `code` is it, as
 /// [`accounts::take_code`] counts a wrong try either way. On the code:
 /// the address it was mailed to, in clear from the row, for sealing.
-pub async fn redeem_code(db: &PgPool, session_id: Uuid, code: &str) -> Result<Option<String>, CodeError> {
+pub async fn redeem_code(
+    db: &PgPool,
+    session_id: Uuid,
+    claim_id: Uuid,
+    code: &str,
+) -> Result<Option<String>, CodeError> {
     let mut tx = db.begin().await?;
-    let row: Option<(Uuid, String)> = open_code_of(&mut tx, session_id).await?;
+    let row: Option<(Uuid, String)> = open_code_of(&mut tx, session_id, claim_id).await?;
     let Some((code_id, email)) = row else {
         tx.commit().await?;
         return Ok(None);
@@ -346,13 +353,16 @@ pub async fn redeem_code(db: &PgPool, session_id: Uuid, code: &str) -> Result<Op
 pub async fn open_code_of(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     session_id: Uuid,
+    claim_id: Uuid,
 ) -> sqlx::Result<Option<(Uuid, String)>> {
     sqlx::query_as(
         "SELECT id, email FROM email_codes
-         WHERE web_session_id = $1 AND purpose = 'copy_address' AND consumed_at IS NULL AND expires_at > now()
+         WHERE web_session_id = $1 AND copy_claim_id = $2 AND purpose = 'copy_address'
+           AND consumed_at IS NULL AND expires_at > now()
          ORDER BY created_at DESC LIMIT 1",
     )
     .bind(session_id)
+    .bind(claim_id)
     .fetch_optional(&mut **tx)
     .await
 }

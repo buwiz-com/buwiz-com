@@ -252,7 +252,7 @@ async fn copy_box(claim_id: Uuid, state: crate::filing::copy::State) -> Result<i
                 <button class="btn btn-solid btn-small" type="submit">"Confirm"</button>
             </form>
             if state_name != "off" {
-                <form method="post" action=(off) class="tin-copy-form" data-confirm="Turn the copy off?" data-confirm-detail="Copies already sent stay sent. A change that is still waiting is dropped." data-confirm-label="Turn off" data-confirm-tone="danger">
+                <form method="post" action=(off) class="tin-copy-form" data-confirm="Turn the copy off?" data-confirm-detail="Copies already sent stay sent, and one already on its way may still arrive. A change that is still waiting is dropped." data-confirm-label="Turn off" data-confirm-tone="danger">
                     <button class="btn btn-quiet btn-small" type="submit">"Turn off"</button>
                 </form>
             }

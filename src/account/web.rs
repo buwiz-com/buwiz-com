@@ -1517,6 +1517,13 @@ async fn copy_session(state: &AppState, headers: &HeaderMap) -> Result<accounts:
 /// is approved — on no practice account (D7) and never a test TIN's
 /// (D8); anything else answers as a row that does not exist.
 async fn copy_row(state: &AppState, account_id: Uuid, claim_id: Uuid) -> Result<(), Response> {
+    // The copy exists only where TIN_MAIL lets the account see
+    // confirmations (§13); anywhere else, as a row that does not exist.
+    match crate::filing::tin_mail::visible(&state.db, &state.config, account_id).await {
+        Err(error) => return Err(internal(error)),
+        Ok(false) => return Err(see_other(link("/tins", Some(Notice::ClaimMissing), &[]))),
+        Ok(true) => {}
+    }
     let practice: bool = match sqlx::query_scalar::<_, Option<bool>>(&format!(
         "SELECT {} FROM accounts a WHERE a.id = $1",
         crate::filing::gate::PRACTICE_SQL
@@ -1580,7 +1587,9 @@ async fn copy_start(
     if email.ends_with("@buwiz.com") {
         return see_other(link("/tins", Some(Notice::EmailInvalid), &[]));
     }
-    match crate::filing::copy::issue_code(&state.db, &email, &state.config.admin_emails, session.session_id).await {
+    match crate::filing::copy::issue_code(&state.db, &email, &state.config.admin_emails, session.session_id, claim_id)
+        .await
+    {
         Ok(code) => {
             if let Err(error) = state.mailer.send_copy_code(&email, &code).await {
                 tracing::error!(error = ?error, "copy code mail failed");
@@ -1623,7 +1632,7 @@ async fn copy_confirm(
     if let Err(redirect) = copy_row(&state, session.account.id, claim_id).await {
         return redirect;
     }
-    let address = match crate::filing::copy::redeem_code(&state.db, session.session_id, &form.code).await {
+    let address = match crate::filing::copy::redeem_code(&state.db, session.session_id, claim_id, &form.code).await {
         Ok(Some(address)) => address,
         Ok(None) => return see_other(link("/tins", Some(Notice::CodeInvalid), &[])),
         Err(error) => return internal(error),

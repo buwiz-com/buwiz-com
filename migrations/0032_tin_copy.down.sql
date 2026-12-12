@@ -25,5 +25,6 @@ ALTER TABLE email_codes DROP CONSTRAINT email_codes_purpose_check;
 ALTER TABLE email_codes ADD CONSTRAINT email_codes_purpose_check
     CHECK (purpose IN ('sign_in', 'delete', 'app_sign_in', 'pin_reset'));
 ALTER TABLE email_codes DROP COLUMN web_session_id;
+ALTER TABLE email_codes DROP COLUMN copy_claim_id;
 
 DELETE FROM _sqlx_migrations WHERE version = 32;

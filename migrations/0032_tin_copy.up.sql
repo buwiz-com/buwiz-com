@@ -29,6 +29,7 @@ CREATE TABLE tin_copy_sends (
     attempts           integer NOT NULL DEFAULT 0,
     sent_at            timestamptz,
     gave_up_at         timestamptz,             -- past the key's window; staff were told
+    claimed_until      timestamptz,             -- the worker's lease on the send
     CHECK ((recipient_nonce IS NULL) = (recipient_ciphertext IS NULL)),
     CHECK ((recipient_nonce IS NULL) = (first_attempted_at IS NULL))
 );
@@ -44,9 +45,10 @@ CREATE TABLE tin_copy_audit (
     created_at  timestamptz NOT NULL DEFAULT now()
 );
 
--- A copy code is bound to the web session that asked for it (§13.2): only
--- that session confirms it.
+-- A copy code is bound to the web session and the row it was asked for
+-- (§13.2): only that session confirms it, and only on that row.
 ALTER TABLE email_codes ADD COLUMN web_session_id uuid;
+ALTER TABLE email_codes ADD COLUMN copy_claim_id uuid;
 ALTER TABLE email_codes DROP CONSTRAINT email_codes_purpose_check;
 ALTER TABLE email_codes ADD CONSTRAINT email_codes_purpose_check
     CHECK (purpose IN ('sign_in', 'delete', 'app_sign_in', 'pin_reset', 'copy_address'));

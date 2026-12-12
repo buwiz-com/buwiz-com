@@ -1656,8 +1656,11 @@ nothing is queued at all.
 
 Turning the copy on or changing its address is the same path: the
 address, then its code. Turning it off takes effect at once and drops a
-change still waiting — a copy already pinned at a failed first try
-sends nothing more. The row ending — removed, revoked, the account
+change still waiting: no attempt starts after it — the worker checks
+the copy is still on under its lease right before the send — and a copy
+already pinned at a failed first try sends nothing more. A send already
+under way may still arrive once: turning off deletes the queued rows
+without waiting for any lock, so the window is one HTTP call. The row ending — removed, revoked, the account
 deleted — ends the copy at once. Ending is an `UPDATE` of the row's
 status, so no cascade fires: the transactions that end a row delete its
 settings row and its unsent sends, and the worker's claim query joins

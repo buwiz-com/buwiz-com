@@ -402,7 +402,7 @@ async fn worker_sends_one_copy_with_the_birs_mail_attached(db: PgPool) {
     set_on(&db, claim, "copy@example.com").await;
     let confirmation = seed_confirmation(&db, claim).await;
     queue_copy(&site, confirmation, claim, account).await;
-    copy_worker::send_waiting(&site.state, 10).await.unwrap();
+    copy_worker::send_waiting(&site.state, 10, None).await.unwrap();
     let mails = site.state.mailer.copy_mails();
     assert_eq!(mails.len(), 1, "one copy sent");
     let mail = &mails[0];
@@ -426,14 +426,15 @@ async fn worker_crash_retry_uses_the_same_key_and_body(db: PgPool) {
     // address meanwhile — a retry still goes to the pinned one with the
     // same key and body.
     site.state.mailer.fail_copies(true);
-    copy_worker::send_waiting(&site.state, 10).await.unwrap();
+    copy_worker::send_waiting(&site.state, 10, None).await.unwrap();
     assert!(site.state.mailer.copy_mails().is_empty(), "the failure sent nothing");
     // The owner meanwhile changes the copy to another address: the retry
     // still goes to the pinned one, the key's body never changes.
     sqlx::query("DELETE FROM tin_copy_settings WHERE claim_id = $1").bind(claim).execute(&db).await.unwrap();
     set_on(&db, claim, "second@example.com").await;
+    sqlx::query("UPDATE tin_copy_sends SET claimed_until = NULL").execute(&db).await.unwrap();
     site.state.mailer.fail_copies(false);
-    copy_worker::send_waiting(&site.state, 10).await.unwrap();
+    copy_worker::send_waiting(&site.state, 10, None).await.unwrap();
     let mails = site.state.mailer.copy_mails();
     assert_eq!(mails.len(), 1, "the retry sent");
     assert_eq!(mails[0].to, "first@example.com", "the recipient pinned at the first attempt");
@@ -449,10 +450,13 @@ async fn worker_failure_stays_queued_for_the_upkeep(db: PgPool) {
     let confirmation = seed_confirmation(&db, claim).await;
     queue_copy(&site, confirmation, claim, account).await;
     site.state.mailer.fail_copies(true);
-    copy_worker::send_waiting(&site.state, 10).await.unwrap();
+    copy_worker::send_waiting(&site.state, 10, None).await.unwrap();
     assert_eq!(sends(&db, claim).await, vec![(confirmation, false, false)], "unsent, still queued");
     site.state.mailer.fail_copies(false);
-    copy_worker::send_waiting(&site.state, 10).await.unwrap();
+    // The lease of the failed try ends with its five minutes; the next
+    // upkeep runs an hour on.
+    sqlx::query("UPDATE tin_copy_sends SET claimed_until = NULL").execute(&db).await.unwrap();
+    copy_worker::send_waiting(&site.state, 10, None).await.unwrap();
     assert_eq!(site.state.mailer.copy_mails().len(), 1, "the upkeep's retry sent it");
     assert_eq!(sends(&db, claim).await, vec![(confirmation, true, false)]);
 }
@@ -466,11 +470,12 @@ async fn worker_copy_turned_off_after_a_failed_first_try_sends_nothing(db: PgPoo
     let confirmation = seed_confirmation(&db, claim).await;
     queue_copy(&site, confirmation, claim, account).await;
     site.state.mailer.fail_copies(true);
-    copy_worker::send_waiting(&site.state, 10).await.unwrap();
+    copy_worker::send_waiting(&site.state, 10, None).await.unwrap();
     // The copy off: the re-check of every retry drops it (§13.4).
     copy::turn_off(&db, claim, account).await.unwrap();
     site.state.mailer.fail_copies(false);
-    copy_worker::send_waiting(&site.state, 10).await.unwrap();
+    sqlx::query("UPDATE tin_copy_sends SET claimed_until = NULL").execute(&db).await.unwrap();
+    copy_worker::send_waiting(&site.state, 10, None).await.unwrap();
     assert!(site.state.mailer.copy_mails().is_empty(), "nothing sent after off");
     assert!(sends(&db, claim).await.is_empty(), "the copy was dropped");
 }
@@ -488,7 +493,7 @@ async fn worker_banned_accounts_copy_goes_when_the_ban_ends(db: PgPool) {
         .execute(&db)
         .await
         .unwrap();
-    copy_worker::send_waiting(&site.state, 10).await.unwrap();
+    copy_worker::send_waiting(&site.state, 10, None).await.unwrap();
     assert!(site.state.mailer.copy_mails().is_empty(), "a ban defers");
     assert_eq!(sends(&db, claim).await, vec![(confirmation, false, false)], "still queued, not dropped");
     sqlx::query("UPDATE accounts SET banned_at = NULL, banned_by = NULL, ban_reason = NULL WHERE id = $1")
@@ -496,7 +501,7 @@ async fn worker_banned_accounts_copy_goes_when_the_ban_ends(db: PgPool) {
         .execute(&db)
         .await
         .unwrap();
-    copy_worker::send_waiting(&site.state, 10).await.unwrap();
+    copy_worker::send_waiting(&site.state, 10, None).await.unwrap();
     assert_eq!(site.state.mailer.copy_mails().len(), 1, "it goes when the ban ends");
 }
 
@@ -520,7 +525,7 @@ async fn worker_a_row_removed_with_a_queued_copy_sends_nothing(db: PgPool) {
     copy::end_for(&mut tx, claim, account).await.unwrap();
     tx.commit().await.unwrap();
     let _ = actor;
-    copy_worker::send_waiting(&site.state, 10).await.unwrap();
+    copy_worker::send_waiting(&site.state, 10, None).await.unwrap();
     assert!(site.state.mailer.copy_mails().is_empty(), "nothing sent");
     assert!(sends(&db, claim).await.is_empty(), "the queued copy went with the row");
     assert!(copy::settings_of(&db, &KEY, claim).await.unwrap().is_none(), "the settings went with it");
@@ -535,7 +540,7 @@ async fn worker_past_the_key_window_it_stops_and_alerts_staff(db: PgPool) {
     let confirmation = seed_confirmation(&db, claim).await;
     queue_copy(&site, confirmation, claim, account).await;
     site.state.mailer.fail_copies(true);
-    copy_worker::send_waiting(&site.state, 10).await.unwrap();
+    copy_worker::send_waiting(&site.state, 10, None).await.unwrap();
     // 24 hours of failures: past the key's 23-hour window it gives up.
     sqlx::query(
         "UPDATE tin_copy_sends SET first_attempted_at = now() - interval '24 hours' WHERE confirmation_id = $1",
@@ -544,7 +549,7 @@ async fn worker_past_the_key_window_it_stops_and_alerts_staff(db: PgPool) {
     .execute(&db)
     .await
     .unwrap();
-    copy_worker::send_waiting(&site.state, 10).await.unwrap();
+    copy_worker::send_waiting(&site.state, 10, None).await.unwrap();
     assert_eq!(sends(&db, claim).await, vec![(confirmation, false, true)], "gave up");
     assert!(site.state.mailer.copy_mails().is_empty(), "never sent");
     let notices = site.state.mailer.notices();
@@ -556,7 +561,7 @@ async fn worker_past_the_key_window_it_stops_and_alerts_staff(db: PgPool) {
     }
     // And it does not retry after giving up.
     site.state.mailer.fail_copies(false);
-    copy_worker::send_waiting(&site.state, 10).await.unwrap();
+    copy_worker::send_waiting(&site.state, 10, None).await.unwrap();
     assert!(site.state.mailer.copy_mails().is_empty(), "it stopped for good");
 }
 
@@ -574,7 +579,7 @@ async fn worker_ban_waiting_copy_has_no_window_yet(db: PgPool) {
         .execute(&db)
         .await
         .unwrap();
-    copy_worker::send_waiting(&site.state, 10).await.unwrap();
+    copy_worker::send_waiting(&site.state, 10, None).await.unwrap();
     assert_eq!(sends(&db, claim).await, vec![(confirmation, false, false)], "not given up: no attempt, no window");
 }
 
@@ -593,7 +598,7 @@ async fn queueing_paused_rows_still_get_copies(db: PgPool) {
     let confirmation = seed_confirmation(&db, claim).await;
     queue_copy(&site, confirmation, claim, account).await;
     assert_eq!(sends(&db, claim).await.len(), 1, "a paused row's copy is queued");
-    copy_worker::send_waiting(&site.state, 10).await.unwrap();
+    copy_worker::send_waiting(&site.state, 10, None).await.unwrap();
     assert_eq!(site.state.mailer.copy_mails().len(), 1, "and sent");
 }
 
@@ -615,7 +620,7 @@ async fn queueing_tin_mail_off_queues_nothing_and_turning_it_off_drops(db: PgPoo
     queue_copy(&site, confirmation, claim, account).await;
     assert_eq!(sends(&db, claim).await.len(), 1, "queued while on");
     let off_site = Site::with_config(db.clone(), |config| config.tin_mail = TinMail::Off);
-    copy_worker::send_waiting(&off_site.state, 10).await.unwrap();
+    copy_worker::send_waiting(&off_site.state, 10, None).await.unwrap();
     assert!(off_site.state.mailer.copy_mails().is_empty(), "nothing sent");
     assert!(sends(&db, claim).await.is_empty(), "dropped when TIN_MAIL turned");
 }
@@ -750,4 +755,147 @@ async fn my_tins_shows_the_copy_box_on_approved_rows(db: PgPool) {
     assert!(body.contains("c***@example.com"), "the hint shows, {body}");
     assert!(body.contains("Copies go to"), "the waiting words show");
     assert!(!body.contains("from ."), "the time it takes effect is filled in");
+}
+
+// ---- review: the lease, the budget, the row binding, the TIN_MAIL gate ----
+
+#[sqlx::test(migrations = "./migrations")]
+async fn worker_two_workers_at_once_send_one_copy(db: PgPool) {
+    let site = site_on(&db);
+    let (account, _) = site.person("ana@example.com").await;
+    let claim = add_claim(&db, account, ROOT, "approved").await;
+    set_on(&db, claim, "copy@example.com").await;
+    let confirmation = seed_confirmation(&db, claim).await;
+    queue_copy(&site, confirmation, claim, account).await;
+    // Two workers over the same queue at once: the lease gives the copy
+    // to one of them — one mail, one attempt.
+    let (one, two) = tokio::join!(
+        copy_worker::send_waiting(&site.state, 10, None),
+        copy_worker::send_waiting(&site.state, 10, None)
+    );
+    one.unwrap();
+    two.unwrap();
+    assert_eq!(site.state.mailer.copy_mails().len(), 1, "exactly one copy mailed");
+    let attempts: i32 = sqlx::query_scalar("SELECT attempts FROM tin_copy_sends WHERE confirmation_id = $1")
+        .bind(confirmation)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(attempts, 1, "one attempt counted");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn worker_two_give_ups_alert_once(db: PgPool) {
+    let site = site_on(&db);
+    let (account, _) = site.person("ana@example.com").await;
+    let claim = add_claim(&db, account, ROOT, "approved").await;
+    set_on(&db, claim, "copy@example.com").await;
+    let confirmation = seed_confirmation(&db, claim).await;
+    queue_copy(&site, confirmation, claim, account).await;
+    site.state.mailer.fail_copies(true);
+    copy_worker::send_waiting(&site.state, 10, None).await.unwrap();
+    site.state.mailer.fail_copies(false);
+    // Past the window: two racing passes alert once.
+    sqlx::query("UPDATE tin_copy_sends SET first_attempted_at = now() - interval '24 hours', claimed_until = NULL")
+        .execute(&db)
+        .await
+        .unwrap();
+    let before = site.state.mailer.notices().len();
+    let (one, two) = tokio::join!(
+        copy_worker::send_waiting(&site.state, 10, None),
+        copy_worker::send_waiting(&site.state, 10, None)
+    );
+    one.unwrap();
+    two.unwrap();
+    let alerts = site.state.mailer.notices().len() - before;
+    assert_eq!(alerts, 1, "one staff alert, not two");
+    assert!(sends(&db, claim).await[0].2, "gave up");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn copy_codes_have_their_own_new_address_budget(db: PgPool) {
+    let site = site_on(&db);
+    let (account, cookie) = site.person("ana@example.com").await;
+    let claim = add_claim(&db, account, ROOT, "approved").await;
+    // Twenty copy codes for addresses without an account spend the
+    // copy's budget; the sign-in form still mails a new address.
+    for index in 0..20 {
+        let address = format!("copy{index}@example.net").replace('@', "%40");
+        site.post(&format!("/tins/claims/{claim}/copy"), &cookie, &format!("email={address}")).await;
+    }
+    let address = "copy20@example.net".replace('@', "%40");
+    let response = site.post(&format!("/tins/claims/{claim}/copy"), &cookie, &format!("email={address}")).await;
+    let location = response.headers().get("location").unwrap().to_str().unwrap().to_owned();
+    assert!(location.contains("copy_code_sent"), "the copy's own budget answers as ever: {location}");
+    let issued = buwiz_cloud::account::accounts::issue_code(&db, "fresh@example.net", &[]).await.unwrap();
+    assert!(
+        matches!(issued, buwiz_cloud::account::accounts::IssuedCode::Mail(_)),
+        "the sign-in form still mails a new address: the budgets do not share"
+    );
+    // And the other way round: the web's twenty — fresh@example.net is
+    // the first of them — leave the copy able to mail.
+    for index in 0..19 {
+        buwiz_cloud::account::accounts::issue_code(&db, &format!("signin{index}@example.net"), &[]).await.unwrap();
+    }
+    assert!(
+        buwiz_cloud::account::accounts::issue_code(&db, "signin-full@example.net", &[]).await.is_err(),
+        "the web's budget is spent"
+    );
+    let address = "copyx@example.net".replace('@', "%40");
+    let response = site.post(&format!("/tins/claims/{claim}/copy"), &cookie, &format!("email={address}")).await;
+    let location = response.headers().get("location").unwrap().to_str().unwrap().to_owned();
+    assert!(location.contains("copy_code_sent"), "the copy still mails after the sign-in form's twenty: {location}");
+    // The copy's own twenty are spent by now, so a new copy address is
+    // answered as ever but mails nothing — the budgets really are apart.
+    let before = site.state.mailer.sign_in_codes().len();
+    let address = "copy-full@example.net".replace('@', "%40");
+    site.post(&format!("/tins/claims/{claim}/copy"), &cookie, &format!("email={address}")).await;
+    assert_eq!(site.state.mailer.sign_in_codes().len(), before, "the copy's spent budget mails nothing");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn copy_codes_are_bound_to_their_row(db: PgPool) {
+    let site = site_on(&db);
+    let (account, cookie) = site.person("ana@example.com").await;
+    let claim_a = add_claim(&db, account, ROOT, "approved").await;
+    let claim_b = add_claim(&db, account, "555666777", "approved").await;
+    // One session starts a copy on each row; the codes come out newest first.
+    site.post(&format!("/tins/claims/{claim_a}/copy"), &cookie, "email=copy%40example.com").await;
+    site.post(&format!("/tins/claims/{claim_b}/copy"), &cookie, "email=copy%40example.com").await;
+    let mut codes = site.state.mailer.sign_in_codes();
+    let (_, code_b) = codes.pop().unwrap();
+    let (_, code_a) = codes.pop().unwrap();
+    // A's code in B's box is wrong — and counts no try against B's code.
+    let response = site.post(&format!("/tins/claims/{claim_b}/copy/confirm"), &cookie, &format!("code={code_a}")).await;
+    let location = response.headers().get("location").unwrap().to_str().unwrap().to_owned();
+    assert!(location.contains("code_invalid"), "A's code never opens B: {location}");
+    // Each row's own code confirms its own copy.
+    for (claim, code) in [(claim_a, &code_a), (claim_b, &code_b)] {
+        let response = site.post(&format!("/tins/claims/{claim}/copy/confirm"), &cookie, &format!("code={code}")).await;
+        let location = response.headers().get("location").unwrap().to_str().unwrap().to_owned();
+        assert!(location.contains("copy_started"), "its own row confirms: {location}");
+    }
+    assert!(copy::settings_of(&db, &KEY, claim_a).await.unwrap().is_some());
+    assert!(copy::settings_of(&db, &KEY, claim_b).await.unwrap().is_some());
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn copy_posts_refuse_where_tin_mail_hides_confirmations(db: PgPool) {
+    // Under `staff`, a non-staff account sees no confirmations — so the
+    // copy does not exist for it, on any of the three POSTs.
+    let site = Site::with_config(db.clone(), |config| config.tin_mail = TinMail::Staff);
+    let (account, cookie) = site.person("ana@example.com").await;
+    let claim = add_claim(&db, account, ROOT, "approved").await;
+    for path in ["/copy", "/copy/confirm", "/copy/off"] {
+        let body = if path == "/copy" { "email=copy%40example.com" } else { "code=123456" };
+        let response = site.post(&format!("/tins/claims/{claim}{path}"), &cookie, body).await;
+        let location = response.headers().get("location").unwrap().to_str().unwrap().to_owned();
+        assert!(location.contains("claim_missing"), "{path}: as a row that does not exist: {location}");
+    }
+    assert!(site.state.mailer.sign_in_codes().is_empty(), "no code mailed");
+    // With TIN_MAIL off it is the same.
+    let site = Site::with_config(db.clone(), |config| config.tin_mail = TinMail::Off);
+    let response = site.post(&format!("/tins/claims/{claim}/copy"), &cookie, "email=copy%40example.com").await;
+    let location = response.headers().get("location").unwrap().to_str().unwrap().to_owned();
+    assert!(location.contains("claim_missing"), "off: as a row that does not exist: {location}");
 }

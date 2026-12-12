@@ -396,11 +396,10 @@ impl Mailer {
     /// so the provider drops a second copy of a send it already took.
     pub async fn send_confirmation_copy(&self, to: &str, raw_mail: &[u8], idempotency_key: &str) -> anyhow::Result<()> {
         let subject = "A BIR confirmation for one of your TINs";
-        let text = "The BIR confirmed a return filed for one of your TINs. The confirmation's mail is attached,                     exactly as the BIR's server sent it.
-
-                    You receive this because a copy of this TIN's confirmations goes to this address.                     The copy is set, changed or turned off on My TINs at account.buwiz.com.
-
-                    Buwiz";
+        let text = format!(
+            "The BIR confirmed a return filed for one of your TINs. The confirmation's mail is attached, exactly as the BIR's server sent it.\n\nYou receive this because a copy of this TIN's confirmations goes to this address. The copy is set, changed or turned off on My TINs at {}.\n\nBuwiz",
+            self.site_origin.trim_start_matches("https://").trim_start_matches("http://")
+        );
         if let Some(mails) = &self.copy_mails {
             if self.failing_copies.load(Ordering::SeqCst) {
                 anyhow::bail!("made-up mail failure");
@@ -408,7 +407,7 @@ impl Mailer {
             let mail = CopyMail {
                 to: to.into(),
                 subject: subject.into(),
-                text: text.into(),
+                text,
                 idempotency_key: idempotency_key.into(),
                 attachment: raw_mail.to_vec(),
             };

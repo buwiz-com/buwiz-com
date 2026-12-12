@@ -2727,7 +2727,7 @@ async fn all_profiles(
         )
         .await?;
     }
-    Ok(listed
+    listed
         .into_iter()
         .map(|(standing, row)| {
             let mut json = match sharing.get(&row.id).and_then(|sharing| sharing.standing.as_ref()) {
@@ -2735,23 +2735,30 @@ async fn all_profiles(
                 None => listed_json(&standing, &row, full, origin),
             };
             let effective = sharing.get(&row.id).and_then(|sharing| sharing.standing.as_ref()).unwrap_or(&standing);
-            let copy = copies.remove(&row.id).and_then(|settings| settings.state(document_key, row.id).ok());
+            let copy = match copies.remove(&row.id) {
+                // A failure to unseal is an error, never a silent "off".
+                Some(settings) => Some(settings.state(document_key, row.id).map_err(|error| {
+                    tracing::error!(error = ?error, "copy: the sealed addresses failed to unseal");
+                    sqlx::Error::Decode(error.to_string().into())
+                })?),
+                None => None,
+            };
             confirmation_email(&mut json, effective, &row, full, mail_visible, copy);
             if let Some(sharing) = sharing.get(&row.id) {
                 json["owned_elsewhere"] = json!(sharing.owned_elsewhere);
                 json["access_request"] = sharing.access_request.clone();
                 json["shared"] = sharing.shared.clone();
             }
-            profile_details::ProfileListEntry {
+            Ok(profile_details::ProfileListEntry {
                 json,
                 id: row.id,
                 tin_root: row.tin_root.clone(),
                 branch_code: row.branch_code.clone(),
                 registered_name: row.registered_name.clone(),
                 trade_name: row.trade_name.clone().unwrap_or_default(),
-            }
+            })
         })
-        .collect())
+        .collect::<sqlx::Result<Vec<_>>>()
 }
 
 /// The sharing fields of one `include=all` row (D29), and the standing

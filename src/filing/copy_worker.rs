@@ -1,22 +1,26 @@
 //! The copy's worker (relay-protocol.md §13.4). The push handler tries
-//! each copy once after its commit; the hourly upkeep retries what is
-//! still queued. A copy is claimed `FOR UPDATE SKIP LOCKED` with the
-//! attempt recorded, sent with the confirmation's id as the
-//! `Idempotency-Key` — a retry reuses the same key and the same body —
-//! then marked sent. Before every attempt the copy, the row and
-//! `TIN_MAIL` are checked again: fail any and the copy is dropped; a ban
-//! only defers. 23 hours after its first attempt a copy still unsent
-//! stops and raises a staff alert with ids only.
+//! the copy it just stored once after its commit; the hourly upkeep
+//! retries what is still queued, in batches until the queue is empty.
+//!
+//! A copy is claimed under a lease: one `UPDATE` over the rows a
+//! `SELECT … FOR UPDATE SKIP LOCKED` picked sets `claimed_until`, so no
+//! second worker holds the same copy — the row locks of a bare `SELECT`
+//! would end with the statement. The recipient is pinned and the attempt
+//! counted under the lease, `still_on` is checked again right before the
+//! send, and the send goes out with the confirmation's id as the
+//! `Idempotency-Key` — a retry reuses the same key and the same body.
+//! 23 hours after its first attempt a copy still unsent stops and raises
+//! a staff alert with ids only, once: the alert goes out only when the
+//! give-up's `UPDATE` changed the row.
 
 use sqlx::PgPool;
-use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::base::crypto;
 use crate::base::state::AppState;
 use crate::filing::{confirmations, copy, tin_mail};
 
-/// One claimed copy.
+/// One claimed copy, under lease until `claimed_until`.
 #[derive(sqlx::FromRow)]
 struct Claimed {
     confirmation_id: Uuid,
@@ -24,34 +28,41 @@ struct Claimed {
     account_id: Uuid,
     recipient_nonce: Option<Vec<u8>>,
     recipient_ciphertext: Option<Vec<u8>>,
-    /// Read in the claim query, not here: the window is SQL's.
-    #[allow(dead_code)]
-    first_attempted_at: Option<OffsetDateTime>,
 }
 
-/// The copies the worker may send now, claimed in one transaction: not
-/// sent, not given up on, the row approved (paused included), the
-/// account unbanned, inside the key's window.
-async fn claim(state: &AppState, limit: i64) -> sqlx::Result<Vec<Claimed>> {
+/// Claims up to `limit` copies under a five-minute lease, in one
+/// statement: unsent, not given up on, not leased, the row approved
+/// (paused included), the account unbanned, inside the key's window —
+/// the inner `SELECT FOR UPDATE SKIP LOCKED` takes the rows one worker
+/// at a time, and the `UPDATE` keeps them leased after it ends.
+async fn claim(state: &AppState, limit: i64, only: Option<Uuid>) -> sqlx::Result<Vec<Claimed>> {
     sqlx::query_as(
-        "SELECT s.confirmation_id, s.claim_id, cl.account_id, s.recipient_nonce, s.recipient_ciphertext, s.first_attempted_at
-         FROM tin_copy_sends s
-         JOIN tin_claims cl ON cl.id = s.claim_id AND cl.status = 'approved'
-         JOIN accounts a ON a.id = cl.account_id AND a.banned_at IS NULL
-         WHERE s.sent_at IS NULL AND s.gave_up_at IS NULL
-           AND (s.first_attempted_at IS NULL OR s.first_attempted_at > now() - interval '23 hours')
-         ORDER BY s.queued_at
-         LIMIT $1
-         FOR UPDATE OF s SKIP LOCKED",
+        "UPDATE tin_copy_sends SET claimed_until = now() + interval '5 minutes'
+         WHERE confirmation_id IN (
+             SELECT s.confirmation_id FROM tin_copy_sends s
+             JOIN tin_claims cl ON cl.id = s.claim_id AND cl.status = 'approved'
+             JOIN accounts a ON a.id = cl.account_id AND a.banned_at IS NULL
+             WHERE s.sent_at IS NULL AND s.gave_up_at IS NULL
+               AND (s.claimed_until IS NULL OR s.claimed_until < now())
+               AND (s.first_attempted_at IS NULL OR s.first_attempted_at > now() - interval '23 hours')
+               AND ($2::uuid IS NULL OR s.confirmation_id = $2)
+             ORDER BY s.queued_at
+             LIMIT $1
+             FOR UPDATE OF s SKIP LOCKED)
+         RETURNING confirmation_id, claim_id,
+                   (SELECT account_id FROM tin_claims WHERE id = claim_id) AS account_id,
+                   recipient_nonce, recipient_ciphertext",
     )
     .bind(limit)
+    .bind(only)
     .fetch_all(&state.db)
     .await
 }
 
-/// The re-checks of §13.4 before every attempt: the copy still on for
-/// the row (after the lazy promotion), the row approved, `TIN_MAIL`
-/// letting the account see confirmations. `true` sends, `false` drops.
+/// The re-checks of §13.4 under the lease, right before the send: the
+/// copy still on for the row (after the lazy promotion), the row
+/// approved, `TIN_MAIL` letting the account see confirmations. `true`
+/// sends, `false` drops.
 async fn still_on(state: &AppState, claim: &Claimed) -> anyhow::Result<bool> {
     copy::promote(&state.db, &state.config.document_key).await?;
     let on: bool = sqlx::query_scalar(
@@ -68,16 +79,25 @@ async fn still_on(state: &AppState, claim: &Claimed) -> anyhow::Result<bool> {
     Ok(tin_mail::visible(&state.db, &state.config, claim.account_id).await?)
 }
 
-/// Records the attempt of one claimed copy: the tries count, the first
-/// attempt's time, and at the first attempt the recipient in force then,
-/// pinned so a retry's body never changes under the key (§13.4).
+/// Pins the recipient and counts the attempt under the lease. At the
+/// first attempt the recipient is the address in force then — "the
+/// address in force when the copy is sent" means when it is first tried
+/// — sealed onto the row, so a retry's body never changes under the
+/// key. `None` when there is nothing to send to: the copy is dropped by
+/// the caller. Errors when the lease or the pin is lost, so no send goes
+/// out from a worker that no longer holds the copy.
 async fn record_attempt(state: &AppState, claim: &Claimed) -> anyhow::Result<Option<String>> {
     if let (Some(nonce), Some(ciphertext)) = (&claim.recipient_nonce, &claim.recipient_ciphertext) {
         let address = crypto::open(&state.config.document_key, &recipient_context(claim.claim_id), nonce, ciphertext)?;
-        sqlx::query("UPDATE tin_copy_sends SET attempts = attempts + 1 WHERE confirmation_id = $1")
-            .bind(claim.confirmation_id)
-            .execute(&state.db)
-            .await?;
+        let counted = sqlx::query(
+            "UPDATE tin_copy_sends SET attempts = attempts + 1
+             WHERE confirmation_id = $1 AND claimed_until > now()",
+        )
+        .bind(claim.confirmation_id)
+        .execute(&state.db)
+        .await?
+        .rows_affected();
+        anyhow::ensure!(counted == 1, "the lease is lost");
         return Ok(Some(String::from_utf8(address)?));
     }
     let Some(settings) = copy::settings_of(&state.db, &state.config.document_key, claim.claim_id).await? else {
@@ -88,16 +108,18 @@ async fn record_attempt(state: &AppState, claim: &Claimed) -> anyhow::Result<Opt
     };
     let (nonce, ciphertext) =
         crypto::seal(&state.config.document_key, &recipient_context(claim.claim_id), address.as_bytes())?;
-    sqlx::query(
+    let pinned = sqlx::query(
         "UPDATE tin_copy_sends
          SET attempts = attempts + 1, first_attempted_at = now(), recipient_nonce = $2, recipient_ciphertext = $3
-         WHERE confirmation_id = $1 AND first_attempted_at IS NULL",
+         WHERE confirmation_id = $1 AND first_attempted_at IS NULL AND claimed_until > now()",
     )
     .bind(claim.confirmation_id)
     .bind(&nonce)
     .bind(&ciphertext)
     .execute(&state.db)
-    .await?;
+    .await?
+    .rows_affected();
+    anyhow::ensure!(pinned == 1, "the lease or the pin is lost");
     Ok(Some(address))
 }
 
@@ -144,22 +166,32 @@ async fn drop_copy(db: &PgPool, claim: &Claimed) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Sends the queued copies waiting, at most `limit`. The push handler
-/// calls it after its commit for what it just queued; the hourly upkeep
-/// for everything still waiting. A copy whose re-checks fail is dropped;
-/// a send failure leaves it queued for the next run.
-pub async fn send_waiting(state: &AppState, limit: i64) -> anyhow::Result<()> {
+/// Sends queued copies, in batches of `limit` until the queue is empty:
+/// a copy whose send fails keeps its lease, so the same run never tries
+/// it twice and the batch after it comes back empty. With `only`, just
+/// the one confirmation the push handler just stored — never the whole
+/// queue.
+pub async fn send_waiting(state: &AppState, limit: i64, only: Option<Uuid>) -> anyhow::Result<()> {
     // First: what is past the key's window stops and tells staff, once.
     give_up_on_expired(state).await?;
-    for claimed in claim(state, limit).await? {
-        if let Err(error) = send_one(state, &claimed).await {
-            tracing::warn!(confirmation = %claimed.confirmation_id, error = ?error, "tin-copy: a send failed; it stays queued");
+    loop {
+        let claimed = claim(state, limit, only).await?;
+        if claimed.is_empty() {
+            return Ok(());
+        }
+        for one in claimed {
+            if let Err(error) = send_one(state, &one).await {
+                tracing::warn!(confirmation = %one.confirmation_id, error = ?error, "tin-copy: a send failed; it stays queued");
+            }
+        }
+        if only.is_some() {
+            return Ok(());
         }
     }
-    Ok(())
 }
 
-/// One copy: the re-checks, the attempt, the send, the mark.
+/// One copy: the re-checks under the lease, the attempt pinned and
+/// counted, the send, the mark.
 async fn send_one(state: &AppState, claimed: &Claimed) -> anyhow::Result<()> {
     if !still_on(state, claimed).await? {
         drop_copy(&state.db, claimed).await?;
@@ -179,7 +211,8 @@ async fn send_one(state: &AppState, claimed: &Claimed) -> anyhow::Result<()> {
 }
 
 /// Copies still unsent 23 hours after their first attempt: they stop
-/// and raise a staff alert with ids only, once each (§13.4).
+/// and raise a staff alert with ids only — once each, because the alert
+/// goes out only when the give-up's own `UPDATE` changed the row.
 async fn give_up_on_expired(state: &AppState) -> anyhow::Result<()> {
     let expired: Vec<(Uuid, Uuid, Uuid)> = sqlx::query_as(
         "SELECT s.confirmation_id, s.claim_id, cl.account_id FROM tin_copy_sends s
@@ -191,10 +224,17 @@ async fn give_up_on_expired(state: &AppState) -> anyhow::Result<()> {
     .await?;
     for (confirmation_id, claim_id, account_id) in expired {
         let mut tx = state.db.begin().await?;
-        sqlx::query("UPDATE tin_copy_sends SET gave_up_at = now() WHERE confirmation_id = $1 AND gave_up_at IS NULL")
-            .bind(confirmation_id)
-            .execute(&mut *tx)
-            .await?;
+        let gave_up = sqlx::query(
+            "UPDATE tin_copy_sends SET gave_up_at = now() WHERE confirmation_id = $1 AND gave_up_at IS NULL",
+        )
+        .bind(confirmation_id)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        if gave_up == 0 {
+            tx.rollback().await?;
+            continue;
+        }
         copy::audit(&mut tx, claim_id, account_id, "gave_up").await?;
         tx.commit().await?;
         for address in &state.config.admin_emails {

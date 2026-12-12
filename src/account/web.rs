@@ -248,6 +248,9 @@ pub fn router(state: AppState, pages: topcoat::router::Router) -> Router {
         .route("/tins/claims/{claim_id}/papers", post(send_papers).layer(DefaultBodyLimit::max(CLAIM_BODY_LIMIT)))
         .route("/tins/claims/{claim_id}/delete", post(delete_claim))
         .route("/tins/claims/{claim_id}/remove", post(remove_tin))
+        .route("/tins/claims/{claim_id}/copy", post(copy_start))
+        .route("/tins/claims/{claim_id}/copy/confirm", post(copy_confirm))
+        .route("/tins/claims/{claim_id}/copy/off", post(copy_off))
         .route(
             "/tins/claims/{claim_id}/documents/{document_id}/replace",
             post(replace_document).layer(DefaultBodyLimit::max(CLAIM_BODY_LIMIT)),
@@ -1489,6 +1492,181 @@ async fn delete_claim(State(state): State<AppState>, headers: HeaderMap, Path(cl
 }
 
 /// The owner gives up an active TIN.
+/// The copy's session gate (§13.2): signed in, and the session signed
+/// in within the last 10 minutes — a copy change is as sensitive as a
+/// deletion. Otherwise a redirect: sign in (again) and come back.
+async fn copy_session(state: &AppState, headers: &HeaderMap) -> Result<accounts::SessionDetails, Response> {
+    let Some(token) = accounts::cookie(headers, state.config.session_cookie()) else {
+        return Err(see_other(link("/login", Some(Notice::SignInFirst), &[("next", "/tins")])));
+    };
+    match accounts::session_details(&state.db, token).await {
+        Err(error) => Err(internal(error)),
+        Ok(None) => Err(see_other(link("/login", Some(Notice::SignInFirst), &[("next", "/tins")]))),
+        Ok(Some(details)) => {
+            let fresh = details.created_at > time::OffsetDateTime::now_utc() - time::Duration::minutes(10);
+            if fresh {
+                Ok(details)
+            } else {
+                Err(see_other(link("/login", Some(Notice::CopySignInFresh), &[("next", "/tins")])))
+            }
+        }
+    }
+}
+
+/// The copy's row gate (§13.2): the caller's own approved row — paused
+/// is approved — and never a test TIN's; anything else answers as a row
+/// that does not exist.
+async fn copy_row(state: &AppState, account_id: Uuid, claim_id: Uuid) -> Result<(), Response> {
+    let ok: bool = match sqlx::query_scalar::<_, String>(
+        "SELECT tin_root FROM tin_claims WHERE id = $1 AND account_id = $2 AND status = 'approved'",
+    )
+    .bind(claim_id)
+    .bind(account_id)
+    .fetch_optional(&state.db)
+    .await
+    {
+        Err(error) => return Err(internal(error)),
+        Ok(None) => false,
+        Ok(Some(root)) => !crate::account::tin::is_test_root(&root),
+    };
+    if ok { Ok(()) } else { Err(see_other(link("/tins", Some(Notice::ClaimMissing), &[]))) }
+}
+
+/// The copy start/change form: `email` is the new address.
+#[derive(serde::Deserialize)]
+struct CopyForm {
+    email: String,
+}
+
+/// `POST /tins/claims/{id}/copy` — turning on or changing (§13.2): the
+/// checks in order, then a random code to the new address. The answer
+/// never says whether an account holds the address.
+async fn copy_start(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(claim_id): Path<Uuid>,
+    Form(form): Form<CopyForm>,
+) -> Response {
+    if let Err(refused) = same_origin(&state, &headers) {
+        return refused;
+    }
+    let session = match copy_session(&state, &headers).await {
+        Ok(session) => session,
+        Err(redirect) => return redirect,
+    };
+    if let Err(redirect) = copy_row(&state, session.account.id, claim_id).await {
+        return redirect;
+    }
+    let email = match accounts::normalize_email(&form.email) {
+        Ok(email) => email,
+        Err(notice) => return see_other(link("/tins", Some(notice), &[])),
+    };
+    // An @buwiz.com address is the TIN's own inbox or another's: never a
+    // copy address.
+    if email.ends_with("@buwiz.com") {
+        return see_other(link("/tins", Some(Notice::EmailInvalid), &[]));
+    }
+    match crate::filing::copy::issue_code(&state.db, &email, &state.config.admin_emails, session.session_id).await {
+        Ok(code) => {
+            if let Err(error) = state.mailer.send_copy_code(&email, &code).await {
+                tracing::error!(error = ?error, "copy code mail failed");
+                return internal(error);
+            }
+        }
+        Err(accounts::CodeError::TooMany) => return see_other(link("/tins", Some(Notice::CodeTooMany), &[])),
+        // The no-account budget being spent reads as a sent code: the
+        // answer never differs (§13.2).
+        Err(accounts::CodeError::Busy) => {}
+        Err(accounts::CodeError::Invalid) | Err(accounts::CodeError::Internal(_)) => {
+            return see_other(link("/tins", Some(Notice::CodeInvalid), &[]));
+        }
+    }
+    see_other(link("/tins", Some(Notice::CopyCodeSent), &[]))
+}
+
+/// The copy confirm form: the mailed code.
+#[derive(serde::Deserialize)]
+struct CopyConfirmForm {
+    code: String,
+}
+
+/// `POST /tins/claims/{id}/copy/confirm` — the code, in the same web
+/// session that asked (§13.2). Confirmed: the address is sealed, the 24
+/// hours start, the notices go out (§13.3).
+async fn copy_confirm(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(claim_id): Path<Uuid>,
+    Form(form): Form<CopyConfirmForm>,
+) -> Response {
+    if let Err(refused) = same_origin(&state, &headers) {
+        return refused;
+    }
+    let session = match copy_session(&state, &headers).await {
+        Ok(session) => session,
+        Err(redirect) => return redirect,
+    };
+    if let Err(redirect) = copy_row(&state, session.account.id, claim_id).await {
+        return redirect;
+    }
+    let address = match crate::filing::copy::redeem_code(&state.db, session.session_id, &form.code).await {
+        Ok(Some(address)) => address,
+        Ok(None) => return see_other(link("/tins", Some(Notice::CodeInvalid), &[])),
+        Err(error) => return internal(error),
+    };
+    if let Err(error) =
+        crate::filing::copy::confirm(&state.db, &state.config.document_key, claim_id, session.account.id, &address)
+            .await
+    {
+        return internal(error);
+    }
+    // The notices (§13.3): to the account's own address and to the copy
+    // address in force, if any — the new one is not in force yet. The
+    // words name the new address's hint and where the copy is turned
+    // off, never the TIN (D50). A mail failure never undoes the
+    // confirmation.
+    let hint = crate::filing::copy::hint(&address);
+    let subject = "A copy of BIR confirmations is changing";
+    let text = format!(
+        "A copy of a TIN's BIR confirmations was set to go to {hint}. The change takes effect 24 hours \
+         from now; a new change in that time starts the 24 hours again.\n\n\
+         The copy is changed or turned off on My TINs at {origin}/tins.\n\nBuwiz",
+        origin = state.config.account_origin
+    );
+    let mut recipients = vec![session.account.email.clone()];
+    if let Ok(Some(settings)) = crate::filing::copy::settings_of(&state.db, &state.config.document_key, claim_id).await
+    {
+        if let Ok(Some(current)) = settings.address(&state.config.document_key, claim_id) {
+            recipients.push(current);
+        }
+    }
+    for recipient in recipients {
+        if let Err(error) = state.mailer.send_notice(&recipient, subject, &text).await {
+            tracing::error!(error = ?error, "copy notice mail failed");
+        }
+    }
+    see_other(link("/tins", Some(Notice::CopyStarted), &[]))
+}
+
+/// `POST /tins/claims/{id}/copy/off` — off at once (§13.1): a waiting
+/// change is dropped with it.
+async fn copy_off(State(state): State<AppState>, headers: HeaderMap, Path(claim_id): Path<Uuid>) -> Response {
+    if let Err(refused) = same_origin(&state, &headers) {
+        return refused;
+    }
+    let session = match copy_session(&state, &headers).await {
+        Ok(session) => session,
+        Err(redirect) => return redirect,
+    };
+    if let Err(redirect) = copy_row(&state, session.account.id, claim_id).await {
+        return redirect;
+    }
+    match crate::filing::copy::turn_off(&state.db, claim_id, session.account.id).await {
+        Ok(()) => see_other(link("/tins", Some(Notice::CopyStopped), &[])),
+        Err(error) => internal(error),
+    }
+}
+
 async fn remove_tin(State(state): State<AppState>, headers: HeaderMap, Path(claim_id): Path<Uuid>) -> Response {
     if let Err(refused) = same_origin(&state, &headers) {
         return refused;

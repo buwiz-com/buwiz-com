@@ -1518,6 +1518,8 @@ pub async fn end_ownership(db: &PgPool, claim_id: Uuid, actor: &Account, by: By<
     .await?;
     audit(&mut tx, &claim, actor, status, None, reason.as_deref(), "web").await?;
     crate::account::sharing::audit_grants_ended(&mut tx, claim_id).await?;
+    // The copy ends with the row (§13.1): no cascade fires on an UPDATE.
+    crate::filing::copy::end_for(&mut tx, claim_id, claim.account_id).await?;
     tx.commit().await?;
     tracing::info!(%claim_id, actor = %actor.id, status, "tin ownership ended");
     Ok(notice)
@@ -2442,8 +2444,15 @@ pub async fn tax_profiles(
     if include.contains(&"all") {
         let mail_visible =
             full && crate::filing::tin_mail::visible(&state.db, &state.config, bearer.account.id).await?;
-        let mut entries =
-            all_profiles(&state.db, bearer.account.id, full, &state.config.account_origin, mail_visible).await?;
+        let mut entries = all_profiles(
+            &state.db,
+            &state.config.document_key,
+            bearer.account.id,
+            full,
+            &state.config.account_origin,
+            mail_visible,
+        )
+        .await?;
         if wants_details {
             profile_details::add_details_to_profiles(
                 &state.db,
@@ -2597,6 +2606,7 @@ pub async fn add_tax_profile(State(state): State<AppState>, bearer: Bearer, body
     let mail_visible = crate::filing::tin_mail::visible(&state.db, &state.config, bearer.account.id).await?;
     let profile = listed_profile(
         &state.db,
+        &state.config.document_key,
         bearer.account.id,
         claim_id,
         bearer.sees_full_tins(),
@@ -2651,17 +2661,30 @@ struct ListedClaim {
 /// grant under an approved, unpaused owner — never on a test TIN's. The
 /// one builder of it, so the list, the single row and the add answer
 /// never disagree (D15).
-fn confirmation_email(json: &mut Value, effective: &gate::Standing, row: &ListedClaim, mail_visible: bool) {
+fn confirmation_email(
+    json: &mut Value,
+    effective: &gate::Standing,
+    row: &ListedClaim,
+    mail_visible: bool,
+    copy: Option<crate::filing::copy::State>,
+) {
     if mail_visible
         && matches!(effective, gate::Standing::Sendable { .. } | gate::Standing::Paused)
         && !crate::account::tin::is_test_root(&row.tin_root)
     {
         json["confirmation_email"] = json!(format!("{}@buwiz.com", row.tin_root));
+        // The copy (§13.5): only a row approved on its own review carries
+        // it — paused or not — never one shared with the reader, file
+        // grant or not. It is omitted wherever no copy can exist.
+        if row.status == "approved" {
+            json["copy"] = copy.unwrap_or(crate::filing::copy::State::Off).json();
+        }
     }
 }
 
 async fn all_profiles(
     db: &PgPool,
+    document_key: &[u8; 32],
     account_id: Uuid,
     full: bool,
     origin: &str,
@@ -2689,6 +2712,18 @@ async fn all_profiles(
     } else {
         std::collections::HashMap::new()
     };
+    // The copy's state, read lazily after the promotion (§13.5): only
+    // asked for when an address can show at all.
+    let mut copies = std::collections::HashMap::new();
+    if mail_visible {
+        crate::filing::copy::promote(db, document_key).await?;
+        copies = crate::filing::copy::settings_of_many(
+            db,
+            document_key,
+            &listed.iter().map(|(_, row)| row.id).collect::<Vec<_>>(),
+        )
+        .await?;
+    }
     Ok(listed
         .into_iter()
         .map(|(standing, row)| {
@@ -2697,7 +2732,8 @@ async fn all_profiles(
                 None => listed_json(&standing, &row, full, origin),
             };
             let effective = sharing.get(&row.id).and_then(|sharing| sharing.standing.as_ref()).unwrap_or(&standing);
-            confirmation_email(&mut json, effective, &row, mail_visible);
+            let copy = copies.remove(&row.id).and_then(|settings| settings.state(document_key, row.id).ok());
+            confirmation_email(&mut json, effective, &row, mail_visible, copy);
             if let Some(sharing) = sharing.get(&row.id) {
                 json["owned_elsewhere"] = json!(sharing.owned_elsewhere);
                 json["access_request"] = sharing.access_request.clone();
@@ -2821,6 +2857,7 @@ const LISTED_COLUMNS: &str =
 /// One claim of this account as `include=all` lists it.
 async fn listed_profile(
     db: &PgPool,
+    document_key: &[u8; 32],
     account_id: Uuid,
     claim_id: Uuid,
     full: bool,
@@ -2849,7 +2886,15 @@ async fn listed_profile(
             base["shared"] = sharing.shared.clone();
         }
         let effective = sharing.get(&row.id).and_then(|sharing| sharing.standing.as_ref()).unwrap_or(&standing);
-        confirmation_email(&mut base, effective, &row, mail_visible);
+        let copy = if mail_visible {
+            crate::filing::copy::promote(db, document_key).await?;
+            crate::filing::copy::settings_of(db, document_key, row.id)
+                .await?
+                .and_then(|settings| settings.state(document_key, row.id).ok())
+        } else {
+            None
+        };
+        confirmation_email(&mut base, effective, &row, mail_visible, copy);
         base
     } else {
         listed_json(&standing, &row, full, origin)
@@ -2864,13 +2909,15 @@ async fn listed_profile(
 /// `not_active`.
 pub async fn api_profile(
     db: &PgPool,
+    document_key: &[u8; 32],
     account_id: Uuid,
     claim_id: Uuid,
     full: bool,
     origin: &str,
     mail_visible: bool,
 ) -> sqlx::Result<Option<Value>> {
-    let Some(mut profile) = listed_profile(db, account_id, claim_id, full, origin, mail_visible).await? else {
+    let Some(mut profile) = listed_profile(db, document_key, account_id, claim_id, full, origin, mail_visible).await?
+    else {
         return Ok(None);
     };
     if profile["status"] == "not_active" {

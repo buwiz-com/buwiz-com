@@ -47,6 +47,11 @@ pub(crate) enum Purpose {
     /// Resetting a forgotten app PIN ([`crate::account::pin_reset`]): it
     /// works only with the request it was made for ([`try_code_row`]).
     PinReset,
+    /// Turning on or changing the copy of a TIN's BIR confirmations
+    /// ([`crate::filing::copy`]): bound to the web session that asked for
+    /// it, and refused by the sign-in and deletion paths as they refuse
+    /// each other's.
+    CopyAddress,
 }
 
 impl Purpose {
@@ -56,6 +61,7 @@ impl Purpose {
             Self::Delete => "delete",
             Self::AppSignIn => "app_sign_in",
             Self::PinReset => "pin_reset",
+            Self::CopyAddress => "copy_address",
         }
     }
 }
@@ -460,6 +466,32 @@ pub async fn session_account(db: &PgPool, token: &str) -> sqlx::Result<Option<Ac
     .bind(crypto::hash(token))
     .fetch_optional(db)
     .await
+}
+
+/// A browser session's id, age and account, for the copy's fresh
+/// sign-in and same-session rules (§13.2): a copy POST is refused when
+/// the session signed in more than 10 minutes ago, and a copy code is
+/// bound to the session that asked for it.
+pub struct SessionDetails {
+    pub session_id: Uuid,
+    pub created_at: OffsetDateTime,
+    pub account: Account,
+}
+
+/// The session of a browser cookie, with its age ([`SessionDetails`]).
+pub async fn session_details(db: &PgPool, token: &str) -> sqlx::Result<Option<SessionDetails>> {
+    let row: Option<(Uuid, OffsetDateTime, Uuid, String)> = sqlx::query_as(
+        "SELECT s.id, s.created_at, a.id, a.email FROM web_sessions s JOIN accounts a ON a.id = s.account_id
+         WHERE s.token_hash = $1 AND s.revoked_at IS NULL AND s.expires_at > now() AND a.banned_at IS NULL",
+    )
+    .bind(crypto::hash(token))
+    .fetch_optional(db)
+    .await?;
+    Ok(row.map(|(session_id, created_at, id, email)| SessionDetails {
+        session_id,
+        created_at,
+        account: Account { id, email },
+    }))
 }
 
 /// The account of a website session, banned or not: only for deleting the

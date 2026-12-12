@@ -2675,11 +2675,13 @@ async fn all_profiles(
                 Some(overridden) => listed_json(overridden, &row, full, origin),
                 None => listed_json(&standing, &row, full, origin),
             };
-            // The TIN's Buwiz address (D42, D48): on the row's own
-            // approved review, paused or not — never through a grant —
-            // and never on a test TIN's.
+            // The TIN's Buwiz address (D42, D48): on the standing the
+            // row reads — its own approved review, paused or not, or a
+            // live file grant under an approved, unpaused owner — never
+            // on a test TIN's.
+            let effective = sharing.get(&row.id).and_then(|sharing| sharing.standing.as_ref()).unwrap_or(&standing);
             if mail_visible
-                && matches!(standing, gate::Standing::Sendable { .. } | gate::Standing::Paused)
+                && matches!(effective, gate::Standing::Sendable { .. } | gate::Standing::Paused)
                 && !crate::account::tin::is_test_root(&row.tin_root)
             {
                 json["confirmation_email"] = json!(format!("{}@buwiz.com", row.tin_root));

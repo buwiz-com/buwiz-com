@@ -27,17 +27,18 @@ use crate::filing::{confirmations, tin_mail};
 /// One page's size: 50 items at most (§12.1).
 pub const PAGE: i64 = 50;
 
-/// The cursor's codec: `<stored_at unix seconds>:<id>`, standard base64
-/// with padding (§12.1).
+/// The cursor's codec: `<stored_at unix microseconds>:<id>`, standard
+/// base64 with padding (§12.1). Microseconds, as `created_at` carries
+/// them: two confirmations stored in the same second must still page.
 fn cursor_encode(stored_at: OffsetDateTime, id: Uuid) -> String {
-    base64::engine::general_purpose::STANDARD.encode(format!("{}:{id}", stored_at.unix_timestamp()))
+    base64::engine::general_purpose::STANDARD.encode(format!("{}:{id}", stored_at.unix_timestamp_nanos() / 1_000))
 }
 
 fn cursor_decode(raw: &str) -> Option<(OffsetDateTime, Uuid)> {
     let decoded = base64::engine::general_purpose::STANDARD.decode(raw).ok()?;
     let text = String::from_utf8(decoded).ok()?;
-    let (seconds, id) = text.split_once(':')?;
-    let at = OffsetDateTime::from_unix_timestamp(seconds.parse().ok()?).ok()?;
+    let (micros, id) = text.split_once(':')?;
+    let at = OffsetDateTime::from_unix_timestamp_nanos(micros.parse::<i128>().ok()? * 1_000).ok()?;
     Some((at, Uuid::parse_str(id).ok()?))
 }
 
@@ -89,12 +90,18 @@ const COLUMNS: &str = "c.id, c.claim_id, cl.tin_root, cl.branch_code, c.file_nam
        t.account_id AS ticket_account";
 
 /// The join and the approved-row filter of every read (D9, §12.1): the
-/// caller's own rows, approved now (paused included), nothing older than
-/// the 400 days of D46.
-const FROM: &str = "FROM tin_confirmations c
+/// caller's own rows, approved now (paused included), nothing that
+/// arrived before the 400 days of D46 — the upkeep's own bound, so it
+/// holds exactly before the upkeep runs.
+fn from() -> String {
+    format!(
+        "FROM tin_confirmations c
 JOIN tin_claims cl ON cl.id = c.claim_id AND cl.account_id = $1 AND cl.status = 'approved'
 LEFT JOIN tickets t ON t.jti = c.ticket_jti
-WHERE c.created_at > now() - interval '400 days'";
+WHERE {}",
+        confirmations::RETENTION_SQL
+    )
+}
 
 /// One account's reads checked against the limit, as the TIN list's
 /// (D17, §12.3).
@@ -133,14 +140,15 @@ pub async fn feed(
     }
     let rows: Vec<Row> = match cursor {
         None => {
-            sqlx::query_as(&format!("SELECT {COLUMNS} {FROM} ORDER BY c.created_at DESC, c.id DESC LIMIT $2"))
+            sqlx::query_as(&format!("SELECT {COLUMNS} {} ORDER BY c.created_at DESC, c.id DESC LIMIT $2", from()))
                 .bind(bearer.account.id)
                 .bind(PAGE + 1)
                 .fetch_all(&state.db)
                 .await?
         }
         Some((at, id)) => sqlx::query_as(&format!(
-            "SELECT {COLUMNS} {FROM} AND (c.created_at, c.id) < ($2, $3) ORDER BY c.created_at DESC, c.id DESC LIMIT $4"
+            "SELECT {COLUMNS} {} AND (c.created_at, c.id) < ($2, $3) ORDER BY c.created_at DESC, c.id DESC LIMIT $4",
+            from()
         ))
         .bind(bearer.account.id)
         .bind(at)
@@ -171,7 +179,11 @@ fn parse_id(raw: &str) -> Result<Uuid, ApiError> {
 /// The account's own confirmation, joined to its approved row in the
 /// same query, or nothing for anyone else's.
 async fn owned(db: &PgPool, account_id: Uuid, id: Uuid) -> Result<Option<Row>, sqlx::Error> {
-    sqlx::query_as(&format!("SELECT {COLUMNS} {FROM} AND c.id = $2")).bind(account_id).bind(id).fetch_optional(db).await
+    sqlx::query_as(&format!("SELECT {COLUMNS} {} AND c.id = $2", from()))
+        .bind(account_id)
+        .bind(id)
+        .fetch_optional(db)
+        .await
 }
 
 /// `GET /api/bir-confirmations/{id}` (§12.1): one item in the feed's
@@ -198,16 +210,16 @@ pub async fn raw(State(state): State<AppState>, Path(id): Path<String>, bearer: 
     if !tin_mail::visible(&state.db, &state.config, bearer.account.id).await? {
         return Err(ApiError::not_found());
     }
-    let Some(row) = owned(&state.db, bearer.account.id, id).await? else {
+    let sealed: Option<(Vec<u8>, Vec<u8>, Uuid)> =
+        sqlx::query_as(&format!("SELECT c.raw_nonce, c.raw_ciphertext, c.claim_id {} AND c.id = $2", from()))
+            .bind(bearer.account.id)
+            .bind(id)
+            .fetch_optional(&state.db)
+            .await?;
+    let Some((nonce, ciphertext, claim_id)) = sealed else {
         return Err(ApiError::not_found());
     };
-    let sealed: (Vec<u8>, Vec<u8>) =
-        sqlx::query_as("SELECT raw_nonce, raw_ciphertext FROM tin_confirmations WHERE id = $1")
-            .bind(id)
-            .fetch_one(&state.db)
-            .await?;
-    let mail =
-        crypto::open(&state.config.document_key, &confirmations::context(id, row.claim_id), &sealed.0, &sealed.1)
-            .map_err(ApiError::from)?;
+    let mail = crypto::open(&state.config.document_key, &confirmations::context(id, claim_id), &nonce, &ciphertext)
+        .map_err(ApiError::from)?;
     Ok(([(header::CONTENT_TYPE, "message/rfc822"), (header::CACHE_CONTROL, "no-store")], mail).into_response())
 }

@@ -209,9 +209,11 @@ row also carries:
 D48). Each `include=all` row also carries `confirmation_email` —
 `<root>@buwiz.com`, the address the app puts on a return so the BIR's
 confirmation comes to Buwiz ([section 12](#12-the-apps-confirmations-feed-s4))
-— when the row is `approved` on its own review, paused or not (never
-approved only through a grant), is not a test TIN, and `TIN_MAIL` lets
-the account see it
+— when the row reads approved on the standing the list already gives it:
+its own approved review, paused or not, or a live `file` grant while the
+owner's row is approved and not paused — never through a `view` grant,
+never after the share ended — and the row is not a test TIN, and
+`TIN_MAIL` lets the reading account see it
 ([section 7](#7-server-settings)). Every other row has no
 `confirmation_email`, as `test_only` reads on non-test rows. The address
 is read, never stored: it appears on the row exactly while these hold.
@@ -1538,14 +1540,15 @@ stored first:
   return was sent by someone this TIN is shared with.
 - Only rows that are `approved` now (paused included) feed the list: the
   query joins the row with `account_id` of the caller and the approved
-  state in the same statement (D9), and items stored more than 400 days
-  ago are left out, so the bound of D46 holds even before the hourly
-  upkeep has run. A confirmation of a return sent through a grant is the
+  state in the same statement (D9), and items that arrived more than
+  400 days ago are left out on the upkeep's own bound, so the bound of
+  D46 holds exactly even before the hourly upkeep has run. A confirmation of a return sent through a grant is the
   owner's, and the grantee's feed never lists it. A paused row's
   confirmations are listed as the others are.
 - A page is 50 items at most. With more to come, `next_cursor` is the
-  position of the page's last item — its `stored_at` and its `id`,
-  joined by `:`, in standard base64 with padding — and the app asks for
+  position of the page's last item — its stored time to the microsecond
+  (two confirmations can share a second) and its `id`, joined by `:`, in
+  standard base64 with padding — and the app asks for
   the next page with `?cursor=<the value as it came>`. At the end of the
   feed `next_cursor` is null. The app treats a cursor as opaque. A
   cursor that does not parse to a time and an id is `400 bad_request`,

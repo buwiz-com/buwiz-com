@@ -75,6 +75,33 @@ async fn seed(db: &PgPool, claim_id: Uuid, ticket: Option<Uuid>, stored_ago: Dur
     id
 }
 
+/// One confirmation stored and arrived at exact instants, as `seed`.
+async fn seed_at(db: &PgPool, claim_id: Uuid, stored_at: OffsetDateTime, received_at: OffsetDateTime) -> Uuid {
+    let id = Uuid::new_v4();
+    let raw = b"From: ebirforms-noreply@bir.gov.ph\r\n\r\nFile name: 123456789001-1601Cv2018-102026.xml\r\n".to_vec();
+    let (nonce, ciphertext) = crypto::seal(&[7; 32], &confirmations::context(id, claim_id), &raw).unwrap();
+    sqlx::query(
+        "INSERT INTO tin_confirmations
+           (id, claim_id, delivery_id, signature, raw_nonce, raw_ciphertext, file_name, form_type, period,
+            bir_received_at, received_at, signing_domain, size_bytes, ticket_jti, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6, '123456789001-1601Cv2018-102026.xml', '1601C', '102026',
+                 $7, $7, 'bir.gov.ph', $8, NULL, $9)",
+    )
+    .bind(id)
+    .bind(claim_id)
+    .bind(format!("d-{}", Uuid::new_v4().simple()))
+    .bind(Uuid::new_v4().into_bytes().to_vec())
+    .bind(&nonce)
+    .bind(&ciphertext)
+    .bind(received_at)
+    .bind(raw.len() as i32)
+    .bind(stored_at)
+    .execute(db)
+    .await
+    .unwrap();
+    id
+}
+
 /// The account's own approved row of ROOT's head office.
 async fn approved(db: &PgPool, account: Uuid) -> Uuid {
     approved_root(db, account, ROOT).await
@@ -445,16 +472,103 @@ async fn off_shows_no_address_and_staff_only_staff(db: PgPool) {
     assert!(profiles.as_array().unwrap().iter().all(|row| row.get("confirmation_email").is_none()));
 }
 
-#[sqlx::test(migrations = "./migrations")]
-async fn a_shared_row_never_carries_the_address(db: PgPool) {
-    let site = site_with(&db, TinMail::On);
-    // bea owns the root approved; ana's own row of the same TIN is
-    // unverified but holds a live file grant of bea's row, so it reads
-    // approved through the grant: no address, the mail is bea's.
+/// A live grant of `role` between bea's approved owner row and ana's
+/// unverified row of the same TIN.
+async fn granted(db: &PgPool, role: &str) -> (Site, Uuid, Uuid, String, Uuid) {
+    let site = site_with(db, TinMail::On);
     let (bea, _) = site.person("bea@example.test").await;
     let owner = approved(&site.db, bea).await;
     let (ana, _) = site.person("ana@example.test").await;
     let shared = add_claim(&site.db, ana, ROOT, "unverified").await;
+    sqlx::query("INSERT INTO claim_grants (owner_claim_id, grantee_claim_id, role) VALUES ($1, $2, $3)")
+        .bind(owner)
+        .bind(shared)
+        .bind(role)
+        .execute(&site.db)
+        .await
+        .unwrap();
+    let app = app_token(&site.db, ana).await;
+    (site, owner, shared, app, ana)
+}
+
+/// The one row of the account's list.
+async fn only_row(site: &Site, app: &str, claim: Uuid) -> Value {
+    let profiles = profiles(site, app, "/api/tax-profiles?include=all").await;
+    profiles
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == json_str(claim))
+        .unwrap_or_else(|| panic!("the row lists"))
+        .clone()
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_file_grant_under_an_approved_owner_carries_the_address(db: PgPool) {
+    let (site, _, shared, app, _) = granted(&db, "file").await;
+    let row = only_row(&site, &app, shared).await;
+    assert_eq!(row["status"], "approved");
+    assert_eq!(row["confirmation_email"], format!("{ROOT}@buwiz.com"), "{row}");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_view_grant_never_carries_the_address(db: PgPool) {
+    let (site, _, shared, app, _) = granted(&db, "view").await;
+    let row = only_row(&site, &app, shared).await;
+    assert!(row.get("confirmation_email").is_none(), "{row}");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_file_grant_under_a_paused_owner_carries_none(db: PgPool) {
+    let (site, owner, shared, app, _) = granted(&db, "file").await;
+    sqlx::query(
+        "UPDATE tin_claims SET paused_at = now(), paused_by = account_id, pause_reason = 'a test pause' WHERE id = $1",
+    )
+    .bind(owner)
+    .execute(&site.db)
+    .await
+    .unwrap();
+    let row = only_row(&site, &app, shared).await;
+    assert!(row.get("confirmation_email").is_none(), "{row}");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn an_ended_share_carries_none(db: PgPool) {
+    let (site, owner, shared, app, _) = granted(&db, "file").await;
+    sqlx::query("UPDATE claim_grants SET revoked_at = now() WHERE owner_claim_id = $1")
+        .bind(owner)
+        .execute(&site.db)
+        .await
+        .unwrap();
+    let row = only_row(&site, &app, shared).await;
+    assert!(row.get("confirmation_email").is_none(), "{row}");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_granted_test_tin_carries_none(db: PgPool) {
+    // A test root's rows are only ever approved by an admin or the seed,
+    // so the granted pair is two approved rows of two branches.
+    let site = site_with(&db, TinMail::On);
+    let (bea, _) = site.person("bea@example.test").await;
+    let owner: Uuid = sqlx::query_scalar(
+        "INSERT INTO tin_claims (account_id, kind, tin_root, branch_code, registered_name, status, decided_at, verified_by)
+         VALUES ($1, 'business', $2, '00000', 'Juan', 'approved', now() - interval '1 day', 'admin') RETURNING id",
+    )
+    .bind(bea)
+    .bind(TEST_ROOT)
+    .fetch_one(&site.db)
+    .await
+    .unwrap();
+    let (ana, _) = site.person("ana@example.test").await;
+    let shared: Uuid = sqlx::query_scalar(
+        "INSERT INTO tin_claims (account_id, kind, tin_root, branch_code, registered_name, status, decided_at, verified_by)
+         VALUES ($1, 'business', $2, '00001', 'Juan', 'approved', now() - interval '1 day', 'admin') RETURNING id",
+    )
+    .bind(ana)
+    .bind(TEST_ROOT)
+    .fetch_one(&site.db)
+    .await
+    .unwrap();
     sqlx::query("INSERT INTO claim_grants (owner_claim_id, grantee_claim_id, role) VALUES ($1, $2, 'file')")
         .bind(owner)
         .bind(shared)
@@ -462,10 +576,46 @@ async fn a_shared_row_never_carries_the_address(db: PgPool) {
         .await
         .unwrap();
     let app = app_token(&site.db, ana).await;
-    let profiles = profiles(&site, &app, "/api/tax-profiles?include=all").await;
-    let row = profiles.as_array().unwrap().iter().find(|item| item["id"] == json_str(shared)).unwrap();
-    assert_eq!(row["status"], "approved");
+    let row = only_row(&site, &app, shared).await;
     assert!(row.get("confirmation_email").is_none(), "{row}");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn staff_mode_judges_the_reader_not_the_owner(db: PgPool) {
+    // A staff owner's file grant under TinMail::staff: the non-staff
+    // grantee reads no address; a staff grantee reads it.
+    let site = site_with(&db, TinMail::Staff);
+    let (bea, _) = site.staff_with_role("bea@example.test", "admin").await;
+    let owner = approved(&site.db, bea).await;
+    for (email, expect) in [("ana@example.test", false), ("cora@example.test", true)] {
+        let (reader, _) = if expect { site.staff_with_role(email, "support").await } else { site.person(email).await };
+        let root = if expect { "222333444" } else { ROOT };
+        let shared = add_claim(&site.db, reader, root, "unverified").await;
+        sqlx::query("INSERT INTO claim_grants (owner_claim_id, grantee_claim_id, role) VALUES ($1, $2, 'file')")
+            .bind(owner)
+            .bind(shared)
+            .execute(&site.db)
+            .await
+            .unwrap();
+        let app = app_token(&site.db, reader).await;
+        let row = only_row(&site, &app, shared).await;
+        assert_eq!(row.get("confirmation_email").is_some(), expect, "{email}: {row}");
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn the_grantees_feed_stays_empty_for_the_owners_confirmations(db: PgPool) {
+    let (site, owner, _, app, ana) = granted(&db, "file").await;
+    // Even the confirmation that names the grantee's own ticket: the
+    // feed is the owner's rows', and the grantee has none of them.
+    let device = TestDevice::new(&site.db, ana).await;
+    let jti = foreign_ticket(&site.db, ana, device.device_id, owner).await;
+    let id = seed(&site.db, owner, Some(jti), Duration::hours(1), Duration::hours(1)).await;
+    let (status, body, _) = get(&site, &app, "/api/bir-confirmations").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(items(&body).len(), 0, "{body}");
+    let (status, _, _) = get(&site, &app, &format!("/api/bir-confirmations/{id}")).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -478,4 +628,121 @@ async fn the_scope_without_tins_gets_no_feed(db: PgPool) {
     let (status, body, _) = get(&site, &app, "/api/bir-confirmations").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(items(&body).len(), 0);
+}
+
+/// The whole feed walked page by page: every id once, in order.
+async fn walk(site: &Site, app: &str) -> Vec<String> {
+    let mut seen = Vec::new();
+    let mut path = "/api/bir-confirmations".to_string();
+    loop {
+        let (status, body, _) = get(site, app, &path).await;
+        assert_eq!(status, StatusCode::OK);
+        let json: Value = serde_json::from_str(&body).unwrap();
+        for item in json["confirmations"].as_array().unwrap() {
+            seen.push(item["id"].as_str().unwrap().to_string());
+        }
+        match json["next_cursor"].as_str() {
+            None => return seen,
+            Some(cursor) => path = format!("/api/bir-confirmations?cursor={cursor}"),
+        }
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn the_cursor_keeps_the_fraction_of_a_second(db: PgPool) {
+    // The 50th and the 51st stored in the same second, a few microseconds
+    // apart: the second page still returns the 51st.
+    let site = site_with(&db, TinMail::On);
+    let (ana, _) = site.person("ana@example.test").await;
+    let claim = approved(&site.db, ana).await;
+    let base = OffsetDateTime::now_utc() - Duration::hours(1);
+    for n in 0..51 {
+        seed_at(&site.db, claim, base + Duration::microseconds(n * 10), base).await;
+    }
+    let app = app_token(&site.db, ana).await;
+    let seen = walk(&site, &app).await;
+    assert_eq!(seen.len(), 51, "every item pages exactly once");
+    let unique: std::collections::HashSet<_> = seen.iter().collect();
+    assert_eq!(unique.len(), 51);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn two_stored_at_the_same_instant_both_read_once(db: PgPool) {
+    // All 51 at the very same instant: the id half of the key pages them.
+    let site = site_with(&db, TinMail::On);
+    let (ana, _) = site.person("ana@example.test").await;
+    let claim = approved(&site.db, ana).await;
+    let base = OffsetDateTime::now_utc() - Duration::hours(1);
+    for _ in 0..51 {
+        seed_at(&site.db, claim, base, base).await;
+    }
+    let app = app_token(&site.db, ana).await;
+    let seen = walk(&site, &app).await;
+    assert_eq!(seen.len(), 51, "{seen:?}");
+    let unique: std::collections::HashSet<_> = seen.iter().collect();
+    assert_eq!(unique.len(), 51);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn the_400_days_count_from_when_the_mail_arrived(db: PgPool) {
+    let site = site_with(&db, TinMail::On);
+    let (ana, _) = site.person("ana@example.test").await;
+    let claim = approved(&site.db, ana).await;
+    // Arrived 401 days ago, stored only 399 days ago: out of the bound.
+    seed(&site.db, claim, None, Duration::days(399), Duration::days(401)).await;
+    // Arrived 399 days ago, stored 401 days late: within it.
+    let within = seed(&site.db, claim, None, Duration::days(401), Duration::days(399)).await;
+    let app = app_token(&site.db, ana).await;
+    let (status, body, _) = get(&site, &app, "/api/bir-confirmations").await;
+    assert_eq!(status, StatusCode::OK);
+    let items = items(&body);
+    assert_eq!(items.len(), 1, "{body}");
+    assert_eq!(items[0]["id"], json_str(within));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_paused_rows_confirmations_list_and_read(db: PgPool) {
+    let site = site_with(&db, TinMail::On);
+    let (ana, _) = site.person("ana@example.test").await;
+    let claim = approved(&site.db, ana).await;
+    sqlx::query(
+        "UPDATE tin_claims SET paused_at = now(), paused_by = account_id, pause_reason = 'a test pause' WHERE id = $1",
+    )
+    .bind(claim)
+    .execute(&site.db)
+    .await
+    .unwrap();
+    let id = seed(&site.db, claim, None, Duration::hours(1), Duration::hours(1)).await;
+    let app = app_token(&site.db, ana).await;
+    let (status, body, _) = get(&site, &app, "/api/bir-confirmations").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(items(&body).len(), 1, "{body}");
+    let (status, _, _) = get(&site, &app, &format!("/api/bir-confirmations/{id}")).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, body, _) = get(&site, &app, &format!("/api/bir-confirmations/{id}/raw")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("File name:"), "{body}");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_banned_accounts_three_reads_answer_403(db: PgPool) {
+    let site = site_with(&db, TinMail::On);
+    let (ana, _) = site.person("ana@example.test").await;
+    let claim = approved(&site.db, ana).await;
+    let id = seed(&site.db, claim, None, Duration::hours(1), Duration::hours(1)).await;
+    let app = app_token(&site.db, ana).await;
+    sqlx::query("UPDATE accounts SET banned_at = now(), banned_by = id, ban_reason = 'Abuse' WHERE id = $1")
+        .bind(ana)
+        .execute(&site.db)
+        .await
+        .unwrap();
+    for path in [
+        "/api/bir-confirmations".to_string(),
+        format!("/api/bir-confirmations/{id}"),
+        format!("/api/bir-confirmations/{id}/raw"),
+    ] {
+        let (status, body, _) = get(&site, &app, &path).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{path}");
+        assert!(body.contains("account_banned"), "{path}: {body}");
+    }
 }

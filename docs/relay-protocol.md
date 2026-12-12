@@ -205,6 +205,24 @@ row also carries:
   `Verify to send` (D31). A `view` row, and a row whose share ended, read
   their own state too. The list and the gate always agree on `can_send`.
 
+**The copy's state** (the `app` scope only; design D49, [section
+13](#13-a-copy-of-each-confirmation-s4)). Each `include=all` row also
+carries `copy`, the state of the copy of the row's BIR confirmations to
+an email address of the owner's choice, set on My TINs:
+
+- `{"state": "off"}` — no copy is made;
+- `{"state": "on", "hint": "r***@example.com"}` — copies go to the
+  address the hint masks;
+- `{"state": "waiting", "hint": "…", "effective_at": 1796947200,
+  "current_hint": "…"}` — a confirmed change waits for `effective_at`
+  (Unix seconds); until then copies still go to `current_hint`'s address
+  (null when the copy was off). `hint` is the waiting address's.
+
+The row never carries the address itself. Where the app shows the state
+it links to My TINs, the only place the copy is set. A row that is not
+the account's own verified TIN reads `{"state": "off"}`: a grantee never
+sees the owner's copy.
+
 The no-include and `include=pending` lists are exactly as before: no
 sharing fields, no shared TINs added.
 
@@ -1457,3 +1475,74 @@ It stores the mail as D45 says and keeps it as D46 says; a row past 1,000
 confirmations raises a staff alert (D45). Its log lines name the
 confirmation id and the `delivery_id`, never the root, the address, the
 file name or the mail (D50).
+
+## 13. A copy of each confirmation (S4)
+
+Optional and per row, set only on the website's My TINs behind the web
+session, never from the app; the app reads the state in the TIN list
+(section: the TIN list) and links there. The rules are D49 to D51 of the
+[1.0.1 design note](design/1.0.1-account-profiles.md). This section is
+the contract the states, times and mails follow; the copy exists only
+where `TIN_MAIL` lets the account see confirmations (section 12), and
+none is made for a practice account or while the account is banned — a
+copy waits out a ban and goes when it ends.
+
+### 13.1 The states
+
+A row's copy is in one of three states, as the TIN list shows it:
+
+- **off**: nothing is stored but the audit;
+- **on**: one address is in force, sealed with the document key, shown
+  everywhere as its hint (`r***@example.com`), never in full;
+- **waiting**: a confirmed change holds a new address, sealed the same
+  way, taking effect 24 hours after it was confirmed; until then the
+  address in force, if any, still gets the copies.
+
+Turning the copy on or changing its address is the same path: the
+address, then its code. Turning it off takes effect at once and drops a
+change still waiting. The row ending — removed, revoked, the account
+deleted — ends the copy at once: the settings and every waiting send go
+with it.
+
+### 13.2 Turning on or changing, in order
+
+Every POST is same-origin. Then, in order:
+
+1. The web session: none, or one that signed in more than 10 minutes ago
+   (`web_sessions.created_at`), signs in first and comes back.
+2. The row is the caller's own and approved, or the answer is as for a
+   row that does not exist. A test TIN's row has no copy (D8); a
+   practice account's neither (D7).
+3. The address: an `@buwiz.com` address is refused. The answer is the
+   same whether or not an account holds it (D27), so the form never
+   tells.
+4. A code is mailed to the new address: always random, of its own
+   purpose, counted towards the address's five an hour with `CODE_TTL`
+   and `CODE_ATTEMPTS` as a sign-in code; codes to addresses without an
+   account draw on their own budget (`NewAddressBudget`), never the
+   sign-in form's.
+5. The code confirmed, the address is stored sealed and the 24 hours
+   start. Another change in that time starts them again, for the newest
+   address.
+
+### 13.3 The notices
+
+The confirmation mails a notice naming the new address's hint and where
+on My TINs the copy is turned off, to the account's own address and to
+the copy address in force, if any. Neither subject nor fixed words name
+the TIN (D50).
+
+### 13.4 One copy, once
+
+Each confirmation stored while a copy is on is copied once, to the
+address in force when the copy is sent, through the sender of sign-in
+codes, with the BIR's mail attached as it arrived (`message/rfc822`), so
+its signature can still be checked. The send is keyed by the
+confirmation's id: the copy is queued in the transaction that stores the
+confirmation and marked sent atomically, so a retry, a crash or a second
+worker never sends it twice. A failure to send leaves the copy queued;
+the hourly upkeep sends it later, as it does the copies that waited out
+a ban. The copy's subject and fixed words name no TIN, though the
+attached mail does (D51). Nothing is copied for a confirmation stored
+while the copy was off, and a copy turned off afterwards does not reach
+back.

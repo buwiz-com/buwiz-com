@@ -1518,6 +1518,8 @@ pub async fn end_ownership(db: &PgPool, claim_id: Uuid, actor: &Account, by: By<
     .await?;
     audit(&mut tx, &claim, actor, status, None, reason.as_deref(), "web").await?;
     crate::account::sharing::audit_grants_ended(&mut tx, claim_id).await?;
+    // The copy ends with the row (§13.1): no cascade fires on an UPDATE.
+    crate::filing::copy::end_for(&mut tx, claim_id, claim.account_id).await?;
     tx.commit().await?;
     tracing::info!(%claim_id, actor = %actor.id, status, "tin ownership ended");
     Ok(notice)
@@ -2442,8 +2444,15 @@ pub async fn tax_profiles(
     if include.contains(&"all") {
         let mail_visible =
             full && crate::filing::tin_mail::visible(&state.db, &state.config, bearer.account.id).await?;
-        let mut entries =
-            all_profiles(&state.db, bearer.account.id, full, &state.config.account_origin, mail_visible).await?;
+        let mut entries = all_profiles(
+            &state.db,
+            &state.config.document_key,
+            bearer.account.id,
+            full,
+            &state.config.account_origin,
+            mail_visible,
+        )
+        .await?;
         if wants_details {
             profile_details::add_details_to_profiles(
                 &state.db,
@@ -2597,6 +2606,7 @@ pub async fn add_tax_profile(State(state): State<AppState>, bearer: Bearer, body
     let mail_visible = crate::filing::tin_mail::visible(&state.db, &state.config, bearer.account.id).await?;
     let profile = listed_profile(
         &state.db,
+        &state.config.document_key,
         bearer.account.id,
         claim_id,
         bearer.sees_full_tins(),
@@ -2645,13 +2655,26 @@ struct ListedClaim {
 /// one builder of it, so the list, the single row and the add answer
 /// never disagree (D15). Only the `full` view ever carries it: the
 /// builder itself keeps the TIN-bearing address away from masked scopes.
-fn confirmation_email(json: &mut Value, effective: &gate::Standing, row: &ListedClaim, full: bool, mail_visible: bool) {
+fn confirmation_email(
+    json: &mut Value,
+    effective: &gate::Standing,
+    row: &ListedClaim,
+    full: bool,
+    mail_visible: bool,
+    copy: Option<crate::filing::copy::State>,
+) {
     if full
         && mail_visible
         && matches!(effective, gate::Standing::Sendable { .. } | gate::Standing::Paused)
         && !crate::account::tin::is_test_root(&row.tin_root)
     {
         json["confirmation_email"] = json!(format!("{}@buwiz.com", row.tin_root));
+        // The copy (§13.5): only a row approved on its own review carries
+        // it — paused or not — never one shared with the reader, file
+        // grant or not. It is omitted wherever no copy can exist.
+        if row.status == "approved" {
+            json["copy"] = copy.unwrap_or(crate::filing::copy::State::Off).json();
+        }
     }
 }
 
@@ -2664,6 +2687,7 @@ fn confirmation_email(json: &mut Value, effective: &gate::Standing, row: &Listed
 /// TIN, filing permissions, the links and the staff's note.
 async fn all_profiles(
     db: &PgPool,
+    document_key: &[u8; 32],
     account_id: Uuid,
     full: bool,
     origin: &str,
@@ -2691,7 +2715,19 @@ async fn all_profiles(
     } else {
         std::collections::HashMap::new()
     };
-    Ok(listed
+    // The copy's state, read lazily after the promotion (§13.5): only
+    // asked for when an address can show at all.
+    let mut copies = std::collections::HashMap::new();
+    if full && mail_visible {
+        crate::filing::copy::promote(db, document_key).await?;
+        copies = crate::filing::copy::settings_of_many(
+            db,
+            document_key,
+            &listed.iter().map(|(_, row)| row.id).collect::<Vec<_>>(),
+        )
+        .await?;
+    }
+    listed
         .into_iter()
         .map(|(standing, row)| {
             let mut json = match sharing.get(&row.id).and_then(|sharing| sharing.standing.as_ref()) {
@@ -2699,22 +2735,30 @@ async fn all_profiles(
                 None => listed_json(&standing, &row, full, origin),
             };
             let effective = sharing.get(&row.id).and_then(|sharing| sharing.standing.as_ref()).unwrap_or(&standing);
-            confirmation_email(&mut json, effective, &row, full, mail_visible);
+            let copy = match copies.remove(&row.id) {
+                // A failure to unseal is an error, never a silent "off".
+                Some(settings) => Some(settings.state(document_key, row.id).map_err(|error| {
+                    tracing::error!(error = ?error, "copy: the sealed addresses failed to unseal");
+                    sqlx::Error::Decode(error.to_string().into())
+                })?),
+                None => None,
+            };
+            confirmation_email(&mut json, effective, &row, full, mail_visible, copy);
             if let Some(sharing) = sharing.get(&row.id) {
                 json["owned_elsewhere"] = json!(sharing.owned_elsewhere);
                 json["access_request"] = sharing.access_request.clone();
                 json["shared"] = sharing.shared.clone();
             }
-            profile_details::ProfileListEntry {
+            Ok(profile_details::ProfileListEntry {
                 json,
                 id: row.id,
                 tin_root: row.tin_root.clone(),
                 branch_code: row.branch_code.clone(),
                 registered_name: row.registered_name.clone(),
                 trade_name: row.trade_name.clone().unwrap_or_default(),
-            }
+            })
         })
-        .collect())
+        .collect::<sqlx::Result<Vec<_>>>()
 }
 
 /// The sharing fields of one `include=all` row (D29), and the standing
@@ -2823,6 +2867,7 @@ const LISTED_COLUMNS: &str =
 /// One claim of this account as `include=all` lists it.
 async fn listed_profile(
     db: &PgPool,
+    document_key: &[u8; 32],
     account_id: Uuid,
     claim_id: Uuid,
     full: bool,
@@ -2851,7 +2896,15 @@ async fn listed_profile(
             base["shared"] = sharing.shared.clone();
         }
         let effective = sharing.get(&row.id).and_then(|sharing| sharing.standing.as_ref()).unwrap_or(&standing);
-        confirmation_email(&mut base, effective, &row, full, mail_visible);
+        let copy = if mail_visible {
+            crate::filing::copy::promote(db, document_key).await?;
+            crate::filing::copy::settings_of(db, document_key, row.id)
+                .await?
+                .and_then(|settings| settings.state(document_key, row.id).ok())
+        } else {
+            None
+        };
+        confirmation_email(&mut base, effective, &row, full, mail_visible, copy);
         base
     } else {
         listed_json(&standing, &row, full, origin)
@@ -2866,13 +2919,15 @@ async fn listed_profile(
 /// `not_active`.
 pub async fn api_profile(
     db: &PgPool,
+    document_key: &[u8; 32],
     account_id: Uuid,
     claim_id: Uuid,
     full: bool,
     origin: &str,
     mail_visible: bool,
 ) -> sqlx::Result<Option<Value>> {
-    let Some(mut profile) = listed_profile(db, account_id, claim_id, full, origin, mail_visible).await? else {
+    let Some(mut profile) = listed_profile(db, document_key, account_id, claim_id, full, origin, mail_visible).await?
+    else {
         return Ok(None);
     };
     if profile["status"] == "not_active" {
@@ -3081,5 +3136,38 @@ mod tests {
         assert_eq!(clean_filename("../../etc/passwd"), "passwd");
         assert_eq!(clean_filename("\"evil\";.pdf"), "evil.pdf");
         assert_eq!(clean_filename("///"), "document");
+    }
+}
+
+#[cfg(test)]
+mod confirmation_email_tests {
+    use super::*;
+
+    /// The builder itself keeps the TIN-bearing address away from masked
+    /// scopes: `full` false with mail visible still gives no
+    /// confirmation_email. (Over HTTP the pair cannot happen, so this is
+    /// a unit test, not a site test.)
+    #[test]
+    fn full_false_with_mail_visible_gives_no_address() {
+        let row = ListedClaim {
+            id: Uuid::new_v4(),
+            tin_root: "123456789".into(),
+            branch_code: "00000".into(),
+            registered_name: "Juan".into(),
+            trade_name: None,
+            status: "approved".into(),
+            paused: false,
+            decided_at: None,
+            fix_reasons: Vec::new(),
+            fix_note: None,
+        };
+        let standing = gate::classify(row.id, &row.status, row.paused, &row.fix_reasons);
+        assert!(matches!(standing, gate::Standing::Sendable { .. }), "an approved row is Sendable");
+        let mut json = serde_json::json!({});
+        confirmation_email(&mut json, &standing, &row, false, true, None);
+        assert!(json.get("confirmation_email").is_none(), "masked: no address, {json}");
+        let mut json = serde_json::json!({});
+        confirmation_email(&mut json, &standing, &row, true, true, None);
+        assert!(json.get("confirmation_email").is_some(), "full: the address, {json}");
     }
 }

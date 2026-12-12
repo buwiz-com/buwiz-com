@@ -7,6 +7,8 @@ pub mod apple_models;
 pub mod bir_mail;
 pub mod confirmations;
 pub mod confirmations_feed;
+pub mod copy;
+pub mod copy_worker;
 pub mod devices;
 pub mod envelope;
 pub mod gate;

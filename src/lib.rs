@@ -140,6 +140,14 @@ pub async fn run() -> anyhow::Result<()> {
                 if let Err(error) = filing::confirmations::upkeep(&state.db).await {
                     tracing::error!(error = ?error, "confirmations retention upkeep failed");
                 }
+                if let Err(error) = filing::copy::promote(&state.db, &state.config.document_key).await {
+                    tracing::error!(error = ?error, "copy promotion upkeep failed");
+                }
+                if let Err(error) =
+                    filing::copy_worker::send_waiting(&state, 100, None, filing::copy_worker::LEASE_SECS).await
+                {
+                    tracing::error!(error = ?error, "confirmation copy upkeep failed");
+                }
                 uptime::hourly(&state, time::OffsetDateTime::now_utc()).await;
                 tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
             }

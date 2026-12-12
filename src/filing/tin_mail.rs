@@ -29,3 +29,26 @@ pub async fn visible(db: &PgPool, config: &Config, account_id: Uuid) -> sqlx::Re
         }
     }
 }
+
+/// [`visible`] in a transaction, for the copy's queueing and sends.
+pub async fn visible_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    config: &Config,
+    account_id: Uuid,
+) -> sqlx::Result<bool> {
+    match config.tin_mail {
+        TinMail::On => Ok(true),
+        TinMail::Off => Ok(false),
+        TinMail::Staff => {
+            let staff: Option<bool> = sqlx::query_scalar(&format!(
+                "SELECT {} FROM accounts a WHERE a.id = $1",
+                crate::account::roles::is_staff_sql("a", "$2")
+            ))
+            .bind(account_id)
+            .bind(&config.admin_emails)
+            .fetch_optional(&mut **tx)
+            .await?;
+            Ok(staff.unwrap_or(false))
+        }
+    }
+}

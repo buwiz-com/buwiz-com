@@ -40,9 +40,11 @@ fn cursor_decode(raw: &str) -> Option<(OffsetDateTime, Uuid)> {
     let (micros, id) = text.split_once(':')?;
     let nanos = micros.parse::<i128>().ok()?.checked_mul(1_000)?;
     let at = OffsetDateTime::from_unix_timestamp_nanos(nanos).ok()?;
-    // Outside what a Postgres timestamptz holds (4713 BC to 294276 AD) a
-    // cursor can never match a row, so it is no cursor of ours: bad_request.
-    if !(-4713..=294276).contains(&at.year()) {
+    // Outside what a Postgres timestamptz holds a cursor can never match
+    // a row, so it is no cursor of ours: bad_request. Postgres starts at
+    // 4714-11-24 BC — most of year -4713 fails to bind it, so only -4712
+    // on is safe; the time crate's own end at 9999 caps the other side.
+    if at.year() < -4712 {
         return None;
     }
     Some((at, Uuid::parse_str(id).ok()?))

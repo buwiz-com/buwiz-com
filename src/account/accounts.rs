@@ -27,6 +27,12 @@ const NEW_ADDRESS_LOCK: i64 = 0x6275_7769_7a01;
 const UNCHECKED_NEW_ADDRESS_CODES_PER_HOUR: i64 = 10;
 const UNCHECKED_NEW_ADDRESS_CODES_PER_DAY: i64 = 30;
 const UNCHECKED_NEW_ADDRESS_LOCK: i64 = 0x6275_7769_7a03;
+/// The copy's own budget for addresses without an account (D49): the
+/// same shape as the sign-in form's, so turning a copy on never uses up
+/// the form's, nor the other way round.
+const COPY_NEW_ADDRESS_CODES_PER_HOUR: i64 = 20;
+const COPY_NEW_ADDRESS_CODES_PER_DAY: i64 = 60;
+const COPY_NEW_ADDRESS_LOCK: i64 = 0x6275_7769_7a04;
 pub(crate) const CODE_ATTEMPTS: i32 = 5;
 pub const SESSION_TTL: Duration = Duration::days(30);
 /// How long sign-in records are kept: codes from when they were made,
@@ -47,6 +53,11 @@ pub(crate) enum Purpose {
     /// Resetting a forgotten app PIN ([`crate::account::pin_reset`]): it
     /// works only with the request it was made for ([`try_code_row`]).
     PinReset,
+    /// Turning on or changing the copy of a TIN's BIR confirmations
+    /// ([`crate::filing::copy`]): bound to the web session that asked for
+    /// it, and refused by the sign-in and deletion paths as they refuse
+    /// each other's.
+    CopyAddress,
 }
 
 impl Purpose {
@@ -56,6 +67,7 @@ impl Purpose {
             Self::Delete => "delete",
             Self::AppSignIn => "app_sign_in",
             Self::PinReset => "pin_reset",
+            Self::CopyAddress => "copy_address",
         }
     }
 }
@@ -155,6 +167,9 @@ pub(crate) enum NewAddressBudget {
     /// The apps' without an app check, 10 an hour and 30 a day. Its codes
     /// are marked `unchecked` and do not count towards the web's.
     Unchecked,
+    /// The copy's own (D49), 20 an hour and 60 a day, counting only
+    /// `copy_address` codes — and never counted by the other two.
+    Copy,
 }
 
 /// Takes the address's lock for this transaction: every code for an
@@ -197,24 +212,33 @@ pub(crate) async fn plan_code(
         .fetch_one(&mut **tx)
         .await?;
     if !known {
-        let (lock, per_hour, per_day, unchecked) = match budget {
-            NewAddressBudget::Web => (NEW_ADDRESS_LOCK, NEW_ADDRESS_CODES_PER_HOUR, NEW_ADDRESS_CODES_PER_DAY, false),
+        let (lock, per_hour, per_day, unchecked, copy_purpose) = match budget {
+            NewAddressBudget::Web => {
+                (NEW_ADDRESS_LOCK, NEW_ADDRESS_CODES_PER_HOUR, NEW_ADDRESS_CODES_PER_DAY, false, false)
+            }
             NewAddressBudget::Unchecked => (
                 UNCHECKED_NEW_ADDRESS_LOCK,
                 UNCHECKED_NEW_ADDRESS_CODES_PER_HOUR,
                 UNCHECKED_NEW_ADDRESS_CODES_PER_DAY,
                 true,
+                false,
             ),
+            NewAddressBudget::Copy => {
+                (COPY_NEW_ADDRESS_LOCK, COPY_NEW_ADDRESS_CODES_PER_HOUR, COPY_NEW_ADDRESS_CODES_PER_DAY, false, true)
+            }
         };
         sqlx::query("SELECT pg_advisory_xact_lock($1)").bind(lock).execute(&mut **tx).await?;
         // Codes mailed: one held back ([`add_code`]'s `mailed`) is no mail.
+        // The copy's purpose counts towards its own budget only (D49).
         let (hour, day): (i64, i64) = sqlx::query_as(
             "SELECT count(*) FILTER (WHERE c.created_at > now() - interval '1 hour'), count(*)
              FROM email_codes c
              WHERE c.created_at > now() - interval '1 day' AND c.unchecked = $1 AND c.mailed
+               AND (c.purpose = 'copy_address') = $2
                AND NOT EXISTS (SELECT 1 FROM accounts a WHERE a.email = c.email)",
         )
         .bind(unchecked)
+        .bind(copy_purpose)
         .fetch_one(&mut **tx)
         .await?;
         if hour >= per_hour || day >= per_day {
@@ -460,6 +484,32 @@ pub async fn session_account(db: &PgPool, token: &str) -> sqlx::Result<Option<Ac
     .bind(crypto::hash(token))
     .fetch_optional(db)
     .await
+}
+
+/// A browser session's id, age and account, for the copy's fresh
+/// sign-in and same-session rules (§13.2): a copy POST is refused when
+/// the session signed in more than 10 minutes ago, and a copy code is
+/// bound to the session that asked for it.
+pub struct SessionDetails {
+    pub session_id: Uuid,
+    pub created_at: OffsetDateTime,
+    pub account: Account,
+}
+
+/// The session of a browser cookie, with its age ([`SessionDetails`]).
+pub async fn session_details(db: &PgPool, token: &str) -> sqlx::Result<Option<SessionDetails>> {
+    let row: Option<(Uuid, OffsetDateTime, Uuid, String)> = sqlx::query_as(
+        "SELECT s.id, s.created_at, a.id, a.email FROM web_sessions s JOIN accounts a ON a.id = s.account_id
+         WHERE s.token_hash = $1 AND s.revoked_at IS NULL AND s.expires_at > now() AND a.banned_at IS NULL",
+    )
+    .bind(crypto::hash(token))
+    .fetch_optional(db)
+    .await?;
+    Ok(row.map(|(session_id, created_at, id, email)| SessionDetails {
+        session_id,
+        created_at,
+        account: Account { id, email },
+    }))
 }
 
 /// The account of a website session, banned or not: only for deleting the

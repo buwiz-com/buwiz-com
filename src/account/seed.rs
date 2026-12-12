@@ -1194,6 +1194,7 @@ impl Seed<'_> {
                 .await?;
                 let reason = move_reason(self);
                 let (owner_id, owner_account, owner_kind) = (owner.id, owner.account_id, owner.kind.clone());
+                crate::filing::copy::end_for(&mut self.tx, owner_id, owner_account).await?;
                 let line = ClaimLine {
                     claim_id: owner_id,
                     account_id: owner_account,

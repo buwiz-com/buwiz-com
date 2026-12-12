@@ -233,6 +233,13 @@ const REASONS_NEEDING_A_FILE: &[&str] = &["blurry", "wrong_document"];
 /// whether a live paper was uploaded since it.
 type ResendRow = (String, String, String, Option<String>, bool, Vec<String>, bool);
 
+/// Whether the send-back's reasons ask for a new file. A paper is new when
+/// its row was created after `sent_back_at`: every upload (the files page,
+/// the app's PUT, the phone hand-off) deletes the old row and inserts a new
+/// one through [`store_documents`]. Both times are their transaction's
+/// start, and both transactions lock the claim row first, so only an upload
+/// begun in the instant before a send-back took the lock is dated before it.
+/// That person is asked for the file again; nothing is lost.
 fn needs_a_new_file(reasons: &[String]) -> bool {
     reasons.iter().any(|reason| REASONS_NEEDING_A_FILE.contains(&reason.as_str()))
 }

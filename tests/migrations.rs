@@ -3284,6 +3284,20 @@ async fn migration_31_up_and_down(db: PgPool) {
     let refused = release_before_31().run(&db).await.unwrap_err();
     assert!(matches!(refused, sqlx::migrate::MigrateError::VersionMissing(31)), "{refused}");
 
+    // sqlx's own undo runs the down file too: the confirmation's own row
+    // does not block it, and the up file gives it back.
+    MIGRATOR.undo(&db, 30).await.unwrap();
+    assert_eq!(versions(&db).await, embedded_through(30));
+    assert_eq!(schema(&db).await, schema_before, "the undo restores the schema before 31");
+    MIGRATOR.run(&db).await.unwrap();
+    MIGRATOR.undo(&db, 31).await.unwrap();
+    let rows: Vec<(Vec<u8>, Uuid)> =
+        sqlx::query_as("SELECT signature, confirmation_id FROM tin_confirmation_signatures")
+            .fetch_all(&db)
+            .await
+            .unwrap();
+    assert_eq!(rows, vec![(vec![1u8], confirmation)]);
+
     // A second signature blocks the down file, changing nothing.
     exec(
         &db,

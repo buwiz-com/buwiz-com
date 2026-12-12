@@ -447,9 +447,10 @@ async fn store(
     // A stale send is marked `unknown` in this transaction, by the same
     // statement as the hourly upkeep's, so it alerts once: a later
     // confirmation finds it `unknown`, no longer `sending`.
-    // No row changed: the send left `sending` after the read above. When
-    // the hourly upkeep marked it in between, silently, the alert is still
-    // due; a send that finished meanwhile was not stale.
+    // No row changed: the send left `sending` after the read above, or is
+    // not yet 10 minutes old on the database's clock. When the hourly
+    // upkeep marked it in between, silently, the alert is still due; a send
+    // that finished meanwhile, or is not stale yet, raises none.
     let mut marked: Vec<Uuid> = Vec::new();
     for jti in stale_sending {
         if submissions::mark_stale_unknown(&mut *tx, Some(jti)).await? > 0

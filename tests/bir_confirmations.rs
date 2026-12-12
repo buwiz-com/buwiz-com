@@ -1732,15 +1732,17 @@ fn sign_expiring(raw: &[u8], seconds: u64) -> Vec<u8> {
 #[sqlx::test(migrations = "./migrations")]
 async fn after_its_x_has_passed_a_stored_mail_is_200_and_a_new_one_is_not_bir(db: PgPool) {
     let (site, _, _) = ready(&db).await;
-    // Both signed now with ten seconds of life: the first push comes well
-    // inside them, and the wait outlasts them.
-    let stored = sign_expiring(&plain_mail(&good_body()), 10);
-    let fresh = sign_expiring(&plain_mail(&good_body()), 10);
+    // Both signed now with fifteen seconds of life: the first push comes
+    // well inside them, and the wait runs to three seconds past them,
+    // counted from the signing, however slow the first push was.
+    let signed = std::time::Instant::now();
+    let stored = sign_expiring(&plain_mail(&good_body()), 15);
+    let fresh = sign_expiring(&plain_mail(&good_body()), 15);
     let delivery_id = delivery("expired");
     let first = push(&site, &push_body(&delivery_id, TO, now(), &stored)).await;
     assert_eq!(first.status(), StatusCode::CREATED);
     let id = confirmation_id(first).await;
-    tokio::time::sleep(std::time::Duration::from_secs(12)).await;
+    tokio::time::sleep(std::time::Duration::from_secs(18).saturating_sub(signed.elapsed())).await;
     // The stored mail, pushed again under its delivery id: known by its
     // signature bytes, no key needed.
     let again = push(&site, &push_body(&delivery_id, TO, now(), &stored)).await;
@@ -1881,6 +1883,26 @@ async fn a_confirmation_without_signature_rows_is_known_by_its_own_signature(db:
     let refused = push(&gone, &body).await;
     assert_eq!(refused.status(), StatusCode::OK);
     assert_eq!(confirmation_id(refused).await, id);
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM tin_confirmations").fetch_one(&site.db).await.unwrap();
+    assert_eq!(count, 1);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_header_no_counted_signature_covers_does_not_make_another_mail(db: PgPool) {
+    let (site, _, _) = ready(&db).await;
+    // The outer signature covers no Subject. The same mail with another
+    // Subject breaks the inner signature, not the outer one: what D44
+    // trusts of it is unchanged, so it is the stored mail, not a new one.
+    let (_, outer) = dual_signed();
+    let first = push_mail(&site, "subject", &outer).await;
+    assert_eq!(first.status(), StatusCode::CREATED);
+    let id = confirmation_id(first).await;
+    let text = String::from_utf8(outer).unwrap();
+    assert!(text.contains("\r\nSubject: eBIRForms Confirmation\r\n"));
+    let edited = text.replace("\r\nSubject: eBIRForms Confirmation\r\n", "\r\nSubject: Another subject\r\n");
+    let again = push_mail(&site, "subject-edited", edited.as_bytes()).await;
+    assert_eq!(again.status(), StatusCode::OK);
+    assert_eq!(confirmation_id(again).await, id);
     let count: i64 = sqlx::query_scalar("SELECT count(*) FROM tin_confirmations").fetch_one(&site.db).await.unwrap();
     assert_eq!(count, 1);
 }

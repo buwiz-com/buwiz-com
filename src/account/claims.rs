@@ -228,6 +228,12 @@ pub const FIX_REASONS: &[(&str, &str, &str)] = &[
 /// counts.
 const REASONS_NEEDING_A_FILE: &[&str] = &["blurry", "wrong_document"];
 
+
+/// The row a resend locks: status, kind, the registered and trade names on
+/// file, whether files changed since the send-back, the fix reasons, and
+/// whether a live paper was uploaded since it.
+type ResendRow = (String, String, String, Option<String>, bool, Vec<String>, bool);
+
 fn needs_a_new_file(reasons: &[String]) -> bool {
     reasons.iter().any(|reason| REASONS_NEEDING_A_FILE.contains(&reason.as_str()))
 }
@@ -593,7 +599,7 @@ pub async fn resend(
     let mut tx = db.begin().await?;
     // Files replaced on the claim's files page since it was sent back count
     // as a change.
-    let row: Option<(String, String, String, Option<String>, bool, Vec<String>, bool)> = sqlx::query_as(
+    let row: Option<ResendRow> = sqlx::query_as(
         "SELECT status, kind, registered_name, trade_name, coalesce(files_changed_at > sent_back_at, false),
              fix_reasons, EXISTS (SELECT 1 FROM claim_documents d WHERE d.claim_id = tin_claims.id
                  AND d.purged_at IS NULL AND d.created_at > tin_claims.sent_back_at)
@@ -1881,7 +1887,7 @@ pub async fn submit_stored(
     names: SubmitNames,
 ) -> Result<(), SubmitError> {
     let mut tx = db.begin().await?;
-    let row: Option<(String, String, String, Option<String>, bool, Vec<String>, bool)> = sqlx::query_as(
+    let row: Option<ResendRow> = sqlx::query_as(
         "SELECT status, kind, registered_name, trade_name, coalesce(files_changed_at > sent_back_at, false),
              fix_reasons, EXISTS (SELECT 1 FROM claim_documents d WHERE d.claim_id = tin_claims.id
                  AND d.purged_at IS NULL AND d.created_at > tin_claims.sent_back_at)

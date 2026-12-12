@@ -206,9 +206,13 @@ row also carries:
   their own state too. The list and the gate always agree on `can_send`.
 
 **The copy's state** (the `app` scope only; design D49, [section
-13](#13-a-copy-of-each-confirmation-s4)). Each `include=all` row also
-carries `copy`, the state of the copy of the row's BIR confirmations to
-an email address of the owner's choice, set on My TINs:
+13](#13-a-copy-of-each-confirmation-s4)). Each `include=all` row that
+carries `confirmation_email` also carries `copy`, the state of the copy
+of the row's BIR confirmations to an email address of the owner's
+choice, set on My TINs. Where no copy can exist — a grantee's row, a
+test TIN's, a row `TIN_MAIL` hides — `copy` is omitted, exactly where
+`confirmation_email` is absent, so the app never offers to turn a copy
+on where the website would refuse:
 
 - `{"state": "off"}` — no copy is made;
 - `{"state": "on", "hint": "r***@example.com"}` — copies go to the
@@ -219,9 +223,8 @@ an email address of the owner's choice, set on My TINs:
   (null when the copy was off). `hint` is the waiting address's.
 
 The row never carries the address itself. Where the app shows the state
-it links to My TINs, the only place the copy is set. A row that is not
-the account's own verified TIN reads `{"state": "off"}`: a grantee never
-sees the owner's copy.
+it links to My TINs, the only place the copy is set. A grantee never
+sees the owner's copy: the field is simply absent on shared rows.
 
 The no-include and `include=pending` lists are exactly as before: no
 sharing fields, no shared TINs added.
@@ -1479,13 +1482,21 @@ file name or the mail (D50).
 ## 13. A copy of each confirmation (S4)
 
 Optional and per row, set only on the website's My TINs behind the web
-session, never from the app; the app reads the state in the TIN list
-(section: the TIN list) and links there. The rules are D49 to D51 of the
+session, never from the app; the app reads the state in [the TIN
+list](#the-tin-list) and links there. The rules are D49 to D51 of the
 [1.0.1 design note](design/1.0.1-account-profiles.md). This section is
-the contract the states, times and mails follow; the copy exists only
-where `TIN_MAIL` lets the account see confirmations (section 12), and
-none is made for a practice account or while the account is banned — a
-copy waits out a ban and goes when it ends.
+the contract the states, times and mails follow.
+
+Where copies come from, said once each:
+
+- The copy exists only where `TIN_MAIL` lets the account see
+  confirmations (section 12). While `TIN_MAIL` holds copies back, or
+  for a practice account, nothing is queued. `TIN_MAIL` is read again
+  at send time, and a queued copy it now holds back is dropped, not
+  kept (D47).
+- A banned account's copy is queued as usual and goes when the ban
+  ends.
+- A paused row still gets copies; only the row ending stops them.
 
 ### 13.1 The states
 
@@ -1497,6 +1508,12 @@ A row's copy is in one of three states, as the TIN list shows it:
 - **waiting**: a confirmed change holds a new address, sealed the same
   way, taking effect 24 hours after it was confirmed; until then the
   address in force, if any, still gets the copies.
+
+The 24 hours take effect lazily: one conditional `UPDATE`
+(`effective_at <= now()`) promotes the waiting address when the list is
+read and when a copy is sent, so the TIN list and the sender never
+disagree. The hourly upkeep runs the same update as tidying. No copy
+reaches back to confirmations stored while the copy was off.
 
 Turning the copy on or changing its address is the same path: the
 address, then its code. Turning it off takes effect at once and drops a
@@ -1520,10 +1537,14 @@ Every POST is same-origin. Then, in order:
    purpose, counted towards the address's five an hour with `CODE_TTL`
    and `CODE_ATTEMPTS` as a sign-in code; codes to addresses without an
    account draw on their own budget (`NewAddressBudget`), never the
-   sign-in form's.
-5. The code confirmed, the address is stored sealed and the 24 hours
-   start. Another change in that time starts them again, for the newest
-   address.
+   sign-in form's. While the code is open the address sits in the
+   code's row in clear, as a sign-in address does, and goes with the
+   code's usual expiry. The new purpose is one the sign-in and deletion
+   paths refuse, as `Purpose` keeps them apart.
+5. Confirming the code needs the same web session that asked for it.
+   The code confirmed, the address is sealed into the settings and the
+   24 hours start. Another change in that time starts them again, for
+   the newest address.
 
 ### 13.3 The notices
 
@@ -1534,15 +1555,34 @@ the TIN (D50).
 
 ### 13.4 One copy, once
 
-Each confirmation stored while a copy is on is copied once, to the
-address in force when the copy is sent, through the sender of sign-in
-codes, with the BIR's mail attached as it arrived (`message/rfc822`), so
-its signature can still be checked. The send is keyed by the
-confirmation's id: the copy is queued in the transaction that stores the
-confirmation and marked sent atomically, so a retry, a crash or a second
-worker never sends it twice. A failure to send leaves the copy queued;
-the hourly upkeep sends it later, as it does the copies that waited out
-a ban. The copy's subject and fixed words name no TIN, though the
-attached mail does (D51). Nothing is copied for a confirmation stored
-while the copy was off, and a copy turned off afterwards does not reach
-back.
+Each confirmation stored while a copy is on is copied once, through the
+sender of sign-in codes, with the BIR's mail attached as it arrived
+(`message/rfc822`), so its signature can still be checked. The copy's
+subject and fixed words name no TIN, though the attached mail does
+(D51).
+
+One row of `tin_copy_sends` per confirmation keys the copy: it is
+queued in the transaction that stores the confirmation, so storing
+never loses or doubles it. The send itself is an HTTP call no
+transaction can cover, so once-only rests on the sender's idempotency:
+
+- A worker claims a queued copy (`FOR UPDATE SKIP LOCKED`) and records
+  the attempt. At the first attempt it pins the recipient on the send
+  row — the address in force then: "the address in force when the copy
+  is sent" means when it is first tried, and a retry goes to the pinned
+  address, so the body under the key never changes.
+- The worker sends with `Idempotency-Key` set to the confirmation's id,
+  then marks the copy sent. A retry reuses the same key and the same
+  body, so the mail service drops a second copy of a send it already
+  took.
+- The keys do not live forever: the sender's documentation —
+  [Resend](https://resend.com/docs/api-reference/emails/send-email),
+  read 2026-12-12 — keeps a key for 24 hours. A copy still unsent past
+  that window stops being retried and raises a staff alert naming ids
+  only, rather than risking a second mail.
+
+The push handler tries each copy once after its commit; the hourly
+upkeep retries what is still queued — the failed sends and the copies
+that waited out a ban. Nothing is copied for a confirmation stored
+while the copy was off, and turning the copy back on does not copy what
+came while it was off.

@@ -38,7 +38,13 @@ fn cursor_decode(raw: &str) -> Option<(OffsetDateTime, Uuid)> {
     let decoded = base64::engine::general_purpose::STANDARD.decode(raw).ok()?;
     let text = String::from_utf8(decoded).ok()?;
     let (micros, id) = text.split_once(':')?;
-    let at = OffsetDateTime::from_unix_timestamp_nanos(micros.parse::<i128>().ok()? * 1_000).ok()?;
+    let nanos = micros.parse::<i128>().ok()?.checked_mul(1_000)?;
+    let at = OffsetDateTime::from_unix_timestamp_nanos(nanos).ok()?;
+    // Outside what a Postgres timestamptz holds (4713 BC to 294276 AD) a
+    // cursor can never match a row, so it is no cursor of ours: bad_request.
+    if !(-4713..=294276).contains(&at.year()) {
+        return None;
+    }
     Some((at, Uuid::parse_str(id).ok()?))
 }
 

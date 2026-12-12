@@ -214,7 +214,11 @@ async fn copy_box(claim_id: Uuid, state: crate::filing::copy::State) -> Result<i
     let state_name = state_json["state"].as_str().unwrap_or("off").to_owned();
     let hint = state_json["hint"].as_str().unwrap_or("").to_owned();
     let current_hint = state_json["current_hint"].as_str().unwrap_or("").to_owned();
-    let effective_at = state_json["effective_at"].as_str().unwrap_or("").to_owned();
+    let effective_at = state_json["effective_at"]
+        .as_i64()
+        .and_then(|unix| time::OffsetDateTime::from_unix_timestamp(unix).ok())
+        .map(date_time)
+        .unwrap_or_default();
     let sentence = match state_name.as_str() {
         "on" => format!("Copies go to {hint}. The attached mail is the BIR's own, as it arrived."),
         "waiting" if current_hint.is_empty() => {

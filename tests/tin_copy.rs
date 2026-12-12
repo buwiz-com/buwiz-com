@@ -739,4 +739,15 @@ async fn my_tins_shows_the_copy_box_on_approved_rows(db: PgPool) {
     let body = text(response).await;
     assert!(body.contains("Copy of BIR confirmations"), "the box is on the card");
     assert!(body.contains("Copy to this email"), "the off state offers the form");
+    // A waiting copy: the hint, the change it waits for, and when.
+    let claim: Uuid = sqlx::query_scalar("SELECT id FROM tin_claims WHERE account_id = $1")
+        .bind(account)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    set_waiting(&db, claim, "copy@example.com").await;
+    let body = text(site.get("/tins", &cookie).await).await;
+    assert!(body.contains("c***@example.com"), "the hint shows, {body}");
+    assert!(body.contains("Copies go to"), "the waiting words show");
+    assert!(!body.contains("from ."), "the time it takes effect is filled in");
 }

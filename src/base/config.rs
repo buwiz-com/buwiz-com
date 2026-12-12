@@ -96,6 +96,24 @@ pub struct Config {
     /// The BIR-confirmation push's shared secret (`TIN_PUSH_SECRET`).
     /// Unset keeps the push dark (relay-protocol.md §11).
     pub tin_push_secret: Option<Zeroizing<String>>,
+    /// Who the TIN's Buwiz address and the confirmations feed show for
+    /// (`TIN_MAIL`, D47): `off` the default, `staff` or `on`.
+    pub tin_mail: TinMail,
+}
+
+/// `TIN_MAIL` (D47): who the TIN's Buwiz address and the confirmations
+/// feed show for. Receiving never depends on it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TinMail {
+    /// No account is shown the address or its confirmations, and no copy
+    /// goes out.
+    #[default]
+    Off,
+    /// Only accounts with a staff role (`ADMIN_EMAILS` included, as
+    /// [`crate::account::roles`] decides).
+    Staff,
+    /// Every account.
+    On,
 }
 
 #[derive(Clone)]
@@ -152,6 +170,7 @@ impl std::fmt::Debug for Config {
             .field("sign_in_limits", &self.sign_in_limits)
             .field("stores", &self.stores)
             .field("tin_push_secret", &self.tin_push_secret.as_ref().map(|_| Redacted))
+            .field("tin_mail", &self.tin_mail)
             .finish()
     }
 }
@@ -248,6 +267,7 @@ impl Config {
             sign_in_limits: sign_in_limits(optional)?,
             stores: store_links(optional)?,
             tin_push_secret: tin_push_secret()?,
+            tin_mail: tin_mail()?,
         })
     }
 
@@ -576,6 +596,16 @@ pub fn tin_push_secret() -> anyhow::Result<Option<Zeroizing<String>>> {
     }
 }
 
+/// `TIN_MAIL`: `off` (default), `staff` or `on`.
+pub fn tin_mail() -> anyhow::Result<TinMail> {
+    Ok(match var_or("TIN_MAIL", "off").as_str() {
+        "off" => TinMail::Off,
+        "staff" => TinMail::Staff,
+        "on" => TinMail::On,
+        other => bail!("TIN_MAIL must be off, staff or on, not `{other}`"),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -607,6 +637,7 @@ mod tests {
             sign_in_limits: Default::default(),
             stores: Default::default(),
             tin_push_secret: Some(Zeroizing::new("SECRET-push-secret-of-32-characters!".into())),
+            tin_mail: TinMail::On,
         };
         let printed = format!("{config:?}");
         assert!(!printed.contains("SECRET-"), "a secret printed: {printed}");

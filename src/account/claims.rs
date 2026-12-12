@@ -2440,7 +2440,10 @@ pub async fn tax_profiles(
     // Other scopes read the list as before, without the 1.0.1 details fields.
     let wants_details = include.contains(&"all") && include.contains(&"details") && full;
     if include.contains(&"all") {
-        let mut entries = all_profiles(&state.db, bearer.account.id, full, &state.config.account_origin).await?;
+        let mail_visible =
+            full && crate::filing::tin_mail::visible(&state.db, &state.config, bearer.account.id).await?;
+        let mut entries =
+            all_profiles(&state.db, bearer.account.id, full, &state.config.account_origin, mail_visible).await?;
         if wants_details {
             profile_details::add_details_to_profiles(
                 &state.db,
@@ -2492,6 +2495,9 @@ pub struct ProfileLimits {
     pub adds: RateLimiter<Uuid>,
     /// `PUT /api/tax-profiles/{id}/details`.
     pub writes: RateLimiter<Uuid>,
+    /// The confirmations feed (`GET /api/bir-confirmations` and under),
+    /// 120 in 10 minutes across its paths (relay-protocol.md §12.3).
+    pub confirmations: RateLimiter<Uuid>,
 }
 
 impl Default for ProfileLimits {
@@ -2511,6 +2517,11 @@ impl Default for ProfileLimits {
                 PROFILE_WRITES_PER_SIGN_IN,
                 PROFILE_WRITES_WINDOW,
                 PROFILE_WRITES_PER_SIGN_IN * PAST_FULL_SIGN_INS,
+            ),
+            confirmations: RateLimiter::with_overflow_budget(
+                PROFILE_READS_PER_SIGN_IN,
+                PROFILE_READS_WINDOW,
+                PROFILE_READS_PER_SIGN_IN * PAST_FULL_SIGN_INS,
             ),
         }
     }
@@ -2633,6 +2644,7 @@ async fn all_profiles(
     account_id: Uuid,
     full: bool,
     origin: &str,
+    mail_visible: bool,
 ) -> sqlx::Result<Vec<profile_details::ProfileListEntry>> {
     let rows: Vec<ListedClaim> = sqlx::query_as(&format!(
         "SELECT {LISTED_COLUMNS} FROM tin_claims
@@ -2663,6 +2675,15 @@ async fn all_profiles(
                 Some(overridden) => listed_json(overridden, &row, full, origin),
                 None => listed_json(&standing, &row, full, origin),
             };
+            // The TIN's Buwiz address (D42, D48): on the row's own
+            // approved review, paused or not — never through a grant —
+            // and never on a test TIN's.
+            if mail_visible
+                && matches!(standing, gate::Standing::Sendable { .. } | gate::Standing::Paused)
+                && !crate::account::tin::is_test_root(&row.tin_root)
+            {
+                json["confirmation_email"] = json!(format!("{}@buwiz.com", row.tin_root));
+            }
             if let Some(sharing) = sharing.get(&row.id) {
                 json["owned_elsewhere"] = json!(sharing.owned_elsewhere);
                 json["access_request"] = sharing.access_request.clone();

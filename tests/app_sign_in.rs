@@ -948,7 +948,7 @@ async fn the_app_check_page_runs_the_widget_and_hands_the_token_to_the_app(db: P
     assert!(done.headers()[header::CONTENT_SECURITY_POLICY].to_str().unwrap().contains("script-src 'self'"));
     let done = text(done).await;
     assert!(done.contains("You can close this window"));
-    assert!(!done.contains("<script src=\"/assets/app-check.js\""));
+    assert!(!done.contains("<script src=\"/assets/app-check.js"));
 
     let script = text(site.get("/assets/app-check.js", "").await).await;
     let nsh = script.find("window.nsh.postMessage(JSON.stringify(message))").expect("the app's bridge");

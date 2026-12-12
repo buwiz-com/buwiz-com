@@ -19,6 +19,7 @@ use crate::account::accounts::{self, Account, CodeError, IssuedCode};
 use crate::account::admin;
 use crate::account::agents;
 use crate::account::app_sign_in;
+use crate::account::assets;
 use crate::account::claims::{
     self, By, ClaimKind, DecideError, Decision, DocumentKind, NewClaim, Papers, Resend, SubmitError, Upload,
 };
@@ -341,57 +342,57 @@ pub fn router(state: AppState, pages: topcoat::router::Router) -> Router {
 }
 
 async fn stylesheet() -> Response {
-    css(include_str!("../sites/site.css"))
+    serve(&assets::SITE_CSS)
 }
 
-/// The @font-face rules of the pages' fonts, from this server's own files.
 async fn fonts_stylesheet() -> Response {
-    css(include_str!("../assets/fonts/fonts.css"))
+    serve(&assets::FONTS_CSS)
 }
 
-/// The Bot site's: Manrope, Space Grotesk and the full icon font.
 async fn bot_fonts_stylesheet() -> Response {
-    css(include_str!("../assets/fonts/bot-fonts.css"))
+    serve(&assets::BOT_FONTS_CSS)
 }
 
 async fn home_stylesheet() -> Response {
-    css(include_str!("../sites/home.css"))
+    serve(&assets::HOME_CSS)
 }
 
 async fn account_stylesheet() -> Response {
-    css(include_str!("account.css"))
+    serve(&assets::ACCOUNT_CSS)
 }
 
 async fn bir_status_stylesheet() -> Response {
-    css(include_str!("bir-status.css"))
+    serve(&assets::BIR_STATUS_CSS)
 }
 
 async fn account_script() -> Response {
-    text(include_str!("account.js"), "text/javascript; charset=utf-8")
+    serve(&assets::ACCOUNT_JS)
 }
 
 async fn app_check_script() -> Response {
-    text(include_str!("app-check.js"), "text/javascript; charset=utf-8")
+    serve(&assets::APP_CHECK_JS)
 }
 
 async fn staff_stylesheet() -> Response {
-    css(include_str!("staff.css"))
+    serve(&assets::STAFF_CSS)
 }
 
 async fn staff_script() -> Response {
-    text(include_str!("staff.js"), "text/javascript; charset=utf-8")
+    serve(&assets::STAFF_JS)
 }
 
 async fn demo_script() -> Response {
-    text(include_str!("../sites/demo.js"), "text/javascript; charset=utf-8")
+    serve(&assets::DEMO_JS)
 }
 
 async fn demo_stylesheet() -> Response {
-    css(include_str!("../sites/demo.css"))
+    serve(&assets::DEMO_CSS)
 }
 
-fn css(body: &'static str) -> Response {
-    text(body, "text/css; charset=utf-8")
+/// One of the pages' stylesheets or scripts, the same whatever query its
+/// link carries ([`assets::href`]).
+fn serve(asset: &'static assets::Asset) -> Response {
+    text(asset.body, asset.content_type)
 }
 
 fn text(body: &'static str, content_type: &'static str) -> Response {

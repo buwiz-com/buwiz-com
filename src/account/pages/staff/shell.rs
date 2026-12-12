@@ -5,6 +5,7 @@
 
 use super::ui::{avatar, ic, sprite};
 use super::*;
+use crate::account::assets;
 use crate::account::staff::Counts;
 use topcoat::view::Child;
 use topcoat::view::ViewExt;
@@ -67,10 +68,10 @@ pub(crate) async fn document(
                 <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
                 <meta name="theme-color" content="#1c201f" media="(prefers-color-scheme: dark)">
                 <link rel="preload" href="/assets/fonts/inter-variable.woff2" as="font" type="font/woff2" crossorigin="">
-                <link rel="stylesheet" href="/assets/staff.css">
+                <link rel="stylesheet" href=(assets::href(&assets::STAFF_CSS))>
                 // Not deferred: it marks the page as scripted before the
                 // first paint, then waits for the page.
-                <script src="/assets/staff.js"></script>
+                <script src=(assets::href(&assets::STAFF_JS))></script>
             </head>
             <body class="sx">
                 // Every icon on the page points into this one copy.

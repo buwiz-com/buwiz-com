@@ -48,13 +48,13 @@ pub async fn app_check_page(cx: &Cx) -> Result<impl View> {
                         ></div>
                     </div>
                     // Not deferred: the widget calls its functions.
-                    <script src="/assets/app-check.js"></script>
+                    <script src=(assets::href(&assets::APP_CHECK_JS))></script>
                     <script src=(guard::WIDGET_SCRIPT) async=(true) defer=(true)></script>
                     <noscript><p class="auth-notice error">"This check needs JavaScript."</p></noscript>
                 } else {
                     <p class="auth-lead">"The app check is not set up on this server (no Turnstile keys)."</p>
                     <div id="app-check" data-state="not-configured"></div>
-                    <script src="/assets/app-check.js"></script>
+                    <script src=(assets::href(&assets::APP_CHECK_JS))></script>
                 }
             </section>
         </main>

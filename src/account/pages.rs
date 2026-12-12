@@ -15,6 +15,7 @@ use uuid::Uuid;
 
 use crate::account::accounts::{self, Account};
 use crate::account::agents::{self, AuthorizeProblem};
+use crate::account::assets;
 use crate::account::claims::{self, ClaimKind, ClaimRow, DocumentKind, DocumentRow};
 use crate::account::guard;
 use crate::account::notice::Notice;
@@ -253,15 +254,15 @@ async fn root_layout(cx: &Cx, slot: Slot<'_>) -> Result<impl View> {
                     <link rel="manifest" href="/site.webmanifest">
                     <meta name="theme-color" content="#f7f6f2" media="(prefers-color-scheme: light)">
                     <meta name="theme-color" content="#121416" media="(prefers-color-scheme: dark)">
-                    <link rel="stylesheet" href="/assets/site.css">
+                    <link rel="stylesheet" href=(assets::href(&assets::SITE_CSS))>
                     brand_styles()
-                    <link rel="stylesheet" href="/assets/account.css">
+                    <link rel="stylesheet" href=(assets::href(&assets::ACCOUNT_CSS))>
                     if bir_styles {
-                        <link rel="stylesheet" href="/assets/bir-status.css">
+                        <link rel="stylesheet" href=(assets::href(&assets::BIR_STATUS_CSS))>
                     }
                     // Not deferred: it marks the page as scripted before the
                     // first paint, then sets itself up once the page is parsed.
-                    <script src="/assets/account.js"></script>
+                    <script src=(assets::href(&assets::ACCOUNT_JS))></script>
                 </head>
                 <body>
                     if !bare {
@@ -407,8 +408,8 @@ async fn page_notice(notice: Option<Notice>) -> Result<impl View> {
 #[component]
 async fn brand_styles() -> Result<impl View> {
     Ok(view! {
-        <link rel="stylesheet" href="/assets/fonts.css">
-        <link rel="stylesheet" href="/assets/home.css">
+        <link rel="stylesheet" href=(assets::href(&assets::FONTS_CSS))>
+        <link rel="stylesheet" href=(assets::href(&assets::HOME_CSS))>
     })
 }
 

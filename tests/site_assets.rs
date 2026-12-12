@@ -253,14 +253,17 @@ async fn the_pages_load_nothing_from_another_host(db: PgPool) {
         assert_no_google(&at, &named, true);
         for url in loaded(&page) {
             assert!(is_local(&url), "{at} loads {url}");
-            if url.ends_with(".css") {
+            let file = url.split('?').next().unwrap_or_default();
+            if file.ends_with(".css") {
                 sheets.insert((host, url.clone()));
-            } else if url.ends_with(".js") {
+            } else if file.ends_with(".js") {
                 scripts.insert((host, url.clone()));
             }
         }
-        let fonts = if host == BOT_HOST { "/assets/bot-fonts.css" } else { "/assets/fonts.css" };
-        assert!(page.contains(&format!(r#"href="{fonts}""#)), "{at} has no {fonts}");
+        // The Bot site's prebuilt page links its fonts by a plain path; the
+        // server's own pages link theirs with a content version.
+        let fonts = if host == BOT_HOST { r#"href="/assets/bot-fonts.css""# } else { r#"href="/assets/fonts.css?v="# };
+        assert!(page.contains(fonts), "{at} has no {fonts}");
     }
     // Every stylesheet and script the pages name, and the rest the server
     // serves as a stylesheet.
@@ -285,6 +288,46 @@ async fn the_pages_load_nothing_from_another_host(db: PgPool) {
         let response = fetch(&site, host, path, None).await;
         assert_eq!(response.status(), StatusCode::OK, "{path}");
         assert_no_google(path, &text(response).await, false);
+    }
+}
+
+/// Each stylesheet and script the server's pages link carries `?v=` and
+/// the fingerprint of the content its URL answers, and the file answers the
+/// same without the query.
+#[sqlx::test(migrations = "./migrations")]
+async fn the_pages_link_each_stylesheet_and_script_by_its_content(db: PgPool) {
+    let site = Site::new(db);
+    let mut links = BTreeSet::new();
+    for (host, path, cookie) in main_pages(&site).await {
+        if host == BOT_HOST {
+            continue;
+        }
+        let page = text(fetch(&site, host, path, cookie.as_deref()).await).await;
+        for url in loaded(&page) {
+            let file = url.split('?').next().unwrap_or_default();
+            if file.starts_with("/assets/") && (file.ends_with(".css") || file.ends_with(".js")) {
+                links.insert((host, url));
+            }
+        }
+    }
+    let files: BTreeSet<&str> = links.iter().map(|(_, url)| url.split('?').next().unwrap_or_default()).collect();
+    for file in [
+        "/assets/site.css",
+        "/assets/fonts.css",
+        "/assets/home.css",
+        "/assets/account.css",
+        "/assets/account.js",
+        "/assets/demo.css",
+        "/assets/demo.js",
+    ] {
+        assert!(files.contains(file), "no page links {file}: {files:?}");
+    }
+    for (host, url) in &links {
+        let (file, version) = url.split_once("?v=").unwrap_or_else(|| panic!("{host}{url} carries no version"));
+        let versioned = text(fetch(&site, host, url, None).await).await;
+        let bare = text(fetch(&site, host, file, None).await).await;
+        assert_eq!(versioned, bare, "{host}{url}");
+        assert_eq!(version, buwiz_cloud::account::assets::fingerprint(&bare), "{host}{url}");
     }
 }
 

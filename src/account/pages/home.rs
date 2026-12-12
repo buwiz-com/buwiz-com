@@ -310,7 +310,7 @@ pub async fn home_page(cx: &Cx) -> Result<impl View> {
     let yours = guess_device(user_agent);
     let (sign_in, sign_up) = (account_url(cx, "/login"), account_url(cx, "/signup"));
     Ok(view! {
-        <link rel="stylesheet" href="/assets/demo.css">
+        <link rel="stylesheet" href=(assets::href(&assets::DEMO_CSS))>
         <main class="home landing">
             hero(release: release, yours: yours, forms_origin: forms_origin, stores: stores)
             tour()
@@ -319,7 +319,7 @@ pub async fn home_page(cx: &Cx) -> Result<impl View> {
             faq()
             footer()
         </main>
-        <script src="/assets/demo.js" defer=(true)></script>
+        <script src=(assets::href(&assets::DEMO_JS)) defer=(true)></script>
     })
 }
 

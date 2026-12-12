@@ -2,7 +2,11 @@
 //! with a TIN ID and a selfie (a National ID photo makes the check
 //! stronger); a business TIN with Form 2303 and a government ID, plus proof
 //! of authority when the 2303 is in a company's name. Staff review each
-//! claim by hand. An approved claim is an active tax profile, and active
+//! claim by hand. With automatic activation off (the default), staff
+//! decide every claim. With `AUTO_VERIFY=on` ([`crate::account::verify`]),
+//! a personal TIN whose TIN ID photo matches what was typed can be approved
+//! first; staff then confirm it, and one still unconfirmed after 30 days is
+//! paused. An approved claim is an active tax profile, and active
 //! tax profiles are what license the Buwiz apps (`GET /api/tax-profiles`).
 //!
 //! Lifecycle: `pending` → `approved` | `rejected` | `needs_fix` (staff) |
@@ -11,8 +15,10 @@
 //! ("Skip for now") is `unverified`: it can prepare returns but not send
 //! them, and becomes `pending` when its papers are sent. Any number of
 //! accounts may hold an unverified row for one TIN; one TIN has at most
-//! one approved owner. Document bytes are dropped when a claim ends; the
-//! hash and metadata stay.
+//! one approved owner. Document bytes are dropped when a claim ends (after
+//! an automatic activation, when staff confirm it); the hash and metadata
+//! stay. An unverified row's papers are deleted, rows and all, 30 days
+//! after upload.
 //!
 //! Ending: a claim that never became active can be deleted, rows, files
 //! and all (by the claimant, or by staff with a reason). An approved claim

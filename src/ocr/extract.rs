@@ -5,8 +5,11 @@
 //! a PDF's text layer feed the same code.
 //!
 //! OCR text is noisy: `O` for `0`, `l` for `1`, labels and values split
-//! across lines, a two-line name. The rules below are tolerant of that, and
-//! they only help staff look; nothing is decided from them.
+//! across lines, a two-line name. The rules below are tolerant of that.
+//! They help staff look. With automatic activation off (the default),
+//! nothing is decided from them; with `AUTO_VERIFY=on`, a full match on a
+//! TIN ID photo can make a personal TIN active before staff look, and staff
+//! confirm it afterwards ([`crate::account::verify`]).
 
 use serde::{Deserialize, Serialize};
 

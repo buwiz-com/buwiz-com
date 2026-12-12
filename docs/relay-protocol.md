@@ -1478,33 +1478,37 @@ Once the BIR's confirmations arrive at `<root>@buwiz.com` ([section
 here. The rules are D42 to D48 of the [1.0.1 design
 note](design/1.0.1-account-profiles.md): one feed for the whole account,
 read by cursor, the items not signed. `TIN_MAIL` decides who may read
-([section 7](#7-server-settings)): while it is `off` these paths answer
-`404 not_found` as if they did not exist, and while it is `staff` they do
-the same for every account without a staff role. Nothing the setting
-holds back is listed: a reader never learns that a confirmation exists.
-Both paths are `app` scope only (`403 insufficient_scope` for any other
-token) and follow the account rules of the TIN list (`403 account_banned`
-for a banned account).
+([section 7](#7-server-settings)): while it is `off`, and while it is
+`staff` for an account without a staff role, the feed answers `200` with
+an empty page (`{"confirmations": [], "next_cursor": null}`), and the
+single item and the raw mail answer `404 not_found`. Nothing the setting
+holds back is ever listed. All three paths are `app` scope only (`403
+insufficient_scope` for any other token) and follow the account rules of
+the TIN list (`403 account_banned` for a banned account). A practice
+account reads the feed as it reads the TIN list (D7), and a test TIN
+carries no address (D8), so nothing of either ever lists.
 
 ### 12.1 The feed
 
 `GET /api/bir-confirmations` answers the account's confirmations, newest
-first:
+stored first:
 
 ```json
 {
   "confirmations": [
     {
       "id": "…",
-      "profile": "…",
+      "profile_id": "…",
       "tin": "…",
       "file_name": "…",
       "form_type": "…",
       "period": "…",
       "bir_received_at": 1796947200,
       "received_at": 1796947200,
+      "stored_at": 1796947200,
       "size_bytes": 4200,
-      "ticket": "…"
+      "ticket": "…",
+      "sent_through_share": false
     }
   ],
   "next_cursor": "…"
@@ -1512,57 +1516,75 @@ first:
 ```
 
 - An account whose rows carry no `confirmation_email` has no feed to
-  read: the answer is an empty page.
-- One object per stored confirmation, in the order it arrived, newest
-  first. `id` is the confirmation's own id; `profile` the id of the
-  account's row as the TIN list carries it; `tin` the TIN the same way
-  (`app` scope: in full). `file_name` is the BIR's `File name:` line as it
-  read; `form_type`, `period` and `bir_received_at` (the BIR's receipt
-  minute, Unix seconds) are null when the mail does not give them, as is
-  `ticket` when the confirmation names no ticket: the app shows such a
-  confirmation as one it could not match to a return. `received_at` is
-  when the mail server accepted the mail, Unix seconds.
+  read: the answer is an empty page. The server answers empty either
+  way, so the app may read the feed only when some row carries one.
+- One object per stored confirmation, ordered by when Buwiz stored it
+  (`stored_at`, Unix seconds), newest first. `received_at` — when the
+  mail server accepted the mail — can be days earlier, since a push
+  retried across a `503 try_later` is stored late; a late-stored
+  confirmation still reads at the top of the feed. `id` is the
+  confirmation's own id; `profile_id` the id of the account's row as the
+  TIN list carries it; `tin` the TIN the same way (`app` scope: in
+  full). `file_name` is the BIR's `File name:` line as it read;
+  `form_type`, `period` and `bir_received_at` (the BIR's receipt minute,
+  Unix seconds) are null when the mail does not give them. `size_bytes`
+  is the mail's size as pushed.
+- `ticket` is the confirmed ticket's `jti`, exactly as the app got it
+  with the ticket, when the ticket was issued to the reading account. It
+  is null when the confirmation names no ticket — the app shows such a
+  confirmation as one it could not match to a return — and when the
+  ticket was issued to another account through a `file` grant; that case
+  alone carries `sent_through_share`: true, so the app can say the
+  return was sent by someone this TIN is shared with.
+- Only rows that are `approved` now (paused included) feed the list: the
+  query joins the row with `account_id` of the caller and the approved
+  state in the same statement (D9), and items stored more than 400 days
+  ago are left out, so the bound of D46 holds even before the hourly
+  upkeep has run. A confirmation of a return sent through a grant is the
+  owner's, and the grantee's feed never lists it. A paused row's
+  confirmations are listed as the others are.
 - A page is 50 items at most. With more to come, `next_cursor` is the
-  position of the page's last item — its `received_at` and its `id`,
+  position of the page's last item — its `stored_at` and its `id`,
   joined by `:`, in standard base64 with padding — and the app asks for
   the next page with `?cursor=<the value as it came>`. At the end of the
-  feed `next_cursor` is null. The app treats a cursor as
-  opaque. A cursor that does not parse to a time and an id is `400
-  bad_request`, with the same body as any other bad query.
-- The feed holds an account's own confirmations only: a confirmation of
-  a return sent through a grant is the owner's, and the grantee's feed
-  never lists it. A paused row's confirmations are listed as the others
-  are.
+  feed `next_cursor` is null. The app treats a cursor as opaque. A
+  cursor that does not parse to a time and an id is `400 bad_request`,
+  with the same body as any other bad query.
+- On each check the app reads the first page and pages further only
+  until it reaches an item stored more than 10 minutes before the newest
+  `stored_at` it held after its previous check; the margin covers two
+  pushes whose transactions commit out of order. On a `429` it keeps its
+  cursor and goes on after `Retry-After`. It fetches the raw mail only
+  when a person opens one confirmation.
 - `GET /api/bir-confirmations/{id}` answers
   `{"confirmation": {…}}`, one item in the feed's shape, or `404
   not_found` — the same body as an id that does not exist — for a
-  confirmation that is not the account's own.
+  confirmation that is not the account's own, for an id of a row no
+  longer approved, and for an id that is no UUID at all.
 
 ### 12.2 The raw mail
 
 `GET /api/bir-confirmations/{id}/raw` answers the confirmation's mail as
 the BIR's server sent it — the exact bytes the mail server pushed,
-unsealed — with `Content-Type: message/rfc822` and no JSON envelope. The
-app keeps it as the taxpayer's own record. `404 not_found` is as in 12.1.
+unsealed, at most 131,072 bytes — with `Content-Type: message/rfc822`
+and no JSON envelope. The app keeps it as the taxpayer's own record.
+`404 not_found` is as in 12.1, a malformed id included.
 
 ### 12.3 Errors and the limit
 
 Errors are in the one shape, `{"error":{"code":"…","message":"…"}}`, and
 reuse the closed list's codes: `insufficient_scope`, `account_banned`,
 `bad_request` (a cursor that does not parse), `not_found`,
-`rate_limited`. No feed error is named beyond these. All three
-answers carry `Cache-Control: no-store`, as the tax-profiles answers do.
-A practice account reads the feed as it reads the TIN list (D7), and a
-test TIN carries no address (D8), so nothing of either ever lists. The limit is per
-sign-in, in memory, as the TIN list's: 120 reads in 10 minutes across
-12.1 and 12.2 together; past it `429` with `Retry-After` and
-`rate_limited`. A person who just sent a return waits for
-Confirmed, so while a return is waiting the app reads the first page on
-its regular check and pages further only until it meets an id it already
-has; it fetches the raw mail only when a person opens one confirmation.
+`rate_limited`. No feed error is named beyond these. All three answers
+carry `Cache-Control: no-store`, as the tax-profiles answers do. The
+limit is per sign-in, in memory, as the TIN list's: 120 reads in 10
+minutes across 12.1 and 12.2 together; past it `429` with `Retry-After`
+and `rate_limited`. At 120 reads in 10 minutes a first full read covers
+6,000 items, which a firm with many branches could pass in 400 days, so
+the cursor is built to survive a `429` in the middle of a walk.
 
 ### 12.4 The cap
 
 A row's confirmations are kept 400 days at most and end with the row
 (design D46), so the feed never grows without end: paging it in full
-walks at most the 400 days the account's rows cover.
+walks at most the 400 days the account's approved rows cover.

@@ -1,6 +1,6 @@
 # Privacy Policy for eBIRForms
 
-**Last updated:** November 28, 2026
+**Last updated:** December 12, 2026
 
 This policy covers eBIRForms for macOS, Windows, Linux, iPhone, iPad and Android, version 1.0.0 and later, published by
 Goldcoders Corp. It says what the app stores, what it sends, and to whom.
@@ -9,7 +9,8 @@ Goldcoders Corp. It says what the app stores, what it sends, and to whom.
 
 - Your taxpayer profiles and returns are stored on your own device.
 - You need a Buwiz account to use the app. Goldcoders holds the account's email address, the TINs you register with
-  it, the documents you send to verify a TIN (until that request is decided), and a record of each return you send.
+  it, the documents you send to verify a TIN, such as your TIN ID and a selfie (for a limited time; see section 1),
+  and a record of each return you send.
 - When you send a return, it travels through Buwiz's sending service on its way to the Bureau of Internal Revenue
   (BIR). That service opens the return in memory to check it and to encrypt it the way the BIR requires. It does not
   keep the return's contents after the send.
@@ -40,12 +41,25 @@ back to your account once the day's key is gone.
 **The TINs on your account.** A return can be sent only for a TIN that is registered and approved on your account.
 For each TIN we hold: the TIN and branch code, the registered name and trade name, whether it is personal or
 business, its status, who decided it and when, any note or reason our staff recorded (for a correction, a pause or a
-removal), and the result of our automatic check (scores, not the text that was read). To approve a TIN we ask for
-documents (for example the Certificate of Registration, form 2303, and a government ID). Documents are encrypted on
-our server before they are stored. They are deleted when the request is decided or withdrawn; their file name,
-type, size and a fingerprint stay as a record that they were provided, unless you delete the request first. Text we
-read from a document to check it (the TIN, names, birth date, RDO) is deleted with the document. A TIN that was
-once approved keeps its record after you remove it, because the records of returns sent for it refer to it.
+removal), and the result of our automatic check (scores, not the text that was read). A TIN that was once approved
+keeps its record after you remove it, because the records of returns sent for it refer to it.
+
+**The documents you send to verify a TIN.** For a personal TIN we ask for your TIN ID and a selfie, a photo of your
+face; for a business TIN, form 2303 and a government ID. You can add others, such as a National ID or proof
+that you can act for a business. You send them on `account.buwiz.com`, from a computer or a phone, or from the app in
+versions that offer it. The app keeps them in memory only until they are sent; it does not save them on your device.
+
+- **The selfie** is only for our staff to see, by eye, that the TIN ID belongs to the person sending it. No computer
+  reads it or compares it with anything: we do not use face recognition or face matching, and we keep no face data.
+- **Documents are encrypted on our server before they are stored.** Our staff open them only to review the request.
+- **Our server reads the text on a TIN ID or form 2303** (the TIN, names, birth date, RDO) to check it against what
+  you typed. This runs on our own server, and no outside service reads your documents. When the text matches, we may
+  approve the TIN at once; our staff then check its documents within 30 days, or the TIN is paused.
+- **Documents are deleted** when our staff decide the request or you withdraw it, when you replace or remove one, and,
+  for a TIN approved at once, when our staff confirm it. Their file name, type, size and a fingerprint stay as a record that
+  they were provided, unless you delete the request first. Documents on a TIN that you never send for review are
+  deleted, record and all, 30 days after they were uploaded. Text we read from a document to check it is deleted with
+  the document.
 
 **What the app keeps on your device:** the saved sign-in (tokens, your email address and account id), in the
 operating system's credential store and in a file beside the app's database; and the device's key and id, in the
@@ -190,7 +204,8 @@ information about you beyond what any web request does, such as your IP address.
 ## 7. What the app does not do
 
 - No analytics, advertising, behavioural tracking, crash reporting or remote logging.
-- No access to your contacts, camera, microphone or location.
+- No access to your contacts, microphone or location. The camera and your photos are used only when you choose to
+  photograph or pick a document to verify a TIN, in versions that offer it.
 - No sale or sharing of personal data.
 
 ## 8. Deleting your account

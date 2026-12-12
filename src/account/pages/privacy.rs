@@ -28,7 +28,7 @@ pub async fn privacy_page(cx: &Cx) -> Result<impl View> {
             <section class="section policy-page">
                 <article class="policy">
                     <h1>"Privacy Policy for eBIRForms"</h1>
-                    <p class="policy-updated"><strong>"Last updated:"</strong>" November 28, 2026"</p>
+                    <p class="policy-updated"><strong>"Last updated:"</strong>" December 12, 2026"</p>
                     <p>
                         "This policy covers eBIRForms for macOS, Windows, Linux, iPhone, iPad and Android, version 1.0.0 and later, published by Goldcoders Corp. It says what the app stores, what it sends, and to whom."
                     </p>
@@ -36,7 +36,7 @@ pub async fn privacy_page(cx: &Cx) -> Result<impl View> {
                     <h2>"In short"</h2>
                     <ul>
                         <li>"Your taxpayer profiles and returns are stored on your own device."</li>
-                        <li>"You need a Buwiz account to use the app. Goldcoders holds the account's email address, the TINs you register with it, the documents you send to verify a TIN (until that request is decided), and a record of each return you send."</li>
+                        <li>"You need a Buwiz account to use the app. Goldcoders holds the account's email address, the TINs you register with it, the documents you send to verify a TIN, such as your TIN ID and a selfie (for a limited time; see section 1), and a record of each return you send."</li>
                         <li>"When you send a return, it travels through Buwiz's sending service on its way to the Bureau of Internal Revenue (BIR). That service opens the return in memory to check it and to encrypt it the way the BIR requires. It does not keep the return's contents after the send."</li>
                         <li>"A return is sent only when you press Queue."</li>
                         <li>"The app has no analytics, no advertising, no crash reporting and no usage tracking."</li>
@@ -60,8 +60,20 @@ pub async fn privacy_page(cx: &Cx) -> Result<impl View> {
                     </p>
                     <p>
                         <strong>"The TINs on your account."</strong>
-                        " A return can be sent only for a TIN that is registered and approved on your account. For each TIN we hold: the TIN and branch code, the registered name and trade name, whether it is personal or business, its status, who decided it and when, any note or reason our staff recorded (for a correction, a pause or a removal), and the result of our automatic check (scores, not the text that was read). To approve a TIN we ask for documents (for example the Certificate of Registration, form 2303, and a government ID). Documents are encrypted on our server before they are stored. They are deleted when the request is decided or withdrawn; their file name, type, size and a fingerprint stay as a record that they were provided, unless you delete the request first. Text we read from a document to check it (the TIN, names, birth date, RDO) is deleted with the document. A TIN that was once approved keeps its record after you remove it, because the records of returns sent for it refer to it."
+                        " A return can be sent only for a TIN that is registered and approved on your account. For each TIN we hold: the TIN and branch code, the registered name and trade name, whether it is personal or business, its status, who decided it and when, any note or reason our staff recorded (for a correction, a pause or a removal), and the result of our automatic check (scores, not the text that was read). A TIN that was once approved keeps its record after you remove it, because the records of returns sent for it refer to it."
                     </p>
+                    <p>
+                        <strong>"The documents you send to verify a TIN."</strong>
+                        " For a personal TIN we ask for your TIN ID and a selfie, a photo of your face; for a business TIN, form 2303 and a government ID. You can add others, such as a National ID or proof that you can act for a business. You send them on "
+                        <code>"account.buwiz.com"</code>
+                        ", from a computer or a phone, or from the app in versions that offer it. The app keeps them in memory only until they are sent; it does not save them on your device."
+                    </p>
+                    <ul>
+                        <li><strong>"The selfie"</strong>" is only for our staff to see, by eye, that the TIN ID belongs to the person sending it. No computer reads it or compares it with anything: we do not use face recognition or face matching, and we keep no face data."</li>
+                        <li><strong>"Documents are encrypted on our server before they are stored."</strong>" Our staff open them only to review the request."</li>
+                        <li><strong>"Our server reads the text on a TIN ID or form 2303"</strong>" (the TIN, names, birth date, RDO) to check it against what you typed. This runs on our own server, and no outside service reads your documents. When the text matches, we may approve the TIN at once; our staff then check its documents within 30 days, or the TIN is paused."</li>
+                        <li><strong>"Documents are deleted"</strong>" when our staff decide the request or you withdraw it, when you replace or remove one, and, for a TIN approved at once, when our staff confirm it. Their file name, type, size and a fingerprint stay as a record that they were provided, unless you delete the request first. Documents on a TIN that you never send for review are deleted, record and all, 30 days after they were uploaded. Text we read from a document to check it is deleted with the document."</li>
+                    </ul>
                     <p>
                         <strong>"What the app keeps on your device:"</strong>
                         " the saved sign-in (tokens, your email address and account id), in the operating system's credential store and in a file beside the app's database; and the device's key and id, in the credential store, or in files beside the database where the system has none."
@@ -226,7 +238,7 @@ pub async fn privacy_page(cx: &Cx) -> Result<impl View> {
                     <h2>"7. What the app does not do"</h2>
                     <ul>
                         <li>"No analytics, advertising, behavioural tracking, crash reporting or remote logging."</li>
-                        <li>"No access to your contacts, camera, microphone or location."</li>
+                        <li>"No access to your contacts, microphone or location. The camera and your photos are used only when you choose to photograph or pick a document to verify a TIN, in versions that offer it."</li>
                         <li>"No sale or sharing of personal data."</li>
                     </ul>
 

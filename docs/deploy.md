@@ -1802,6 +1802,44 @@ row the upkeep failed is not sent by the old release either, since its
 return is gone; the app makes a new one.
 
 
+## Unsent papers deleted after 30 days
+
+The release with the phone hand-off and the app's paper uploads changes
+no table for this. Its upkeep, at the first start and then hourly,
+deletes every paper on a TIN never sent for review (`unverified`) 30
+days after it was uploaded: the row and its stored object, with no
+record left (D20). The privacy policy says so; its update goes live
+with this release or before it.
+
+**Before the first start** (read-only, expected 0: on the release before,
+"Skip for now" drops its files, so no paper lands on an `unverified`
+row):
+```sql
+SELECT count(*) AS papers, count(DISTINCT d.claim_id) AS tins, min(d.created_at) AS oldest
+FROM claim_documents d JOIN tin_claims c ON c.id = d.claim_id
+WHERE c.status = 'unverified' AND d.purged_at IS NULL
+  AND d.created_at < now() - interval '30 days';
+```
+Run it again right before the start: a paper crosses the 30 days as time
+passes. **A count above 0 means real users' papers will be deleted.**
+Each paper it counts is deleted for good at the first start, and its
+owner is not told. With any counted, stop and list them, ids only:
+```sql
+SELECT c.id AS claim, c.account_id, count(*) AS papers, min(d.created_at) AS oldest
+FROM claim_documents d JOIN tin_claims c ON c.id = d.claim_id
+WHERE c.status = 'unverified' AND d.purged_at IS NULL
+  AND d.created_at < now() - interval '30 days'
+GROUP BY c.id, c.account_id;
+```
+Find out how each got there, and decide with the owner before deploying:
+the account can send that TIN for review, which keeps its papers, or the
+first start deletes them. Never change a row by hand to keep it from the
+rule.
+
+**Rolling back** (the previous binaries): nothing is deleted by age
+again; papers already deleted stay deleted.
+
+
 ## Migration 29 (object delete retries)
 
 The release with the object-delete retry runs migration 29 when it starts.

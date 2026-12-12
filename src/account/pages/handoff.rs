@@ -143,6 +143,7 @@ pub async fn handoff_page(cx: &Cx) -> Result<impl View> {
         Some(live) => {
             let masked = live.masked.clone();
             let kinds = live.kinds.clone();
+            let asks_selfie = kinds.iter().any(|kind| kind == "selfie");
             Ok(view! {
                 <main class="home auth">
                     <section class="auth-card">
@@ -195,6 +196,9 @@ pub async fn handoff_page(cx: &Cx) -> Result<impl View> {
                                     </div>
                                 }
                             </div>
+                            if asks_selfie {
+                                <p class="fine">(super::tins::SELFIE_NOTE) " " <a href=(super::tins::POLICY_URL)>"How we keep and delete it"</a></p>
+                            }
                             <p><button type="submit" class="btn btn-solid">"Upload the photos"</button></p>
                         </form>
                         <form method="post" action="/handoff/done">

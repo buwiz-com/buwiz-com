@@ -110,7 +110,9 @@ async fn record_attempt(state: &AppState, claim: &Claimed, lease_secs: f64) -> a
         let address = crypto::open(&state.config.document_key, &recipient_context(claim.claim_id), nonce, ciphertext)?;
         let counted = sqlx::query(
             "UPDATE tin_copy_sends SET attempts = attempts + 1, claimed_until = now() + make_interval(secs => $3)
-             WHERE confirmation_id = $1 AND claimed_until = $2",
+             WHERE confirmation_id = $1 AND claimed_until = $2
+               AND sent_at IS NULL AND gave_up_at IS NULL
+               AND first_attempted_at > now() - interval '23 hours'",
         )
         .bind(claim.confirmation_id)
         .bind(claim.claimed_until)
@@ -133,7 +135,8 @@ async fn record_attempt(state: &AppState, claim: &Claimed, lease_secs: f64) -> a
         "UPDATE tin_copy_sends
          SET attempts = attempts + 1, first_attempted_at = now(), recipient_nonce = $2, recipient_ciphertext = $3,
              claimed_until = now() + make_interval(secs => $5)
-         WHERE confirmation_id = $1 AND first_attempted_at IS NULL AND claimed_until = $4",
+         WHERE confirmation_id = $1 AND first_attempted_at IS NULL AND claimed_until = $4
+           AND sent_at IS NULL AND gave_up_at IS NULL",
     )
     .bind(claim.confirmation_id)
     .bind(&nonce)
@@ -258,7 +261,10 @@ async fn give_up_on_expired(state: &AppState) -> anyhow::Result<()> {
     for (confirmation_id, claim_id, account_id) in expired {
         let mut tx = state.db.begin().await?;
         let gave_up = sqlx::query(
-            "UPDATE tin_copy_sends SET gave_up_at = now() WHERE confirmation_id = $1 AND gave_up_at IS NULL",
+            "UPDATE tin_copy_sends SET gave_up_at = now()
+             WHERE confirmation_id = $1 AND gave_up_at IS NULL AND sent_at IS NULL
+               AND (claimed_until IS NULL OR claimed_until < now())
+               AND first_attempted_at <= now() - interval '23 hours'",
         )
         .bind(confirmation_id)
         .execute(&mut *tx)

@@ -992,3 +992,63 @@ async fn worker_a_copy_past_the_window_under_a_live_lease_is_not_given_up(db: Pg
     assert_eq!(sends(&db, claim).await, vec![(confirmation, false, true)], "given up once the lease passed");
     assert_eq!(site.state.mailer.notices().len() - before, 1, "one alert");
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn worker_never_attempts_a_copy_the_give_up_stopped(db: PgPool) {
+    let site = site_on(&db);
+    let (account, _) = site.person("ana@example.com").await;
+    let claim = add_claim(&db, account, ROOT, "approved").await;
+    set_on(&db, claim, "copy@example.com").await;
+    let confirmation = seed_confirmation(&db, claim).await;
+    queue_copy(&site, confirmation, claim, account).await;
+    // A worker claimed it and the lease ran out mid-flight; past the
+    // window the give-up stops it, alert and all.
+    sqlx::query(
+        "UPDATE tin_copy_sends SET first_attempted_at = now() - interval '24 hours', attempts = 1,
+             recipient_nonce = '\\x00', recipient_ciphertext = '\\x00',
+             claimed_until = now() - interval '1 minute' WHERE confirmation_id = $1",
+    )
+    .bind(confirmation)
+    .execute(&db)
+    .await
+    .unwrap();
+    copy_worker::send_waiting(&site.state, 10, None, copy_worker::LEASE_SECS).await.unwrap();
+    assert_eq!(sends(&db, claim).await, vec![(confirmation, false, true)], "given up");
+    let attempts: i32 = sqlx::query_scalar("SELECT attempts FROM tin_copy_sends WHERE confirmation_id = $1")
+        .bind(confirmation)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(attempts, 1, "no second attempt");
+    assert!(site.state.mailer.copy_mails().is_empty(), "nothing sent");
+    // And a re-run never revives it.
+    copy_worker::send_waiting(&site.state, 10, None, copy_worker::LEASE_SECS).await.unwrap();
+    assert!(site.state.mailer.copy_mails().is_empty(), "never sent");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn worker_an_attempt_that_renewed_its_lease_is_not_given_up(db: PgPool) {
+    let site = site_on(&db);
+    let (account, _) = site.person("ana@example.com").await;
+    let claim = add_claim(&db, account, ROOT, "approved").await;
+    set_on(&db, claim, "copy@example.com").await;
+    let confirmation = seed_confirmation(&db, claim).await;
+    queue_copy(&site, confirmation, claim, account).await;
+    // The first try failed almost 23 hours ago; the upkeep retries, and
+    // the retry's attempt renewal keeps the lease live through the send.
+    let (nonce, ciphertext) =
+        crypto::seal(&KEY, format!("tin-copy-recipient/{claim}").into_bytes().as_slice(), b"copy@example.com").unwrap();
+    sqlx::query(
+        "UPDATE tin_copy_sends SET first_attempted_at = now() - interval '22 hours 59 minutes',
+             attempts = 1, recipient_nonce = $2, recipient_ciphertext = $3 WHERE confirmation_id = $1",
+    )
+    .bind(confirmation)
+    .bind(&nonce)
+    .bind(&ciphertext)
+    .execute(&db)
+    .await
+    .unwrap();
+    copy_worker::send_waiting(&site.state, 10, None, copy_worker::LEASE_SECS).await.unwrap();
+    assert_eq!(sends(&db, claim).await, vec![(confirmation, true, false)], "sent, not given up");
+    assert_eq!(site.state.mailer.copy_mails().len(), 1, "the copy went out");
+}

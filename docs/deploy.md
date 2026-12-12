@@ -1821,8 +1821,9 @@ WHERE c.status = 'unverified' AND d.purged_at IS NULL
   AND d.created_at < now() - interval '30 days';
 ```
 Run it again right before the start: a paper crosses the 30 days as time
-passes. Each paper it counts is deleted for good at the first start, and
-its owner is not told. With any counted, stop and list them, ids only:
+passes. **A count above 0 means real users' papers will be deleted.**
+Each paper it counts is deleted for good at the first start, and its
+owner is not told. With any counted, stop and list them, ids only:
 ```sql
 SELECT c.id AS claim, c.account_id, count(*) AS papers, min(d.created_at) AS oldest
 FROM claim_documents d JOIN tin_claims c ON c.id = d.claim_id

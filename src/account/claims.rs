@@ -228,7 +228,6 @@ pub const FIX_REASONS: &[(&str, &str, &str)] = &[
 /// counts.
 const REASONS_NEEDING_A_FILE: &[&str] = &["blurry", "wrong_document"];
 
-
 /// The row a resend locks: status, kind, the registered and trade names on
 /// file, whether files changed since the send-back, the fix reasons, and
 /// whether a live paper was uploaded since it.

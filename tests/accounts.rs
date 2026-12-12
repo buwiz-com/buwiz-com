@@ -282,6 +282,14 @@ async fn sign_in_and_add_tin_pages_render(db: PgPool) {
     let verify = text(site.get("/login/verify?email=ana%40example.test", "").await).await;
     assert!(verify.contains("autocomplete=\"one-time-code\"") && verify.contains("name=\"code\""), "{verify}");
     let add = text(site.get("/tins/new", &cookie).await).await;
+    // The selfie step says what the selfie is for, with the policy's link.
+    assert!(
+        add.contains(
+            "We ask for a selfie only so our staff can see that the TIN ID is yours. No face recognition is used."
+        ),
+        "{add}"
+    );
+    assert!(add.contains(r#"href="https://ebirforms.buwiz.com/privacy""#), "{add}");
     for field in [
         "name=\"kind\"",
         "name=\"tin\"",

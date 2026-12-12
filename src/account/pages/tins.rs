@@ -354,6 +354,14 @@ async fn progress(step: u8, label: &'static str, rest: &'static str) -> Result<i
     })
 }
 
+/// Beside every selfie the website asks for: what it is for, and where the
+/// policy says how it is kept and deleted.
+pub(super) const SELFIE_NOTE: &str =
+    "We ask for a selfie only so our staff can see that the TIN ID is yours. No face recognition is used.";
+
+/// The policy's address: it is the filing site's page, not the account site's.
+pub(super) const POLICY_URL: &str = "https://ebirforms.buwiz.com/privacy";
+
 /// A file field drawn as a drop zone. With JavaScript the native input
 /// covers the zone invisibly (so dropping a file works) and the chosen
 /// file's name shows. A required slot is `required`, so the browser asks
@@ -554,6 +562,7 @@ pub async fn new_tin_page(cx: &Cx) -> Result<impl View> {
                                 doc_zone(field: "tin_id", title: "TIN ID", hint: "Card or the digital TIN ID from ORUS", icon_name: "badge", required: true)
                                 doc_zone(field: "selfie", title: "Selfie", hint: "Face the camera in good light", icon_name: "face", selfie: true, required: true)
                             </div>
+                            <p class="fine">icon(name: "face") (SELFIE_NOTE) " " <a href=(POLICY_URL)>"How we keep and delete it"</a></p>
                             <div class="extras">
                                 <div class="extras-head">
                                     <h3 class="extras-title" id="extras-personal">"Make the check faster " <span class="optional">"(optional)"</span></h3>
@@ -917,6 +926,9 @@ pub mod claim_id {
                                     file_slot(field: "supporting", title: "Other papers", hint: "SEC registration, DTI papers or anything else that helps.", icon_name: "attach_file", multiple: true)
                                 }
                             </div>
+                            if personal {
+                                <p class="fine">icon(name: "face") (SELFIE_NOTE) " " <a href=(POLICY_URL)>"How we keep and delete it"</a></p>
+                            }
                         </div>
                         <div class="send-bar">
                             <span class="send-what">
@@ -956,6 +968,11 @@ pub mod claim_id {
         let reasons: Vec<&str> =
             claim.fix_reasons.iter().filter_map(|code| claims::fix_reason(code)).map(|(_, message)| message).collect();
         let personal = claim.kind == "personal";
+        // A paper the kind needs is required here only when none is on file:
+        // a kept one still counts, as the resend's own rule says.
+        let missing = |kind: &str| !documents.iter().any(|document| document.kind == kind);
+        let (need_tin_id, need_selfie) = (missing("tin_id"), missing("selfie"));
+        let (need_2303, need_government_id) = (missing("form_2303"), missing("government_id"));
         let action = format!("/tins/claims/{claim_id}/resend");
         Ok(view! {
             <main class="home page">
@@ -1002,16 +1019,19 @@ pub mod claim_id {
                             <p class="field-help">"A new file replaces the one of the same kind. Other papers are added."</p>
                             <div class="slots">
                                 if personal {
-                                    file_slot(field: "tin_id", title: "New TIN ID", hint: "The card, or the digital TIN ID file from ORUS.", icon_name: "badge")
-                                    file_slot(field: "selfie", title: "New selfie", hint: "Face the camera in good light.", icon_name: "face", selfie: true)
+                                    file_slot(field: "tin_id", title: "New TIN ID", hint: "The card, or the digital TIN ID file from ORUS.", icon_name: "badge", required: need_tin_id)
+                                    file_slot(field: "selfie", title: "New selfie", hint: "Face the camera in good light.", icon_name: "face", selfie: true, required: need_selfie)
                                     file_slot(field: "national_id", title: "New National ID photo", hint: "With its QR code readable.", icon_name: "id_card")
                                 } else {
-                                    file_slot(field: "form_2303", title: "New Form 2303", hint: "PDF or photo, up to 10 MB.", icon_name: "description")
-                                    file_slot(field: "government_id", title: "New government ID", hint: "An ID with your photo.", icon_name: "badge")
+                                    file_slot(field: "form_2303", title: "New Form 2303", hint: "PDF or photo, up to 10 MB.", icon_name: "description", required: need_2303)
+                                    file_slot(field: "government_id", title: "New government ID", hint: "An ID with your photo.", icon_name: "badge", required: need_government_id)
                                     file_slot(field: "authority", title: "Proof you can act for it", hint: "Secretary's certificate, board resolution or SPA naming you.", icon_name: "gavel")
                                 }
                                 file_slot(field: "supporting", title: "Other papers", hint: "Added to the claim.", icon_name: "attach_file", multiple: true)
                             </div>
+                            if personal {
+                                <p class="fine">icon(name: "face") (SELFIE_NOTE) " " <a href=(POLICY_URL)>"How we keep and delete it"</a></p>
+                            }
                         </div>
                         <div class="send-bar">
                             <span class="send-what">

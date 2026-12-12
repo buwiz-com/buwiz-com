@@ -425,6 +425,13 @@ async fn the_phone_handoff(db: PgPool) {
     assert!(page.contains("Photograph your papers"), "{page}");
     assert!(page.contains("TIN ID") && page.contains("Selfie"), "{page}");
     assert!(page.contains("capture"), "{page}");
+    assert!(
+        page.contains(
+            "We ask for a selfie only so our staff can see that the TIN ID is yours. No face recognition is used."
+        ),
+        "the selfie's note: {page}"
+    );
+    assert!(page.contains(r#"href="https://ebirforms.buwiz.com/privacy""#), "{page}");
     assert!(page.contains("789"), "{page}");
     assert!(!page.contains("SANTOS"), "never a name: {page}");
 

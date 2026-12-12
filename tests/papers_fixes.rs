@@ -90,6 +90,57 @@ async fn a_resend_checks_the_required_papers(db: PgPool) {
     assert_eq!(site.claim_status(claim).await, "pending");
 }
 
+/// The fix page asks the browser for a paper the kind needs only when none
+/// is on file, as the resend's rule counts a kept one: with both papers
+/// kept, the new TIN ID and selfie are optional; with the selfie purged,
+/// the new selfie is required. The selfie's note and policy link are there.
+#[sqlx::test(migrations = "./migrations")]
+async fn the_fix_page_requires_only_the_papers_not_on_file(db: PgPool) {
+    let (_objects, store) = FakeObjects::start().await;
+    let site = Site::with_store(db, store);
+    let (ana, cookie) = site.person("ana@example.test").await;
+    let (_, staff) = site.person(STAFF).await;
+    let parts = [
+        ("kind", Text("personal")),
+        ("tin", Text("123456789")),
+        ("registered_name", Text("Ana Santos")),
+        ("tin_id", File("id.png", PNG)),
+        ("selfie", File("me.png", PNG)),
+    ];
+    site.upload("/tins/claims", &cookie, &parts).await;
+    let claim = site.newest_claim(ana).await;
+    site.post(&format!("/staff/claims/{claim}/decision"), &staff, "decision=fix&reasons=blurry").await;
+    assert_eq!(site.claim_status(claim).await, "needs_fix");
+
+    let fix_page = format!("/tins/claims/{claim}/fix");
+    let input = |page: &str, field: &str| {
+        let at = page.find(&format!(r#"id="{field}""#)).unwrap_or_else(|| panic!("{field}: {page}"));
+        let start = page[..at].rfind("<input").unwrap();
+        page[start..start + page[start..].find('>').unwrap()].to_owned()
+    };
+    let page = text(site.get(&fix_page, &cookie).await).await;
+    assert!(!input(&page, "tin_id").contains(" required"), "{}", input(&page, "tin_id"));
+    assert!(!input(&page, "selfie").contains(" required"), "{}", input(&page, "selfie"));
+    assert!(
+        page.contains(
+            "We ask for a selfie only so our staff can see that the TIN ID is yours. No face recognition is used."
+        ),
+        "{page}"
+    );
+    assert!(page.contains(r#"href="https://ebirforms.buwiz.com/privacy""#), "{page}");
+
+    sqlx::query(
+        "UPDATE claim_documents SET purged_at = now(), ciphertext = NULL WHERE claim_id = $1 AND kind = 'selfie'",
+    )
+    .bind(claim)
+    .execute(&site.db)
+    .await
+    .unwrap();
+    let page = text(site.get(&fix_page, &cookie).await).await;
+    assert!(!input(&page, "tin_id").contains(" required"), "{}", input(&page, "tin_id"));
+    assert!(input(&page, "selfie").contains(" required"), "{}", input(&page, "selfie"));
+}
+
 /// The same rule on a business claim: its Form 2303 and government ID are
 /// what it needs, and a fix that would leave one out is refused with its
 /// own notice.

@@ -2683,9 +2683,12 @@ async fn all_profiles(
 /// The sharing fields of one `include=all` row (D29), and the standing
 /// the row takes through them (D31): a live `file` grant on an approved,
 /// unpaused owner row makes the grantee's own row sendable — it reads
-/// `approved` and `can_send` true, as the gate answers for it. Anything
-/// less (a view grant, the owner's pause, a share that ended) changes
-/// nothing of how the row reads: it keeps its own state.
+/// `approved` and `can_send` true, as the gate answers for it. The
+/// owner's pause reaches a grantee row that is `unverified` as `paused`,
+/// as the gate answers `tin_paused` for it; a `pending` or `needs_fix`
+/// row keeps its own state, as the gate keeps its own refusal. Anything
+/// else (a view grant, a share that ended) changes nothing of how the row
+/// reads: it keeps its own state.
 struct Sharing {
     owned_elsewhere: bool,
     access_request: Value,
@@ -2728,8 +2731,8 @@ async fn sharing_of(db: &PgPool, ids: &[Uuid]) -> sqlx::Result<std::collections:
     // live. The grantee side matters where a row is read ended, as the
     // single-row read reads it: an ended row never reads sendable through
     // a grant that outlived it, so the list and the gate agree.
-    let grants: Vec<(Uuid, String, OffsetDateTime, String, bool)> = sqlx::query_as(&format!(
-        "SELECT g.grantee_claim_id, g.role, g.created_at, oc.status, oc.paused_at IS NOT NULL
+    let grants: Vec<(Uuid, String, OffsetDateTime, String, bool, String)> = sqlx::query_as(&format!(
+        "SELECT g.grantee_claim_id, g.role, g.created_at, oc.status, oc.paused_at IS NOT NULL, gc.status
          FROM claim_grants g
          JOIN tin_claims oc ON oc.id = g.owner_claim_id
          JOIN tin_claims gc ON gc.id = g.grantee_claim_id
@@ -2760,16 +2763,21 @@ async fn sharing_of(db: &PgPool, ids: &[Uuid]) -> sqlx::Result<std::collections:
                 "answered_at": answered_at.map(OffsetDateTime::unix_timestamp),
             });
         }
-        if let Some((_, role, since, owner_status, owner_paused)) = grants.iter().find(|(cid, _, _, _, _)| cid == id) {
+        if let Some((_, role, since, owner_status, owner_paused, own_status)) =
+            grants.iter().find(|(cid, _, _, _, _, _)| cid == id)
+        {
             // The grant counts as shared only while its rows live: the
             // row itself is live here (it is listed), so ask the owner's.
-            // The standing override applies exactly when the grant makes
-            // the row sendable — anything less and the row keeps its own
-            // fix or wait state, so the list and the send never disagree.
+            // The standing override is the gate's (gate::own): the grant
+            // makes the row sendable, or the owner's pause reaches an
+            // unverified row as Paused; a row with papers of its own keeps
+            // its fix or wait state. So the list and the send never disagree.
             if owner_status == "approved" {
                 sharing.shared = json!({ "role": role, "since": since.unix_timestamp() });
                 if role == "file" && !owner_paused {
                     sharing.standing = Some(gate::Standing::Sendable { claim_id: *id });
+                } else if role == "file" && own_status == "unverified" {
+                    sharing.standing = Some(gate::Standing::Paused);
                 }
             }
         }

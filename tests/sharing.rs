@@ -357,7 +357,7 @@ async fn the_grantee_can_leave_and_the_owner_pauses_sends(db: PgPool) {
     assert_eq!(standing, buwiz_cloud::filing::gate::Standing::Paused);
     let list = include_all(&site, &ana_token).await;
     let row = row_of(&list, ana_row);
-    assert_eq!(row["status"], "unverified", "{row}");
+    assert_eq!(row["status"], "paused", "{row}");
     assert_eq!(row["can_send"], false);
 
     sqlx::query("UPDATE tin_claims SET paused_at = NULL, paused_by = NULL, pause_reason = NULL WHERE id = $1")
@@ -807,7 +807,7 @@ async fn a_full_owner_queue_is_a_days_rate_limit(db: PgPool) {
 #[sqlx::test(migrations = "./migrations")]
 async fn the_list_the_row_and_the_gate_agree(db: PgPool) {
     let site = Site::new(db);
-    let (ana, bob, ana_row, _) = sharing_accounts(&site, "000222016").await;
+    let (ana, bob, ana_row, owner_row) = sharing_accounts(&site, "000222016").await;
     let ana_token = app_token(&site.db, ana).await;
     let tin = buwiz_cloud::account::tin::Tin::parse_combined_any("00022201600000").unwrap();
 
@@ -830,6 +830,45 @@ async fn the_list_the_row_and_the_gate_agree(db: PgPool) {
     // of_claim agrees with own for the same row.
     let of_claim = buwiz_cloud::filing::gate::of_claim(&site.db, ana, ana_row).await.unwrap();
     assert_eq!(of_claim.can_send(), standing.can_send());
+
+    // The owner pauses: the unverified row reads paused in the list and
+    // the single-row read, as the gate answers tin_paused.
+    sqlx::query(
+        "UPDATE tin_claims SET paused_at = now(), paused_by = account_id, pause_reason = 'Checking.' WHERE id = $1",
+    )
+    .bind(owner_row)
+    .execute(&site.db)
+    .await
+    .unwrap();
+    let standing = buwiz_cloud::filing::gate::own(&site.db, ana, &tin).await.unwrap();
+    assert_eq!(standing, buwiz_cloud::filing::gate::Standing::Paused);
+    assert_eq!(standing.code(), "tin_paused");
+    let row = row_of(&include_all(&site, &ana_token).await, ana_row);
+    assert_eq!(
+        (row["status"].as_str(), row["can_send"].as_bool()),
+        (Some(standing.api_status()), Some(false)),
+        "{row}"
+    );
+    let (status, body) =
+        api_json(api(&site, &ana_token, "GET", &format!("/api/tax-profiles/{ana_row}"), None).await).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["profile"]["status"], "paused", "{body}");
+    assert_eq!(body["profile"]["can_send"], false, "{body}");
+
+    // A row with papers of its own keeps its own state in both.
+    sqlx::query("UPDATE tin_claims SET status = 'pending', submitted_at = now() WHERE id = $1")
+        .bind(ana_row)
+        .execute(&site.db)
+        .await
+        .unwrap();
+    let standing = buwiz_cloud::filing::gate::own(&site.db, ana, &tin).await.unwrap();
+    assert_eq!(standing.code(), "tin_pending");
+    let row = row_of(&include_all(&site, &ana_token).await, ana_row);
+    assert_eq!(
+        (row["status"].as_str(), row["can_send"].as_bool()),
+        (Some(standing.api_status()), Some(false)),
+        "{row}"
+    );
 }
 
 #[sqlx::test(migrations = "./migrations")]

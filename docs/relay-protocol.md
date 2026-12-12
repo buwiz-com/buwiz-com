@@ -109,7 +109,7 @@ app that can send treats it as a plain failed try (not sent), never as
 | `tin_needs_fix` | Sent back for a fix | `Sent back for a fix: ` and the fixed reason sentences (never the staff's own note), or `Sent back for a fix. See what to change on My TINs at account.buwiz.com.` |
 | `tin_paused` | Active, but sending is paused | Sending is paused for this TIN. Write to support@buwiz.com. |
 | `tin_not_active` | Anything else | this TIN is not active on your account |
-| `tin_view_only` | The TIN is shared with this account for viewing only: the owner has not allowed filing ([section 10](#10-sharing-a-tin-ask-to-file-invites-and-grants)) | You can view this TIN and prepare returns for it, but its owner has not allowed you to file. |
+| `tin_view_only` | The TIN is shared with this account for viewing only: the owner has not allowed filing ([section 10](#10-sharing-a-tin-ask-to-file-invites-and-grants)) | You can view this TIN, but the owner did not allow filing for it. |
 | `tin_share_ended` | The grant that let this account send ended (revoked, left, or either row ended) and none is live; a TIN never shared reads `tin_not_active` as before | Sharing of this TIN with your account has ended. |
 | `account_banned` | The account is banned (every bearer call but `POST /api/auth/logout`; the token refresh still works) | This Buwiz account is banned: it can't send returns. Write to support@buwiz.com. |
 | `v1_retired` | Only on a public deployment: `410` on `POST /api/submissions` itself, `(v1_retired)` on a relay `failed` — a leftover v1 row can never be sent there; the upkeep writes the same failure | This server no longer takes returns sent the old way. Send it again from eBIRForms, which seals it first |
@@ -191,16 +191,19 @@ row also carries:
   caller's own rows.
 - `access_request`: the row's latest ask to file — `{"state", "asked_at",
   "answered_at"}` with `state` one of `open`, `declined`, `view`, `file`,
-  `expired` (`answered_at` null while open) — or null when the row never
-  asked. `view` and `file` are the owner's answers that made a grant.
+  `taken_back`, `expired` (`answered_at` null while open) — or null when
+  the row never asked. `view` and `file` are the owner's answers that made
+  a grant. `taken_back` is this account withdrawing its own ask; it reads
+  as no open ask, and the row may ask again.
 - `shared`: `{"role", "since"}` with the grant's role (`view` or `file`)
   and the Unix seconds it was made, or null. A row with a live `file`
   grant whose owner's row is approved and not paused reads `approved` and
   `can_send` true here ("`approved` exactly when `can_send`" still
-  holds), whatever its own review state. While the owner's row is paused
-  it reads `paused` with `can_send` false, as the gate then answers
-  `tin_paused`. A `view` row, and a row whose share ended, read their own
-  state.
+  holds), whatever its own review state. While the owner's row is paused,
+  such a row that is `unverified` reads `paused` with `can_send` false, as
+  the gate then answers `tin_paused`; a `pending` or `needs_fix` row keeps
+  its own state, as the gate keeps its own refusal. A `view` row, and a row
+  whose share ended, read their own state.
 
 The no-include and `include=pending` lists are exactly as before: no
 sharing fields, no shared TINs added.

@@ -2440,7 +2440,10 @@ pub async fn tax_profiles(
     // Other scopes read the list as before, without the 1.0.1 details fields.
     let wants_details = include.contains(&"all") && include.contains(&"details") && full;
     if include.contains(&"all") {
-        let mut entries = all_profiles(&state.db, bearer.account.id, full, &state.config.account_origin).await?;
+        let mail_visible =
+            full && crate::filing::tin_mail::visible(&state.db, &state.config, bearer.account.id).await?;
+        let mut entries =
+            all_profiles(&state.db, bearer.account.id, full, &state.config.account_origin, mail_visible).await?;
         if wants_details {
             profile_details::add_details_to_profiles(
                 &state.db,
@@ -2492,6 +2495,9 @@ pub struct ProfileLimits {
     pub adds: RateLimiter<Uuid>,
     /// `PUT /api/tax-profiles/{id}/details`.
     pub writes: RateLimiter<Uuid>,
+    /// The confirmations feed (`GET /api/bir-confirmations` and under),
+    /// 120 in 10 minutes across its paths (relay-protocol.md §12.3).
+    pub confirmations: RateLimiter<Uuid>,
 }
 
 impl Default for ProfileLimits {
@@ -2511,6 +2517,11 @@ impl Default for ProfileLimits {
                 PROFILE_WRITES_PER_SIGN_IN,
                 PROFILE_WRITES_WINDOW,
                 PROFILE_WRITES_PER_SIGN_IN * PAST_FULL_SIGN_INS,
+            ),
+            confirmations: RateLimiter::with_overflow_budget(
+                PROFILE_READS_PER_SIGN_IN,
+                PROFILE_READS_WINDOW,
+                PROFILE_READS_PER_SIGN_IN * PAST_FULL_SIGN_INS,
             ),
         }
     }
@@ -2583,10 +2594,17 @@ pub async fn add_tax_profile(State(state): State<AppState>, bearer: Bearer, body
         Err(SubmitError::Internal(error)) => return Err(ApiError::Internal(error)),
     };
     tracing::info!(%claim_id, account = %bearer.account.id, grant = %bearer.grant_id, "tin added from the app");
-    let profile =
-        listed_profile(&state.db, bearer.account.id, claim_id, bearer.sees_full_tins(), &state.config.account_origin)
-            .await?
-            .ok_or_else(ApiError::not_found)?;
+    let mail_visible = crate::filing::tin_mail::visible(&state.db, &state.config, bearer.account.id).await?;
+    let profile = listed_profile(
+        &state.db,
+        bearer.account.id,
+        claim_id,
+        bearer.sees_full_tins(),
+        &state.config.account_origin,
+        mail_visible,
+    )
+    .await?
+    .ok_or_else(ApiError::not_found)?;
     Ok((StatusCode::CREATED, Json(json!({ "profile": profile }))).into_response())
 }
 
@@ -2621,6 +2639,22 @@ struct ListedClaim {
     fix_note: Option<String>,
 }
 
+/// The TIN's Buwiz address on one row (D42, D48): on the standing the
+/// row reads — its own approved review, paused or not, or a live `file`
+/// grant under an approved, unpaused owner — never on a test TIN's. The
+/// one builder of it, so the list, the single row and the add answer
+/// never disagree (D15). Only the `full` view ever carries it: the
+/// builder itself keeps the TIN-bearing address away from masked scopes.
+fn confirmation_email(json: &mut Value, effective: &gate::Standing, row: &ListedClaim, full: bool, mail_visible: bool) {
+    if full
+        && mail_visible
+        && matches!(effective, gate::Standing::Sendable { .. } | gate::Standing::Paused)
+        && !crate::account::tin::is_test_root(&row.tin_root)
+    {
+        json["confirmation_email"] = json!(format!("{}@buwiz.com", row.tin_root));
+    }
+}
+
 /// `include=all`: every TIN on the account that is not ended, each with
 /// where it stands for sending ([`gate::classify`], so the list and the
 /// gate agree), what the app does next ([`gate::Standing::next`]), the
@@ -2633,6 +2667,7 @@ async fn all_profiles(
     account_id: Uuid,
     full: bool,
     origin: &str,
+    mail_visible: bool,
 ) -> sqlx::Result<Vec<profile_details::ProfileListEntry>> {
     let rows: Vec<ListedClaim> = sqlx::query_as(&format!(
         "SELECT {LISTED_COLUMNS} FROM tin_claims
@@ -2663,6 +2698,8 @@ async fn all_profiles(
                 Some(overridden) => listed_json(overridden, &row, full, origin),
                 None => listed_json(&standing, &row, full, origin),
             };
+            let effective = sharing.get(&row.id).and_then(|sharing| sharing.standing.as_ref()).unwrap_or(&standing);
+            confirmation_email(&mut json, effective, &row, full, mail_visible);
             if let Some(sharing) = sharing.get(&row.id) {
                 json["owned_elsewhere"] = json!(sharing.owned_elsewhere);
                 json["access_request"] = sharing.access_request.clone();
@@ -2790,6 +2827,7 @@ async fn listed_profile(
     claim_id: Uuid,
     full: bool,
     origin: &str,
+    mail_visible: bool,
 ) -> sqlx::Result<Option<Value>> {
     let row: Option<ListedClaim> =
         sqlx::query_as(&format!("SELECT {LISTED_COLUMNS} FROM tin_claims WHERE id = $1 AND account_id = $2"))
@@ -2812,6 +2850,8 @@ async fn listed_profile(
             base["access_request"] = sharing.access_request.clone();
             base["shared"] = sharing.shared.clone();
         }
+        let effective = sharing.get(&row.id).and_then(|sharing| sharing.standing.as_ref()).unwrap_or(&standing);
+        confirmation_email(&mut base, effective, &row, full, mail_visible);
         base
     } else {
         listed_json(&standing, &row, full, origin)
@@ -2830,8 +2870,9 @@ pub async fn api_profile(
     claim_id: Uuid,
     full: bool,
     origin: &str,
+    mail_visible: bool,
 ) -> sqlx::Result<Option<Value>> {
-    let Some(mut profile) = listed_profile(db, account_id, claim_id, full, origin).await? else {
+    let Some(mut profile) = listed_profile(db, account_id, claim_id, full, origin, mail_visible).await? else {
         return Ok(None);
     };
     if profile["status"] == "not_active" {

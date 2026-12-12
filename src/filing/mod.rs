@@ -6,6 +6,7 @@
 pub mod apple_models;
 pub mod bir_mail;
 pub mod confirmations;
+pub mod confirmations_feed;
 pub mod devices;
 pub mod envelope;
 pub mod gate;
@@ -13,4 +14,5 @@ pub mod jws;
 pub mod link;
 pub mod submissions;
 pub mod tickets;
+pub mod tin_mail;
 pub mod trust;

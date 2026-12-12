@@ -478,7 +478,10 @@ async fn store(
     // push's answer: the copy stays queued either way.
     let copy_state = state.clone();
     tokio::spawn(async move {
-        if let Err(error) = crate::filing::copy_worker::send_waiting(&copy_state, 10, Some(id)).await {
+        if let Err(error) =
+            crate::filing::copy_worker::send_waiting(&copy_state, 10, Some(id), crate::filing::copy_worker::LEASE_SECS)
+                .await
+        {
             tracing::error!(error = ?error, "tin-copy: the first try after a push failed inside");
         }
     });

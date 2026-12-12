@@ -62,6 +62,9 @@ pub struct Mailer {
     copy_mails: Option<Mutex<Vec<CopyMail>>>,
     /// Tests only: a recording mailer that fails every confirmation copy.
     failing_copies: AtomicBool,
+    /// Tests only: a recording mailer whose confirmation copies take this
+    /// long to "send", for a slow provider.
+    copy_delay_ms: std::sync::atomic::AtomicU64,
     /// Tests only: a recording mailer that fails every notice.
     failing: AtomicBool,
     /// Tests only: a recording mailer that fails every new-device mail.
@@ -189,6 +192,7 @@ impl Mailer {
             pin_reset_notices: None,
             copy_mails: None,
             failing_copies: AtomicBool::new(false),
+            copy_delay_ms: std::sync::atomic::AtomicU64::new(0),
             failing: AtomicBool::new(false),
             failing_app_codes: AtomicBool::new(false),
             failing_pin_reset_codes: AtomicBool::new(false),
@@ -347,6 +351,10 @@ impl Mailer {
     pub fn fail_copies(&self, fail: bool) {
         self.failing_copies.store(fail, Ordering::SeqCst);
     }
+    /// Tests only: every confirmation copy "sends" after `millis`.
+    pub fn delay_copies(&self, millis: u64) {
+        self.copy_delay_ms.store(millis, Ordering::SeqCst);
+    }
 
     /// The code for turning a copy of BIR confirmations on or changing
     /// its address (§13.2): the fixed words name no TIN (D50). A
@@ -403,6 +411,10 @@ impl Mailer {
         if let Some(mails) = &self.copy_mails {
             if self.failing_copies.load(Ordering::SeqCst) {
                 anyhow::bail!("made-up mail failure");
+            }
+            let delay = self.copy_delay_ms.load(Ordering::SeqCst);
+            if delay > 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
             }
             let mail = CopyMail {
                 to: to.into(),

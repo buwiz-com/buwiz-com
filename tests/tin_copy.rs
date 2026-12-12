@@ -402,7 +402,7 @@ async fn worker_sends_one_copy_with_the_birs_mail_attached(db: PgPool) {
     set_on(&db, claim, "copy@example.com").await;
     let confirmation = seed_confirmation(&db, claim).await;
     queue_copy(&site, confirmation, claim, account).await;
-    copy_worker::send_waiting(&site.state, 10, None).await.unwrap();
+    copy_worker::send_waiting(&site.state, 10, None, copy_worker::LEASE_SECS).await.unwrap();
     let mails = site.state.mailer.copy_mails();
     assert_eq!(mails.len(), 1, "one copy sent");
     let mail = &mails[0];
@@ -426,7 +426,7 @@ async fn worker_crash_retry_uses_the_same_key_and_body(db: PgPool) {
     // address meanwhile — a retry still goes to the pinned one with the
     // same key and body.
     site.state.mailer.fail_copies(true);
-    copy_worker::send_waiting(&site.state, 10, None).await.unwrap();
+    copy_worker::send_waiting(&site.state, 10, None, copy_worker::LEASE_SECS).await.unwrap();
     assert!(site.state.mailer.copy_mails().is_empty(), "the failure sent nothing");
     // The owner meanwhile changes the copy to another address: the retry
     // still goes to the pinned one, the key's body never changes.
@@ -434,7 +434,7 @@ async fn worker_crash_retry_uses_the_same_key_and_body(db: PgPool) {
     set_on(&db, claim, "second@example.com").await;
     sqlx::query("UPDATE tin_copy_sends SET claimed_until = NULL").execute(&db).await.unwrap();
     site.state.mailer.fail_copies(false);
-    copy_worker::send_waiting(&site.state, 10, None).await.unwrap();
+    copy_worker::send_waiting(&site.state, 10, None, copy_worker::LEASE_SECS).await.unwrap();
     let mails = site.state.mailer.copy_mails();
     assert_eq!(mails.len(), 1, "the retry sent");
     assert_eq!(mails[0].to, "first@example.com", "the recipient pinned at the first attempt");
@@ -450,13 +450,13 @@ async fn worker_failure_stays_queued_for_the_upkeep(db: PgPool) {
     let confirmation = seed_confirmation(&db, claim).await;
     queue_copy(&site, confirmation, claim, account).await;
     site.state.mailer.fail_copies(true);
-    copy_worker::send_waiting(&site.state, 10, None).await.unwrap();
+    copy_worker::send_waiting(&site.state, 10, None, copy_worker::LEASE_SECS).await.unwrap();
     assert_eq!(sends(&db, claim).await, vec![(confirmation, false, false)], "unsent, still queued");
     site.state.mailer.fail_copies(false);
     // The lease of the failed try ends with its five minutes; the next
     // upkeep runs an hour on.
     sqlx::query("UPDATE tin_copy_sends SET claimed_until = NULL").execute(&db).await.unwrap();
-    copy_worker::send_waiting(&site.state, 10, None).await.unwrap();
+    copy_worker::send_waiting(&site.state, 10, None, copy_worker::LEASE_SECS).await.unwrap();
     assert_eq!(site.state.mailer.copy_mails().len(), 1, "the upkeep's retry sent it");
     assert_eq!(sends(&db, claim).await, vec![(confirmation, true, false)]);
 }
@@ -470,12 +470,12 @@ async fn worker_copy_turned_off_after_a_failed_first_try_sends_nothing(db: PgPoo
     let confirmation = seed_confirmation(&db, claim).await;
     queue_copy(&site, confirmation, claim, account).await;
     site.state.mailer.fail_copies(true);
-    copy_worker::send_waiting(&site.state, 10, None).await.unwrap();
+    copy_worker::send_waiting(&site.state, 10, None, copy_worker::LEASE_SECS).await.unwrap();
     // The copy off: the re-check of every retry drops it (§13.4).
     copy::turn_off(&db, claim, account).await.unwrap();
     site.state.mailer.fail_copies(false);
     sqlx::query("UPDATE tin_copy_sends SET claimed_until = NULL").execute(&db).await.unwrap();
-    copy_worker::send_waiting(&site.state, 10, None).await.unwrap();
+    copy_worker::send_waiting(&site.state, 10, None, copy_worker::LEASE_SECS).await.unwrap();
     assert!(site.state.mailer.copy_mails().is_empty(), "nothing sent after off");
     assert!(sends(&db, claim).await.is_empty(), "the copy was dropped");
 }
@@ -493,7 +493,7 @@ async fn worker_banned_accounts_copy_goes_when_the_ban_ends(db: PgPool) {
         .execute(&db)
         .await
         .unwrap();
-    copy_worker::send_waiting(&site.state, 10, None).await.unwrap();
+    copy_worker::send_waiting(&site.state, 10, None, copy_worker::LEASE_SECS).await.unwrap();
     assert!(site.state.mailer.copy_mails().is_empty(), "a ban defers");
     assert_eq!(sends(&db, claim).await, vec![(confirmation, false, false)], "still queued, not dropped");
     sqlx::query("UPDATE accounts SET banned_at = NULL, banned_by = NULL, ban_reason = NULL WHERE id = $1")
@@ -501,7 +501,7 @@ async fn worker_banned_accounts_copy_goes_when_the_ban_ends(db: PgPool) {
         .execute(&db)
         .await
         .unwrap();
-    copy_worker::send_waiting(&site.state, 10, None).await.unwrap();
+    copy_worker::send_waiting(&site.state, 10, None, copy_worker::LEASE_SECS).await.unwrap();
     assert_eq!(site.state.mailer.copy_mails().len(), 1, "it goes when the ban ends");
 }
 
@@ -525,7 +525,7 @@ async fn worker_a_row_removed_with_a_queued_copy_sends_nothing(db: PgPool) {
     copy::end_for(&mut tx, claim, account).await.unwrap();
     tx.commit().await.unwrap();
     let _ = actor;
-    copy_worker::send_waiting(&site.state, 10, None).await.unwrap();
+    copy_worker::send_waiting(&site.state, 10, None, copy_worker::LEASE_SECS).await.unwrap();
     assert!(site.state.mailer.copy_mails().is_empty(), "nothing sent");
     assert!(sends(&db, claim).await.is_empty(), "the queued copy went with the row");
     assert!(copy::settings_of(&db, &KEY, claim).await.unwrap().is_none(), "the settings went with it");
@@ -540,7 +540,7 @@ async fn worker_past_the_key_window_it_stops_and_alerts_staff(db: PgPool) {
     let confirmation = seed_confirmation(&db, claim).await;
     queue_copy(&site, confirmation, claim, account).await;
     site.state.mailer.fail_copies(true);
-    copy_worker::send_waiting(&site.state, 10, None).await.unwrap();
+    copy_worker::send_waiting(&site.state, 10, None, copy_worker::LEASE_SECS).await.unwrap();
     // 24 hours of failures: past the key's 23-hour window it gives up.
     sqlx::query(
         "UPDATE tin_copy_sends SET first_attempted_at = now() - interval '24 hours' WHERE confirmation_id = $1",
@@ -549,7 +549,7 @@ async fn worker_past_the_key_window_it_stops_and_alerts_staff(db: PgPool) {
     .execute(&db)
     .await
     .unwrap();
-    copy_worker::send_waiting(&site.state, 10, None).await.unwrap();
+    copy_worker::send_waiting(&site.state, 10, None, copy_worker::LEASE_SECS).await.unwrap();
     assert_eq!(sends(&db, claim).await, vec![(confirmation, false, true)], "gave up");
     assert!(site.state.mailer.copy_mails().is_empty(), "never sent");
     let notices = site.state.mailer.notices();
@@ -561,7 +561,7 @@ async fn worker_past_the_key_window_it_stops_and_alerts_staff(db: PgPool) {
     }
     // And it does not retry after giving up.
     site.state.mailer.fail_copies(false);
-    copy_worker::send_waiting(&site.state, 10, None).await.unwrap();
+    copy_worker::send_waiting(&site.state, 10, None, copy_worker::LEASE_SECS).await.unwrap();
     assert!(site.state.mailer.copy_mails().is_empty(), "it stopped for good");
 }
 
@@ -579,7 +579,7 @@ async fn worker_ban_waiting_copy_has_no_window_yet(db: PgPool) {
         .execute(&db)
         .await
         .unwrap();
-    copy_worker::send_waiting(&site.state, 10, None).await.unwrap();
+    copy_worker::send_waiting(&site.state, 10, None, copy_worker::LEASE_SECS).await.unwrap();
     assert_eq!(sends(&db, claim).await, vec![(confirmation, false, false)], "not given up: no attempt, no window");
 }
 
@@ -598,7 +598,7 @@ async fn queueing_paused_rows_still_get_copies(db: PgPool) {
     let confirmation = seed_confirmation(&db, claim).await;
     queue_copy(&site, confirmation, claim, account).await;
     assert_eq!(sends(&db, claim).await.len(), 1, "a paused row's copy is queued");
-    copy_worker::send_waiting(&site.state, 10, None).await.unwrap();
+    copy_worker::send_waiting(&site.state, 10, None, copy_worker::LEASE_SECS).await.unwrap();
     assert_eq!(site.state.mailer.copy_mails().len(), 1, "and sent");
 }
 
@@ -620,7 +620,7 @@ async fn queueing_tin_mail_off_queues_nothing_and_turning_it_off_drops(db: PgPoo
     queue_copy(&site, confirmation, claim, account).await;
     assert_eq!(sends(&db, claim).await.len(), 1, "queued while on");
     let off_site = Site::with_config(db.clone(), |config| config.tin_mail = TinMail::Off);
-    copy_worker::send_waiting(&off_site.state, 10, None).await.unwrap();
+    copy_worker::send_waiting(&off_site.state, 10, None, copy_worker::LEASE_SECS).await.unwrap();
     assert!(off_site.state.mailer.copy_mails().is_empty(), "nothing sent");
     assert!(sends(&db, claim).await.is_empty(), "dropped when TIN_MAIL turned");
 }
@@ -770,8 +770,8 @@ async fn worker_two_workers_at_once_send_one_copy(db: PgPool) {
     // Two workers over the same queue at once: the lease gives the copy
     // to one of them — one mail, one attempt.
     let (one, two) = tokio::join!(
-        copy_worker::send_waiting(&site.state, 10, None),
-        copy_worker::send_waiting(&site.state, 10, None)
+        copy_worker::send_waiting(&site.state, 10, None, copy_worker::LEASE_SECS),
+        copy_worker::send_waiting(&site.state, 10, None, copy_worker::LEASE_SECS)
     );
     one.unwrap();
     two.unwrap();
@@ -793,7 +793,7 @@ async fn worker_two_give_ups_alert_once(db: PgPool) {
     let confirmation = seed_confirmation(&db, claim).await;
     queue_copy(&site, confirmation, claim, account).await;
     site.state.mailer.fail_copies(true);
-    copy_worker::send_waiting(&site.state, 10, None).await.unwrap();
+    copy_worker::send_waiting(&site.state, 10, None, copy_worker::LEASE_SECS).await.unwrap();
     site.state.mailer.fail_copies(false);
     // Past the window: two racing passes alert once.
     sqlx::query("UPDATE tin_copy_sends SET first_attempted_at = now() - interval '24 hours', claimed_until = NULL")
@@ -802,8 +802,8 @@ async fn worker_two_give_ups_alert_once(db: PgPool) {
         .unwrap();
     let before = site.state.mailer.notices().len();
     let (one, two) = tokio::join!(
-        copy_worker::send_waiting(&site.state, 10, None),
-        copy_worker::send_waiting(&site.state, 10, None)
+        copy_worker::send_waiting(&site.state, 10, None, copy_worker::LEASE_SECS),
+        copy_worker::send_waiting(&site.state, 10, None, copy_worker::LEASE_SECS)
     );
     one.unwrap();
     two.unwrap();
@@ -898,4 +898,60 @@ async fn copy_posts_refuse_where_tin_mail_hides_confirmations(db: PgPool) {
     let response = site.post(&format!("/tins/claims/{claim}/copy"), &cookie, "email=copy%40example.com").await;
     let location = response.headers().get("location").unwrap().to_str().unwrap().to_owned();
     assert!(location.contains("claim_missing"), "off: as a row that does not exist: {location}");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn worker_one_run_tries_each_copy_at_most_once(db: PgPool) {
+    let site = site_on(&db);
+    let (account, _) = site.person("ana@example.com").await;
+    let claim = add_claim(&db, account, ROOT, "approved").await;
+    set_on(&db, claim, "copy@example.com").await;
+    let mut ids = Vec::new();
+    for _ in 0..3 {
+        let confirmation = seed_confirmation(&db, claim).await;
+        queue_copy(&site, confirmation, claim, account).await;
+        ids.push(confirmation);
+    }
+    site.state.mailer.fail_copies(true);
+    // Limit 1: a pass per copy. With failing sends and no exclusion the
+    // loop would never return; here it does, with exactly one attempt each.
+    copy_worker::send_waiting(&site.state, 1, None, copy_worker::LEASE_SECS).await.unwrap();
+    for confirmation in ids {
+        let attempts: i32 = sqlx::query_scalar("SELECT attempts FROM tin_copy_sends WHERE confirmation_id = $1")
+            .bind(confirmation)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(attempts, 1, "one attempt in the run");
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn worker_a_slow_batch_reaches_its_last_copy_under_a_live_lease(db: PgPool) {
+    let site = site_on(&db);
+    let (account, _) = site.person("ana@example.com").await;
+    let claim = add_claim(&db, account, ROOT, "approved").await;
+    set_on(&db, claim, "copy@example.com").await;
+    let mut ids = Vec::new();
+    for _ in 0..3 {
+        let confirmation = seed_confirmation(&db, claim).await;
+        queue_copy(&site, confirmation, claim, account).await;
+        ids.push(confirmation);
+    }
+    // Each send takes 1.2 s; the lease is 2 s, so the third copy's turn
+    // comes after its lease's time — the renewal at the attempt carries
+    // it, and the exact-stamp match proves no one else took it.
+    site.state.mailer.delay_copies(1200);
+    copy_worker::send_waiting(&site.state, 10, None, 2.0).await.unwrap();
+    assert_eq!(site.state.mailer.copy_mails().len(), 3, "the whole batch went out");
+    for confirmation in ids {
+        let (attempts, sent): (i32, Option<OffsetDateTime>) =
+            sqlx::query_as("SELECT attempts, sent_at FROM tin_copy_sends WHERE confirmation_id = $1")
+                .bind(confirmation)
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        assert_eq!(attempts, 1, "one attempt");
+        assert!(sent.is_some(), "sent");
+    }
 }

@@ -20,6 +20,11 @@ use crate::base::crypto;
 use crate::base::state::AppState;
 use crate::filing::{confirmations, copy, tin_mail};
 
+/// The send lease in production: five minutes, covering one send of at
+/// most the mailer's 60-second timeout with room to spare. Renewed at
+/// each attempt, so a slow batch never outlives it.
+pub const LEASE_SECS: f64 = 300.0;
+
 /// One claimed copy, under lease until `claimed_until`.
 #[derive(sqlx::FromRow)]
 struct Claimed {
@@ -28,6 +33,11 @@ struct Claimed {
     account_id: Uuid,
     recipient_nonce: Option<Vec<u8>>,
     recipient_ciphertext: Option<Vec<u8>>,
+    /// The lease this worker took, matched exactly at the pin and the
+    /// count — which renew it in the same statement. The exact stamp
+    /// proves this worker still holds the copy even when the lease's
+    /// time has passed: a re-claim by another worker would change it.
+    claimed_until: time::OffsetDateTime,
 }
 
 /// Claims up to `limit` copies under a five-minute lease, in one
@@ -35,9 +45,15 @@ struct Claimed {
 /// (paused included), the account unbanned, inside the key's window —
 /// the inner `SELECT FOR UPDATE SKIP LOCKED` takes the rows one worker
 /// at a time, and the `UPDATE` keeps them leased after it ends.
-async fn claim(state: &AppState, limit: i64, only: Option<Uuid>) -> sqlx::Result<Vec<Claimed>> {
+async fn claim(
+    state: &AppState,
+    limit: i64,
+    only: Option<Uuid>,
+    tried: &[Uuid],
+    lease_secs: f64,
+) -> sqlx::Result<Vec<Claimed>> {
     sqlx::query_as(
-        "UPDATE tin_copy_sends SET claimed_until = now() + interval '5 minutes'
+        "UPDATE tin_copy_sends SET claimed_until = now() + make_interval(secs => $4)
          WHERE confirmation_id IN (
              SELECT s.confirmation_id FROM tin_copy_sends s
              JOIN tin_claims cl ON cl.id = s.claim_id AND cl.status = 'approved'
@@ -46,15 +62,18 @@ async fn claim(state: &AppState, limit: i64, only: Option<Uuid>) -> sqlx::Result
                AND (s.claimed_until IS NULL OR s.claimed_until < now())
                AND (s.first_attempted_at IS NULL OR s.first_attempted_at > now() - interval '23 hours')
                AND ($2::uuid IS NULL OR s.confirmation_id = $2)
+               AND NOT (s.confirmation_id = ANY($3))
              ORDER BY s.queued_at
              LIMIT $1
              FOR UPDATE OF s SKIP LOCKED)
          RETURNING confirmation_id, claim_id,
                    (SELECT account_id FROM tin_claims WHERE id = claim_id) AS account_id,
-                   recipient_nonce, recipient_ciphertext",
+                   recipient_nonce, recipient_ciphertext, claimed_until",
     )
     .bind(limit)
     .bind(only)
+    .bind(tried)
+    .bind(lease_secs)
     .fetch_all(&state.db)
     .await
 }
@@ -86,14 +105,16 @@ async fn still_on(state: &AppState, claim: &Claimed) -> anyhow::Result<bool> {
 /// key. `None` when there is nothing to send to: the copy is dropped by
 /// the caller. Errors when the lease or the pin is lost, so no send goes
 /// out from a worker that no longer holds the copy.
-async fn record_attempt(state: &AppState, claim: &Claimed) -> anyhow::Result<Option<String>> {
+async fn record_attempt(state: &AppState, claim: &Claimed, lease_secs: f64) -> anyhow::Result<Option<String>> {
     if let (Some(nonce), Some(ciphertext)) = (&claim.recipient_nonce, &claim.recipient_ciphertext) {
         let address = crypto::open(&state.config.document_key, &recipient_context(claim.claim_id), nonce, ciphertext)?;
         let counted = sqlx::query(
-            "UPDATE tin_copy_sends SET attempts = attempts + 1
-             WHERE confirmation_id = $1 AND claimed_until > now()",
+            "UPDATE tin_copy_sends SET attempts = attempts + 1, claimed_until = now() + make_interval(secs => $3)
+             WHERE confirmation_id = $1 AND claimed_until = $2",
         )
         .bind(claim.confirmation_id)
+        .bind(claim.claimed_until)
+        .bind(lease_secs)
         .execute(&state.db)
         .await?
         .rows_affected();
@@ -110,12 +131,15 @@ async fn record_attempt(state: &AppState, claim: &Claimed) -> anyhow::Result<Opt
         crypto::seal(&state.config.document_key, &recipient_context(claim.claim_id), address.as_bytes())?;
     let pinned = sqlx::query(
         "UPDATE tin_copy_sends
-         SET attempts = attempts + 1, first_attempted_at = now(), recipient_nonce = $2, recipient_ciphertext = $3
-         WHERE confirmation_id = $1 AND first_attempted_at IS NULL AND claimed_until > now()",
+         SET attempts = attempts + 1, first_attempted_at = now(), recipient_nonce = $2, recipient_ciphertext = $3,
+             claimed_until = now() + make_interval(secs => $5)
+         WHERE confirmation_id = $1 AND first_attempted_at IS NULL AND claimed_until = $4",
     )
     .bind(claim.confirmation_id)
     .bind(&nonce)
     .bind(&ciphertext)
+    .bind(claim.claimed_until)
+    .bind(lease_secs)
     .execute(&state.db)
     .await?
     .rows_affected();
@@ -171,16 +195,23 @@ async fn drop_copy(db: &PgPool, claim: &Claimed) -> anyhow::Result<()> {
 /// it twice and the batch after it comes back empty. With `only`, just
 /// the one confirmation the push handler just stored — never the whole
 /// queue.
-pub async fn send_waiting(state: &AppState, limit: i64, only: Option<Uuid>) -> anyhow::Result<()> {
+pub async fn send_waiting(state: &AppState, limit: i64, only: Option<Uuid>, lease_secs: f64) -> anyhow::Result<()> {
     // First: what is past the key's window stops and tells staff, once.
     give_up_on_expired(state).await?;
+    // One run tries each copy at most once: a copy whose send fails
+    // keeps its lease, but the run never waits on it — slow failures
+    // could outlast the lease, and without the exclusion the loop would
+    // hand the same copies back forever during a provider outage, taking
+    // the hourly upkeep down with it. What fails waits for the next hour.
+    let mut tried: Vec<Uuid> = Vec::new();
     loop {
-        let claimed = claim(state, limit, only).await?;
+        let claimed = claim(state, limit, only, &tried, lease_secs).await?;
         if claimed.is_empty() {
             return Ok(());
         }
         for one in claimed {
-            if let Err(error) = send_one(state, &one).await {
+            tried.push(one.confirmation_id);
+            if let Err(error) = send_one(state, &one, lease_secs).await {
                 tracing::warn!(confirmation = %one.confirmation_id, error = ?error, "tin-copy: a send failed; it stays queued");
             }
         }
@@ -192,12 +223,12 @@ pub async fn send_waiting(state: &AppState, limit: i64, only: Option<Uuid>) -> a
 
 /// One copy: the re-checks under the lease, the attempt pinned and
 /// counted, the send, the mark.
-async fn send_one(state: &AppState, claimed: &Claimed) -> anyhow::Result<()> {
+async fn send_one(state: &AppState, claimed: &Claimed, lease_secs: f64) -> anyhow::Result<()> {
     if !still_on(state, claimed).await? {
         drop_copy(&state.db, claimed).await?;
         return Ok(());
     }
-    let Some(recipient) = record_attempt(state, claimed).await? else {
+    let Some(recipient) = record_attempt(state, claimed, lease_secs).await? else {
         drop_copy(&state.db, claimed).await?;
         return Ok(());
     };

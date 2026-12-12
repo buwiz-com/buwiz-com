@@ -209,8 +209,9 @@ row also carries:
 D48). Each `include=all` row also carries `confirmation_email` —
 `<root>@buwiz.com`, the address the app puts on a return so the BIR's
 confirmation comes to Buwiz ([section 12](#12-the-apps-confirmations-feed-s4))
-— when the row is `approved` on its own review (never only through a
-grant), is not a test TIN, and `TIN_MAIL` lets the account see it
+— when the row is `approved` on its own review, paused or not (never
+approved only through a grant), is not a test TIN, and `TIN_MAIL` lets
+the account see it
 ([section 7](#7-server-settings)). Every other row has no
 `confirmation_email`, as `test_only` reads on non-test rows. The address
 is read, never stored: it appears on the row exactly while these hold.
@@ -1510,6 +1511,8 @@ first:
 }
 ```
 
+- An account whose rows carry no `confirmation_email` has no feed to
+  read: the answer is an empty page.
 - One object per stored confirmation, in the order it arrived, newest
   first. `id` is the confirmation's own id; `profile` the id of the
   account's row as the TIN list carries it; `tin` the TIN the same way
@@ -1523,10 +1526,9 @@ first:
   position of the page's last item — its `received_at` and its `id`,
   joined by `:`, in standard base64 with padding — and the app asks for
   the next page with `?cursor=<the value as it came>`. At the end of the
-  feed `next_cursor` is null. A cursor tells no one anything the feed
-  does not, but the app treats it as opaque: only the server's own
-  cursors are accepted, by value, and anything else is `400 bad_request`
-  with the same body as any other bad query.
+  feed `next_cursor` is null. The app treats a cursor as
+  opaque. A cursor that does not parse to a time and an id is `400
+  bad_request`, with the same body as any other bad query.
 - The feed holds an account's own confirmations only: a confirmation of
   a return sent through a grant is the owner's, and the grantee's feed
   never lists it. A paused row's confirmations are listed as the others
@@ -1547,13 +1549,17 @@ app keeps it as the taxpayer's own record. `404 not_found` is as in 12.1.
 
 Errors are in the one shape, `{"error":{"code":"…","message":"…"}}`, and
 reuse the closed list's codes: `insufficient_scope`, `account_banned`,
-`bad_request` (a cursor the server did not write), `not_found`,
-`rate_limited`. No feed error is named beyond these. The limit is per
+`bad_request` (a cursor that does not parse), `not_found`,
+`rate_limited`. No feed error is named beyond these. All three
+answers carry `Cache-Control: no-store`, as the tax-profiles answers do.
+A practice account reads the feed as it reads the TIN list (D7), and a
+test TIN carries no address (D8), so nothing of either ever lists. The limit is per
 sign-in, in memory, as the TIN list's: 120 reads in 10 minutes across
 12.1 and 12.2 together; past it `429` with `Retry-After` and
-`rate_limited`. The app pages the feed at start and on foreground, never
-on a timer, and fetches the raw mail only when a person opens one
-confirmation.
+`rate_limited`. A person who just sent a return waits for
+Confirmed, so while a return is waiting the app reads the first page on
+its regular check and pages further only until it meets an id it already
+has; it fetches the raw mail only when a person opens one confirmation.
 
 ### 12.4 The cap
 

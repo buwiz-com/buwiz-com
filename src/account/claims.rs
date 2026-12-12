@@ -2649,26 +2649,22 @@ struct ListedClaim {
     fix_note: Option<String>,
 }
 
-/// `include=all`: every TIN on the account that is not ended, each with
-/// where it stands for sending ([`gate::classify`], so the list and the
-/// gate agree), what the app does next ([`gate::Standing::next`]), the
-/// words for it and the link to its next step. TINs that
-/// can send come first, then paused ones, both in the order they became
-/// active; then the rest, oldest first. Only the BIR app (`full`) gets the
-/// TIN, filing permissions, the links and the staff's note.
 /// The TIN's Buwiz address on one row (D42, D48): on the standing the
 /// row reads — its own approved review, paused or not, or a live `file`
 /// grant under an approved, unpaused owner — never on a test TIN's. The
 /// one builder of it, so the list, the single row and the add answer
-/// never disagree (D15).
+/// never disagree (D15). Only the `full` view ever carries it: the
+/// builder itself keeps the TIN-bearing address away from masked scopes.
 fn confirmation_email(
     json: &mut Value,
     effective: &gate::Standing,
     row: &ListedClaim,
+    full: bool,
     mail_visible: bool,
     copy: Option<crate::filing::copy::State>,
 ) {
-    if mail_visible
+    if full
+        && mail_visible
         && matches!(effective, gate::Standing::Sendable { .. } | gate::Standing::Paused)
         && !crate::account::tin::is_test_root(&row.tin_root)
     {
@@ -2682,6 +2678,13 @@ fn confirmation_email(
     }
 }
 
+/// `include=all`: every TIN on the account that is not ended, each with
+/// where it stands for sending ([`gate::classify`], so the list and the
+/// gate agree), what the app does next ([`gate::Standing::next`]), the
+/// words for it and the link to its next step. TINs that
+/// can send come first, then paused ones, both in the order they became
+/// active; then the rest, oldest first. Only the BIR app (`full`) gets the
+/// TIN, filing permissions, the links and the staff's note.
 async fn all_profiles(
     db: &PgPool,
     document_key: &[u8; 32],
@@ -2715,7 +2718,7 @@ async fn all_profiles(
     // The copy's state, read lazily after the promotion (§13.5): only
     // asked for when an address can show at all.
     let mut copies = std::collections::HashMap::new();
-    if mail_visible {
+    if full && mail_visible {
         crate::filing::copy::promote(db, document_key).await?;
         copies = crate::filing::copy::settings_of_many(
             db,
@@ -2733,7 +2736,7 @@ async fn all_profiles(
             };
             let effective = sharing.get(&row.id).and_then(|sharing| sharing.standing.as_ref()).unwrap_or(&standing);
             let copy = copies.remove(&row.id).and_then(|settings| settings.state(document_key, row.id).ok());
-            confirmation_email(&mut json, effective, &row, mail_visible, copy);
+            confirmation_email(&mut json, effective, &row, full, mail_visible, copy);
             if let Some(sharing) = sharing.get(&row.id) {
                 json["owned_elsewhere"] = json!(sharing.owned_elsewhere);
                 json["access_request"] = sharing.access_request.clone();
@@ -2894,7 +2897,7 @@ async fn listed_profile(
         } else {
             None
         };
-        confirmation_email(&mut base, effective, &row, mail_visible, copy);
+        confirmation_email(&mut base, effective, &row, full, mail_visible, copy);
         base
     } else {
         listed_json(&standing, &row, full, origin)

@@ -259,6 +259,48 @@ async fn a_cursor_that_does_not_parse_is_bad_request(db: PgPool) {
     }
 }
 
+#[sqlx::test(migrations = "./migrations")]
+async fn a_cursor_outside_every_range_is_bad_request_not_a_500(db: PgPool) {
+    use base64::Engine as _;
+    let site = site_with(&db, TinMail::On);
+    let (ana, _) = site.person("ana@example.test").await;
+    let app = app_token(&site.db, ana).await;
+    let encode = |micros: i128| {
+        base64::engine::general_purpose::STANDARD.encode(format!("{micros}:{}", Uuid::new_v4())).replace('=', "")
+    };
+    // 36 digits of microseconds overflow any multiplication; a time before
+    // 4713 BC is outside what Postgres holds. Both are bad_request, never 500.
+    let huge = "1".repeat(36).parse::<i128>().unwrap();
+    let before_postgres = -211_438_080_000_000_000i128; // well before 4713 BC in microseconds
+    for cursor in [encode(huge), encode(before_postgres)] {
+        let (status, body, _) = get(&site, &app, &format!("/api/bir-confirmations?cursor={cursor}")).await;
+        assert_eq!(
+            (status, json_of(&body).await["error"]["code"].as_str().unwrap()),
+            (StatusCode::BAD_REQUEST, "bad_request"),
+            "{cursor}"
+        );
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn the_masked_list_never_carries_the_address(db: PgPool) {
+    // `full` false with mail visible: no confirmation_email, the builder
+    // itself keeps the TIN-bearing address away from masked scopes.
+    let site = site_with(&db, TinMail::On);
+    let (ana, _) = site.person("ana@example.test").await;
+    approved(&site.db, ana).await;
+    let app = app_token(&site.db, ana).await;
+    let rows = profiles(&site, &app, "/api/tax-profiles").await;
+    for row in rows.as_array().unwrap() {
+        assert!(row.get("confirmation_email").is_none(), "the masked list carries no address: {row}");
+    }
+    let rows = profiles(&site, &app, "/api/tax-profiles?include=all").await;
+    assert!(
+        rows.as_array().unwrap().iter().any(|row| row.get("confirmation_email").is_some()),
+        "the full list carries it"
+    );
+}
+
 // The approved-rows-only rule
 
 #[sqlx::test(migrations = "./migrations")]

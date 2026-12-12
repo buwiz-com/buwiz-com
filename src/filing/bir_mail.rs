@@ -47,6 +47,10 @@ pub struct Accepted {
     /// The accepted signature's decoded `b=` bytes: the repeat key and
     /// the stored `signature` (D45).
     pub signature: Vec<u8>,
+    /// The decoded `b=` of every signature that counts, each once, the
+    /// accepted one first: all are stored, so a mail signed twice repeats
+    /// under either (D45).
+    pub signatures: Vec<Vec<u8>>,
     /// The accepted signature's `d=` (`bir.gov.ph` when it counts).
     pub signing_domain: String,
     /// The BIR's lines, read from the signed body.
@@ -417,18 +421,27 @@ pub async fn check(checker: &Checker, raw: &[u8], envelope_to: &str, received_at
         }
     });
     let outputs = checker.authenticator.verify_dkim(Parameters::new(&message).with_cache(&caches)).await;
-    for output in &outputs {
-        if output.result() == &DkimResult::Pass {
-            let Some(signature) = output.signature() else { continue };
-            if !candidate(signature, has_ct, has_cte) {
-                continue;
+    let passed: Vec<&Signature> = outputs
+        .iter()
+        .filter(|output| output.result() == &DkimResult::Pass)
+        .filter_map(|output| output.signature())
+        .filter(|signature| candidate(signature, has_ct, has_cte))
+        .collect();
+    if let Some(first) = passed.first() {
+        // A signature header given twice verifies twice: its bytes count
+        // once, as each is stored under a unique key.
+        let mut signatures: Vec<Vec<u8>> = Vec::with_capacity(passed.len());
+        for signature in &passed {
+            if !signatures.contains(&signature.b) {
+                signatures.push(signature.b.clone());
             }
-            return Answer::Accepted(Box::new(Accepted {
-                signature: signature.b.clone(),
-                signing_domain: signature.d.clone(),
-                lines: read_lines(&parsed),
-            }));
         }
+        return Answer::Accepted(Box::new(Accepted {
+            signature: first.b.clone(),
+            signatures,
+            signing_domain: first.d.clone(),
+            lines: read_lines(&parsed),
+        }));
     }
     if any_failed { Answer::TryLater } else { Answer::NotBir }
 }
@@ -512,6 +525,15 @@ pub fn read_file_name(text: &str) -> Option<FileName> {
     Some(FileName { tin, form_type: form_type.to_owned(), period: period.to_owned() })
 }
 
+/// ASCII digits only, read as a number: `str::parse` would also take a
+/// leading `+`.
+fn digits<T: std::str::FromStr>(text: &str) -> Option<T> {
+    if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    text.parse().ok()
+}
+
 /// The receipt minute: `3 November 2026` and `10:43 AM`, in Manila time.
 /// `12:xx AM` is 00:xx.
 pub fn read_received(date: &str, time: &str) -> Option<OffsetDateTime> {
@@ -535,9 +557,9 @@ pub fn read_received(date: &str, time: &str) -> Option<OffsetDateTime> {
     else {
         return None;
     };
-    let day: u8 = day.parse().ok()?;
+    let day: u8 = digits(day)?;
     let month = months.iter().find(|(name, _)| *name == month.to_ascii_lowercase())?.1;
-    let year: i32 = year.parse().ok()?;
+    let year: i32 = digits(year)?;
     let date = Date::from_calendar_date(year, month, day).ok()?;
 
     let time = time.trim();
@@ -546,8 +568,8 @@ pub fn read_received(date: &str, time: &str) -> Option<OffsetDateTime> {
         return None;
     };
     let (hour, minute) = clock.split_once(':')?;
-    let hour: u8 = hour.parse().ok()?;
-    let minute: u8 = minute.parse().ok()?;
+    let hour: u8 = digits(hour)?;
+    let minute: u8 = digits(minute)?;
     if !(1..=12).contains(&hour) || minute > 59 {
         return None;
     }
@@ -618,6 +640,15 @@ mod tests {
         // Whitespace of any width between the clock and AM/PM.
         assert_eq!(read_received("3 November 2026", "10:43\u{a0}AM").unwrap(), at);
         assert_eq!(read_received("3 November 2026", "10:43  AM").unwrap(), at);
+        // A sign is not a digit.
+        for (date, time) in [
+            ("+3 November 2026", "10:43 AM"),
+            ("3 November +2026", "10:43 AM"),
+            ("3 November 2026", "+10:43 AM"),
+            ("3 November 2026", "10:+43 AM"),
+        ] {
+            assert_eq!(read_received(date, time), None, "{date} {time}");
+        }
         assert_eq!(at.offset().as_hms(), (8, 0, 0));
         let ten_pm = read_received("3 November 2026", "10:43 PM").unwrap();
         assert_eq!(ten_pm - at, Duration::hours(12));

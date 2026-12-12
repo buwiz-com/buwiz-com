@@ -19,6 +19,7 @@ use crate::base::crypto;
 use crate::base::error::ApiError;
 use crate::base::state::AppState;
 use crate::filing::bir_mail::{self, Answer};
+use crate::filing::submissions;
 use crate::uptime::keys::hmac_sha256;
 
 /// The push's body limit (§11).
@@ -152,27 +153,35 @@ async fn checked(state: &AppState, request: Request) -> Result<Response, ApiErro
         Answer::TryLater => return Err(try_later()),
     };
 
-    // 7. Repeats: the same mail is the same decoded `b=`.
-    if let Some(accepted) = &accepted {
-        let row: Option<(Uuid,)> = sqlx::query_as("SELECT id FROM tin_confirmations WHERE signature = $1")
-            .bind(&accepted.signature)
-            .fetch_optional(&state.db)
-            .await?;
-        if let Some((id,)) = row {
-            return Ok(stored_response(StatusCode::OK, id));
-        }
+    // 7. Repeats: the same mail is the same decoded `b=`. Every signature
+    // that verified is stored, so a mail signed twice is known by any one
+    // it still carries, whichever comes first this time.
+    if let Some(accepted) = &accepted
+        && let Some(id) = stored_under(&state.db, &accepted.signatures).await?
+    {
+        return Ok(stored_response(StatusCode::OK, id));
     }
-    let by_delivery: Option<(Uuid, Vec<u8>)> =
-        sqlx::query_as("SELECT id, signature FROM tin_confirmations WHERE delivery_id = $1")
-            .bind(&delivery_id)
-            .fetch_optional(&state.db)
-            .await?;
-    if let Some((id, stored)) = by_delivery {
+    let by_delivery: Option<(Uuid,)> = sqlx::query_as("SELECT id FROM tin_confirmations WHERE delivery_id = $1")
+        .bind(&delivery_id)
+        .fetch_optional(&state.db)
+        .await?;
+    if let Some((id,)) = by_delivery {
         // A refused mail can still be the same mail: the key record gone or
-        // the signature's own x= passed, the b= no longer verifies, but the
+        // the signature's own x= passed, the b= no longer verifies, but a
         // stored signature is one of its decoded d=bir.gov.ph b= values.
-        if accepted.is_none() && bir_mail::bir_signatures(&raw).contains(&stored) {
-            return Ok(stored_response(StatusCode::OK, id));
+        if accepted.is_none() {
+            let known: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM tin_confirmation_signatures
+                                WHERE confirmation_id = $1 AND signature = ANY($2))
+                     OR EXISTS (SELECT 1 FROM tin_confirmations WHERE id = $1 AND signature = ANY($2))",
+            )
+            .bind(id)
+            .bind(bir_mail::bir_signatures(&raw))
+            .fetch_one(&state.db)
+            .await?;
+            if known {
+                return Ok(stored_response(StatusCode::OK, id));
+            }
         }
         return Err(client(StatusCode::UNPROCESSABLE_ENTITY, "delivery_conflict", "another mail has this delivery id"));
     }
@@ -198,6 +207,21 @@ async fn checked(state: &AppState, request: Request) -> Result<Response, ApiErro
     store(state, delivery_id, received_at, &root, raw, accepted, file_name).await
 }
 
+/// The confirmation stored under any of `signatures` (D45): any of its
+/// kept signatures, or its own `signature`, which is all a release before
+/// migration 31 stores.
+async fn stored_under(db: &PgPool, signatures: &[Vec<u8>]) -> sqlx::Result<Option<Uuid>> {
+    sqlx::query_scalar(
+        "SELECT confirmation_id FROM tin_confirmation_signatures WHERE signature = ANY($1)
+         UNION ALL
+         SELECT id FROM tin_confirmations WHERE signature = ANY($1)
+         LIMIT 1",
+    )
+    .bind(signatures)
+    .fetch_optional(db)
+    .await
+}
+
 /// One approved row of the root, read `FOR SHARE` (D45).
 struct ClaimRow {
     id: Uuid,
@@ -215,9 +239,9 @@ struct Candidate {
 }
 
 /// D45, in one transaction: the row, its lock, the ticket match, the
-/// sealed insert and the cap. A unique violation at insert means another
-/// push stored the mail meanwhile: read the stored row and answer as a
-/// repeat (§11.2).
+/// sealed insert with every accepted signature, and the cap. A unique
+/// violation at insert means another push stored the mail meanwhile: read
+/// the stored row and answer as a repeat (§11.2).
 async fn store(
     state: &AppState,
     delivery_id: String,
@@ -347,14 +371,15 @@ async fn store(
             ticket_jti = Some(candidate.jti);
         }
         // Every `sending` candidate this near is past the 10-minute cap (a
-        // younger one returned 503 above): each counts as `unknown` and
-        // raises a staff alert, whether or not its ticket is the one named.
+        // younger one returned 503 above): each is marked `unknown` below,
+        // as the hourly upkeep would, whether or not its ticket is named.
         stale_sending =
             within.iter().filter(|candidate| candidate.status == "sending").map(|candidate| candidate.jti).collect();
     }
 
     // 5. The insert: the raw mail sealed with the document key, bound to
-    // the confirmation's id and its row (D26).
+    // the confirmation's id and its row (D26), then each signature that
+    // verified, so the mail is known again by any of them.
     let id = Uuid::new_v4();
     let (nonce, ciphertext) =
         crypto::seal(&state.config.document_key, &context(id, claim_id), &raw).map_err(ApiError::Internal)?;
@@ -381,6 +406,19 @@ async fn store(
     .bind(ticket_jti)
     .execute(&mut *tx)
     .await;
+    let inserted = match inserted {
+        Ok(_) => {
+            sqlx::query(
+                "INSERT INTO tin_confirmation_signatures (signature, confirmation_id)
+                 SELECT signature, $2 FROM unnest($1::bytea[]) AS signature",
+            )
+            .bind(&accepted.signatures)
+            .bind(id)
+            .execute(&mut *tx)
+            .await
+        }
+        Err(error) => Err(error),
+    };
     if let Err(error) = inserted {
         let unique = matches!(&error, sqlx::Error::Database(db) if db.is_unique_violation());
         if !unique {
@@ -389,11 +427,7 @@ async fn store(
         // Another push stored the mail meanwhile: answer as a repeat.
         drop(error);
         let _ = tx.rollback().await;
-        let stored: Option<(Uuid,)> = sqlx::query_as("SELECT id FROM tin_confirmations WHERE signature = $1")
-            .bind(&accepted.signature)
-            .fetch_optional(&state.db)
-            .await?;
-        if let Some((id,)) = stored {
+        if let Some(id) = stored_under(&state.db, &accepted.signatures).await? {
             return Ok(stored_response(StatusCode::OK, id));
         }
         let conflicting: Option<(Uuid,)> = sqlx::query_as("SELECT id FROM tin_confirmations WHERE delivery_id = $1")
@@ -410,6 +444,22 @@ async fn store(
         return Err(try_later());
     }
 
+    // A stale send is marked `unknown` in this transaction, by the same
+    // statement as the hourly upkeep's, so it alerts once: a later
+    // confirmation finds it `unknown`, no longer `sending`.
+    // No row changed: the send left `sending` after the read above, or is
+    // not yet 10 minutes old on the database's clock. When the hourly
+    // upkeep marked it in between, silently, the alert is still due; a send
+    // that finished meanwhile, or is not stale yet, raises none.
+    let mut marked: Vec<Uuid> = Vec::new();
+    for jti in stale_sending {
+        if submissions::mark_stale_unknown(&mut *tx, Some(jti)).await? > 0
+            || submissions::stopped_while_sending(&mut *tx, jti).await?
+        {
+            marked.push(jti);
+        }
+    }
+
     // 6. The cap: past 1,000 the insert still answers 201, and staff are
     // told once, when the count first passes it.
     let count: i64 = sqlx::query_scalar("SELECT count(*) FROM tin_confirmations WHERE claim_id = $1")
@@ -420,14 +470,24 @@ async fn store(
     tx.commit().await?;
 
     // A `2xx` goes out only after the commit. Alerts name ids only.
-    for jti in &stale_sending {
+    for jti in &marked {
+        let how = match ticket_jti {
+            Some(named) if named == *jti => format!("Confirmation {id} names ticket {jti} on claim {claim_id}."),
+            Some(named) => format!(
+                "Confirmation {id} fits ticket {jti} on claim {claim_id} but names ticket {named}, \
+                 whose send was nearer the BIR's receipt minute."
+            ),
+            None => format!(
+                "Confirmation {id} fits ticket {jti} on claim {claim_id} but names no ticket: another \
+                 send was as near the BIR's receipt minute."
+            ),
+        };
         crate::account::app_sign_in::mail_staff(
             state,
-            "A confirmation named a send that never finished",
+            "A confirmation fits a send that never finished",
             &format!(
-                "Confirmation {id} matched ticket {jti} on claim {claim_id}, whose return was still \
-                 `sending` over 10 minutes after it started. The ticket counted as `unknown`; the \
-                 hourly upkeep will mark it.\n\n\
+                "{how} That ticket's return was still `sending` over 10 minutes after it started, \
+                 so it is now `unknown`, as the hourly upkeep would mark it.\n\n\
                  See docs/design/1.0.1-account-profiles.md, D45."
             ),
         )

@@ -1514,9 +1514,23 @@ async fn copy_session(state: &AppState, headers: &HeaderMap) -> Result<accounts:
 }
 
 /// The copy's row gate (§13.2): the caller's own approved row — paused
-/// is approved — and never a test TIN's; anything else answers as a row
-/// that does not exist.
+/// is approved — on no practice account (D7) and never a test TIN's
+/// (D8); anything else answers as a row that does not exist.
 async fn copy_row(state: &AppState, account_id: Uuid, claim_id: Uuid) -> Result<(), Response> {
+    let practice: bool = match sqlx::query_scalar::<_, Option<bool>>(&format!(
+        "SELECT {} FROM accounts a WHERE a.id = $1",
+        crate::filing::gate::PRACTICE_SQL
+    ))
+    .bind(account_id)
+    .fetch_optional(&state.db)
+    .await
+    {
+        Err(error) => return Err(internal(error)),
+        Ok(practice) => practice.flatten().unwrap_or(false),
+    };
+    if practice {
+        return Err(see_other(link("/tins", Some(Notice::ClaimMissing), &[])));
+    }
     let ok: bool = match sqlx::query_scalar::<_, String>(
         "SELECT tin_root FROM tin_claims WHERE id = $1 AND account_id = $2 AND status = 'approved'",
     )
@@ -1635,10 +1649,9 @@ async fn copy_confirm(
     );
     let mut recipients = vec![session.account.email.clone()];
     if let Ok(Some(settings)) = crate::filing::copy::settings_of(&state.db, &state.config.document_key, claim_id).await
+        && let Ok(Some(current)) = settings.address(&state.config.document_key, claim_id)
     {
-        if let Ok(Some(current)) = settings.address(&state.config.document_key, claim_id) {
-            recipients.push(current);
-        }
+        recipients.push(current);
     }
     for recipient in recipients {
         if let Err(error) = state.mailer.send_notice(&recipient, subject, &text).await {

@@ -143,7 +143,8 @@ pub async fn settings_of_many(
         return Ok(Default::default());
     }
     promote(db, key).await?;
-    let rows: Vec<(Uuid, Option<Vec<u8>>, Option<Vec<u8>>, Option<Vec<u8>>, Option<Vec<u8>>, Option<OffsetDateTime>)> = sqlx::query_as(
+    type Row = (Uuid, Option<Vec<u8>>, Option<Vec<u8>>, Option<Vec<u8>>, Option<Vec<u8>>, Option<OffsetDateTime>);
+    let rows: Vec<Row> = sqlx::query_as(
         "SELECT claim_id, address_nonce, address_ciphertext, pending_nonce, pending_ciphertext, pending_effective_at
          FROM tin_copy_settings WHERE claim_id = ANY($1)",
     )

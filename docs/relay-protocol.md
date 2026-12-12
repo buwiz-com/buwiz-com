@@ -205,6 +205,16 @@ row also carries:
   `Verify to send` (D31). A `view` row, and a row whose share ended, read
   their own state too. The list and the gate always agree on `can_send`.
 
+**The TIN's Buwiz address** (the `app` scope only; design D42, D47,
+D48). Each `include=all` row also carries `confirmation_email` —
+`<root>@buwiz.com`, the address the app puts on a return so the BIR's
+confirmation comes to Buwiz ([section 12](#12-the-apps-confirmations-feed-s4))
+— when the row is `approved` on its own review (never only through a
+grant), is not a test TIN, and `TIN_MAIL` lets the account see it
+([section 7](#7-server-settings)). Every other row has no
+`confirmation_email`, as `test_only` reads on non-test rows. The address
+is read, never stored: it appears on the row exactly while these hold.
+
 The no-include and `include=pending` lists are exactly as before: no
 sharing fields, no shared TINs added.
 
@@ -706,6 +716,8 @@ Gatekeeper (`buwiz-cloud`):
 | `SENDER_SECRET` | Shared with the Sender, 32+ characters |
 | `TRUST_LIST_JWS` | The offline-signed relay trust list served at `/.well-known/buwiz-trust.json` |
 | `BIR_UPTIME`, `BIR_UPTIME_UPLOAD_PORTS` | The BIR uptime record and sign: [bir-uptime.md](bir-uptime.md#13-server-settings) |
+| `TIN_PUSH_SECRET` | HMAC key of the mail server's pushes, 32+ characters ([section 11](#11-bir-confirmations-from-the-mail-server-s4)). Unset, the push answers `503 not_ready` |
+| `TIN_MAIL` | `off` (default), `staff` or `on`: who the TIN's Buwiz address and the confirmations feed show for (design D47, [section 12](#12-the-apps-confirmations-feed-s4)). `staff` means accounts with a staff role, `ADMIN_EMAILS` included. Read where the address is shown, where the feed lists and where a copy is sent, each time it is read; receiving never depends on it |
 
 Sender (`buwiz-sender`):
 
@@ -1457,3 +1469,94 @@ It stores the mail as D45 says and keeps it as D46 says; a row past 1,000
 confirmations raises a staff alert (D45). Its log lines name the
 confirmation id and the `delivery_id`, never the root, the address, the
 file name or the mail (D50).
+
+## 12. The app's confirmations feed (S4)
+
+Once the BIR's confirmations arrive at `<root>@buwiz.com` ([section
+11](#11-bir-confirmations-from-the-mail-server-s4)), the app reads them
+here. The rules are D42 to D48 of the [1.0.1 design
+note](design/1.0.1-account-profiles.md): one feed for the whole account,
+read by cursor, the items not signed. `TIN_MAIL` decides who may read
+([section 7](#7-server-settings)): while it is `off` these paths answer
+`404 not_found` as if they did not exist, and while it is `staff` they do
+the same for every account without a staff role. Nothing the setting
+holds back is listed: a reader never learns that a confirmation exists.
+Both paths are `app` scope only (`403 insufficient_scope` for any other
+token) and follow the account rules of the TIN list (`403 account_banned`
+for a banned account).
+
+### 12.1 The feed
+
+`GET /api/bir-confirmations` answers the account's confirmations, newest
+first:
+
+```json
+{
+  "confirmations": [
+    {
+      "id": "…",
+      "profile": "…",
+      "tin": "…",
+      "file_name": "…",
+      "form_type": "…",
+      "period": "…",
+      "bir_received_at": 1796947200,
+      "received_at": 1796947200,
+      "size_bytes": 4200,
+      "ticket": "…"
+    }
+  ],
+  "next_cursor": "…"
+}
+```
+
+- One object per stored confirmation, in the order it arrived, newest
+  first. `id` is the confirmation's own id; `profile` the id of the
+  account's row as the TIN list carries it; `tin` the TIN the same way
+  (`app` scope: in full). `file_name` is the BIR's `File name:` line as it
+  read; `form_type`, `period` and `bir_received_at` (the BIR's receipt
+  minute, Unix seconds) are null when the mail does not give them, as is
+  `ticket` when the confirmation names no ticket: the app shows such a
+  confirmation as one it could not match to a return. `received_at` is
+  when the mail server accepted the mail, Unix seconds.
+- A page is 50 items at most. With more to come, `next_cursor` is the
+  position of the page's last item — its `received_at` and its `id`,
+  joined by `:`, in standard base64 with padding — and the app asks for
+  the next page with `?cursor=<the value as it came>`. At the end of the
+  feed `next_cursor` is null. A cursor tells no one anything the feed
+  does not, but the app treats it as opaque: only the server's own
+  cursors are accepted, by value, and anything else is `400 bad_request`
+  with the same body as any other bad query.
+- The feed holds an account's own confirmations only: a confirmation of
+  a return sent through a grant is the owner's, and the grantee's feed
+  never lists it. A paused row's confirmations are listed as the others
+  are.
+- `GET /api/bir-confirmations/{id}` answers
+  `{"confirmation": {…}}`, one item in the feed's shape, or `404
+  not_found` — the same body as an id that does not exist — for a
+  confirmation that is not the account's own.
+
+### 12.2 The raw mail
+
+`GET /api/bir-confirmations/{id}/raw` answers the confirmation's mail as
+the BIR's server sent it — the exact bytes the mail server pushed,
+unsealed — with `Content-Type: message/rfc822` and no JSON envelope. The
+app keeps it as the taxpayer's own record. `404 not_found` is as in 12.1.
+
+### 12.3 Errors and the limit
+
+Errors are in the one shape, `{"error":{"code":"…","message":"…"}}`, and
+reuse the closed list's codes: `insufficient_scope`, `account_banned`,
+`bad_request` (a cursor the server did not write), `not_found`,
+`rate_limited`. No feed error is named beyond these. The limit is per
+sign-in, in memory, as the TIN list's: 120 reads in 10 minutes across
+12.1 and 12.2 together; past it `429` with `Retry-After` and
+`rate_limited`. The app pages the feed at start and on foreground, never
+on a timer, and fetches the raw mail only when a person opens one
+confirmation.
+
+### 12.4 The cap
+
+A row's confirmations are kept 400 days at most and end with the row
+(design D46), so the feed never grows without end: paging it in full
+walks at most the 400 days the account's rows cover.

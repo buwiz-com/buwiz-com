@@ -35,6 +35,10 @@ CREATE TABLE tin_copy_sends (
 );
 -- What the worker claims: unsent, not given up on, oldest first.
 CREATE INDEX tin_copy_sends_open ON tin_copy_sends (queued_at) WHERE sent_at IS NULL AND gave_up_at IS NULL;
+-- Ending a row deletes its unsent sends by claim.
+CREATE INDEX tin_copy_sends_claim ON tin_copy_sends (claim_id);
+-- The upkeep's lazy promotion walks only rows with a change waiting.
+CREATE INDEX tin_copy_settings_pending ON tin_copy_settings (pending_effective_at) WHERE pending_effective_at IS NOT NULL;
 
 -- D34-style: ids only, no foreign keys, so the lines outlive what they name.
 CREATE TABLE tin_copy_audit (

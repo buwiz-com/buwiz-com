@@ -21,6 +21,9 @@ END $$;
 DROP TABLE tin_copy_audit;
 DROP TABLE tin_copy_sends;
 DROP TABLE tin_copy_settings;
+-- The copy codes are transient, and deleting them removes their clear
+-- addresses with them; the restored CHECK does not know their purpose.
+DELETE FROM email_codes WHERE purpose = 'copy_address';
 ALTER TABLE email_codes DROP CONSTRAINT email_codes_purpose_check;
 ALTER TABLE email_codes ADD CONSTRAINT email_codes_purpose_check
     CHECK (purpose IN ('sign_in', 'delete', 'app_sign_in', 'pin_reset'));

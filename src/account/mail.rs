@@ -373,7 +373,7 @@ impl Mailer {
         );
         match &self.config {
             MailConfig::Log => {
-                tracing::info!(to, "copy-address code (MAIL_TRANSPORT=log)");
+                tracing::info!(to = crate::filing::copy::hint(to), "copy-address code (MAIL_TRANSPORT=log)");
                 Ok(())
             }
             MailConfig::Resend { api_key, from } => {
@@ -428,7 +428,11 @@ impl Mailer {
         }
         match &self.config {
             MailConfig::Log => {
-                tracing::info!(to, idempotency_key, "confirmation copy (MAIL_TRANSPORT=log)");
+                tracing::info!(
+                    to = crate::filing::copy::hint(to),
+                    idempotency_key,
+                    "confirmation copy (MAIL_TRANSPORT=log)"
+                );
                 Ok(())
             }
             MailConfig::Resend { api_key, from } => {

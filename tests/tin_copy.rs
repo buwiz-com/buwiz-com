@@ -543,7 +543,7 @@ async fn worker_past_the_key_window_it_stops_and_alerts_staff(db: PgPool) {
     copy_worker::send_waiting(&site.state, 10, None, copy_worker::LEASE_SECS).await.unwrap();
     // 24 hours of failures: past the key's 23-hour window it gives up.
     sqlx::query(
-        "UPDATE tin_copy_sends SET first_attempted_at = now() - interval '24 hours' WHERE confirmation_id = $1",
+        "UPDATE tin_copy_sends SET first_attempted_at = now() - interval '24 hours', claimed_until = NULL WHERE confirmation_id = $1",
     )
     .bind(confirmation)
     .execute(&db)
@@ -954,4 +954,41 @@ async fn worker_a_slow_batch_reaches_its_last_copy_under_a_live_lease(db: PgPool
         assert_eq!(attempts, 1, "one attempt");
         assert!(sent.is_some(), "sent");
     }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn worker_a_copy_past_the_window_under_a_live_lease_is_not_given_up(db: PgPool) {
+    let site = site_on(&db);
+    let (account, _) = site.person("ana@example.com").await;
+    let claim = add_claim(&db, account, ROOT, "approved").await;
+    set_on(&db, claim, "copy@example.com").await;
+    let confirmation = seed_confirmation(&db, claim).await;
+    queue_copy(&site, confirmation, claim, account).await;
+    // A failed first try pins the recipient, as the constraint asks.
+    site.state.mailer.fail_copies(true);
+    copy_worker::send_waiting(&site.state, 10, None, copy_worker::LEASE_SECS).await.unwrap();
+    site.state.mailer.fail_copies(false);
+    // Past the window but held by a worker whose send may be in flight:
+    // no give-up, no alert.
+    sqlx::query(
+        "UPDATE tin_copy_sends SET first_attempted_at = now() - interval '24 hours',
+             claimed_until = now() + interval '4 minutes' WHERE confirmation_id = $1",
+    )
+    .bind(confirmation)
+    .execute(&db)
+    .await
+    .unwrap();
+    let before = site.state.mailer.notices().len();
+    copy_worker::send_waiting(&site.state, 10, None, copy_worker::LEASE_SECS).await.unwrap();
+    assert_eq!(sends(&db, claim).await, vec![(confirmation, false, false)], "not given up under a live lease");
+    assert_eq!(site.state.mailer.notices().len(), before, "no alert");
+    // The lease passed: given up, one alert.
+    sqlx::query("UPDATE tin_copy_sends SET claimed_until = now() - interval '1 second' WHERE confirmation_id = $1")
+        .bind(confirmation)
+        .execute(&db)
+        .await
+        .unwrap();
+    copy_worker::send_waiting(&site.state, 10, None, copy_worker::LEASE_SECS).await.unwrap();
+    assert_eq!(sends(&db, claim).await, vec![(confirmation, false, true)], "given up once the lease passed");
+    assert_eq!(site.state.mailer.notices().len() - before, 1, "one alert");
 }

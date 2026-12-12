@@ -243,12 +243,14 @@ async fn send_one(state: &AppState, claimed: &Claimed, lease_secs: f64) -> anyho
 
 /// Copies still unsent 23 hours after their first attempt: they stop
 /// and raise a staff alert with ids only — once each, because the alert
-/// goes out only when the give-up's own `UPDATE` changed the row.
+/// goes out only when the give-up's own `UPDATE` changed the row. A copy
+/// under a live lease is left alone: its send may be in flight.
 async fn give_up_on_expired(state: &AppState) -> anyhow::Result<()> {
     let expired: Vec<(Uuid, Uuid, Uuid)> = sqlx::query_as(
         "SELECT s.confirmation_id, s.claim_id, cl.account_id FROM tin_copy_sends s
          JOIN tin_claims cl ON cl.id = s.claim_id
          WHERE s.sent_at IS NULL AND s.gave_up_at IS NULL
+           AND (s.claimed_until IS NULL OR s.claimed_until < now())
            AND s.first_attempted_at IS NOT NULL AND s.first_attempted_at <= now() - interval '23 hours'",
     )
     .fetch_all(&state.db)

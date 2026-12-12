@@ -262,7 +262,8 @@ pub async fn turn_off(db: &PgPool, claim_id: Uuid, account_id: Uuid) -> sqlx::Re
 /// The address confirmed: sealed into the settings, the 24 hours start
 /// (another change starts them again, for the newest address).
 pub async fn confirm(db: &PgPool, key: &[u8; 32], claim_id: Uuid, account_id: Uuid, address: &str) -> sqlx::Result<()> {
-    let (nonce, ciphertext) = crypto::seal(key, &context(claim_id), address.as_bytes()).expect("sealing works");
+    let (nonce, ciphertext) = crypto::seal(key, &context(claim_id), address.as_bytes())
+        .map_err(|error| sqlx::Error::Decode(error.to_string().into()))?;
     let mut tx = db.begin().await?;
     let had: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM tin_copy_settings WHERE claim_id = $1)")
         .bind(claim_id)

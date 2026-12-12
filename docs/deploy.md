@@ -1958,6 +1958,39 @@ It drops the table and deletes its own `_sqlx_migrations` row; the
 confirmations stay. Then Migration 30's rollback, or put the previous
 binaries back, as [above](#putting-the-previous-binaries-back).
 
+## Migration 32 (the copy to the owner's own email)
+
+The release that copies each BIR confirmation to an email address of the
+owner's choice (relay-protocol.md §13) runs migration 32 when it starts.
+It adds three tables and one column on an existing one:
+
+- `tin_copy_settings` holds, per row, the sealed address in force and a
+  sealed waiting change with its effective time. Deleting a row's claim
+  deletes them.
+- `tin_copy_sends` holds one row per copy sent or queued: the pinned
+  sealed recipient, the attempt count, the worker's lease, the outcome.
+  Deleting the confirmation or the claim deletes them.
+- `tin_copy_audit` holds the copy's audit lines, ids only.
+- `email_codes` gains `web_session_id` and `copy_claim_id` (a copy code
+  redeems only in the session and on the row that asked for it) and the
+  `copy_address` purpose.
+
+**Rolling back.** The down file refuses while any row exists in the
+three tables — a copy sent is mail a person received, and the release
+before has nowhere to keep the record. Read-only, the count:
+```sql
+SELECT (SELECT count(*) FROM tin_copy_settings)
+     + (SELECT count(*) FROM tin_copy_sends)
+     + (SELECT count(*) FROM tin_copy_audit);
+```
+The copy codes in `email_codes` are no such record: they are transient,
+and deleting them removes their clear addresses with them, so the down
+file deletes every `copy_address` code itself before it restores the
+purpose CHECK. With rows in the three tables, decide first. Then:
+```sh
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/0032_tin_copy.down.sql
+```
+
 ## Cloudflare rules for sign-in
 
 Set in the Cloudflare dashboard on the buwiz.com zone, not by this

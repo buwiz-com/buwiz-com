@@ -1491,7 +1491,6 @@ async fn delete_claim(State(state): State<AppState>, headers: HeaderMap, Path(cl
     }
 }
 
-/// The owner gives up an active TIN.
 /// The copy's session gate (§13.2): signed in, and the session signed
 /// in within the last 10 minutes — a copy change is as sensitive as a
 /// deletion. Otherwise a redirect: sign in (again) and come back.
@@ -1600,9 +1599,10 @@ async fn copy_start(
         // The no-account budget being spent reads as a sent code: the
         // answer never differs (§13.2).
         Err(accounts::CodeError::Busy) => {}
-        Err(accounts::CodeError::Invalid) | Err(accounts::CodeError::Internal(_)) => {
+        Err(accounts::CodeError::Invalid) => {
             return see_other(link("/tins", Some(Notice::CodeInvalid), &[]));
         }
+        Err(accounts::CodeError::Internal(error)) => return internal(error),
     }
     see_other(link("/tins", Some(Notice::CopyCodeSent), &[]))
 }
@@ -1689,6 +1689,7 @@ async fn copy_off(State(state): State<AppState>, headers: HeaderMap, Path(claim_
     }
 }
 
+/// The owner gives up an active TIN.
 async fn remove_tin(State(state): State<AppState>, headers: HeaderMap, Path(claim_id): Path<Uuid>) -> Response {
     if let Err(refused) = same_origin(&state, &headers) {
         return refused;

@@ -1052,10 +1052,10 @@
 .home .dl-check { margin-top: 32px; color: var(--faint); font-size: 13px; line-height: 1.65; }
 .home .dl-check code { color: var(--muted); }
 
-/* Privacy policy (src/account/pages/privacy.rs): the app's policy as one
- * readable column. */
+/* Privacy policy (src/account/pages/privacy.rs), support and account deletion
+ * (support.rs): one readable column, centred under the header. */
 .home .policy-page { border-top: 0; }
-.home .policy { max-width: 72ch; color: var(--text); font-size: 16px; line-height: 1.7; }
+.home .policy { max-width: 72ch; margin-inline: auto; color: var(--text); font-size: 16px; line-height: 1.7; }
 .home .policy > * + * { margin-top: 16px; }
 .home .policy h1 { margin-bottom: 4px; font-size: 36px; font-weight: 800; letter-spacing: -0.03em; line-height: 1.1; }
 @media (min-width: 768px) { .home .policy h1 { font-size: 48px; } }

@@ -512,14 +512,19 @@ async fn store(
     Ok(stored_response(StatusCode::CREATED, id))
 }
 
+/// D46's retention as the one SQL predicate the upkeep and the feed's
+/// reads share: a confirmation shows while it arrived within the 400
+/// days. (`c` is the tin_confirmations row's alias in both.)
+pub const RETENTION_SQL: &str = "c.received_at > now() - interval '400 days'";
+
 /// D46's retention, in the hourly upkeep: a confirmation stays while its
 /// row is approved (paused included) and at most 400 days.
 pub async fn upkeep(db: &PgPool) -> anyhow::Result<()> {
-    let deleted = sqlx::query(
+    let deleted = sqlx::query(&format!(
         "DELETE FROM tin_confirmations c USING tin_claims t
          WHERE t.id = c.claim_id
-           AND (t.status <> 'approved' OR c.received_at < now() - interval '400 days')",
-    )
+           AND (t.status <> 'approved' OR NOT ({RETENTION_SQL}))",
+    ))
     .execute(db)
     .await?
     .rows_affected();

@@ -162,6 +162,9 @@ pub fn router(state: AppState, pages: topcoat::router::Router) -> Router {
         // The BIR-confirmation push from the mail server (relay-protocol.md
         // §11): HMAC-signed, the API host only, dark until TIN_PUSH_SECRET.
         .route("/hooks/bir-confirmations", post(crate::filing::confirmations::push))
+        .route("/api/bir-confirmations", signed(&state, get(crate::filing::confirmations_feed::feed)))
+        .route("/api/bir-confirmations/{id}", signed(&state, get(crate::filing::confirmations_feed::one)))
+        .route("/api/bir-confirmations/{id}/raw", signed(&state, get(crate::filing::confirmations_feed::raw)))
         // The phone hand-off: the link's page is a Topcoat page (the
         // fallback) with only a "Continue on this phone" button; its post
         // — the one phone-page post carrying the token, no cookie — binds

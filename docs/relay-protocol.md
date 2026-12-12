@@ -1648,15 +1648,21 @@ A row's copy is in one of three states, as the TIN list shows it:
 
 The 24 hours take effect lazily: one conditional `UPDATE`
 (`effective_at <= now()`) promotes the waiting address when the list is
-read and when a copy is sent, so the TIN list and the sender never
-disagree. The hourly upkeep runs the same update as tidying. No copy
-reaches back to confirmations stored while the copy was off.
+read, when a confirmation is stored and when a copy is sent, so the TIN
+list, the queueing and the sender never disagree. The hourly upkeep
+runs the same update as tidying. No copy reaches back to confirmations
+stored while the copy was off — and while a change from off is waiting,
+nothing is queued at all.
 
 Turning the copy on or changing its address is the same path: the
 address, then its code. Turning it off takes effect at once and drops a
-change still waiting. The row ending — removed, revoked, the account
-deleted — ends the copy at once: the settings and every waiting send go
-with it.
+change still waiting — a copy already pinned at a failed first try
+sends nothing more. The row ending — removed, revoked, the account
+deleted — ends the copy at once. Ending is an `UPDATE` of the row's
+status, so no cascade fires: the transactions that end a row delete its
+settings row and its unsent sends, and the worker's claim query joins
+the row with `status = 'approved'` (paused included), so a copy queued
+before the end is never sent.
 
 ### 13.2 Turning on or changing, in order
 
@@ -1675,9 +1681,11 @@ Every POST is same-origin. Then, in order:
    and `CODE_ATTEMPTS` as a sign-in code; codes to addresses without an
    account draw on their own budget (`NewAddressBudget`), never the
    sign-in form's. While the code is open the address sits in the
-   code's row in clear, as a sign-in address does, and goes with the
-   code's usual expiry. The new purpose is one the sign-in and deletion
-   paths refuse, as `Purpose` keeps them apart.
+   code's row in clear, as a sign-in address does. Code rows stay 30
+   days after they were made — the per-address limits read them — so
+   the address sits in clear for 30 days, as a sign-in address does.
+   The new purpose is one the sign-in and deletion paths refuse, as
+   `Purpose` keeps them apart.
 5. Confirming the code needs the same web session that asked for it.
    The code confirmed, the address is sealed into the settings and the
    24 hours start. Another change in that time starts them again, for
@@ -1708,15 +1716,23 @@ transaction can cover, so once-only rests on the sender's idempotency:
   row — the address in force then: "the address in force when the copy
   is sent" means when it is first tried, and a retry goes to the pinned
   address, so the body under the key never changes.
+- Before every attempt, not only the first, the worker checks the copy
+  is still on for the row, the row is approved, and `TIN_MAIL` lets the
+  account see confirmations. Fail any, and the copy is dropped, not
+  kept — turning the copy off takes effect at once even for a copy
+  pinned at a failed first try. A ban only defers: the copy waits and
+  goes when it ends.
 - The worker sends with `Idempotency-Key` set to the confirmation's id,
   then marks the copy sent. A retry reuses the same key and the same
   body, so the mail service drops a second copy of a send it already
   took.
 - The keys do not live forever: the sender's documentation —
   [Resend](https://resend.com/docs/api-reference/emails/send-email),
-  read 2026-12-12 — keeps a key for 24 hours. A copy still unsent past
-  that window stops being retried and raises a staff alert naming ids
-  only, rather than risking a second mail.
+  read 2026-12-12 — keeps a key for 24 hours. A copy still unsent 23
+  hours after its `first_attempted_at` stops being retried and raises a
+  staff alert naming ids only, rather than risking a second mail — the
+  hour of margin covers an upkeep running late. A copy that waits out a
+  ban has no attempt yet, so its window has not started.
 
 The push handler tries each copy once after its commit; the hourly
 upkeep retries what is still queued — the failed sends and the copies

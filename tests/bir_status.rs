@@ -511,7 +511,7 @@ async fn the_status_page_and_the_footer_link(db: PgPool) {
     sign_in(&public, Light::Offline).await;
     let page = text(public.on_host(FORMS_HOST, "/bir-status").await).await;
     assert!(page.contains("Is the BIR taking returns?"));
-    assert!(page.contains("<link rel=\"stylesheet\" href=\"/assets/bir-status.css\">"));
+    assert!(page.contains("<link rel=\"stylesheet\" href=\"/assets/bir-status.css?v="));
     assert!(!page.contains("noindex"), "a public page");
     assert!(page.contains("class=\"bir-word\">Offline<"), "the state in words");
     assert_eq!(page.matches("class=\"bir-date ").count(), 90, "one link per day");

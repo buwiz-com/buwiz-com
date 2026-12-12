@@ -467,7 +467,21 @@ async fn store(
         .fetch_one(&mut *tx)
         .await?;
 
+    // The copy (§13.4): queued in this transaction when the row's copy is
+    // on, after the lazy promotion — nothing is lost or doubled here.
+    crate::filing::copy::queue_for(&mut tx, &state.config, id, claim_id, row.account_id).await?;
+
     tx.commit().await?;
+
+    // The push tries each copy once after its commit (§13.4); the hourly
+    // upkeep retries what is still queued. A failure here never turns the
+    // push's answer: the copy stays queued either way.
+    let copy_state = state.clone();
+    tokio::spawn(async move {
+        if let Err(error) = crate::filing::copy_worker::send_waiting(&copy_state, 10).await {
+            tracing::error!(error = ?error, "tin-copy: the first try after a push failed inside");
+        }
+    });
 
     // A `2xx` goes out only after the commit. Alerts name ids only.
     for jti in &marked {
@@ -512,14 +526,19 @@ async fn store(
     Ok(stored_response(StatusCode::CREATED, id))
 }
 
+/// D46's retention as the one SQL predicate the upkeep and the feed's
+/// reads share: a confirmation shows while it arrived within the 400
+/// days. (`c` is the tin_confirmations row's alias in both.)
+pub const RETENTION_SQL: &str = "c.received_at > now() - interval '400 days'";
+
 /// D46's retention, in the hourly upkeep: a confirmation stays while its
 /// row is approved (paused included) and at most 400 days.
 pub async fn upkeep(db: &PgPool) -> anyhow::Result<()> {
-    let deleted = sqlx::query(
+    let deleted = sqlx::query(&format!(
         "DELETE FROM tin_confirmations c USING tin_claims t
          WHERE t.id = c.claim_id
-           AND (t.status <> 'approved' OR c.received_at < now() - interval '400 days')",
-    )
+           AND (t.status <> 'approved' OR NOT ({RETENTION_SQL}))",
+    ))
     .execute(db)
     .await?
     .rows_affected();

@@ -30,6 +30,29 @@ pub async fn tins_page(cx: &Cx) -> Result<impl View> {
         seen.push(tin);
         keep
     });
+    // The copy's state on each card (§13.5), only where TIN_MAIL lets
+    // this account have copies at all.
+    let app_state = state(cx);
+    let mut copies = std::collections::HashMap::new();
+    if crate::filing::tin_mail::visible(&app_state.db, &app_state.config, account.id).await.unwrap_or(false) {
+        let key = app_state.config.document_key;
+        if let Ok(settings) = crate::filing::copy::settings_of_many(
+            &app_state.db,
+            &key,
+            &claims.iter().map(|claim| claim.id).collect::<Vec<_>>(),
+        )
+        .await
+        {
+            for (claim_id, settings) in settings {
+                if let Ok(state) = settings.state(&key, claim_id) {
+                    copies.insert(claim_id, state);
+                }
+            }
+            for claim in &claims {
+                copies.entry(claim.id).or_insert(crate::filing::copy::State::Off);
+            }
+        }
+    }
     Ok(view! {
         <main class="home page">
             <div class="page-in">
@@ -44,8 +67,8 @@ pub async fn tins_page(cx: &Cx) -> Result<impl View> {
                 page_notice(notice: notice(cx))
                 <div class="tin-grid">
                     #[key(claim.id.as_u128())]
-                    for claim in claims {
-                        tin_card(claim: claim)
+                    for (claim, copy) in claims.into_iter().map(|claim| { let copy = copies.remove(&claim.id); (claim, copy) }).collect::<Vec<_>>() {
+                        tin_card(claim: claim, copy: copy)
                     }
                     <a class="tin-add" href="/tins/new">
                         <span class="tin-add-icon">icon(name: "add")</span>
@@ -178,10 +201,65 @@ async fn pending_row(sign_in: devices::PendingSignIn) -> Result<impl View> {
     })
 }
 
+/// The copy of BIR confirmations on one approved TIN (D49, §13): its
+/// state, the form that turns it on or changes the address, the box for
+/// the mailed code, and the button that turns it off. The fixed words
+/// name no TIN (D50) — the box sits on the TIN's own card.
+#[component]
+async fn copy_box(claim_id: Uuid, state: crate::filing::copy::State) -> Result<impl View> {
+    let start = format!("/tins/claims/{claim_id}/copy");
+    let confirm = format!("/tins/claims/{claim_id}/copy/confirm");
+    let off = format!("/tins/claims/{claim_id}/copy/off");
+    let state_json = state.json();
+    let state_name = state_json["state"].as_str().unwrap_or("off").to_owned();
+    let hint = state_json["hint"].as_str().unwrap_or("").to_owned();
+    let current_hint = state_json["current_hint"].as_str().unwrap_or("").to_owned();
+    let effective_at = state_json["effective_at"].as_str().unwrap_or("").to_owned();
+    let sentence = match state_name.as_str() {
+        "on" => format!("Copies go to {hint}. The attached mail is the BIR's own, as it arrived."),
+        "waiting" if current_hint.is_empty() => {
+            format!("Copies go to {hint} from {effective_at}. A new change before then starts the 24 hours again.")
+        }
+        "waiting" => format!("Copies go to {hint} from {effective_at}. Until then they go to {current_hint}."),
+        _ => "No copy goes anywhere. Turn it on and every confirmation the BIR mails for this TIN is \
+              copied to an address of yours, with the BIR's mail attached as it arrived."
+            .to_owned(),
+    };
+    let address_label = match state_name.as_str() {
+        "off" => "Copy to this email",
+        _ => "Change the copy to this email",
+    };
+    Ok(view! {
+        <section class="tin-copy" aria-label="Copy of BIR confirmations">
+            <h4>"Copy of BIR confirmations"</h4>
+            <p class="tin-copy-state">(sentence)</p>
+            <form method="post" action=(start) class="tin-copy-form">
+                <label>
+                    (address_label)
+                    <input type="email" name="email" required=(true) maxlength="254" autocomplete="email">
+                </label>
+                <button class="btn btn-ghost btn-small" type="submit">"Send the code"</button>
+            </form>
+            <form method="post" action=(confirm) class="tin-copy-form">
+                <label>
+                    "Code from the mail"
+                    <input type="text" name="code" inputmode="numeric" pattern="[0-9]{6}" minlength="6" maxlength="6" autocomplete="one-time-code" placeholder="6 digits">
+                </label>
+                <button class="btn btn-solid btn-small" type="submit">"Confirm"</button>
+            </form>
+            if state_name != "off" {
+                <form method="post" action=(off) class="tin-copy-form" data-confirm="Turn the copy off?" data-confirm-detail="Copies already sent stay sent. A change that is still waiting is dropped." data-confirm-label="Turn off" data-confirm-tone="danger">
+                    <button class="btn btn-quiet btn-small" type="submit">"Turn off"</button>
+                </form>
+            }
+        </section>
+    })
+}
+
 /// One claim on My TINs: its kind and status, where it is in the review,
 /// and what the person can do next.
 #[component]
-async fn tin_card(claim: ClaimRow) -> Result<impl View> {
+async fn tin_card(claim: ClaimRow, copy: Option<crate::filing::copy::State>) -> Result<impl View> {
     let (label, status_icon, tone) = status_look(claim.shown_status());
     let status = claim.shown_status().to_owned();
     let checked = match status.as_str() {
@@ -320,6 +398,11 @@ async fn tin_card(claim: ClaimRow) -> Result<impl View> {
                     </div>
                 },
                 "approved" => {
+                    if !test_tin {
+                        if let Some(copy) = copy.clone() {
+                            copy_box(claim_id: claim.id, state: copy)
+                        }
+                    }
                     <div class="tin-actions">
                         confirm_form(
                             label: "Remove this TIN",

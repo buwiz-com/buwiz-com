@@ -205,6 +205,42 @@ row also carries:
   `Verify to send` (D31). A `view` row, and a row whose share ended, read
   their own state too. The list and the gate always agree on `can_send`.
 
+**The TIN's Buwiz address** (the `app` scope only; design D42, D47,
+D48). Each `include=all` row also carries `confirmation_email` —
+`<root>@buwiz.com`, the address the app puts on a return so the BIR's
+confirmation comes to Buwiz ([section 12](#12-the-apps-confirmations-feed-s4))
+— when the row reads approved on the standing the list already gives it:
+its own approved review, paused or not, or a live `file` grant while the
+owner's row is approved and not paused — never through a `view` grant,
+never after the share ended — and the row is not a test TIN, and
+`TIN_MAIL` lets the reading account see it
+([section 7](#7-server-settings)). Every other row has no
+`confirmation_email`, as `test_only` reads on non-test rows. The address
+is read, never stored: it appears on the row exactly while these hold.
+
+**The copy's state** (the `app` scope only; design D49, [section
+13](#13-a-copy-of-each-confirmation-s4)). Each `include=all` row that
+carries `confirmation_email` also carries `copy`, the state of the copy
+of the row's BIR confirmations to an email address of the owner's
+choice, set on My TINs — but only where the row is approved on its own
+review, paused or not. The copy is the owner's setting: a row shared
+with the reader never carries it, even when a live `file` grant gives
+the row the address. Where no copy can exist — a grantee's row, a test
+TIN's, a row `TIN_MAIL` hides — `copy` is omitted, so the app never
+offers to turn a copy on where the website would refuse:
+
+- `{"state": "off"}` — no copy is made;
+- `{"state": "on", "hint": "r***@example.com"}` — copies go to the
+  address the hint masks;
+- `{"state": "waiting", "hint": "…", "effective_at": 1796947200,
+  "current_hint": "…"}` — a confirmed change waits for `effective_at`
+  (Unix seconds); until then copies still go to `current_hint`'s address
+  (null when the copy was off). `hint` is the waiting address's.
+
+The row never carries the address itself. Where the app shows the state
+it links to My TINs, the only place the copy is set. A grantee never
+sees the owner's copy: the field is absent on every shared row.
+
 The no-include and `include=pending` lists are exactly as before: no
 sharing fields, no shared TINs added.
 
@@ -706,6 +742,8 @@ Gatekeeper (`buwiz-cloud`):
 | `SENDER_SECRET` | Shared with the Sender, 32+ characters |
 | `TRUST_LIST_JWS` | The offline-signed relay trust list served at `/.well-known/buwiz-trust.json` |
 | `BIR_UPTIME`, `BIR_UPTIME_UPLOAD_PORTS` | The BIR uptime record and sign: [bir-uptime.md](bir-uptime.md#13-server-settings) |
+| `TIN_PUSH_SECRET` | HMAC key of the mail server's pushes, 32+ characters ([section 11](#11-bir-confirmations-from-the-mail-server-s4)). Unset, the push answers `503 not_ready` |
+| `TIN_MAIL` | `off` (default), `staff` or `on`: who the TIN's Buwiz address and the confirmations feed show for (design D47, [section 12](#12-the-apps-confirmations-feed-s4)). `staff` means accounts with a staff role, `ADMIN_EMAILS` included. Read where the address is shown, where the feed lists and where a copy is sent, each time it is read; receiving never depends on it |
 
 Sender (`buwiz-sender`):
 
@@ -1457,3 +1495,247 @@ It stores the mail as D45 says and keeps it as D46 says; a row past 1,000
 confirmations raises a staff alert (D45). Its log lines name the
 confirmation id and the `delivery_id`, never the root, the address, the
 file name or the mail (D50).
+
+## 12. The app's confirmations feed (S4)
+
+Once the BIR's confirmations arrive at `<root>@buwiz.com` ([section
+11](#11-bir-confirmations-from-the-mail-server-s4)), the app reads them
+here. The rules are D42 to D48 of the [1.0.1 design
+note](design/1.0.1-account-profiles.md): one feed for the whole account,
+read by cursor, the items not signed. `TIN_MAIL` decides who may read
+([section 7](#7-server-settings)): while it is `off`, and while it is
+`staff` for an account without a staff role, the feed answers `200` with
+an empty page (`{"confirmations": [], "next_cursor": null}`), and the
+single item and the raw mail answer `404 not_found`. Nothing the setting
+holds back is ever listed. All three paths are `app` scope only (`403
+insufficient_scope` for any other token) and follow the account rules of
+the TIN list (`403 account_banned` for a banned account). A practice
+account reads the feed as it reads the TIN list (D7), and a test TIN
+carries no address (D8), so nothing of either ever lists.
+
+### 12.1 The feed
+
+`GET /api/bir-confirmations` answers the account's confirmations, newest
+stored first:
+
+```json
+{
+  "confirmations": [
+    {
+      "id": "…",
+      "profile_id": "…",
+      "tin": "…",
+      "file_name": "…",
+      "form_type": "…",
+      "period": "…",
+      "bir_received_at": 1796947200,
+      "received_at": 1796947200,
+      "stored_at": 1796947200,
+      "size_bytes": 4200,
+      "ticket": "…",
+      "sent_through_share": false
+    }
+  ],
+  "next_cursor": "…"
+}
+```
+
+- An account whose rows carry no `confirmation_email` has no feed to
+  read: the answer is an empty page. The server answers empty either
+  way, so the app may read the feed only when some row carries one.
+- One object per stored confirmation, ordered by when Buwiz stored it
+  (`stored_at`, Unix seconds), newest first. `received_at` — when the
+  mail server accepted the mail — can be days earlier, since a push
+  retried across a `503 try_later` is stored late; a late-stored
+  confirmation still reads at the top of the feed. `id` is the
+  confirmation's own id; `profile_id` the id of the account's row as the
+  TIN list carries it; `tin` the TIN the same way (`app` scope: in
+  full). `file_name` is the BIR's `File name:` line as it read;
+  `form_type`, `period` and `bir_received_at` (the BIR's receipt minute,
+  Unix seconds) are null when the mail does not give them. `size_bytes`
+  is the mail's size as pushed.
+- `ticket` is the confirmed ticket's `jti`, exactly as the app got it
+  with the ticket, when the ticket was issued to the reading account. It
+  is null when the confirmation names no ticket — the app shows such a
+  confirmation as one it could not match to a return — and when the
+  ticket was issued to another account through a `file` grant; that case
+  alone carries `sent_through_share`: true, so the app can say the
+  return was sent by someone this TIN is shared with.
+- Only rows that are `approved` now (paused included) feed the list: the
+  query joins the row with `account_id` of the caller and the approved
+  state in the same statement (D9), and items that arrived more than
+  400 days ago are left out on the upkeep's own bound, so the bound of
+  D46 holds exactly even before the hourly upkeep has run. A confirmation of a return sent through a grant is the
+  owner's, and the grantee's feed never lists it. A paused row's
+  confirmations are listed as the others are.
+- A page is 50 items at most. With more to come, `next_cursor` is the
+  position of the page's last item — its stored time to the microsecond
+  (two confirmations can share a second) and its `id`, joined by `:`, in
+  standard base64 with padding — and the app asks for
+  the next page with `?cursor=<the value as it came>`. At the end of the
+  feed `next_cursor` is null. The app treats a cursor as opaque. A
+  cursor that does not parse to a time and an id is `400 bad_request`,
+  with the same body as any other bad query.
+- On each check the app reads the first page and pages further only
+  until it reaches an item stored more than 10 minutes before the newest
+  `stored_at` it held after its previous check; the margin covers two
+  pushes whose transactions commit out of order. On a `429` it keeps its
+  cursor and goes on after `Retry-After`. It fetches the raw mail only
+  when a person opens one confirmation.
+- `GET /api/bir-confirmations/{id}` answers
+  `{"confirmation": {…}}`, one item in the feed's shape, or `404
+  not_found` — the same body as an id that does not exist — for a
+  confirmation that is not the account's own, for an id of a row no
+  longer approved, and for an id that is no UUID at all.
+
+### 12.2 The raw mail
+
+`GET /api/bir-confirmations/{id}/raw` answers the confirmation's mail as
+the BIR's server sent it — the exact bytes the mail server pushed,
+unsealed, at most 131,072 bytes — with `Content-Type: message/rfc822`
+and no JSON envelope. The app keeps it as the taxpayer's own record.
+`404 not_found` is as in 12.1, a malformed id included.
+
+### 12.3 Errors and the limit
+
+Errors are in the one shape, `{"error":{"code":"…","message":"…"}}`, and
+reuse the closed list's codes: `insufficient_scope`, `account_banned`,
+`bad_request` (a cursor that does not parse), `not_found`,
+`rate_limited`. No feed error is named beyond these. All three answers
+carry `Cache-Control: no-store`, as the tax-profiles answers do. The
+limit is per sign-in, in memory, as the TIN list's: 120 reads in 10
+minutes across 12.1 and 12.2 together; past it `429` with `Retry-After`
+and `rate_limited`. At 120 reads in 10 minutes a first full read covers
+6,000 items, which a firm with many branches could pass in 400 days, so
+the cursor is built to survive a `429` in the middle of a walk.
+
+### 12.4 The cap
+
+A row's confirmations are kept 400 days at most and end with the row
+(design D46), so the feed never grows without end: paging it in full
+walks at most the 400 days the account's approved rows cover.
+
+
+## 13. A copy of each confirmation (S4)
+
+Optional and per row, set only on the website's My TINs behind the web
+session, never from the app; the app reads the state in [the TIN
+list](#the-tin-list) and links there. The rules are D49 to D51 of the
+[1.0.1 design note](design/1.0.1-account-profiles.md). This section is
+the contract the states, times and mails follow.
+
+Where copies come from, said once each:
+
+- The copy exists only where `TIN_MAIL` lets the account see
+  confirmations (section 12). While `TIN_MAIL` holds copies back, or
+  for a practice account, nothing is queued. `TIN_MAIL` is read again
+  at send time, and a queued copy it now holds back is dropped, not
+  kept (D47).
+- A banned account's copy is queued as usual and goes when the ban
+  ends.
+- A paused row still gets copies; only the row ending stops them.
+
+### 13.1 The states
+
+A row's copy is in one of three states, as the TIN list shows it:
+
+- **off**: nothing is stored but the audit;
+- **on**: one address is in force, sealed with the document key, shown
+  everywhere as its hint (`r***@example.com`), never in full;
+- **waiting**: a confirmed change holds a new address, sealed the same
+  way, taking effect 24 hours after it was confirmed; until then the
+  address in force, if any, still gets the copies.
+
+The 24 hours take effect lazily: one conditional `UPDATE`
+(`effective_at <= now()`) promotes the waiting address when the list is
+read, when a confirmation is stored and when a copy is sent, so the TIN
+list, the queueing and the sender never disagree. The hourly upkeep
+runs the same update as tidying. No copy reaches back to confirmations
+stored while the copy was off — and while a change from off is waiting,
+nothing is queued at all.
+
+Turning the copy on or changing its address is the same path: the
+address, then its code. Turning it off takes effect at once and drops a
+change still waiting — a copy already pinned at a failed first try
+sends nothing more. The row ending — removed, revoked, the account
+deleted — ends the copy at once. Ending is an `UPDATE` of the row's
+status, so no cascade fires: the transactions that end a row delete its
+settings row and its unsent sends, and the worker's claim query joins
+the row with `status = 'approved'` (paused included), so a copy queued
+before the end is never sent.
+
+### 13.2 Turning on or changing, in order
+
+Every POST is same-origin. Then, in order:
+
+1. The web session: none, or one that signed in more than 10 minutes ago
+   (`web_sessions.created_at`), signs in first and comes back.
+2. The row is the caller's own and approved, or the answer is as for a
+   row that does not exist. A test TIN's row has no copy (D8); a
+   practice account's neither (D7).
+3. The address: an `@buwiz.com` address is refused. The answer is the
+   same whether or not an account holds it (D27), so the form never
+   tells.
+4. A code is mailed to the new address: always random, of its own
+   purpose, counted towards the address's five an hour with `CODE_TTL`
+   and `CODE_ATTEMPTS` as a sign-in code; codes to addresses without an
+   account draw on their own budget (`NewAddressBudget`), never the
+   sign-in form's. While the code is open the address sits in the
+   code's row in clear, as a sign-in address does. Code rows stay 30
+   days after they were made — the per-address limits read them — so
+   the address sits in clear for 30 days, as a sign-in address does.
+   The new purpose is one the sign-in and deletion paths refuse, as
+   `Purpose` keeps them apart.
+5. Confirming the code needs the same web session that asked for it.
+   The code confirmed, the address is sealed into the settings and the
+   24 hours start. Another change in that time starts them again, for
+   the newest address.
+
+### 13.3 The notices
+
+The confirmation mails a notice naming the new address's hint and where
+on My TINs the copy is turned off, to the account's own address and to
+the copy address in force, if any. Neither subject nor fixed words name
+the TIN (D50).
+
+### 13.4 One copy, once
+
+Each confirmation stored while a copy is on is copied once, through the
+sender of sign-in codes, with the BIR's mail attached as it arrived
+(`message/rfc822`), so its signature can still be checked. The copy's
+subject and fixed words name no TIN, though the attached mail does
+(D51).
+
+One row of `tin_copy_sends` per confirmation keys the copy: it is
+queued in the transaction that stores the confirmation, so storing
+never loses or doubles it. The send itself is an HTTP call no
+transaction can cover, so once-only rests on the sender's idempotency:
+
+- A worker claims a queued copy (`FOR UPDATE SKIP LOCKED`) and records
+  the attempt. At the first attempt it pins the recipient on the send
+  row — the address in force then: "the address in force when the copy
+  is sent" means when it is first tried, and a retry goes to the pinned
+  address, so the body under the key never changes.
+- Before every attempt, not only the first, the worker checks the copy
+  is still on for the row, the row is approved, and `TIN_MAIL` lets the
+  account see confirmations. Fail any, and the copy is dropped, not
+  kept — turning the copy off takes effect at once even for a copy
+  pinned at a failed first try. A ban only defers: the copy waits and
+  goes when it ends.
+- The worker sends with `Idempotency-Key` set to the confirmation's id,
+  then marks the copy sent. A retry reuses the same key and the same
+  body, so the mail service drops a second copy of a send it already
+  took.
+- The keys do not live forever: the sender's documentation —
+  [Resend](https://resend.com/docs/api-reference/emails/send-email),
+  read 2026-12-12 — keeps a key for 24 hours. A copy still unsent 23
+  hours after its `first_attempted_at` stops being retried and raises a
+  staff alert naming ids only, rather than risking a second mail — the
+  hour of margin covers an upkeep running late. A copy that waits out a
+  ban has no attempt yet, so its window has not started.
+
+The push handler tries each copy once after its commit; the hourly
+upkeep retries what is still queued — the failed sends and the copies
+that waited out a ban. Nothing is copied for a confirmation stored
+while the copy was off, and turning the copy back on does not copy what
+came while it was off.

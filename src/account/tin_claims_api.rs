@@ -190,8 +190,17 @@ pub async fn get_profile(
     if let Err(wait) = state.profile_limits.reads.check(bearer.grant_id, OffsetDateTime::now_utc()) {
         return Err(too_many(wait));
     }
-    let Some(mut profile) =
-        claims::api_profile(&state.db, bearer.account.id, claim_id, true, &state.config.account_origin).await?
+    let mail_visible = crate::filing::tin_mail::visible(&state.db, &state.config, bearer.account.id).await?;
+    let Some(mut profile) = claims::api_profile(
+        &state.db,
+        &state.config.document_key,
+        bearer.account.id,
+        claim_id,
+        true,
+        &state.config.account_origin,
+        mail_visible,
+    )
+    .await?
     else {
         return Err(ApiError::not_found().into());
     };
@@ -423,8 +432,17 @@ pub async fn send_for_review(
         .unwrap_or_default();
     claims::submit_stored(&state.db, bearer.account.id, claim_id, names).await.map_err(refusal)?;
     ocr::queue_claim(&state, claim_id).await;
-    let Some(profile) =
-        claims::api_profile(&state.db, bearer.account.id, claim_id, true, &state.config.account_origin).await?
+    let mail_visible = crate::filing::tin_mail::visible(&state.db, &state.config, bearer.account.id).await?;
+    let Some(profile) = claims::api_profile(
+        &state.db,
+        &state.config.document_key,
+        bearer.account.id,
+        claim_id,
+        true,
+        &state.config.account_origin,
+        mail_visible,
+    )
+    .await?
     else {
         return Err(ApiError::not_found().into());
     };

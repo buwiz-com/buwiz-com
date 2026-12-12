@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use anyhow::Context;
+use base64::Engine as _;
 use serde_json::json;
 
 use crate::base::config::MailConfig;
@@ -56,6 +57,11 @@ pub struct Mailer {
     /// Tests only ([`Mailer::recording`]): the notices of verified PIN
     /// resets, kept here, not sent.
     pin_reset_notices: Option<Mutex<Vec<Notice>>>,
+    /// Tests only ([`Mailer::recording`]): the confirmation copies, kept
+    /// here, not sent.
+    copy_mails: Option<Mutex<Vec<CopyMail>>>,
+    /// Tests only: a recording mailer that fails every confirmation copy.
+    failing_copies: AtomicBool,
     /// Tests only: a recording mailer that fails every notice.
     failing: AtomicBool,
     /// Tests only: a recording mailer that fails every new-device mail.
@@ -77,6 +83,20 @@ pub struct Mailer {
     /// How many new-device checks have finished, mail or not: tests wait
     /// on it, as the check runs on its own task.
     new_device_checks: AtomicUsize,
+}
+
+/// A confirmation copy as mailed: the BIR's mail attached as it
+/// arrived (`message/rfc822`, §13.4), the subject and fixed words naming
+/// no TIN (D50).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CopyMail {
+    pub to: String,
+    pub subject: String,
+    pub text: String,
+    /// The idempotency key the send carried: the confirmation's id.
+    pub idempotency_key: String,
+    /// The attachment's bytes — the raw mail.
+    pub attachment: Vec<u8>,
 }
 
 /// A sign-in code an app asked for, as mailed.
@@ -167,6 +187,8 @@ impl Mailer {
             new_devices: None,
             pin_reset_codes: None,
             pin_reset_notices: None,
+            copy_mails: None,
+            failing_copies: AtomicBool::new(false),
             failing: AtomicBool::new(false),
             failing_app_codes: AtomicBool::new(false),
             failing_pin_reset_codes: AtomicBool::new(false),
@@ -190,6 +212,7 @@ impl Mailer {
             new_devices: Some(Mutex::new(Vec::new())),
             pin_reset_codes: Some(Mutex::new(Vec::new())),
             pin_reset_notices: Some(Mutex::new(Vec::new())),
+            copy_mails: Some(Mutex::new(Vec::new())),
             ..Self::new(MailConfig::Log, site_origin)
         }
     }
@@ -310,6 +333,118 @@ impl Mailer {
         self.outbox
             .as_ref()
             .map_or_else(Vec::new, |outbox| outbox.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone())
+    }
+
+    /// The confirmation copies a [`Mailer::recording`] kept, oldest first.
+    pub fn copy_mails(&self) -> Vec<CopyMail> {
+        self.copy_mails
+            .as_ref()
+            .map_or_else(Vec::new, |mails| mails.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone())
+    }
+
+    /// Tests only: a [`Mailer::recording`] fails every confirmation copy
+    /// while `fail`.
+    pub fn fail_copies(&self, fail: bool) {
+        self.failing_copies.store(fail, Ordering::SeqCst);
+    }
+
+    /// The code for turning a copy of BIR confirmations on or changing
+    /// its address (§13.2): the fixed words name no TIN (D50). A
+    /// [`Mailer::recording`] keeps it with the sign-in codes.
+    pub async fn send_copy_code(&self, to: &str, code: &str) -> anyhow::Result<()> {
+        if let Some(codes) = &self.codes {
+            codes.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push((to.into(), code.into()));
+            return Ok(());
+        }
+        let subject = format!("{code} — your Buwiz code");
+        let text = format!(
+            "You asked for a copy of a TIN's BIR confirmations to go to this address.\n\n\
+             {code} is your code. Type it into the TIN's copy box on My TINs within 10 minutes. \
+             It works only in the browser that asked for it.\n\n\
+             If this was not you, someone typed this address on Buwiz — you can ignore this mail.\n\nBuwiz"
+        );
+        match &self.config {
+            MailConfig::Log => {
+                tracing::info!(to, "copy-address code (MAIL_TRANSPORT=log)");
+                Ok(())
+            }
+            MailConfig::Resend { api_key, from } => {
+                self.http
+                    .post("https://api.resend.com/emails")
+                    .timeout(CODE_TIMEOUT)
+                    .bearer_auth(api_key)
+                    .json(&json!({
+                        "from": from,
+                        "to": [to],
+                        "subject": subject,
+                        "text": text,
+                    }))
+                    .send()
+                    .await
+                    .context("mail request failed")?
+                    .error_for_status()
+                    .context("mail provider refused the message")?;
+                Ok(())
+            }
+        }
+    }
+
+    /// The copy of a BIR confirmation (§13.4): the raw mail attached as
+    /// it arrived, `message/rfc822`, the subject and the fixed words
+    /// naming no TIN (D50). `idempotency_key` is the confirmation's id:
+    /// a retry of the same copy carries the same key and the same body,
+    /// so the provider drops a second copy of a send it already took.
+    pub async fn send_confirmation_copy(&self, to: &str, raw_mail: &[u8], idempotency_key: &str) -> anyhow::Result<()> {
+        let subject = "A BIR confirmation for one of your TINs";
+        let text = "The BIR confirmed a return filed for one of your TINs. The confirmation's mail is attached,                     exactly as the BIR's server sent it.
+
+                    You receive this because a copy of this TIN's confirmations goes to this address.                     The copy is set, changed or turned off on My TINs at account.buwiz.com.
+
+                    Buwiz";
+        if let Some(mails) = &self.copy_mails {
+            if self.failing_copies.load(Ordering::SeqCst) {
+                anyhow::bail!("made-up mail failure");
+            }
+            let mail = CopyMail {
+                to: to.into(),
+                subject: subject.into(),
+                text: text.into(),
+                idempotency_key: idempotency_key.into(),
+                attachment: raw_mail.to_vec(),
+            };
+            mails.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push(mail);
+            return Ok(());
+        }
+        match &self.config {
+            MailConfig::Log => {
+                tracing::info!(to, idempotency_key, "confirmation copy (MAIL_TRANSPORT=log)");
+                Ok(())
+            }
+            MailConfig::Resend { api_key, from } => {
+                self.http
+                    .post("https://api.resend.com/emails")
+                    .timeout(CODE_TIMEOUT)
+                    .bearer_auth(api_key)
+                    .header("Idempotency-Key", idempotency_key)
+                    .json(&json!({
+                        "from": from,
+                        "to": [to],
+                        "subject": subject,
+                        "text": text,
+                        "attachments": [{
+                            "filename": "confirmation.eml",
+                            "content": base64::engine::general_purpose::STANDARD.encode(raw_mail),
+                            "content_type": "message/rfc822",
+                        }],
+                    }))
+                    .send()
+                    .await
+                    .context("mail request failed")?
+                    .error_for_status()
+                    .context("mail provider refused the message")?;
+                Ok(())
+            }
+        }
     }
 
     /// A short plain-text notice to one staff address.

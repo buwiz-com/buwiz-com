@@ -892,7 +892,9 @@ back for `name_mismatch` or `tin_mismatch`).
   `need_tin_id`, `need_selfie`, `need_2303` or `need_id`.
 - On a `needs_fix` row: the same, and something must have changed — a
   paper added, replaced or removed, or a name in the body. Nothing
-  changed: `409 fix_needs_change`.
+  changed: `409 fix_needs_change`. Sent back for `blurry` or
+  `wrong_document`, a paper must have been added or replaced since: a
+  name alone answers `409 fix_needs_change` too, with its own message.
 - Names: a name left out of the body is unchanged; `trade_name` null or
   empty means none (the same rule S2's details keep).
 - On a `pending` row: `409 claim_already_pending`; on any other status

@@ -82,6 +82,7 @@ notices! {
     ClaimResent = "claim_resent" => info "Thanks. We will check it again, usually within one business day.",
     NotSentBack = "not_sent_back" => error "This claim is not waiting for a fix.",
     FixNeedsChange = "fix_needs_change" => error "Upload a new file or correct the name before sending it again.",
+    FixNeedsNewFile = "fix_needs_new_file" => error "A photo or document was flagged: upload a new file before sending it again.",
     ClaimMissing = "claim_missing" => error "That claim does not exist.",
     OwnClaim = "own_claim" => error "You cannot decide your own claim.",
     AlreadyDecided = "already_decided" => error "This claim was already decided.",

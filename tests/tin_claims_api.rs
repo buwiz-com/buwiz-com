@@ -1240,3 +1240,34 @@ async fn delete_refuses_a_row_that_carries_a_ticket(db: PgPool) {
         .unwrap();
     assert_eq!(ended, 0, "no ended line was written");
 }
+
+/// The app's send-for-review keeps the website's rule: sent back for a
+/// blurry photo, a name alone is refused (409 `fix_needs_change`, with the
+/// new-file sentence); a paper put since then lets it through.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_flagged_paper_needs_a_new_file_through_the_api(db: PgPool) {
+    let site = Site::new(db);
+    let (ana, _) = site.person("ana@example.test").await;
+    let (_, staff) = site.person(STAFF).await;
+    let app = app_token(&site.db, ana).await;
+    let claim = create(&site, &app, "123456789", "personal").await;
+    put(&site, &app, claim, "tin_id", PNG).await;
+    put(&site, &app, claim, "selfie", PNG).await;
+    send_for_review(&site, &app, claim, json!({})).await;
+    site.post(&format!("/staff/claims/{claim}/decision"), &staff, "decision=fix&reasons=blurry").await;
+
+    let (status, answer) = send_for_review(&site, &app, claim, json!({"registered_name": "SANTOS, ANA"})).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{answer}");
+    assert_eq!(answer["error"]["code"], "fix_needs_change");
+    assert_eq!(
+        answer["error"]["message"],
+        "A photo or document was flagged: upload a new file before sending it again."
+    );
+    let (_, answer) = api_json(&site, Method::GET, &format!("/api/tax-profiles/{claim}"), &app, json!({})).await;
+    assert_eq!(answer["profile"]["status"], "needs_fix");
+
+    put(&site, &app, claim, "selfie", b"\xFF\xD8\xFFnewselfie").await;
+    let (status, answer) = send_for_review(&site, &app, claim, json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["profile"]["status"], "pending");
+}

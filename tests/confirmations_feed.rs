@@ -491,6 +491,14 @@ async fn granted(db: &PgPool, role: &str) -> (Site, Uuid, Uuid, String, Uuid) {
     (site, owner, shared, app, ana)
 }
 
+/// The one row as `GET /api/tax-profiles/{id}` reads it.
+async fn single_row(site: &Site, app: &str, claim: Uuid) -> Value {
+    let (status, body, _) = get(site, app, &format!("/api/tax-profiles/{claim}")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let json: Value = serde_json::from_str(&body).unwrap();
+    json["profile"].clone()
+}
+
 /// The one row of the account's list.
 async fn only_row(site: &Site, app: &str, claim: Uuid) -> Value {
     let profiles = profiles(site, app, "/api/tax-profiles?include=all").await;
@@ -583,16 +591,20 @@ async fn a_granted_test_tin_carries_none(db: PgPool) {
 #[sqlx::test(migrations = "./migrations")]
 async fn staff_mode_judges_the_reader_not_the_owner(db: PgPool) {
     // A staff owner's file grant under TinMail::staff: the non-staff
-    // grantee reads no address; a staff grantee reads it.
+    // grantee reads no address; a staff grantee reads it. Each grantee's
+    // row shares its owner's TIN, as the app makes it.
     let site = site_with(&db, TinMail::Staff);
     let (bea, _) = site.staff_with_role("bea@example.test", "admin").await;
-    let owner = approved(&site.db, bea).await;
-    for (email, expect) in [("ana@example.test", false), ("cora@example.test", true)] {
+    let owner = approved_root(&site.db, bea, ROOT).await;
+    let (dina, _) = site.staff_with_role("dina@example.test", "admin").await;
+    let second_owner = approved_root(&site.db, dina, "222333444").await;
+    for (email, owner_row, root, expect) in
+        [("ana@example.test", owner, ROOT, false), ("cora@example.test", second_owner, "222333444", true)]
+    {
         let (reader, _) = if expect { site.staff_with_role(email, "support").await } else { site.person(email).await };
-        let root = if expect { "222333444" } else { ROOT };
         let shared = add_claim(&site.db, reader, root, "unverified").await;
         sqlx::query("INSERT INTO claim_grants (owner_claim_id, grantee_claim_id, role) VALUES ($1, $2, 'file')")
-            .bind(owner)
+            .bind(owner_row)
             .bind(shared)
             .execute(&site.db)
             .await
@@ -601,6 +613,76 @@ async fn staff_mode_judges_the_reader_not_the_owner(db: PgPool) {
         let row = only_row(&site, &app, shared).await;
         assert_eq!(row.get("confirmation_email").is_some(), expect, "{email}: {row}");
     }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_banned_owner_gives_the_grantee_no_address(db: PgPool) {
+    let (site, owner, shared, app, _) = granted(&db, "file").await;
+    sqlx::query(
+        "UPDATE accounts SET banned_at = now(), banned_by = id, ban_reason = 'Abuse'
+         WHERE id = (SELECT account_id FROM tin_claims WHERE id = $1)",
+    )
+    .bind(owner)
+    .execute(&site.db)
+    .await
+    .unwrap();
+    let row = only_row(&site, &app, shared).await;
+    assert!(row.get("confirmation_email").is_none(), "{row}");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn the_single_row_carries_the_address_as_the_list_does(db: PgPool) {
+    // The truth table read both ways (D15): own approved, own paused,
+    // file grant under an approved unpaused owner, view grant.
+    let site = site_with(&db, TinMail::On);
+    let (ana, _) = site.person("ana@example.test").await;
+    let own = approved(&site.db, ana).await;
+    let app = app_token(&site.db, ana).await;
+    // `single_row` below reads the one-row endpoint.
+    // own approved: both carry it, the same way
+    assert_eq!(
+        single_row(&site, &app, own).await["confirmation_email"],
+        only_row(&site, &app, own).await["confirmation_email"]
+    );
+    assert!(single_row(&site, &app, own).await.get("confirmation_email").is_some());
+    // own paused: both carry it
+    sqlx::query(
+        "UPDATE tin_claims SET paused_at = now(), paused_by = account_id, pause_reason = 'a test pause' WHERE id = $1",
+    )
+    .bind(own)
+    .execute(&site.db)
+    .await
+    .unwrap();
+    assert!(single_row(&site, &app, own).await.get("confirmation_email").is_some());
+    assert!(only_row(&site, &app, own).await.get("confirmation_email").is_some());
+    sqlx::query("UPDATE tin_claims SET paused_at = NULL, paused_by = NULL, pause_reason = NULL WHERE id = $1")
+        .bind(own)
+        .execute(&site.db)
+        .await
+        .unwrap();
+    // file grant under an approved, unpaused owner: both carry it
+    let (bea, _) = site.person("bea@example.test").await;
+    let owner = approved_root(&site.db, bea, "987654321").await;
+    let shared = add_claim(&site.db, ana, "987654321", "unverified").await;
+    sqlx::query("INSERT INTO claim_grants (owner_claim_id, grantee_claim_id, role) VALUES ($1, $2, 'file')")
+        .bind(owner)
+        .bind(shared)
+        .execute(&site.db)
+        .await
+        .unwrap();
+    assert_eq!(
+        single_row(&site, &app, shared).await["confirmation_email"],
+        only_row(&site, &app, shared).await["confirmation_email"]
+    );
+    assert!(single_row(&site, &app, shared).await.get("confirmation_email").is_some());
+    // view grant: neither carries it
+    sqlx::query("UPDATE claim_grants SET role = 'view' WHERE grantee_claim_id = $1")
+        .bind(shared)
+        .execute(&site.db)
+        .await
+        .unwrap();
+    assert!(single_row(&site, &app, shared).await.get("confirmation_email").is_none());
+    assert!(only_row(&site, &app, shared).await.get("confirmation_email").is_none());
 }
 
 #[sqlx::test(migrations = "./migrations")]

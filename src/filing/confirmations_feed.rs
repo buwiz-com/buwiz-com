@@ -70,7 +70,7 @@ impl Row {
         json!({
             "id": self.id,
             "profile_id": self.claim_id,
-            "tin": Tin::parse_any(&self.tin_root, &self.branch_code).map(|tin| tin.to_string()).unwrap_or_default(),
+            "tin": Tin::parse_any(&self.tin_root, &self.branch_code).expect("stored TINs have the shape of one").to_string(),
             "file_name": self.file_name,
             "form_type": self.form_type,
             "period": self.period,
@@ -130,7 +130,7 @@ pub async fn feed(
         None => None,
         Some(raw) => {
             let Some(cursor) = cursor_decode(raw) else {
-                return Err(ApiError::bad_request("bad_request", "the cursor does not read"));
+                return Err(ApiError::bad_request("bad_request", "This page marker is not one Buwiz gave."));
             };
             Some(cursor)
         }

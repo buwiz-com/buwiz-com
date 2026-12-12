@@ -209,10 +209,12 @@ row also carries:
 13](#13-a-copy-of-each-confirmation-s4)). Each `include=all` row that
 carries `confirmation_email` also carries `copy`, the state of the copy
 of the row's BIR confirmations to an email address of the owner's
-choice, set on My TINs. Where no copy can exist — a grantee's row, a
-test TIN's, a row `TIN_MAIL` hides — `copy` is omitted, exactly where
-`confirmation_email` is absent, so the app never offers to turn a copy
-on where the website would refuse:
+choice, set on My TINs — but only where the row is approved on its own
+review, paused or not. The copy is the owner's setting: a row shared
+with the reader never carries it, even when a live `file` grant gives
+the row the address. Where no copy can exist — a grantee's row, a test
+TIN's, a row `TIN_MAIL` hides — `copy` is omitted, so the app never
+offers to turn a copy on where the website would refuse:
 
 - `{"state": "off"}` — no copy is made;
 - `{"state": "on", "hint": "r***@example.com"}` — copies go to the
@@ -224,7 +226,7 @@ on where the website would refuse:
 
 The row never carries the address itself. Where the app shows the state
 it links to My TINs, the only place the copy is set. A grantee never
-sees the owner's copy: the field is simply absent on shared rows.
+sees the owner's copy: the field is absent on every shared row.
 
 The no-include and `include=pending` lists are exactly as before: no
 sharing fields, no shared TINs added.

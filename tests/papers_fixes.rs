@@ -812,3 +812,52 @@ async fn a_failed_upload_with_the_cleanup_finishes_promptly_on_a_small_pool(db: 
     .await;
     assert!(finished.is_ok(), "a failed upload held the pool");
 }
+
+/// A fix sent back for a blurry photo or a wrong document must carry a new
+/// file: a name change alone is refused with its own notice and changes
+/// nothing; with a new file it goes through. Sent back for the name alone,
+/// a new name is enough. (A file replaced on the files page since the send
+/// back counts too: `tests/claims.rs`, the files page test.)
+#[sqlx::test(migrations = "./migrations")]
+async fn a_flagged_paper_needs_a_new_file(db: PgPool) {
+    let (_objects, store) = FakeObjects::start().await;
+    let site = Site::with_store(db, store);
+    let (ana, cookie) = site.person("ana@example.test").await;
+    let (_, staff) = site.person(STAFF).await;
+    let parts = [
+        ("kind", Text("personal")),
+        ("tin", Text("123456789")),
+        ("registered_name", Text("Ana Santos")),
+        ("tin_id", File("id.png", PNG)),
+        ("selfie", File("me.png", PNG)),
+    ];
+    site.upload("/tins/claims", &cookie, &parts).await;
+    let claim = site.newest_claim(ana).await;
+    let decide = format!("/staff/claims/{claim}/decision");
+    let resend = format!("/tins/claims/{claim}/resend");
+    let fix_page = format!("/tins/claims/{claim}/fix");
+    site.post(&decide, &staff, "decision=fix&reasons=wrong_document").await;
+
+    let renamed = [("registered_name", Text("SANTOS, ANA"))];
+    assert_eq!(
+        location(&site.upload(&resend, &cookie, &renamed).await),
+        format!("{fix_page}?notice=fix_needs_new_file")
+    );
+    assert_eq!(site.claim_status(claim).await, "needs_fix");
+    let name: String = sqlx::query_scalar("SELECT registered_name FROM tin_claims WHERE id = $1")
+        .bind(claim)
+        .fetch_one(&site.db)
+        .await
+        .unwrap();
+    assert_eq!(name, "Ana Santos", "the refused fix changed the name");
+    let page = text(site.get(&format!("{fix_page}?notice=fix_needs_new_file"), &cookie).await).await;
+    assert!(page.contains("A photo or document was flagged: upload a new file before sending it again."), "{page}");
+
+    let fixed = [("registered_name", Text("SANTOS, ANA")), ("tin_id", File("right.png", PNG))];
+    assert_eq!(location(&site.upload(&resend, &cookie, &fixed).await), "/tins?notice=claim_resent");
+
+    site.post(&decide, &staff, "decision=fix&reasons=name_mismatch").await;
+    assert_eq!(site.claim_status(claim).await, "needs_fix");
+    let renamed = [("registered_name", Text("Ana Santos"))];
+    assert_eq!(location(&site.upload(&resend, &cookie, &renamed).await), "/tins?notice=claim_resent");
+}

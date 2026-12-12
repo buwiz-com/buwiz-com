@@ -229,6 +229,7 @@ fn notice_refusal(notice: Notice) -> Refusal {
         | Notice::ClaimAlreadyPending
         | Notice::FileRequired
         | Notice::FixNeedsChange
+        | Notice::FixNeedsNewFile
         | Notice::NeedTinId
         | Notice::NeedSelfie
         | Notice::Need2303
@@ -237,8 +238,13 @@ fn notice_refusal(notice: Notice) -> Refusal {
         // closed list of section 8.7 knows no photos-only code.
         _ => StatusCode::BAD_REQUEST,
     };
-    // Photos-only reads as file_type in the API's closed list.
-    let code = if notice == Notice::PhotosOnly { "file_type" } else { notice.code() };
+    // Photos-only reads as file_type in the API's closed list, and a fix
+    // that needs a new file as fix_needs_change, with its own sentence.
+    let code = match notice {
+        Notice::PhotosOnly => "file_type",
+        Notice::FixNeedsNewFile => "fix_needs_change",
+        _ => notice.code(),
+    };
     Refusal::Api(ApiError::Refused { status, code, message: notice.message().to_owned() })
 }
 

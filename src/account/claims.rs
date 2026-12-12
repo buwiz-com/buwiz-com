@@ -221,6 +221,17 @@ pub const FIX_REASONS: &[(&str, &str, &str)] = &[
     ),
 ];
 
+/// The reasons that flag a paper itself. A fix sent back for one must carry
+/// at least one file uploaded since it was sent back, here or on the files
+/// page, so the flagged paper cannot simply go back with a new name. The
+/// reasons are claim-wide (they do not say which paper), so any new file
+/// counts.
+const REASONS_NEEDING_A_FILE: &[&str] = &["blurry", "wrong_document"];
+
+fn needs_a_new_file(reasons: &[String]) -> bool {
+    reasons.iter().any(|reason| REASONS_NEEDING_A_FILE.contains(&reason.as_str()))
+}
+
 pub fn fix_reason(code: &str) -> Option<(&'static str, &'static str)> {
     FIX_REASONS.iter().find(|(known, ..)| *known == code).map(|(_, label, message)| (*label, *message))
 }
@@ -582,15 +593,17 @@ pub async fn resend(
     let mut tx = db.begin().await?;
     // Files replaced on the claim's files page since it was sent back count
     // as a change.
-    let row: Option<(String, String, String, Option<String>, bool)> = sqlx::query_as(
-        "SELECT status, kind, registered_name, trade_name, coalesce(files_changed_at > sent_back_at, false)
+    let row: Option<(String, String, String, Option<String>, bool, Vec<String>, bool)> = sqlx::query_as(
+        "SELECT status, kind, registered_name, trade_name, coalesce(files_changed_at > sent_back_at, false),
+             fix_reasons, EXISTS (SELECT 1 FROM claim_documents d WHERE d.claim_id = tin_claims.id
+                 AND d.purged_at IS NULL AND d.created_at > tin_claims.sent_back_at)
          FROM tin_claims WHERE id = $1 AND account_id = $2 FOR UPDATE",
     )
     .bind(claim_id)
     .bind(account_id)
     .fetch_optional(&mut *tx)
     .await?;
-    let Some((status, kind, old_name, old_trade, files_changed)) = row else {
+    let Some((status, kind, old_name, old_trade, files_changed, reasons, new_file_since)) = row else {
         return Err(SubmitError::Invalid(Notice::ClaimMissing));
     };
     if status != "needs_fix" {
@@ -631,6 +644,9 @@ pub async fn resend(
     check_required(kind, &after).map_err(SubmitError::Invalid)?;
     if no_new_files && !files_changed && registered_name == old_name && trade_name == old_trade {
         return Err(SubmitError::Invalid(Notice::FixNeedsChange));
+    }
+    if no_new_files && !new_file_since && needs_a_new_file(&reasons) {
+        return Err(SubmitError::Invalid(Notice::FixNeedsNewFile));
     }
     let purged: Vec<Option<String>> = sqlx::query_scalar(
         "UPDATE claim_documents SET ciphertext = NULL, nonce = NULL, purged_at = now()
@@ -1865,15 +1881,17 @@ pub async fn submit_stored(
     names: SubmitNames,
 ) -> Result<(), SubmitError> {
     let mut tx = db.begin().await?;
-    let row: Option<(String, String, String, Option<String>, bool)> = sqlx::query_as(
-        "SELECT status, kind, registered_name, trade_name, coalesce(files_changed_at > sent_back_at, false)
+    let row: Option<(String, String, String, Option<String>, bool, Vec<String>, bool)> = sqlx::query_as(
+        "SELECT status, kind, registered_name, trade_name, coalesce(files_changed_at > sent_back_at, false),
+             fix_reasons, EXISTS (SELECT 1 FROM claim_documents d WHERE d.claim_id = tin_claims.id
+                 AND d.purged_at IS NULL AND d.created_at > tin_claims.sent_back_at)
          FROM tin_claims WHERE id = $1 AND account_id = $2 FOR UPDATE",
     )
     .bind(claim_id)
     .bind(account_id)
     .fetch_optional(&mut *tx)
     .await?;
-    let Some((status, kind, old_name, old_trade, files_changed)) = row else {
+    let Some((status, kind, old_name, old_trade, files_changed, reasons, new_file_since)) = row else {
         return Err(SubmitError::Invalid(Notice::ClaimMissing));
     };
     if status == "pending" {
@@ -1897,6 +1915,9 @@ pub async fn submit_stored(
     check_required_present(kind, &present).map_err(SubmitError::Invalid)?;
     if status == "needs_fix" && !files_changed && registered_name == old_name && trade_name == old_trade {
         return Err(SubmitError::Invalid(Notice::FixNeedsChange));
+    }
+    if status == "needs_fix" && !new_file_since && needs_a_new_file(&reasons) {
+        return Err(SubmitError::Invalid(Notice::FixNeedsNewFile));
     }
     sqlx::query(
         "UPDATE tin_claims SET status = 'pending', registered_name = $2, trade_name = $3,

@@ -3131,3 +3131,36 @@ mod tests {
         assert_eq!(clean_filename("///"), "document");
     }
 }
+
+#[cfg(test)]
+mod confirmation_email_tests {
+    use super::*;
+
+    /// The builder itself keeps the TIN-bearing address away from masked
+    /// scopes: `full` false with mail visible still gives no
+    /// confirmation_email. (Over HTTP the pair cannot happen, so this is
+    /// a unit test, not a site test.)
+    #[test]
+    fn full_false_with_mail_visible_gives_no_address() {
+        let row = ListedClaim {
+            id: Uuid::new_v4(),
+            tin_root: "123456789".into(),
+            branch_code: "00000".into(),
+            registered_name: "Juan".into(),
+            trade_name: None,
+            status: "approved".into(),
+            paused: false,
+            decided_at: None,
+            fix_reasons: Vec::new(),
+            fix_note: None,
+        };
+        let standing = gate::classify(row.id, &row.status, row.paused, &row.fix_reasons);
+        assert!(matches!(standing, gate::Standing::Sendable { .. }), "an approved row is Sendable");
+        let mut json = serde_json::json!({});
+        confirmation_email(&mut json, &standing, &row, false, true, None);
+        assert!(json.get("confirmation_email").is_none(), "masked: no address, {json}");
+        let mut json = serde_json::json!({});
+        confirmation_email(&mut json, &standing, &row, true, true, None);
+        assert!(json.get("confirmation_email").is_some(), "full: the address, {json}");
+    }
+}

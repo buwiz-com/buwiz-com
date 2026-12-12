@@ -268,9 +268,10 @@ async fn a_cursor_outside_every_range_is_bad_request_not_a_500(db: PgPool) {
     let encode = |micros: i128| {
         base64::engine::general_purpose::STANDARD.encode(format!("{micros}:{}", Uuid::new_v4())).replace('=', "")
     };
-    // 36 digits of microseconds overflow any multiplication; a time before
-    // 4713 BC is outside what Postgres holds. Both are bad_request, never 500.
-    let huge = "1".repeat(36).parse::<i128>().unwrap();
+    // 38 nines fit an i128 but overflow it times 1,000: checked_mul says
+    // None. A time before 4713 BC parses and multiplies fine, then fails
+    // the timestamptz range. Both decode to None: bad_request, never 500.
+    let huge = "9".repeat(38).parse::<i128>().unwrap();
     let before_postgres = -211_438_080_000_000_000i128; // well before 4713 BC in microseconds
     for cursor in [encode(huge), encode(before_postgres)] {
         let (status, body, _) = get(&site, &app, &format!("/api/bir-confirmations?cursor={cursor}")).await;
@@ -283,9 +284,10 @@ async fn a_cursor_outside_every_range_is_bad_request_not_a_500(db: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn the_masked_list_never_carries_the_address(db: PgPool) {
-    // `full` false with mail visible: no confirmation_email, the builder
-    // itself keeps the TIN-bearing address away from masked scopes.
+async fn the_plain_list_carries_no_address_and_the_full_list_does(db: PgPool) {
+    // `/api/tax-profiles` without include=all never carries the address;
+    // include=all does. (`full` false with mail visible cannot come over
+    // HTTP, so the builder's own gate is unit-tested in claims.rs.)
     let site = site_with(&db, TinMail::On);
     let (ana, _) = site.person("ana@example.test").await;
     approved(&site.db, ana).await;

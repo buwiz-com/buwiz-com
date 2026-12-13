@@ -127,11 +127,13 @@ pub enum Kind {
     TarGz,
     /// The Linux install script, `curl … | sh`; always `universal`.
     Sh,
+    /// The Android package, offered as a direct file beside Google Play.
+    Apk,
 }
 
 impl Kind {
-    const ALL: [Kind; 8] =
-        [Kind::Dmg, Kind::Msi, Kind::Exe, Kind::AppImage, Kind::Deb, Kind::Rpm, Kind::TarGz, Kind::Sh];
+    const ALL: [Kind; 9] =
+        [Kind::Dmg, Kind::Msi, Kind::Exe, Kind::AppImage, Kind::Deb, Kind::Rpm, Kind::TarGz, Kind::Sh, Kind::Apk];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -143,6 +145,7 @@ impl Kind {
             Kind::Rpm => "rpm",
             Kind::TarGz => "targz",
             Kind::Sh => "sh",
+            Kind::Apk => "apk",
         }
     }
 
@@ -160,6 +163,7 @@ impl Kind {
             Kind::Rpm => "Fedora, Red Hat, openSUSE (.rpm)",
             Kind::TarGz => "Any Linux (.tar.gz)",
             Kind::Sh => "Install script (.sh)",
+            Kind::Apk => "Android app (.apk)",
         }
     }
 
@@ -169,6 +173,7 @@ impl Kind {
             Kind::Dmg => Platform::Mac,
             Kind::Msi | Kind::Exe => Platform::Windows,
             Kind::AppImage | Kind::Deb | Kind::Rpm | Kind::TarGz | Kind::Sh => Platform::Linux,
+            Kind::Apk => Platform::Android,
         }
     }
 }
@@ -195,6 +200,10 @@ pub struct File {
     pub sha256: String,
     /// `{DOWNLOADS_URL}/releases/v{version}/{name}`.
     pub url: String,
+    /// This file's own version label when the manifest carries one: a file
+    /// added to a version's folder later can belong to another version,
+    /// and the page says this instead of the release's.
+    pub version_label: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -213,6 +222,8 @@ struct Entry {
     file: String,
     size: u64,
     sha256: String,
+    #[serde(default)]
+    version: Option<String>,
 }
 
 impl File {
@@ -253,6 +264,10 @@ impl Release {
                     tracing::warn!(file = entry.file, "latest.json: left out a file with a bad name or SHA-256");
                     return None;
                 }
+                if entry.version.as_deref().is_some_and(|label| !is_version_label(label)) {
+                    tracing::warn!(file = entry.file, "latest.json: left out a file with a bad version label");
+                    return None;
+                }
                 Some(File {
                     platform,
                     arch,
@@ -261,6 +276,7 @@ impl Release {
                     name: entry.file,
                     size: entry.size,
                     sha256: entry.sha256.to_ascii_lowercase(),
+                    version_label: entry.version,
                 })
             })
             .collect();
@@ -308,6 +324,11 @@ fn rank(file: &File) -> (usize, usize) {
         ),
         Platform::Android | Platform::Ios => (arch(&[Arch::Universal, Arch::Arm64, Arch::X64]), 0),
     }
+}
+
+/// A file's own version label: one short line of printable ASCII.
+fn is_version_label(raw: &str) -> bool {
+    (1..=40).contains(&raw.len()) && raw.bytes().all(|b| (0x20..=0x7e).contains(&b))
 }
 
 /// `MAJOR.MINOR.PATCH`, digits only.
@@ -682,6 +703,46 @@ mod tests {
         ]);
         assert_eq!(release.files.len(), 1);
         assert_eq!(release.files[0].name, "buwiz_1.2.0_amd64.deb");
+    }
+
+    #[test]
+    fn an_apk_entry_reads_with_its_own_version_label() {
+        let mut apk = entry("android", "universal", "apk", "eBIRForms-Android-1.0.0-33.apk");
+        apk["version"] = serde_json::json!("1.0.0 (33)");
+        let release = release(vec![apk]);
+        assert_eq!(release.files.len(), 1);
+        let file = &release.files[0];
+        assert_eq!((file.platform, file.arch, file.kind), (Platform::Android, Arch::Universal, Kind::Apk));
+        assert_eq!(file.version_label.as_deref(), Some("1.0.0 (33)"));
+        assert_eq!(file.url, "https://downloads.buwiz.com/releases/v1.2.0/eBIRForms-Android-1.0.0-33.apk");
+        assert_eq!(Kind::Apk.name(), "apk");
+        assert_eq!(Kind::Apk.label(), "Android app (.apk)");
+        assert_eq!(Kind::Apk.platform(), Platform::Android);
+        assert_eq!(Kind::from_name("apk"), Some(Kind::Apk));
+        assert_eq!(file.route(), "/download/android?kind=apk");
+    }
+
+    #[test]
+    fn an_apk_on_another_platform_or_a_bad_label_is_skipped() {
+        let mut wrong_platform = entry("linux", "x64", "apk", "app.apk");
+        wrong_platform["version"] = serde_json::json!("1.0.0");
+        for bad in ["", "1.0.0\n1.0.1", "a very long version label that no file should ever carry", "1.0.0\t33"] {
+            let mut entry_bad = entry("android", "universal", "apk", "app.apk");
+            entry_bad["version"] = serde_json::json!(bad);
+            let release =
+                release(vec![entry_bad, wrong_platform.clone(), entry("linux", "x64", "deb", "buwiz_1.2.0_amd64.deb")]);
+            assert_eq!(release.files.len(), 1, "{bad:?}");
+            assert_eq!(release.files[0].kind, Kind::Deb, "{bad:?}");
+        }
+        // No label at all: the file reads with none.
+        let unlabeled = release(vec![entry("android", "universal", "apk", "app.apk")]);
+        assert_eq!(unlabeled.files[0].version_label, None);
+        // An empty string is left out: it would erase the release's version.
+        let mut empty = entry("android", "universal", "apk", "app.apk");
+        empty["version"] = serde_json::json!("");
+        let with_deb = release(vec![empty, entry("linux", "x64", "deb", "b.deb")]);
+        assert_eq!(with_deb.files.len(), 1);
+        assert_eq!(with_deb.files[0].kind, Kind::Deb);
     }
 
     #[test]

@@ -246,6 +246,68 @@ def parse_required_platforms(raw: str) -> set[str]:
     return required
 
 
+
+EXTRA_PLATFORMS = {"macos", "windows", "linux", "android", "ios"}
+EXTRA_KINDS = {"dmg", "msi", "exe", "appimage", "deb", "rpm", "targz", "sh", "apk"}
+EXTRA_KIND_PLATFORMS = {
+    "dmg": {"macos"},
+    "msi": {"windows"},
+    "exe": {"windows"},
+    "appimage": {"linux"},
+    "deb": {"linux"},
+    "rpm": {"linux"},
+    "targz": {"linux"},
+    "sh": {"linux"},
+    "apk": {"android"},
+}
+EXTRA_ARCHES = {"arm64", "x64", "universal"}
+EXTRA_REQUIRED_KEYS = ("repo", "tag", "asset", "file", "platform", "arch", "kind", "size", "sha256")
+VERSION_LABEL_PATTERN = re.compile(r"^[\x20-\x7e]{1,40}$")
+SHA256_EXACT = re.compile(r"^[0-9a-f]{64}$")
+
+
+def parse_extra_file(raw: str) -> dict[str, Any]:
+    """One extra file for the version's folder, as a JSON object naming its
+    source release asset and its manifest facts. Size and SHA-256 are
+    required: the copy is refused unless the downloaded bytes match both."""
+    if not raw:
+        return {}
+    try:
+        spec = json.loads(raw)
+    except json.JSONDecodeError as error:
+        raise PublishError(f"--extra-file is not a JSON object: {error}") from error
+    if not isinstance(spec, dict):
+        raise PublishError("--extra-file is not a JSON object")
+    for key in EXTRA_REQUIRED_KEYS:
+        if key not in spec:
+            raise PublishError(f"--extra-file misses required key: {key}")
+    unknown = sorted(set(spec) - set(EXTRA_REQUIRED_KEYS) - {"version"})
+    if unknown:
+        raise PublishError("--extra-file has unknown keys: " + ", ".join(unknown))
+    for key in ("repo", "tag", "asset", "file", "platform", "arch", "kind"):
+        if not isinstance(spec[key], str) or not spec[key]:
+            raise PublishError(f"--extra-file {key} must be a non-empty string")
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", spec["repo"]):
+        raise PublishError("--extra-file repo must be in owner/name form")
+    validate_plain_file_name(spec["asset"])
+    validate_plain_file_name(spec["file"])
+    if spec["platform"] not in EXTRA_PLATFORMS:
+        raise PublishError("--extra-file platform is not one this server knows")
+    if spec["kind"] not in EXTRA_KINDS:
+        raise PublishError("--extra-file kind is not one this server knows")
+    if spec["platform"] not in EXTRA_KIND_PLATFORMS[spec["kind"]]:
+        raise PublishError(f"--extra-file kind {spec['kind']} does not install on {spec['platform']}")
+    if spec["arch"] not in EXTRA_ARCHES:
+        raise PublishError("--extra-file arch is not arm64, x64 or universal")
+    if not isinstance(spec["size"], int) or isinstance(spec["size"], bool) or spec["size"] <= 0:
+        raise PublishError("--extra-file size must be a positive integer")
+    if not SHA256_EXACT.fullmatch(spec["sha256"]):
+        raise PublishError("--extra-file sha256 must be 64 lowercase hex digits")
+    if "version" in spec and (not isinstance(spec["version"], str) or not VERSION_LABEL_PATTERN.fullmatch(spec["version"])):
+        raise PublishError("--extra-file version must be one short line of printable ASCII")
+    return spec
+
+
 def missing_required_defaults(files: list[dict[str, Any]], required: set[str]) -> list[str]:
     missing = []
     for platform in sorted(required):
@@ -264,8 +326,10 @@ def publish_downloads(
     make_latest: bool = False,
     dry_run: bool = False,
     require: str = "",
+    extra_file: str = "",
 ) -> dict[str, Any]:
     version = validate_tag(tag)
+    extra = parse_extra_file(extra_file)
     endpoint = None if dry_run else require_r2_environment()
     release = release_assets(tag, repo)
     assets = release["assets"]
@@ -310,6 +374,27 @@ def publish_downloads(
             }
             files.append(entry)
             local_files.append({"entry": entry, "path": path})
+
+        if extra:
+            extra_path = download_release_asset(extra["tag"], extra["repo"], extra["asset"], root)
+            size = extra_path.stat().st_size
+            if size != extra["size"]:
+                raise PublishError(f"extra file {extra['asset']} is {size} bytes, not the expected {extra['size']}")
+            digest = sha256_file(extra_path)
+            if digest != extra["sha256"]:
+                raise PublishError(f"extra file {extra['asset']} has SHA-256 {digest}, not the expected {extra['sha256']}")
+            extra_entry = {
+                "platform": extra["platform"],
+                "arch": extra["arch"],
+                "kind": extra["kind"],
+                "file": extra["file"],
+                "size": size,
+                "sha256": digest,
+            }
+            if "version" in extra:
+                extra_entry["version"] = extra["version"]
+            files.append(extra_entry)
+            local_files.append({"entry": extra_entry, "path": extra_path})
 
         manifest = {
             "version": version,
@@ -387,9 +472,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--make-latest", action="store_true", help="copy the manifest to ebirforms/latest.json")
     parser.add_argument("--require", default="", help="comma-separated platforms whose default installers are required before make-latest")
     parser.add_argument("--dry-run", action="store_true", help="print the manifest and planned keys without uploading")
+    parser.add_argument(
+        "--extra-file",
+        default="",
+        help="JSON object: one extra file for the version's folder, copied from a named release asset "
+        "(keys repo, tag, asset, file, platform, arch, kind, size, sha256, optional version)",
+    )
     args = parser.parse_args(argv)
     try:
-        result = publish_downloads(args.tag, args.repo, make_latest=args.make_latest, dry_run=args.dry_run, require=args.require)
+        result = publish_downloads(
+            args.tag, args.repo, make_latest=args.make_latest, dry_run=args.dry_run, require=args.require, extra_file=args.extra_file
+        )
     except PublishError as error:
         print(str(error), file=sys.stderr)
         return 1

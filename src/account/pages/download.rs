@@ -121,6 +121,12 @@ fn desktop(platform: Option<Platform>) -> bool {
     matches!(platform, Some(Platform::Mac | Platform::Windows | Platform::Linux))
 }
 
+/// Android offers its APK as a direct file beside Google Play; iOS stays
+/// store-only.
+fn has_files(platform: Option<Platform>) -> bool {
+    desktop(platform) || platform == Some(Platform::Android)
+}
+
 /// One platform: its official store badge first when live, then installer
 /// facts on desktop only.
 #[component]
@@ -135,7 +141,7 @@ async fn platform_card(
 ) -> Result<impl View> {
     let store = platform.and_then(downloads::store_for).filter(|store| store.link(&stores).live);
     let store_href = platform.map(|platform| format!("/download/{}", platform.slug()));
-    let installer = desktop(platform)
+    let installer = has_files(platform)
         .then(|| {
             release.as_deref().zip(platform).and_then(|(release, platform)| {
                 let (file, mut href) = main_file(release, platform)?;
@@ -184,6 +190,9 @@ async fn platform_card(
                     )
                 }
             } else if let Some((file, href, others, version)) = installer {
+                if platform == Some(Platform::Android) {
+                    <p class="dl-soon">(coming)</p>
+                }
                 installer_details(
                     file: file,
                     href: href,
@@ -237,7 +246,7 @@ async fn installer_details(
                 (button)
             </a>
         }
-        <p class="dl-facts">(format!("Version {version} · {} · {}", short_label(&file), size(file.size)))</p>
+        <p class="dl-facts">(format!("Version {} · {} · {}", file.version_label.as_deref().unwrap_or(&version), short_label(&file), size(file.size)))</p>
         <p class="dl-sha"><span>"SHA-256"</span> <code>(file.sha256.clone())</code></p>
         if script {
             install_line(origin: forms_origin)
@@ -263,6 +272,7 @@ fn short_label(file: &File) -> String {
         Kind::Rpm => ".rpm",
         Kind::TarGz => ".tar.gz",
         Kind::Sh => "Install script",
+        Kind::Apk => ".apk",
     };
     match file.arch {
         Arch::Universal => kind.to_owned(),

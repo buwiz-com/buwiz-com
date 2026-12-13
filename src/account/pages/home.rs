@@ -350,12 +350,13 @@ fn download_button(release: Option<&Release>, device: Option<Device>, stores: &S
     };
     let store_live = downloads::store_link(platform, stores).is_some_and(|store| store.live);
     // `/download/linux` is the x64 deb; the other installers are whatever
-    // `pick` gives. Phones have no direct installer: their stores alone count.
+    // `pick` gives. Android has its APK as a direct file; iOS's store alone counts.
     let installer = match platform {
         Platform::Linux => {
             release.is_some_and(|release| release.pick(Platform::Linux, Some(Kind::Deb), Some(Arch::X64)).is_some())
         }
-        Platform::Android | Platform::Ios => false,
+        Platform::Android => release.is_some_and(|release| release.pick(platform, None, None).is_some()),
+        Platform::Ios => false,
         _ => release.is_some_and(|release| release.pick(platform, None, None).is_some()),
     };
     let label = match platform {

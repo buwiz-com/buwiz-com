@@ -12,6 +12,13 @@ on:
         required: false
         type: boolean
         default: false
+      extra_file:
+        description: >-
+          Optional JSON object for one extra file added to this version's folder from a named release asset:
+          {"repo":"owner/name","tag":"release-tag","asset":"name.apk","file":"name.apk","platform":"android","arch":"universal","kind":"apk","version":"1.0.0 (33)","size":171363052,"sha256":"..."}
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -55,9 +62,13 @@ jobs:
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           INPUT_TAG: ${{ inputs.tag }}
           INPUT_MAKE_LATEST: ${{ inputs.make_latest }}
+          INPUT_EXTRA_FILE: ${{ inputs.extra_file }}
         run: |
           args=(--tag "$INPUT_TAG" --require macos,windows,linux)
           if [ "$INPUT_MAKE_LATEST" = "true" ]; then
             args+=(--make-latest)
+          fi
+          if [ -n "$INPUT_EXTRA_FILE" ]; then
+            args+=(--extra-file "$INPUT_EXTRA_FILE")
           fi
           python3 scripts/publish_ebirforms_downloads.py "${args[@]}"

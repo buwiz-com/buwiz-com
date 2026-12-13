@@ -96,10 +96,9 @@ fn robots_txt(host: &str, origin: &str) -> String {
 }
 
 /// `pages` at `origin`, and the download page once a store link is live or
-/// a desktop release exists.
+/// any installer release exists.
 fn sitemap_xml(origin: &str, pages: &[(&str, &str)], release: Option<&Release>, store_live: bool) -> String {
-    let desktop_release = release.is_some_and(Release::has_desktop_file);
-    let download = (store_live || desktop_release).then(|| {
+    let download = (store_live || release.is_some()).then(|| {
         let lastmod = release
             .and_then(|release| release.published_at)
             .map_or_else(|| pages[0].1.to_owned(), |at| at.date().to_string());

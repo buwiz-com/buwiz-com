@@ -263,7 +263,7 @@ async fn platform_redirects_follow_each_live_store_and_count_store_clicks(db: Pg
     let file = |name: &str| format!("{url}/releases/v1.2.0/{name}");
     let apple = "https://apps.apple.com/ph/app/ebirforms/id6767850225";
     let microsoft = "https://apps.microsoft.com/detail/9N1V7GD74NBG";
-    let play = "https://play.google.com/store/apps/details?id=dev.goldcoders.bir";
+    let play = "https://play.google.com/store/apps/details?id=com.buwiz.ebirforms";
     let site = Site::with_downloads(db.clone(), &url);
     assert_redirects(
         &site,
@@ -280,8 +280,11 @@ async fn platform_redirects_follow_each_live_store_and_count_store_clicks(db: Pg
     let apple_off = Site::with_downloads_config(db.clone(), &url, |config| config.stores.app_store.live = false);
     assert_redirects(&apple_off, &[("/download/ios", "/download#ios".into())]).await;
     let play_on = Site::with_downloads_config(db.clone(), &url, |config| config.stores.google_play.live = true);
-    assert_redirects(&play_on, &[("/download/android", play.into()), ("/download/android?kind=apk", play.into())])
-        .await;
+    assert_redirects(
+        &play_on,
+        &[("/download/android", play.into()), ("/download/android?kind=apk", "/download#android".into())],
+    )
+    .await;
     let microsoft_off =
         Site::with_downloads_config(db.clone(), &url, |config| config.stores.microsoft_store.live = false);
     assert_redirects(&microsoft_off, &[("/download/windows", file("Buwiz-1.2.0-windows-x64-setup.exe"))]).await;
@@ -449,7 +452,7 @@ async fn the_android_apk_is_a_direct_file_with_its_own_version_label(db: PgPool)
     // While Google Play is not live the bare route hands the file out, and
     // an explicit ask does so on a live store too.
     assert_redirects(&site, &[("/download/android", apk.clone()), ("/download/android?kind=apk", apk.clone())]).await;
-    let play = "https://play.google.com/store/apps/details?id=dev.goldcoders.bir";
+    let play = "https://play.google.com/store/apps/details?id=com.buwiz.ebirforms";
     let play_on = Site::with_downloads_config(db.clone(), &url, |config| config.stores.google_play.live = true);
     assert_redirects(
         &play_on,
@@ -503,6 +506,13 @@ async fn the_android_apk_is_a_direct_file_with_its_own_version_label(db: PgPool)
         downloads::totals(&db, downloads::APP).await.unwrap(),
         vec![Total { platform: Platform::Android, arch: Arch::Universal, kind: Kind::Apk, count: 1 }]
     );
+    let version: String = sqlx::query_scalar(
+        "SELECT version FROM download_counts WHERE platform = 'android' AND arch = 'universal' AND kind = 'apk'",
+    )
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert_eq!(version, "1.0.0 (33)");
 }
 
 /// The download page's platform cards, each up to its end.
@@ -581,8 +591,8 @@ async fn the_download_page_lists_the_release_and_highlights_the_visitors_platfor
     );
     assert!(windows.contains("Version 1.2.0 · .exe · x64 · 60.0 MB"), "{windows}");
 
-    // Phones are store-only: the live App Store is a badge, Google Play is
-    // hidden until live, and neither card offers an installer.
+    // Without an APK in the manifest, the live App Store is a badge, Google
+    // Play is hidden until live, and neither phone card offers an installer.
     let ios = card(&cards, "iOS");
     assert_eq!(ios.matches("<a ").count(), 1, "store only: {ios}");
     assert!(
@@ -845,6 +855,28 @@ async fn download_is_noindex_and_out_of_the_sitemap_without_a_live_store_or_desk
 async fn a_desktop_release_makes_download_indexable_without_a_live_store(db: PgPool) {
     let (releases, url) = FakeReleases::start().await;
     releases.set_own_latest(&latest_json(&[]));
+    let site = Site::with_downloads_config(db, &url, |config| {
+        config.stores.app_store.live = false;
+        config.stores.mac_app_store.live = false;
+        config.stores.microsoft_store.live = false;
+        config.stores.google_play.live = false;
+    });
+
+    let page = text(download_from(&site, "/download").await).await;
+    assert!(!page.contains(r#"<meta name="robots" content="noindex">"#), "{page}");
+    let sitemap = text(site.on_host(FORMS_HOST, "/sitemap.xml").await).await;
+    assert!(sitemap.contains("/download"), "{sitemap}");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn an_apk_only_release_makes_download_indexable_without_a_live_store(db: PgPool) {
+    let (releases, url) = FakeReleases::start().await;
+    let manifest = serde_json::json!({
+        "version": "1.2.0",
+        "published_at": "2026-11-02T01:00:00Z",
+        "files": [apk_file()],
+    });
+    releases.set_own_latest(manifest.to_string().as_bytes());
     let site = Site::with_downloads_config(db, &url, |config| {
         config.stores.app_store.live = false;
         config.stores.mac_app_store.live = false;

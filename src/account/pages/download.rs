@@ -1,7 +1,8 @@
 //! The download page: official store badges first where a store is live,
-//! then a secondary installer link for desktop platforms only. Phones are
-//! store-only. Any other files for a desktop platform (the MSI, the rpm,
-//! ARM64 builds) are plain text links under it. The visitor's platform,
+//! then a secondary installer link where a direct file exists. Android can
+//! offer its APK beside Google Play; iOS is store-only. Any other files for
+//! a platform (the MSI, the rpm, ARM64 builds) are plain text links under
+//! it. The visitor's platform,
 //! guessed from `User-Agent`, is marked. Until a version is released (see
 //! [`crate::sites::downloads`]) installer facts say "Coming soon", but a
 //! live store still links. Every link goes through this site's counted
@@ -128,7 +129,7 @@ fn has_files(platform: Option<Platform>) -> bool {
 }
 
 /// One platform: its official store badge first when live, then installer
-/// facts on desktop only.
+/// facts where it has direct files.
 #[component]
 async fn platform_card(
     name: &'static str,

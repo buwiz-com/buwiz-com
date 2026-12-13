@@ -44,6 +44,20 @@ def execute(args: Sequence[str], check: bool = True) -> subprocess.CompletedProc
     )
 
 
+def execute_gh(args: Sequence[str], action: str) -> subprocess.CompletedProcess[str]:
+    """Run one gh command, turning its failure into a clear publish refusal."""
+    try:
+        result = execute(["gh", *args], check=False)
+    except OSError as error:
+        raise PublishError(f"{action} failed: could not run gh: {error}") from error
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout).strip()
+        if detail:
+            raise PublishError(f"{action} failed: {detail}")
+        raise PublishError(f"{action} failed: gh exited with status {result.returncode}")
+    return result
+
+
 def validate_tag(tag: str) -> str:
     if TAG_PATTERN.fullmatch(tag) is None:
         raise PublishError("tag must be exactly vMAJOR.MINOR.PATCH")
@@ -51,7 +65,13 @@ def validate_tag(tag: str) -> str:
 
 
 def validate_plain_file_name(name: str) -> None:
-    if PLAIN_FILE_NAME.fullmatch(name) is None:
+    """The file-name rule the site's manifest reader uses."""
+    if (
+        not (1 <= len(name) <= 200)
+        or name.startswith(".")
+        or ".." in name
+        or PLAIN_FILE_NAME.fullmatch(name) is None
+    ):
         raise PublishError(f"installer file name is not a plain safe name: {name!r}")
 
 
@@ -66,7 +86,7 @@ def sha256_file(path: Path) -> str:
 def classify_installer(name: str, version: str) -> dict[str, str] | None:
     """Return manifest metadata for a public installer asset, or None for other assets."""
     escaped = re.escape(version)
-    # Android is store-only: release APKs are never copied to the downloads bucket.
+    # Release APKs are never copied automatically; an approved APK is added with --extra-file.
     if name.lower().endswith(".apk"):
         return None
     if re.fullmatch(rf"eBIRForms-macOS-universal-{escaped}\.dmg", name):
@@ -118,7 +138,7 @@ def parse_sha256_text(text: str, sidecar_name: str | None = None) -> dict[str, s
 
 
 def release_assets(tag: str, repo: str) -> dict[str, Any]:
-    result = execute(["gh", "api", f"repos/{repo}/releases/tags/{tag}"])
+    result = execute_gh(["api", f"repos/{repo}/releases/tags/{tag}"], f"reading release {tag} from {repo}")
     try:
         release = json.loads(result.stdout)
     except json.JSONDecodeError as error:
@@ -133,13 +153,14 @@ def release_assets(tag: str, repo: str) -> dict[str, Any]:
 
 
 def download_release_asset(tag: str, repo: str, name: str, folder: Path) -> Path:
-    execute([
-        "gh", "release", "download", tag,
+    folder.mkdir(parents=True, exist_ok=True)
+    execute_gh([
+        "release", "download", tag,
         "--repo", repo,
         "--pattern", name,
         "--dir", str(folder),
         "--clobber",
-    ])
+    ], f"downloading release asset {name} from {repo} at {tag}")
     path = folder / name
     if not path.is_file():
         raise PublishError(f"release asset did not download as one file: {name}")
@@ -202,7 +223,8 @@ def aws_args(endpoint: str, *args: str) -> list[str]:
     return ["aws", "--endpoint-url", endpoint, "s3api", *args]
 
 
-def existing_object_sha256(endpoint: str, key: str, folder: Path) -> str | None:
+def download_existing_object(endpoint: str, key: str, folder: Path) -> Path | None:
+    """Download one existing object for inspection, or return None when absent."""
     head = execute(
         aws_args(endpoint, "head-object", "--bucket", BUCKET, "--key", key),
         check=False,
@@ -212,11 +234,22 @@ def existing_object_sha256(endpoint: str, key: str, folder: Path) -> str | None:
         if "nosuchkey" in diagnostic or "not found" in diagnostic or "404" in diagnostic:
             return None
         raise PublishError(f"could not inspect existing R2 object {key}: {head.stderr.strip()}")
+    folder.mkdir(parents=True, exist_ok=True)
     target = folder / ("existing-" + hashlib.sha256(key.encode()).hexdigest())
     execute(aws_args(endpoint, "get-object", "--bucket", BUCKET, "--key", key, str(target)))
     if not target.is_file():
         raise PublishError(f"existing R2 object did not download for comparison: {key}")
-    return sha256_file(target)
+    return target
+
+
+def existing_object_bytes(endpoint: str, key: str, folder: Path) -> bytes | None:
+    path = download_existing_object(endpoint, key, folder)
+    return None if path is None else path.read_bytes()
+
+
+def existing_object_sha256(endpoint: str, key: str, folder: Path) -> str | None:
+    path = download_existing_object(endpoint, key, folder)
+    return None if path is None else sha256_file(path)
 
 
 def put_object(endpoint: str, key: str, body: Path, content_type: str, sha256: str, cache_control: str | None = None) -> None:
@@ -264,6 +297,8 @@ EXTRA_ARCHES = {"arm64", "x64", "universal"}
 EXTRA_REQUIRED_KEYS = ("repo", "tag", "asset", "file", "platform", "arch", "kind", "size", "sha256")
 VERSION_LABEL_PATTERN = re.compile(r"^[\x20-\x7e]{1,40}$")
 SHA256_EXACT = re.compile(r"^[0-9a-f]{64}$")
+EXTRA_TAG_PATTERN = re.compile(r"^(?!-)[A-Za-z0-9._+-]{1,200}$")
+APK_CONTENT_TYPE = "application/vnd.android.package-archive"
 
 
 def parse_extra_file(raw: str) -> dict[str, Any]:
@@ -289,6 +324,8 @@ def parse_extra_file(raw: str) -> dict[str, Any]:
             raise PublishError(f"--extra-file {key} must be a non-empty string")
     if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", spec["repo"]):
         raise PublishError("--extra-file repo must be in owner/name form")
+    if EXTRA_TAG_PATTERN.fullmatch(spec["tag"]) is None:
+        raise PublishError("--extra-file tag must be a plain release tag, never an option or empty")
     validate_plain_file_name(spec["asset"])
     validate_plain_file_name(spec["file"])
     if spec["platform"] not in EXTRA_PLATFORMS:
@@ -299,6 +336,8 @@ def parse_extra_file(raw: str) -> dict[str, Any]:
         raise PublishError(f"--extra-file kind {spec['kind']} does not install on {spec['platform']}")
     if spec["arch"] not in EXTRA_ARCHES:
         raise PublishError("--extra-file arch is not arm64, x64 or universal")
+    if spec["kind"] == "sh" and spec["arch"] != "universal":
+        raise PublishError("--extra-file kind sh is always universal")
     if not isinstance(spec["size"], int) or isinstance(spec["size"], bool) or spec["size"] <= 0:
         raise PublishError("--extra-file size must be a positive integer")
     if not SHA256_EXACT.fullmatch(spec["sha256"]):
@@ -318,6 +357,27 @@ def missing_required_defaults(files: list[dict[str, Any]], required: set[str]) -
         ):
             missing.append(platform)
     return missing
+
+
+def installer_content_type(entry: dict[str, Any]) -> str:
+    if entry["kind"] == "apk":
+        return APK_CONTENT_TYPE
+    return "application/octet-stream"
+
+
+def entries_have_android_apk(files: Any) -> bool:
+    return isinstance(files, list) and any(
+        isinstance(entry, dict) and entry.get("platform") == "android" and entry.get("kind") == "apk"
+        for entry in files
+    )
+
+
+def manifest_bytes_have_android_apk(data: bytes) -> bool:
+    try:
+        manifest = json.loads(data)
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return False
+    return isinstance(manifest, dict) and entries_have_android_apk(manifest.get("files"))
 
 
 def publish_downloads(
@@ -353,12 +413,12 @@ def publish_downloads(
 
     with tempfile.TemporaryDirectory(prefix="ebirforms-downloads-") as temporary:
         root = Path(temporary)
-        checksums = load_release_checksums(tag, repo, assets, root)
+        checksums = load_release_checksums(tag, repo, assets, root / "checksums")
         files: list[dict[str, Any]] = []
         local_files: list[dict[str, Any]] = []
         for installer in selected:
             name = installer["file"]
-            path = download_release_asset(tag, repo, name, root)
+            path = download_release_asset(tag, repo, name, root / "release")
             size = path.stat().st_size
             digest = sha256_file(path)
             published = checksums.get(name)
@@ -376,7 +436,7 @@ def publish_downloads(
             local_files.append({"entry": entry, "path": path})
 
         if extra:
-            extra_path = download_release_asset(extra["tag"], extra["repo"], extra["asset"], root)
+            extra_path = download_release_asset(extra["tag"], extra["repo"], extra["asset"], root / "extra")
             size = extra_path.stat().st_size
             if size != extra["size"]:
                 raise PublishError(f"extra file {extra['asset']} is {size} bytes, not the expected {extra['size']}")
@@ -411,7 +471,7 @@ def publish_downloads(
             upload_plan.append({
                 "key": f"{prefix}/{entry['file']}",
                 "path": item["path"],
-                "content_type": "application/octet-stream",
+                "content_type": installer_content_type(entry),
                 "sha256": entry["sha256"],
                 "immutable": True,
             })
@@ -422,6 +482,12 @@ def publish_downloads(
             "sha256": hashlib.sha256(manifest_bytes).hexdigest(),
             "immutable": True,
         })
+        key_counts: dict[str, int] = {}
+        for item in upload_plan:
+            key_counts[item["key"]] = key_counts.get(item["key"], 0) + 1
+        duplicated = sorted(key for key, count in key_counts.items() if count > 1)
+        if duplicated:
+            raise PublishError("refusing duplicate R2 object keys: " + ", ".join(duplicated))
         planned_keys = [item["key"] for item in upload_plan]
         if make_latest:
             planned_keys.append("ebirforms/latest.json")
@@ -435,6 +501,12 @@ def publish_downloads(
             return result
 
         assert endpoint is not None
+        if make_latest and not entries_have_android_apk(files):
+            latest = existing_object_bytes(endpoint, "ebirforms/latest.json", root / "probe")
+            if latest is not None and manifest_bytes_have_android_apk(latest):
+                raise PublishError(
+                    "refusing to make latest: latest.json has an Android APK but this publish does not; pass --extra-file for it"
+                )
         compare_root = root / "existing"
         compare_root.mkdir()
         for item in upload_plan:

@@ -2320,10 +2320,11 @@ its own folder; the eBIRForms release CI uploads each version as:
 - `ebirforms/releases/v{VERSION}/{file}`: the installers, never changed once
   uploaded.
 - `ebirforms/releases/v{VERSION}/manifest.json`: the version, `published_at`
-  and, for each file, its platform (`macos`, `windows`, `linux`),
+  and, for each file, its platform (`macos`, `windows`, `linux`, `android`),
   arch (`arm64`, `x64`, `universal`), kind (`dmg`, `msi`, `exe`, `appimage`,
-  `deb`, `rpm`, `targz`, `sh`), file name, size and SHA-256. Android is
-  store-only: release APKs are not copied to the downloads bucket.
+  `deb`, `rpm`, `targz`, `sh`, `apk`), file name, size and SHA-256. Release
+  APKs are not copied automatically; the publish workflow can add one approved
+  APK as an extra file with its own version label.
 
 Nothing is released until `ebirforms/latest.json` exists. To release a
 version, copy its `manifest.json` there (with `Cache-Control: max-age=60`);
@@ -2339,20 +2340,22 @@ The server reads them at most once a minute, so a change shows within about
 a minute. Store links and their `live` flags are configuration
 (`APP_STORE_*`, `MAC_APP_STORE_*`, `MICROSOFT_STORE_*`, `GOOGLE_PLAY_*`);
 a store that is not live is not shown. `/download` lists official store
-badges first. Desktop installer facts have size and SHA-256, as secondary
+badges first. Installer facts have size and SHA-256, as secondary
 links where a store is live; `/download` is indexable and joins the sitemap
-once any store link is live or a desktop release exists. The home page has
+once any store link is live or an installer release exists. The home page has
 one Download button for the visitor's device.
 `/download/{ios,mac,windows,linux,android}`
 redirects, uncached, first to a live store: the App Store for iPhone and
 iPad, the Microsoft Store for Windows, Google Play for Android, and the Mac
 App Store for macOS once live. Without a live store, desktop platforms use
 the installer: by default the Mac's universal DMG, the Windows x64 EXE and
-the Linux x64 DEB. Phones are store-only; Android and iOS never fall back
-to a file. `?kind=deb` and so on ask for a particular desktop installer
-file. A desktop platform with no file says "Coming soon". Each download is
+the Linux x64 DEB. iOS is store-only; Android uses its released APK while
+Google Play is not live, and an explicit `?kind=apk` asks for that file
+rather than the store. `?kind=deb` and so on ask for a particular installer
+file. A platform with no file says "Coming soon". Each download is
 counted per app, version, file and Manila day in `download_counts` (`app` is
-`ebirforms`); store clicks use arch `store` and the store name as kind. A
+`ebirforms`), under the file's own version label when the manifest carries
+one; store clicks use arch `store` and the store name as kind. A
 store redirect never waits for `latest.json`; its count uses the last version
 already in memory, or an empty version before one is known.
 

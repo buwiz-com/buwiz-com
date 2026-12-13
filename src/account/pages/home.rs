@@ -339,9 +339,9 @@ async fn account_actions(signed_in: bool, sign_in: String, sign_up: String) -> R
 }
 
 /// The hero's one Download button for `device`: its label and its counted
-/// link. A store that is not live is not shown; phones then have nothing
-/// direct to download, so they get the download page, as does a Chromebook
-/// or a device we cannot tell.
+/// link. A store that is not live is not shown; a phone without a direct
+/// file then gets the download page, as does a Chromebook or a device we
+/// cannot tell.
 fn download_button(release: Option<&Release>, device: Option<Device>, stores: &StoreLinks) -> (&'static str, String) {
     let platform = match device {
         Some(Device::Platform(platform)) => platform,

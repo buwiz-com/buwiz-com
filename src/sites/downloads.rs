@@ -287,11 +287,6 @@ impl Release {
         Ok(Self { version, published_at, files })
     }
 
-    /// Whether this release has a desktop installer (macOS, Windows or Linux).
-    pub fn has_desktop_file(&self) -> bool {
-        self.files.iter().any(|file| matches!(file.platform, Platform::Mac | Platform::Windows | Platform::Linux))
-    }
-
     /// The files for `platform`, in the manifest's order.
     pub fn files_for(&self, platform: Platform) -> impl Iterator<Item = &File> {
         self.files.iter().filter(move |file| file.platform == platform)
@@ -311,7 +306,7 @@ impl Release {
 
 /// Lower is better: a Mac gets the universal build, Windows the x64
 /// installer (EXE before MSI, which is for IT departments), Linux the x64
-/// deb. Phones have no direct installer.
+/// deb, Android the universal APK.
 fn rank(file: &File) -> (usize, usize) {
     let arch = |order: &[Arch]| order.iter().position(|arch| *arch == file.arch).unwrap_or(order.len());
     let kind = |order: &[Kind]| order.iter().position(|kind| *kind == file.kind).unwrap_or(order.len());

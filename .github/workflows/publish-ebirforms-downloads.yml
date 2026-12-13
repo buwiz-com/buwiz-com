@@ -21,7 +21,9 @@ on:
         default: ""
 
 permissions:
-  contents: read
+  # Draft releases and their assets need write access to repository contents;
+  # GitHub has no narrower releases-only permission for the job token.
+  contents: write
 
 concurrency:
   group: publish-ebirforms-downloads

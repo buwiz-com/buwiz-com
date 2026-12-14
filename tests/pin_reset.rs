@@ -183,7 +183,7 @@ async fn the_code_is_mailed_and_verify_answers_only_once_the_account_is_told(db:
     let request_id = answer.body["request_id"].as_str().unwrap().to_owned();
     let mails = site.state.mailer.pin_reset_code_mails();
     assert_eq!(mails.len(), 1);
-    assert_eq!((mails[0].to.as_str(), mails[0].subject.as_str()), (ANA, "Your eBIRForms PIN reset code"));
+    assert_eq!((mails[0].to.as_str(), mails[0].subject.as_str()), (ANA, "Your Buwiz Forms PIN reset code"));
     assert_eq!(mails[0].code.len(), 6);
     // Nothing else was mailed, and no notice before verify.
     assert!(site.state.mailer.pin_reset_notices().is_empty());
@@ -208,7 +208,10 @@ async fn the_code_is_mailed_and_verify_answers_only_once_the_account_is_told(db:
 
     let notices = site.state.mailer.pin_reset_notices();
     assert_eq!(notices.len(), 1);
-    assert_eq!((notices[0].to.as_str(), notices[0].subject.as_str()), (ANA, "A PIN reset was asked for in eBIRForms"));
+    assert_eq!(
+        (notices[0].to.as_str(), notices[0].subject.as_str()),
+        (ANA, "A PIN reset was asked for in Buwiz Forms")
+    );
     assert!(notices[0].text.starts_with("A PIN reset was asked for on Ana's iPhone on "), "{}", notices[0].text);
     let lines = account_audit_lines(&site.db, ana).await;
     let reason = format!("device Ana's iPhone ({})", phone.device_id);

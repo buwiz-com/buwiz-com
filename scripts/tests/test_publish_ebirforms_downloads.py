@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import io
 import json
 import os
+from contextlib import redirect_stdout
 from pathlib import Path
 import subprocess
 import unittest
@@ -140,9 +142,17 @@ class FakeCommands:
         return [call for call in self.calls if call and call[0] == "aws"]
 
 
-def run_publish(fake: FakeCommands, *, dry_run: bool = True, make_latest: bool = False, require: str = "", extra_file: str = ""):
+def run_publish(
+    fake: FakeCommands,
+    *,
+    dry_run: bool = True,
+    make_latest: bool = False,
+    require: str = "",
+    extra_file: str = "",
+    r2_env: bool = False,
+):
     env = {}
-    if not dry_run:
+    if not dry_run or r2_env:
         env = {
             "R2_ACCOUNT_ID": "account",
             "R2_ACCESS_KEY_ID": "access",
@@ -232,6 +242,27 @@ class PublishDownloadsTests(unittest.TestCase):
         self.assertEqual(fake.aws_calls(), [])
         self.assertNotIn("ebirforms/latest.json", result["planned_keys"])
         self.assertEqual(result["uploaded_keys"], [])
+        self.assertFalse(result["stored_manifest_read"])
+        self.assertEqual(result["stored_manifest_note"], "stored manifest not read; carried entries are not shown")
+
+    def test_dry_run_output_says_when_the_stored_manifest_is_not_read(self) -> None:
+        fake = FakeCommands()
+        output = io.StringIO()
+        with patch.dict(os.environ, {}, clear=True), patch.object(publisher, "execute", fake), redirect_stdout(output):
+            code = publisher.main(["--tag", "v0.2.0", "--repo", "owner/repo", "--dry-run"])
+        self.assertEqual(code, 0)
+        self.assertIn("dry run: stored manifest not read; carried entries are not shown", output.getvalue())
+
+    def test_dry_run_reads_a_stored_manifest_when_r2_environment_exists(self) -> None:
+        first = FakeCommands()
+        run_publish(first, dry_run=False, extra_file=extra_spec())
+
+        second = FakeCommands(existing=first.objects)
+        result = run_publish(second, dry_run=True, r2_env=True)
+        self.assertTrue(result["stored_manifest_read"])
+        self.assertNotIn("stored_manifest_note", result)
+        self.assertIn(APK_NAME, [entry["file"] for entry in result["manifest"]["files"]])
+        self.assertEqual(second.puts, [])
 
     def test_unusable_checksum_file_stops_before_uploads(self) -> None:
         fake = FakeCommands()
@@ -305,13 +336,22 @@ class PublishDownloadsTests(unittest.TestCase):
 
         second_name = "buwiz-forms-v-1.0.0.apk"
         second = FakeCommands(existing=first.objects)
-        result = run_publish(second, dry_run=False, extra_file=extra_spec(file=second_name))
+        result = run_publish(second, dry_run=False, extra_file=extra_spec(file=second_name, arch="arm64"))
         files = result["manifest"]["files"]
         self.assertEqual(len(files), old_count + 1)
         self.assertIn(APK_NAME, [entry["file"] for entry in files])
         self.assertEqual(files[-1]["file"], second_name)
         second_key = f"ebirforms/releases/v0.2.0/{second_name}"
         self.assertEqual([put["key"] for put in second.puts], [second_key, manifest_key])
+
+    def test_a_second_universal_apk_is_refused_as_a_duplicate_slot(self) -> None:
+        first = FakeCommands()
+        run_publish(first, dry_run=False, extra_file=extra_spec())
+
+        second = FakeCommands(existing=first.objects)
+        with self.assertRaisesRegex(publisher.PublishError, "duplicate platform/kind/arch android/apk/universal"):
+            run_publish(second, dry_run=False, extra_file=extra_spec(file="buwiz-forms-v-1.0.0.apk"))
+        self.assertEqual(second.puts, [])
 
     def test_a_make_latest_run_without_extra_keeps_a_stored_extra(self) -> None:
         first = FakeCommands()

@@ -2331,8 +2331,10 @@ its own folder; the eBIRForms release CI uploads each version as:
 After a version's manifest exists, publishing it is add-only: every stored
 file entry is carried forward unchanged and its object is checked against the
 stored SHA-256. Only `--extra-file` may add a file; a newly appearing
-installer asset is refused rather than riding along. A wrong extra cannot be
-replaced in that version; a corrected extra needs a new version.
+installer asset is refused rather than riding along. There is one APK per
+platform/kind/arch per version; a second entry with the same combination is
+refused. A wrong extra cannot be replaced in that version; a corrected
+extra needs a new version.
 
 Nothing is released until `ebirforms/latest.json` exists. To release a
 version, copy its `manifest.json` there (with `Cache-Control: max-age=60`);

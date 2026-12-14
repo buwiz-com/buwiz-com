@@ -402,6 +402,22 @@ def manifest_files_by_name(files: Any) -> dict[str, dict[str, Any]] | None:
     return by_name
 
 
+def file_slot(entry: dict[str, Any]) -> tuple[str, str, str]:
+    return (entry["platform"], entry["kind"], entry["arch"])
+
+
+def ensure_file_slot_available(files: list[dict[str, Any]], entry: dict[str, Any]) -> None:
+    """Refuse a second file the downloads site cannot tell from the first."""
+    slot = file_slot(entry)
+    for existing in files:
+        if file_slot(existing) == slot:
+            raise PublishError(
+                "refusing duplicate platform/kind/arch "
+                + "/".join(slot)
+                + f": {entry['file']} would duplicate {existing['file']}"
+            )
+
+
 def stored_manifest_files(data: bytes, key: str) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
     """The stored manifest's file entries, or a refusal when they are not usable."""
     try:
@@ -424,6 +440,12 @@ def stored_manifest_files(data: bytes, key: str) -> tuple[list[dict[str, Any]], 
             or ("version" in entry and not isinstance(entry["version"], str))
         ):
             raise PublishError(f"stored manifest is not usable for carry-forward: {key}")
+    slots = set()
+    for entry in files:
+        slot = file_slot(entry)
+        if slot in slots:
+            raise PublishError(f"stored manifest is not usable for carry-forward: {key}")
+        slots.add(slot)
     return files, by_name
 
 
@@ -463,7 +485,12 @@ def publish_downloads(
 ) -> dict[str, Any]:
     version = validate_tag(tag)
     extra = parse_extra_file(extra_file)
-    endpoint = None if dry_run else require_r2_environment()
+    try:
+        endpoint = require_r2_environment()
+    except PublishError:
+        if not dry_run:
+            raise
+        endpoint = None
     release = release_assets(tag, repo)
     assets = release["assets"]
     selected: list[dict[str, str]] = []
@@ -526,6 +553,7 @@ def publish_downloads(
             }
             stored_entry = stored_by_file.get(name)
             if stored_entry is None:
+                ensure_file_slot_available(files, entry)
                 files.append(entry)
             elif not json_identical(entry, stored_entry):
                 raise PublishError(f"release asset {name} does not match the stored manifest entry")
@@ -551,6 +579,7 @@ def publish_downloads(
                 extra_entry["version"] = extra["version"]
             stored_entry = stored_by_file.get(extra["file"])
             if stored_entry is None:
+                ensure_file_slot_available(files, extra_entry)
                 files.append(extra_entry)
             elif not json_identical(extra_entry, stored_entry):
                 raise PublishError(f"extra file {extra['file']} does not match the stored manifest entry")
@@ -599,6 +628,9 @@ def publish_downloads(
             "skipped_keys": [],
         }
         if dry_run:
+            result["stored_manifest_read"] = endpoint is not None
+            if endpoint is None:
+                result["stored_manifest_note"] = "stored manifest not read; carried entries are not shown"
             return result
 
         assert endpoint is not None
@@ -679,6 +711,8 @@ def main(argv: list[str] | None = None) -> int:
     for key in result["planned_keys"]:
         print(key)
     if args.dry_run:
+        if not result["stored_manifest_read"]:
+            print("dry run: stored manifest not read; carried entries are not shown")
         print("dry run: nothing uploaded")
     else:
         print("uploaded keys:")

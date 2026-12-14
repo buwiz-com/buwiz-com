@@ -283,7 +283,7 @@ class PublishDownloadsTests(unittest.TestCase):
         self.assertEqual(second.puts, [])
         self.assertIn(manifest_key, result["skipped_keys"])
 
-    def test_a_changed_or_removed_manifest_entry_is_refused(self) -> None:
+    def test_a_changed_stored_installer_entry_is_refused(self) -> None:
         manifest_key = "ebirforms/releases/v0.2.0/manifest.json"
         first = FakeCommands()
         run_publish(first, dry_run=False, extra_file=extra_spec())
@@ -293,14 +293,76 @@ class PublishDownloadsTests(unittest.TestCase):
         changed_objects = dict(first.objects)
         changed_objects[manifest_key] = (json.dumps(changed_manifest, indent=2) + "\n").encode()
         changed = FakeCommands(existing=changed_objects)
-        with self.assertRaisesRegex(publisher.PublishError, "refusing to overwrite immutable R2 object"):
+        with self.assertRaisesRegex(publisher.PublishError, "does not match the stored manifest entry"):
             run_publish(changed, dry_run=False, extra_file=extra_spec())
         self.assertEqual(changed.puts, [])
 
-        removed = FakeCommands(existing=first.objects)
+    def test_a_second_extra_file_adds_to_a_published_version(self) -> None:
+        manifest_key = "ebirforms/releases/v0.2.0/manifest.json"
+        first = FakeCommands()
+        run_publish(first, dry_run=False, extra_file=extra_spec())
+        old_count = len(json.loads(first.objects[manifest_key])["files"])
+
+        second_name = "buwiz-forms-v-1.0.0.apk"
+        second = FakeCommands(existing=first.objects)
+        result = run_publish(second, dry_run=False, extra_file=extra_spec(file=second_name))
+        files = result["manifest"]["files"]
+        self.assertEqual(len(files), old_count + 1)
+        self.assertIn(APK_NAME, [entry["file"] for entry in files])
+        self.assertEqual(files[-1]["file"], second_name)
+        second_key = f"ebirforms/releases/v0.2.0/{second_name}"
+        self.assertEqual([put["key"] for put in second.puts], [second_key, manifest_key])
+
+    def test_a_make_latest_run_without_extra_keeps_a_stored_extra(self) -> None:
+        first = FakeCommands()
+        run_publish(first, dry_run=False, extra_file=extra_spec())
+
+        second = FakeCommands(existing=first.objects)
+        result = run_publish(second, dry_run=False, make_latest=True)
+        self.assertIn(APK_NAME, [entry["file"] for entry in result["manifest"]["files"]])
+        self.assertEqual([put["key"] for put in second.puts], ["ebirforms/latest.json"])
+        latest_put = second.puts[0]
+        self.assertIn(APK_NAME.encode(), latest_put["bytes"])
+
+    def test_a_carried_extra_object_is_sha_compared(self) -> None:
+        first = FakeCommands()
+        run_publish(first, dry_run=False, extra_file=extra_spec())
+        key = f"ebirforms/releases/v0.2.0/{APK_NAME}"
+        objects = dict(first.objects)
+        objects[key] = b"tampered apk bytes"
+
+        second = FakeCommands(existing=objects)
         with self.assertRaisesRegex(publisher.PublishError, "refusing to overwrite immutable R2 object"):
-            run_publish(removed, dry_run=False)
-        self.assertEqual(removed.puts, [])
+            run_publish(second, dry_run=False)
+        self.assertEqual(second.puts, [])
+
+    def test_a_new_non_extra_installer_is_refused_on_a_published_version(self) -> None:
+        first = FakeCommands()
+        run_publish(first, dry_run=False)
+
+        second = FakeCommands(existing=first.objects)
+        name = "eBIRForms-Linux-x64-0.2.0.AppImage"
+        second.files[name] = b"newly classified installer"
+        second.release["assets"].append({"name": name})
+        with self.assertRaisesRegex(publisher.PublishError, "only extra_file may add files"):
+            run_publish(second, dry_run=False, extra_file=extra_spec())
+        self.assertEqual(second.puts, [])
+
+    def test_an_installer_change_alongside_an_accepted_add_is_refused(self) -> None:
+        first = FakeCommands()
+        run_publish(first, dry_run=False)
+
+        second = FakeCommands(existing=first.objects)
+        name = "eBIRForms-Linux-arm64-0.2.0.deb"
+        second.files[name] = b"tampered installer bytes"
+        second.files.update(checksum_texts(second.files))
+        with self.assertRaisesRegex(publisher.PublishError, "does not match the stored manifest entry"):
+            run_publish(second, dry_run=False, extra_file=extra_spec())
+        self.assertEqual(second.puts, [])
+
+    def test_manifest_files_by_name_refuses_duplicate_file_names(self) -> None:
+        entry = {"file": "same.apk"}
+        self.assertIsNone(publisher.manifest_files_by_name([entry, dict(entry)]))
 
     def test_manifest_superset_top_level_rules(self) -> None:
         entry = {"platform": "linux", "arch": "x64", "kind": "deb", "file": "one.deb", "size": 1, "sha256": "0" * 64}

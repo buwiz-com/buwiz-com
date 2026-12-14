@@ -247,11 +247,6 @@ def existing_object_bytes(endpoint: str, key: str, folder: Path) -> bytes | None
     return None if path is None else path.read_bytes()
 
 
-def existing_object_sha256(endpoint: str, key: str, folder: Path) -> str | None:
-    path = download_existing_object(endpoint, key, folder)
-    return None if path is None else sha256_file(path)
-
-
 def put_object(endpoint: str, key: str, body: Path, content_type: str, sha256: str, cache_control: str | None = None) -> None:
     args = aws_args(
         endpoint,
@@ -380,6 +375,106 @@ def manifest_bytes_have_android_apk(data: bytes) -> bool:
     return isinstance(manifest, dict) and entries_have_android_apk(manifest.get("files"))
 
 
+def json_identical(left: Any, right: Any) -> bool:
+    """Exact JSON equality, including each value's type."""
+    if type(left) is not type(right):
+        return False
+    if isinstance(left, dict):
+        if set(left) != set(right):
+            return False
+        return all(json_identical(left[key], right[key]) for key in left)
+    if isinstance(left, list):
+        return len(left) == len(right) and all(json_identical(old, new) for old, new in zip(left, right))
+    return left == right
+
+
+def manifest_files_by_name(files: Any) -> dict[str, dict[str, Any]] | None:
+    if not isinstance(files, list):
+        return None
+    by_name: dict[str, dict[str, Any]] = {}
+    for entry in files:
+        if not isinstance(entry, dict):
+            return None
+        name = entry.get("file")
+        if not isinstance(name, str) or name in by_name:
+            return None
+        by_name[name] = entry
+    return by_name
+
+
+def file_slot(entry: dict[str, Any]) -> tuple[str, str, str]:
+    return (entry["platform"], entry["kind"], entry["arch"])
+
+
+def ensure_file_slot_available(files: list[dict[str, Any]], entry: dict[str, Any]) -> None:
+    """Refuse a second file the downloads site cannot tell from the first."""
+    slot = file_slot(entry)
+    for existing in files:
+        if file_slot(existing) == slot:
+            raise PublishError(
+                "refusing duplicate platform/kind/arch "
+                + "/".join(slot)
+                + f": {entry['file']} would duplicate {existing['file']}"
+            )
+
+
+def stored_manifest_files(data: bytes, key: str) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
+    """The stored manifest's file entries, or a refusal when they are not usable."""
+    try:
+        manifest = json.loads(data)
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise PublishError(f"stored manifest is not usable for carry-forward: {key}") from error
+    files = manifest.get("files") if isinstance(manifest, dict) else None
+    by_name = manifest_files_by_name(files)
+    if by_name is None:
+        raise PublishError(f"stored manifest is not usable for carry-forward: {key}")
+    for entry in by_name.values():
+        if (
+            not isinstance(entry.get("platform"), str)
+            or not isinstance(entry.get("arch"), str)
+            or not isinstance(entry.get("kind"), str)
+            or not isinstance(entry.get("size"), int)
+            or isinstance(entry.get("size"), bool)
+            or not isinstance(entry.get("sha256"), str)
+            or SHA256_EXACT.fullmatch(entry["sha256"]) is None
+            or ("version" in entry and not isinstance(entry["version"], str))
+        ):
+            raise PublishError(f"stored manifest is not usable for carry-forward: {key}")
+    slots = set()
+    for entry in files:
+        slot = file_slot(entry)
+        if slot in slots:
+            raise PublishError(f"stored manifest is not usable for carry-forward: {key}")
+        slots.add(slot)
+    return files, by_name
+
+
+def manifest_is_strict_superset(stored_bytes: bytes, new_bytes: bytes) -> bool:
+    """Whether the new manifest only adds files to the stored one.
+
+    `files` is the superset. Of the other top-level fields, only
+    `published_at` may differ; the key set itself must be the same.
+    """
+    try:
+        stored = json.loads(stored_bytes)
+        new = json.loads(new_bytes)
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return False
+    if not isinstance(stored, dict) or not isinstance(new, dict) or set(stored) != set(new) or "files" not in stored:
+        return False
+    for key in stored:
+        if key not in {"files", "published_at"} and not json_identical(stored[key], new[key]):
+            return False
+    stored_files = manifest_files_by_name(stored["files"])
+    new_files = manifest_files_by_name(new["files"])
+    if stored_files is None or new_files is None or len(new["files"]) <= len(stored["files"]):
+        return False
+    return all(
+        name in new_files and json_identical(entry, new_files[name])
+        for name, entry in stored_files.items()
+    )
+
+
 def publish_downloads(
     tag: str,
     repo: str = DEFAULT_REPO,
@@ -390,7 +485,12 @@ def publish_downloads(
 ) -> dict[str, Any]:
     version = validate_tag(tag)
     extra = parse_extra_file(extra_file)
-    endpoint = None if dry_run else require_r2_environment()
+    try:
+        endpoint = require_r2_environment()
+    except PublishError:
+        if not dry_run:
+            raise
+        endpoint = None
     release = release_assets(tag, repo)
     assets = release["assets"]
     selected: list[dict[str, str]] = []
@@ -411,10 +511,29 @@ def publish_downloads(
         if missing:
             raise PublishError("refusing to make latest: missing required default installers: " + ", ".join(missing))
 
+    prefix = f"ebirforms/releases/v{version}"
+    manifest_key = f"{prefix}/manifest.json"
+
     with tempfile.TemporaryDirectory(prefix="ebirforms-downloads-") as temporary:
         root = Path(temporary)
+        stored_bytes = None
+        stored_files: list[dict[str, Any]] = []
+        stored_by_file: dict[str, dict[str, Any]] = {}
+        if endpoint is not None:
+            stored_bytes = existing_object_bytes(endpoint, manifest_key, root / "probe")
+            if stored_bytes is not None:
+                stored_files, stored_by_file = stored_manifest_files(stored_bytes, manifest_key)
+        already_published = stored_bytes is not None
+        if already_published:
+            for installer in selected:
+                name = installer["file"]
+                if name not in stored_by_file:
+                    raise PublishError(
+                        f"refusing to add installer {name} to already-published v{version}: only extra_file may add files"
+                    )
+
         checksums = load_release_checksums(tag, repo, assets, root / "checksums")
-        files: list[dict[str, Any]] = []
+        files: list[dict[str, Any]] = list(stored_files)
         local_files: list[dict[str, Any]] = []
         for installer in selected:
             name = installer["file"]
@@ -432,7 +551,12 @@ def publish_downloads(
                 "size": size,
                 "sha256": digest,
             }
-            files.append(entry)
+            stored_entry = stored_by_file.get(name)
+            if stored_entry is None:
+                ensure_file_slot_available(files, entry)
+                files.append(entry)
+            elif not json_identical(entry, stored_entry):
+                raise PublishError(f"release asset {name} does not match the stored manifest entry")
             local_files.append({"entry": entry, "path": path})
 
         if extra:
@@ -453,9 +577,16 @@ def publish_downloads(
             }
             if "version" in extra:
                 extra_entry["version"] = extra["version"]
-            files.append(extra_entry)
+            stored_entry = stored_by_file.get(extra["file"])
+            if stored_entry is None:
+                ensure_file_slot_available(files, extra_entry)
+                files.append(extra_entry)
+            elif not json_identical(extra_entry, stored_entry):
+                raise PublishError(f"extra file {extra['file']} does not match the stored manifest entry")
             local_files.append({"entry": extra_entry, "path": extra_path})
 
+        local_names = {item["entry"]["file"] for item in local_files}
+        carried_only = [entry for entry in stored_files if entry["file"] not in local_names]
         manifest = {
             "version": version,
             "published_at": release_published_at(release),
@@ -464,7 +595,6 @@ def publish_downloads(
         manifest_path = root / "manifest.json"
         manifest_bytes = (json.dumps(manifest, indent=2) + "\n").encode("utf-8")
         manifest_path.write_bytes(manifest_bytes)
-        prefix = f"ebirforms/releases/v{version}"
         upload_plan: list[dict[str, Any]] = []
         for item in local_files:
             entry = item["entry"]
@@ -476,7 +606,7 @@ def publish_downloads(
                 "immutable": True,
             })
         upload_plan.append({
-            "key": f"{prefix}/manifest.json",
+            "key": manifest_key,
             "path": manifest_path,
             "content_type": "application/json",
             "sha256": hashlib.sha256(manifest_bytes).hexdigest(),
@@ -498,24 +628,42 @@ def publish_downloads(
             "skipped_keys": [],
         }
         if dry_run:
+            result["stored_manifest_read"] = endpoint is not None
+            if endpoint is None:
+                result["stored_manifest_note"] = "stored manifest not read; carried entries are not shown"
             return result
 
         assert endpoint is not None
+        compare_root = root / "existing"
+        compare_root.mkdir(exist_ok=True)
+        for entry in carried_only:
+            key = f"{prefix}/{entry['file']}"
+            object_bytes = existing_object_bytes(endpoint, key, compare_root)
+            if object_bytes is None:
+                raise PublishError(f"stored manifest entry has no R2 object: {key}")
+            if hashlib.sha256(object_bytes).hexdigest() != entry["sha256"]:
+                raise PublishError(f"refusing to overwrite immutable R2 object with different bytes: {key}")
+
         if make_latest and not entries_have_android_apk(files):
             latest = existing_object_bytes(endpoint, "ebirforms/latest.json", root / "probe")
             if latest is not None and manifest_bytes_have_android_apk(latest):
                 raise PublishError(
                     "refusing to make latest: latest.json has an Android APK but this publish does not; pass --extra-file for it"
                 )
-        compare_root = root / "existing"
-        compare_root.mkdir()
         for item in upload_plan:
-            existing_digest = existing_object_sha256(endpoint, item["key"], compare_root)
-            if existing_digest is None:
+            existing_bytes = existing_object_bytes(endpoint, item["key"], compare_root)
+            if existing_bytes is None:
                 item["needs_upload"] = True
                 continue
-            if existing_digest != item["sha256"]:
-                raise PublishError(f"refusing to overwrite immutable R2 object with different bytes: {item['key']}")
+            if hashlib.sha256(existing_bytes).hexdigest() != item["sha256"]:
+                is_manifest_superset = (
+                    item["key"] == manifest_key
+                    and manifest_is_strict_superset(existing_bytes, item["path"].read_bytes())
+                )
+                if not is_manifest_superset:
+                    raise PublishError(f"refusing to overwrite immutable R2 object with different bytes: {item['key']}")
+                item["needs_upload"] = True
+                continue
             item["needs_upload"] = False
 
         for item in upload_plan:
@@ -563,6 +711,8 @@ def main(argv: list[str] | None = None) -> int:
     for key in result["planned_keys"]:
         print(key)
     if args.dry_run:
+        if not result["stored_manifest_read"]:
+            print("dry run: stored manifest not read; carried entries are not shown")
         print("dry run: nothing uploaded")
     else:
         print("uploaded keys:")

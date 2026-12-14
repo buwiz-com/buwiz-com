@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import io
 import json
 import os
+from contextlib import redirect_stdout
 from pathlib import Path
 import subprocess
 import unittest
@@ -140,9 +142,17 @@ class FakeCommands:
         return [call for call in self.calls if call and call[0] == "aws"]
 
 
-def run_publish(fake: FakeCommands, *, dry_run: bool = True, make_latest: bool = False, require: str = "", extra_file: str = ""):
+def run_publish(
+    fake: FakeCommands,
+    *,
+    dry_run: bool = True,
+    make_latest: bool = False,
+    require: str = "",
+    extra_file: str = "",
+    r2_env: bool = False,
+):
     env = {}
-    if not dry_run:
+    if not dry_run or r2_env:
         env = {
             "R2_ACCOUNT_ID": "account",
             "R2_ACCESS_KEY_ID": "access",
@@ -232,6 +242,27 @@ class PublishDownloadsTests(unittest.TestCase):
         self.assertEqual(fake.aws_calls(), [])
         self.assertNotIn("ebirforms/latest.json", result["planned_keys"])
         self.assertEqual(result["uploaded_keys"], [])
+        self.assertFalse(result["stored_manifest_read"])
+        self.assertEqual(result["stored_manifest_note"], "stored manifest not read; carried entries are not shown")
+
+    def test_dry_run_output_says_when_the_stored_manifest_is_not_read(self) -> None:
+        fake = FakeCommands()
+        output = io.StringIO()
+        with patch.dict(os.environ, {}, clear=True), patch.object(publisher, "execute", fake), redirect_stdout(output):
+            code = publisher.main(["--tag", "v0.2.0", "--repo", "owner/repo", "--dry-run"])
+        self.assertEqual(code, 0)
+        self.assertIn("dry run: stored manifest not read; carried entries are not shown", output.getvalue())
+
+    def test_dry_run_reads_a_stored_manifest_when_r2_environment_exists(self) -> None:
+        first = FakeCommands()
+        run_publish(first, dry_run=False, extra_file=extra_spec())
+
+        second = FakeCommands(existing=first.objects)
+        result = run_publish(second, dry_run=True, r2_env=True)
+        self.assertTrue(result["stored_manifest_read"])
+        self.assertNotIn("stored_manifest_note", result)
+        self.assertIn(APK_NAME, [entry["file"] for entry in result["manifest"]["files"]])
+        self.assertEqual(second.puts, [])
 
     def test_unusable_checksum_file_stops_before_uploads(self) -> None:
         fake = FakeCommands()
@@ -254,6 +285,144 @@ class PublishDownloadsTests(unittest.TestCase):
         with self.assertRaisesRegex(publisher.PublishError, "refusing to overwrite immutable R2 object"):
             run_publish(fake, dry_run=False)
         self.assertEqual(fake.puts, [])
+
+    def test_a_version_manifest_may_gain_a_file_as_a_strict_superset(self) -> None:
+        manifest_key = "ebirforms/releases/v0.2.0/manifest.json"
+        first = FakeCommands()
+        run_publish(first, dry_run=False)
+        old_manifest = first.objects[manifest_key]
+
+        second = FakeCommands(existing=first.objects)
+        result = run_publish(second, dry_run=False, extra_file=extra_spec())
+        apk_key = f"ebirforms/releases/v0.2.0/{APK_NAME}"
+        self.assertEqual([put["key"] for put in second.puts], [apk_key, manifest_key])
+        self.assertIn(manifest_key, result["uploaded_keys"])
+        manifest_put = second.puts[-1]
+        old = json.loads(old_manifest)
+        new = json.loads(manifest_put["bytes"])
+        self.assertEqual(new["files"][:-1], old["files"])
+        self.assertEqual(len(new["files"]), len(old["files"]) + 1)
+        self.assertEqual(new["files"][-1]["file"], APK_NAME)
+
+    def test_an_identical_version_manifest_is_a_no_op(self) -> None:
+        manifest_key = "ebirforms/releases/v0.2.0/manifest.json"
+        first = FakeCommands()
+        run_publish(first, dry_run=False)
+
+        second = FakeCommands(existing=first.objects)
+        result = run_publish(second, dry_run=False)
+        self.assertEqual(second.puts, [])
+        self.assertIn(manifest_key, result["skipped_keys"])
+
+    def test_a_changed_stored_installer_entry_is_refused(self) -> None:
+        manifest_key = "ebirforms/releases/v0.2.0/manifest.json"
+        first = FakeCommands()
+        run_publish(first, dry_run=False, extra_file=extra_spec())
+
+        changed_manifest = json.loads(first.objects[manifest_key])
+        changed_manifest["files"][0]["size"] += 1
+        changed_objects = dict(first.objects)
+        changed_objects[manifest_key] = (json.dumps(changed_manifest, indent=2) + "\n").encode()
+        changed = FakeCommands(existing=changed_objects)
+        with self.assertRaisesRegex(publisher.PublishError, "does not match the stored manifest entry"):
+            run_publish(changed, dry_run=False, extra_file=extra_spec())
+        self.assertEqual(changed.puts, [])
+
+    def test_a_second_extra_file_adds_to_a_published_version(self) -> None:
+        manifest_key = "ebirforms/releases/v0.2.0/manifest.json"
+        first = FakeCommands()
+        run_publish(first, dry_run=False, extra_file=extra_spec())
+        old_count = len(json.loads(first.objects[manifest_key])["files"])
+
+        second_name = "buwiz-forms-v-1.0.0.apk"
+        second = FakeCommands(existing=first.objects)
+        result = run_publish(second, dry_run=False, extra_file=extra_spec(file=second_name, arch="arm64"))
+        files = result["manifest"]["files"]
+        self.assertEqual(len(files), old_count + 1)
+        self.assertIn(APK_NAME, [entry["file"] for entry in files])
+        self.assertEqual(files[-1]["file"], second_name)
+        second_key = f"ebirforms/releases/v0.2.0/{second_name}"
+        self.assertEqual([put["key"] for put in second.puts], [second_key, manifest_key])
+
+    def test_a_second_universal_apk_is_refused_as_a_duplicate_slot(self) -> None:
+        first = FakeCommands()
+        run_publish(first, dry_run=False, extra_file=extra_spec())
+
+        second = FakeCommands(existing=first.objects)
+        with self.assertRaisesRegex(publisher.PublishError, "duplicate platform/kind/arch android/apk/universal"):
+            run_publish(second, dry_run=False, extra_file=extra_spec(file="buwiz-forms-v-1.0.0.apk"))
+        self.assertEqual(second.puts, [])
+
+    def test_a_make_latest_run_without_extra_keeps_a_stored_extra(self) -> None:
+        first = FakeCommands()
+        run_publish(first, dry_run=False, extra_file=extra_spec())
+
+        second = FakeCommands(existing=first.objects)
+        result = run_publish(second, dry_run=False, make_latest=True)
+        self.assertIn(APK_NAME, [entry["file"] for entry in result["manifest"]["files"]])
+        self.assertEqual([put["key"] for put in second.puts], ["ebirforms/latest.json"])
+        latest_put = second.puts[0]
+        self.assertIn(APK_NAME.encode(), latest_put["bytes"])
+
+    def test_a_carried_extra_object_is_sha_compared(self) -> None:
+        first = FakeCommands()
+        run_publish(first, dry_run=False, extra_file=extra_spec())
+        key = f"ebirforms/releases/v0.2.0/{APK_NAME}"
+        objects = dict(first.objects)
+        objects[key] = b"tampered apk bytes"
+
+        second = FakeCommands(existing=objects)
+        with self.assertRaisesRegex(publisher.PublishError, "refusing to overwrite immutable R2 object"):
+            run_publish(second, dry_run=False)
+        self.assertEqual(second.puts, [])
+
+    def test_a_new_non_extra_installer_is_refused_on_a_published_version(self) -> None:
+        first = FakeCommands()
+        run_publish(first, dry_run=False)
+
+        second = FakeCommands(existing=first.objects)
+        name = "eBIRForms-Linux-x64-0.2.0.AppImage"
+        second.files[name] = b"newly classified installer"
+        second.release["assets"].append({"name": name})
+        with self.assertRaisesRegex(publisher.PublishError, "only extra_file may add files"):
+            run_publish(second, dry_run=False, extra_file=extra_spec())
+        self.assertEqual(second.puts, [])
+
+    def test_an_installer_change_alongside_an_accepted_add_is_refused(self) -> None:
+        first = FakeCommands()
+        run_publish(first, dry_run=False)
+
+        second = FakeCommands(existing=first.objects)
+        name = "eBIRForms-Linux-arm64-0.2.0.deb"
+        second.files[name] = b"tampered installer bytes"
+        second.files.update(checksum_texts(second.files))
+        with self.assertRaisesRegex(publisher.PublishError, "does not match the stored manifest entry"):
+            run_publish(second, dry_run=False, extra_file=extra_spec())
+        self.assertEqual(second.puts, [])
+
+    def test_manifest_files_by_name_refuses_duplicate_file_names(self) -> None:
+        entry = {"file": "same.apk"}
+        self.assertIsNone(publisher.manifest_files_by_name([entry, dict(entry)]))
+
+    def test_manifest_superset_top_level_rules(self) -> None:
+        entry = {"platform": "linux", "arch": "x64", "kind": "deb", "file": "one.deb", "size": 1, "sha256": "0" * 64}
+        added = {"platform": "android", "arch": "universal", "kind": "apk", "file": "two.apk", "size": 2, "sha256": "1" * 64}
+        stored = {"version": "0.2.0", "published_at": "2026-01-02T03:04:05Z", "files": [entry]}
+        new = {"version": "0.2.0", "published_at": "2026-01-03T03:04:05Z", "files": [entry, added]}
+        def encode(value):
+            return (json.dumps(value, indent=2) + "\n").encode()
+
+        self.assertTrue(publisher.manifest_is_strict_superset(encode(stored), encode(new)))
+
+        changed_version = dict(new, version="0.2.1")
+        self.assertFalse(publisher.manifest_is_strict_superset(encode(stored), encode(changed_version)))
+        only_time = dict(new, files=[entry])
+        self.assertFalse(publisher.manifest_is_strict_superset(encode(stored), encode(only_time)))
+        missing_time = dict(new)
+        del missing_time["published_at"]
+        self.assertFalse(publisher.manifest_is_strict_superset(encode(stored), encode(missing_time)))
+        changed_type = dict(new, files=[dict(entry, size=1.0), added])
+        self.assertFalse(publisher.manifest_is_strict_superset(encode(stored), encode(changed_type)))
 
     def test_make_latest_only_with_flag_and_manifest_is_last_versioned_upload(self) -> None:
         plain_fake = FakeCommands()

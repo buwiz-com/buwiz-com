@@ -2324,7 +2324,17 @@ its own folder; the eBIRForms release CI uploads each version as:
   arch (`arm64`, `x64`, `universal`), kind (`dmg`, `msi`, `exe`, `appimage`,
   `deb`, `rpm`, `targz`, `sh`, `apk`), file name, size and SHA-256. Release
   APKs are not copied automatically; the publish workflow can add one approved
-  APK as an extra file with its own version label.
+  APK as an extra file with its own version label. The extra file's source
+  release may be a draft; the copy is checked only by the size and SHA-256
+  in the dispatch input.
+
+After a version's manifest exists, publishing it is add-only: every stored
+file entry is carried forward unchanged and its object is checked against the
+stored SHA-256. Only `--extra-file` may add a file; a newly appearing
+installer asset is refused rather than riding along. There is one APK per
+platform/kind/arch per version; a second entry with the same combination is
+refused. A wrong extra cannot be replaced in that version; a corrected
+extra needs a new version.
 
 Nothing is released until `ebirforms/latest.json` exists. To release a
 version, copy its `manifest.json` there (with `Cache-Control: max-age=60`);

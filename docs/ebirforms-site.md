@@ -30,10 +30,17 @@ its own folder:
 - the owner releases a version by copying its manifest to `{app}/latest.json`.
 
 For eBIRForms, run the **Publish eBIRForms downloads** workflow for the tag
-with `make_latest` off to copy the installers and immutable versioned manifest;
+with `make_latest` off to copy the installers and versioned manifest;
 then run it again for the same tag with `make_latest` on, which copies the same
 manifest to `ebirforms/latest.json`. Before that copy it requires the macOS
 universal DMG, Windows x64 EXE and Linux x64 deb to be present.
+
+After a version's manifest exists, publishing it is add-only: every stored
+file entry is carried forward unchanged and its object is checked against the
+stored SHA-256. Only `extra_file` may add a file; a newly appearing installer
+asset is refused rather than riding along. The extra file may come from a draft
+release and is checked only by the size and SHA-256 in the dispatch input. A
+wrong extra cannot be replaced in that version; a corrected extra needs a new version.
 
 While an app has no `{app}/latest.json`, the root `latest.json` is read
 instead.

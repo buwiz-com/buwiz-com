@@ -1733,10 +1733,12 @@ transaction can cover, so once-only rests on the sender's idempotency:
   checks the copy and the row again, and that the account is not
   banned. Fail any but the ban, and the copy is dropped, not kept —
   turning the copy off takes effect at once even for a copy pinned at a
-  failed first try. A worker drops only a copy under its own lease,
-  never one another worker re-claimed after that lease ran out. A ban
-  only defers, even one that lands mid-batch: the copy waits and goes
-  when it ends.
+  failed first try. On an attempt, a worker drops only a copy under its
+  own lease, never one another worker re-claimed after that lease ran
+  out. A ban defers each attempt, even a ban that lands mid-batch: the
+  copy waits and goes when the ban ends — unless its 23-hour window
+  runs out during the ban; then it is given up and staff are told, as
+  for any copy past its window.
 - A copy that a turn-off or an ending left under a live lease (§13.1)
   and whose send failed is dropped once its lease ends, before the
   23-hour give-up, so it never raises a staff alert.

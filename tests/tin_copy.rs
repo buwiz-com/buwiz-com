@@ -570,7 +570,19 @@ async fn worker_a_stale_batch_never_drops_a_copy_another_worker_is_sending(db: P
         if in_flight == copy_a { (copy_b, claim_b, bo) } else { (copy_a, claim_a, ana) };
     // W's lease on the other copy runs out; worker V re-claims it and
     // counts its attempt.
-    tokio::time::sleep(std::time::Duration::from_millis(1300)).await;
+    let mut expired = false;
+    for _ in 0..400 {
+        expired = sqlx::query_scalar("SELECT claimed_until < now() FROM tin_copy_sends WHERE confirmation_id = $1")
+            .bind(stale)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        if expired {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    assert!(expired, "W's lease on the other copy ran out");
     let attempts: i32 = sqlx::query_scalar("SELECT attempts FROM tin_copy_sends WHERE confirmation_id = $1")
         .bind(stale)
         .fetch_one(&db)

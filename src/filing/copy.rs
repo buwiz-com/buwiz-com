@@ -218,7 +218,9 @@ pub async fn queue_for(
 
 /// The row ending takes the copy with it (§13.1): the transactions that
 /// end a row call this in the same transaction, since ending is an
-/// UPDATE and no cascade fires.
+/// UPDATE and no cascade fires. A copy under a live lease is a send that
+/// may be under way: it is left to its worker, which marks it sent or,
+/// once the lease ends, drops it ([`crate::filing::copy_worker`]).
 pub async fn end_for(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     claim_id: Uuid,
@@ -228,10 +230,13 @@ pub async fn end_for(
         .bind(claim_id)
         .fetch_one(&mut **tx)
         .await?;
-    sqlx::query("DELETE FROM tin_copy_sends WHERE claim_id = $1 AND sent_at IS NULL")
-        .bind(claim_id)
-        .execute(&mut **tx)
-        .await?;
+    sqlx::query(
+        "DELETE FROM tin_copy_sends WHERE claim_id = $1 AND sent_at IS NULL
+           AND (claimed_until IS NULL OR claimed_until < now())",
+    )
+    .bind(claim_id)
+    .execute(&mut **tx)
+    .await?;
     sqlx::query("DELETE FROM tin_copy_settings WHERE claim_id = $1").bind(claim_id).execute(&mut **tx).await?;
     if had {
         audit(tx, claim_id, account_id, "ended").await?;
@@ -240,13 +245,20 @@ pub async fn end_for(
 }
 
 /// Turns the copy off at once (§13.1): the settings go, the unsent
-/// copies of the row are dropped.
+/// copies of the row are dropped — except one under a live lease, a send
+/// that may be under way: it is left to its worker, which marks it sent
+/// or, once the lease ends, drops it ([`crate::filing::copy_worker`]).
+/// A worker that has not yet counted its attempt sees the copy off and
+/// sends nothing.
 pub async fn turn_off(db: &PgPool, claim_id: Uuid, account_id: Uuid) -> sqlx::Result<()> {
     let mut tx = db.begin().await?;
-    sqlx::query("DELETE FROM tin_copy_sends WHERE claim_id = $1 AND sent_at IS NULL")
-        .bind(claim_id)
-        .execute(&mut *tx)
-        .await?;
+    sqlx::query(
+        "DELETE FROM tin_copy_sends WHERE claim_id = $1 AND sent_at IS NULL
+           AND (claimed_until IS NULL OR claimed_until < now())",
+    )
+    .bind(claim_id)
+    .execute(&mut *tx)
+    .await?;
     let gone = sqlx::query("DELETE FROM tin_copy_settings WHERE claim_id = $1")
         .bind(claim_id)
         .execute(&mut *tx)

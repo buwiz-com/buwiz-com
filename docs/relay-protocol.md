@@ -1658,14 +1658,22 @@ Turning the copy on or changing its address is the same path: the
 address, then its code. Turning it off takes effect at once and drops a
 change still waiting: no attempt starts after it — the worker checks
 the copy is still on under its lease right before the send — and a copy
-already pinned at a failed first try sends nothing more. A send already
-under way may still arrive once: turning off deletes the queued rows
-without waiting for any lock, so the window is one HTTP call. The row ending — removed, revoked, the account
-deleted — ends the copy at once. Ending is an `UPDATE` of the row's
-status, so no cascade fires: the transactions that end a row delete its
-settings row and its unsent sends, and the worker's claim query joins
-the row with `status = 'approved'` (paused included), so a copy queued
-before the end is never sent.
+already pinned at a failed first try sends nothing more. Turning off
+stops every attempt not yet counted: the worker counts its attempt in
+one `UPDATE` that checks the copy is still on, and sends only when the
+count succeeded. An attempt already counted is a send under way and may
+still arrive once: the window is one HTTP call. Turning off deletes the
+queued rows without waiting for any lock, except a row under a live
+lease — a send that may be under way, left to its worker, which marks
+it sent when the send returns; if the send failed, a later run drops
+the row once its lease ends, and nothing is sent. The row ending —
+removed, revoked, the account deleted — ends the copy at once. Ending
+is an `UPDATE` of the row's status, so no cascade fires: the
+transactions that end a row delete its settings row and its unsent
+sends (a row under a live lease is left to its worker, as for turning
+off), and the worker's claim query and its count join the row with
+`status = 'approved'` (paused included), so a copy queued before the
+end and not yet counted is never sent.
 
 ### 13.2 Turning on or changing, in order
 
@@ -1721,10 +1729,19 @@ transaction can cover, so once-only rests on the sender's idempotency:
   address, so the body under the key never changes.
 - Before every attempt, not only the first, the worker checks the copy
   is still on for the row, the row is approved, and `TIN_MAIL` lets the
-  account see confirmations. Fail any, and the copy is dropped, not
-  kept — turning the copy off takes effect at once even for a copy
-  pinned at a failed first try. A ban only defers: the copy waits and
-  goes when it ends.
+  account see confirmations; the `UPDATE` that counts the attempt
+  checks the copy and the row again, and that the account is not
+  banned. Fail any but the ban, and the copy is dropped, not kept —
+  turning the copy off takes effect at once even for a copy pinned at a
+  failed first try. On an attempt, a worker drops only a copy under its
+  own lease, never one another worker re-claimed after that lease ran
+  out. A ban defers each attempt, even a ban that lands mid-batch: the
+  copy waits and goes when the ban ends — unless its 23-hour window
+  runs out during the ban; then it is given up and staff are told, as
+  for any copy past its window.
+- A copy that a turn-off or an ending left under a live lease (§13.1)
+  and whose send failed is dropped once its lease ends, before the
+  23-hour give-up, so it never raises a staff alert.
 - The worker sends with `Idempotency-Key` set to the confirmation's id,
   then marks the copy sent. A retry reuses the same key and the same
   body, so the mail service drops a second copy of a send it already

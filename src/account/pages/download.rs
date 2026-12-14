@@ -1,7 +1,8 @@
 //! The download page: official store badges first where a store is live,
-//! then a secondary installer link for desktop platforms only. Phones are
-//! store-only. Any other files for a desktop platform (the MSI, the rpm,
-//! ARM64 builds) are plain text links under it. The visitor's platform,
+//! then a secondary installer link where a direct file exists. Android can
+//! offer its APK beside Google Play; iOS is store-only. Any other files for
+//! a platform (the MSI, the rpm, ARM64 builds) are plain text links under
+//! it. The visitor's platform,
 //! guessed from `User-Agent`, is marked. Until a version is released (see
 //! [`crate::sites::downloads`]) installer facts say "Coming soon", but a
 //! live store still links. Every link goes through this site's counted
@@ -121,8 +122,14 @@ fn desktop(platform: Option<Platform>) -> bool {
     matches!(platform, Some(Platform::Mac | Platform::Windows | Platform::Linux))
 }
 
+/// Android offers its APK as a direct file beside Google Play; iOS stays
+/// store-only.
+fn has_files(platform: Option<Platform>) -> bool {
+    desktop(platform) || platform == Some(Platform::Android)
+}
+
 /// One platform: its official store badge first when live, then installer
-/// facts on desktop only.
+/// facts where it has direct files.
 #[component]
 async fn platform_card(
     name: &'static str,
@@ -135,7 +142,7 @@ async fn platform_card(
 ) -> Result<impl View> {
     let store = platform.and_then(downloads::store_for).filter(|store| store.link(&stores).live);
     let store_href = platform.map(|platform| format!("/download/{}", platform.slug()));
-    let installer = desktop(platform)
+    let installer = has_files(platform)
         .then(|| {
             release.as_deref().zip(platform).and_then(|(release, platform)| {
                 let (file, mut href) = main_file(release, platform)?;
@@ -184,6 +191,9 @@ async fn platform_card(
                     )
                 }
             } else if let Some((file, href, others, version)) = installer {
+                if platform == Some(Platform::Android) {
+                    <p class="dl-soon">(coming)</p>
+                }
                 installer_details(
                     file: file,
                     href: href,
@@ -237,7 +247,7 @@ async fn installer_details(
                 (button)
             </a>
         }
-        <p class="dl-facts">(format!("Version {version} · {} · {}", short_label(&file), size(file.size)))</p>
+        <p class="dl-facts">(format!("Version {} · {} · {}", file.version_label.as_deref().unwrap_or(&version), short_label(&file), size(file.size)))</p>
         <p class="dl-sha"><span>"SHA-256"</span> <code>(file.sha256.clone())</code></p>
         if script {
             install_line(origin: forms_origin)
@@ -263,6 +273,7 @@ fn short_label(file: &File) -> String {
         Kind::Rpm => ".rpm",
         Kind::TarGz => ".tar.gz",
         Kind::Sh => "Install script",
+        Kind::Apk => ".apk",
     };
     match file.arch {
         Arch::Universal => kind.to_owned(),

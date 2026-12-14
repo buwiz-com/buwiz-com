@@ -93,6 +93,16 @@ fn release_file(platform: &str, arch: &str, kind: &str, file: &str, size: u64, s
     serde_json::json!({"platform": platform, "arch": arch, "kind": kind, "file": file, "size": size, "sha256": sha})
 }
 
+const SHA_APK: &str = "2a5cccb20313ae17f45d821e55b8be4a7f148c4821ddadba19b1895d120238a9";
+
+/// The Android APK as the publish script writes it into the current
+/// version's manifest: universal, with its own version label.
+fn apk_file() -> Value {
+    let mut entry = release_file("android", "universal", "apk", "eBIRForms-Android-1.0.0-33.apk", 171_363_052, SHA_APK);
+    entry["version"] = serde_json::json!("1.0.0 (33)");
+    entry
+}
+
 /// Version 1.2.0 as the release CI (eBIRForms) writes it, named as it names
 /// them, with what the first release had: no Android file, one Linux
 /// file, and an iOS entry this server does not know, plus `extra` files.
@@ -253,7 +263,7 @@ async fn platform_redirects_follow_each_live_store_and_count_store_clicks(db: Pg
     let file = |name: &str| format!("{url}/releases/v1.2.0/{name}");
     let apple = "https://apps.apple.com/ph/app/ebirforms/id6767850225";
     let microsoft = "https://apps.microsoft.com/detail/9N1V7GD74NBG";
-    let play = "https://play.google.com/store/apps/details?id=dev.goldcoders.bir";
+    let play = "https://play.google.com/store/apps/details?id=com.buwiz.ebirforms";
     let site = Site::with_downloads(db.clone(), &url);
     assert_redirects(
         &site,
@@ -270,8 +280,11 @@ async fn platform_redirects_follow_each_live_store_and_count_store_clicks(db: Pg
     let apple_off = Site::with_downloads_config(db.clone(), &url, |config| config.stores.app_store.live = false);
     assert_redirects(&apple_off, &[("/download/ios", "/download#ios".into())]).await;
     let play_on = Site::with_downloads_config(db.clone(), &url, |config| config.stores.google_play.live = true);
-    assert_redirects(&play_on, &[("/download/android", play.into()), ("/download/android?kind=apk", play.into())])
-        .await;
+    assert_redirects(
+        &play_on,
+        &[("/download/android", play.into()), ("/download/android?kind=apk", "/download#android".into())],
+    )
+    .await;
     let microsoft_off =
         Site::with_downloads_config(db.clone(), &url, |config| config.stores.microsoft_store.live = false);
     assert_redirects(&microsoft_off, &[("/download/windows", file("Buwiz-1.2.0-windows-x64-setup.exe"))]).await;
@@ -428,6 +441,80 @@ async fn ebirforms_reads_its_own_latest_json_or_else_the_root_one_and_counts_bot
     assert_eq!(rows, vec![("ebirforms".into(), "1.2.0".into(), 2), ("ebirforms".into(), "1.3.0".into(), 1)]);
 }
 
+#[sqlx::test(migrations = "./migrations")]
+async fn the_android_apk_is_a_direct_file_with_its_own_version_label(db: PgPool) {
+    let (releases, url) = FakeReleases::start().await;
+    releases.set_latest(&latest_json(&[apk_file()]));
+    let site = Site::with_downloads(db.clone(), &url);
+    let file = |name: &str| format!("{url}/releases/v1.2.0/{name}");
+    let apk = file("eBIRForms-Android-1.0.0-33.apk");
+
+    // While Google Play is not live the bare route hands the file out, and
+    // an explicit ask does so on a live store too.
+    assert_redirects(&site, &[("/download/android", apk.clone()), ("/download/android?kind=apk", apk.clone())]).await;
+    let play = "https://play.google.com/store/apps/details?id=com.buwiz.ebirforms";
+    let play_on = Site::with_downloads_config(db.clone(), &url, |config| config.stores.google_play.live = true);
+    assert_redirects(
+        &play_on,
+        &[
+            ("/download/android", play.into()),
+            ("/download/android?kind=apk", apk.clone()),
+            // iOS is unchanged: store-first, and no file exists for it.
+            ("/download/ios", "https://apps.apple.com/ph/app/ebirforms/id6767850225".into()),
+        ],
+    )
+    .await;
+
+    // The download page: the card keeps Coming to Google Play, and adds the
+    // direct file with its size, SHA-256 and own version label — never the
+    // release's 1.2.0.
+    let page = text(browse(&site, "/download", ANDROID).await).await;
+    let cards = platform_cards(&page);
+    let android = card(&cards, "Android");
+    assert!(android.contains("Coming to Google Play"), "{android}");
+    assert!(android.contains(r#"<a class="btn btn-solid" href="/download/android">"#), "{android}");
+    assert!(android.contains("</span>Download for Android</a>"), "{android}");
+    assert!(android.contains("Version 1.0.0 (33) · .apk · 171.4 MB"), "{android}");
+    assert!(android.contains(&format!("<code>{SHA_APK}</code>")), "{android}");
+    assert!(!android.contains("1.2.0"), "never the release's version: {android}");
+    // On a live store the badge stays first and the file is secondary,
+    // exactly like the desktop files.
+    let live_page = text(browse(&play_on, "/download", ANDROID).await).await;
+    let live_android = card(&platform_cards(&live_page), "Android");
+    assert!(
+        live_android.contains(
+            r#"<a class="store-badge" href="/download/android"><img src="/assets/stores/google-play.svg" alt="Get it on Google Play"></a>"#
+        ),
+        "{live_android}"
+    );
+    assert!(!live_android.contains("Coming to Google Play"), "{live_android}");
+    assert!(
+        live_android.contains(r#"<a href="/download/android?kind=apk">Or download the Android installer</a>"#),
+        "{live_android}"
+    );
+    assert!(live_android.contains("Version 1.0.0 (33) · .apk · 171.4 MB"), "{live_android}");
+
+    // The home button for an Android visitor is the direct download.
+    let home = text(browse(&site, "/", ANDROID).await).await;
+    let hero = hero_downloads(&home);
+    assert!(hero.contains(r#"<a class="btn btn-solid btn-get" href="/download/android">"#), "{hero}");
+    assert!(hero.contains("Download for Android"), "{hero}");
+
+    // File downloads are counted as the APK they are.
+    assert_eq!(browse(&site, "/download/android", ANDROID).await.status(), StatusCode::FOUND);
+    assert_eq!(
+        downloads::totals(&db, downloads::APP).await.unwrap(),
+        vec![Total { platform: Platform::Android, arch: Arch::Universal, kind: Kind::Apk, count: 1 }]
+    );
+    let version: String = sqlx::query_scalar(
+        "SELECT version FROM download_counts WHERE platform = 'android' AND arch = 'universal' AND kind = 'apk'",
+    )
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert_eq!(version, "1.0.0 (33)");
+}
+
 /// The download page's platform cards, each up to its end.
 fn platform_cards(page: &str) -> Vec<&str> {
     page.split("<li class=\"panel dl-card").skip(1).map(|card| card.split("</li></ul>").next().unwrap()).collect()
@@ -504,8 +591,8 @@ async fn the_download_page_lists_the_release_and_highlights_the_visitors_platfor
     );
     assert!(windows.contains("Version 1.2.0 · .exe · x64 · 60.0 MB"), "{windows}");
 
-    // Phones are store-only: the live App Store is a badge, Google Play is
-    // hidden until live, and neither card offers an installer.
+    // Without an APK in the manifest, the live App Store is a badge, Google
+    // Play is hidden until live, and neither phone card offers an installer.
     let ios = card(&cards, "iOS");
     assert_eq!(ios.matches("<a ").count(), 1, "store only: {ios}");
     assert!(
@@ -768,6 +855,28 @@ async fn download_is_noindex_and_out_of_the_sitemap_without_a_live_store_or_desk
 async fn a_desktop_release_makes_download_indexable_without_a_live_store(db: PgPool) {
     let (releases, url) = FakeReleases::start().await;
     releases.set_own_latest(&latest_json(&[]));
+    let site = Site::with_downloads_config(db, &url, |config| {
+        config.stores.app_store.live = false;
+        config.stores.mac_app_store.live = false;
+        config.stores.microsoft_store.live = false;
+        config.stores.google_play.live = false;
+    });
+
+    let page = text(download_from(&site, "/download").await).await;
+    assert!(!page.contains(r#"<meta name="robots" content="noindex">"#), "{page}");
+    let sitemap = text(site.on_host(FORMS_HOST, "/sitemap.xml").await).await;
+    assert!(sitemap.contains("/download"), "{sitemap}");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn an_apk_only_release_makes_download_indexable_without_a_live_store(db: PgPool) {
+    let (releases, url) = FakeReleases::start().await;
+    let manifest = serde_json::json!({
+        "version": "1.2.0",
+        "published_at": "2026-11-02T01:00:00Z",
+        "files": [apk_file()],
+    });
+    releases.set_own_latest(manifest.to_string().as_bytes());
     let site = Site::with_downloads_config(db, &url, |config| {
         config.stores.app_store.live = false;
         config.stores.mac_app_store.live = false;

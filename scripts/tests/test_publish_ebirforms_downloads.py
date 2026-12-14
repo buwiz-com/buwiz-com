@@ -42,6 +42,7 @@ def fixture_files() -> dict[str, bytes]:
         "eBIRForms-Linux-x64-0.2.0.tar.gz",
         "install-linux.sh",
         "eBIRForms-Android-arm64-0.2.0.apk",
+        "eBIRForms-Android-1.0.0-33.apk",
         "eBIRForms-Windows-x64-0.2.0.msix",
         "eBIRForms-0.2.0-linux-x86_64.tar.gz",
         "eBIRForms-0.2.0-windows-x86_64.zip",
@@ -139,7 +140,7 @@ class FakeCommands:
         return [call for call in self.calls if call and call[0] == "aws"]
 
 
-def run_publish(fake: FakeCommands, *, dry_run: bool = True, make_latest: bool = False, require: str = ""):
+def run_publish(fake: FakeCommands, *, dry_run: bool = True, make_latest: bool = False, require: str = "", extra_file: str = ""):
     env = {}
     if not dry_run:
         env = {
@@ -148,7 +149,31 @@ def run_publish(fake: FakeCommands, *, dry_run: bool = True, make_latest: bool =
             "R2_SECRET_ACCESS_KEY": "secret",
         }
     with patch.dict(os.environ, env, clear=True), patch.object(publisher, "execute", fake):
-        return publisher.publish_downloads("v0.2.0", "owner/repo", make_latest=make_latest, dry_run=dry_run, require=require)
+        return publisher.publish_downloads(
+            "v0.2.0", "owner/repo", make_latest=make_latest, dry_run=dry_run, require=require, extra_file=extra_file
+        )
+
+
+
+APK_NAME = "eBIRForms-Android-1.0.0-33.apk"
+
+
+def extra_spec(**overrides) -> str:
+    fake_files = fixture_files()
+    spec = {
+        "repo": "buwiz-com/buwiz-com",
+        "tag": "android-apk-1.0.0-33",
+        "asset": APK_NAME,
+        "file": APK_NAME,
+        "platform": "android",
+        "arch": "universal",
+        "kind": "apk",
+        "version": "1.0.0 (33)",
+        "size": len(fake_files[APK_NAME]),
+        "sha256": sha256(fake_files[APK_NAME]),
+    }
+    spec.update(overrides)
+    return json.dumps(spec)
 
 
 class PublishDownloadsTests(unittest.TestCase):
@@ -173,6 +198,7 @@ class PublishDownloadsTests(unittest.TestCase):
         )
         forbidden = {
             "eBIRForms-Android-arm64-0.2.0.apk",
+            "eBIRForms-Android-1.0.0-33.apk",
             "eBIRForms-Windows-x64-0.2.0.msix",
             "eBIRForms-0.2.0-linux-x86_64.tar.gz",
             "eBIRForms-0.2.0-windows-x86_64.zip",
@@ -259,7 +285,7 @@ class PublishDownloadsTests(unittest.TestCase):
         for tag in ("0.2.0", "v0.2", "v0.2.0-rc1", "v0.2.0.1"):
             with self.assertRaisesRegex(publisher.PublishError, "vMAJOR.MINOR.PATCH"):
                 publisher.validate_tag(tag)
-        for name in ("../evil", "bad/name", "space name.exe", ""):
+        for name in ("../evil", "bad/name", "space name.exe", "", ".hidden.exe", "a..b.exe", "x" * 201):
             with self.assertRaisesRegex(publisher.PublishError, "plain safe name"):
                 publisher.validate_plain_file_name(name)
         for field in ("draft", "prerelease"):
@@ -300,12 +326,155 @@ class PublishDownloadsTests(unittest.TestCase):
         with self.assertRaisesRegex(publisher.PublishError, "comma-separated"):
             publisher.parse_required_platforms("macos,android")
 
-    def test_workflow_is_dispatch_only_read_only_and_secret_guarded(self) -> None:
+
+    def test_extra_file_joins_the_manifest_before_it_and_lands_in_the_version_folder(self) -> None:
+        fake = FakeCommands()
+        result = run_publish(fake, dry_run=True, extra_file=extra_spec())
+        files = result["manifest"]["files"]
+        extra = files[-1]
+        self.assertEqual(extra["file"], APK_NAME)
+        self.assertEqual(
+            (extra["platform"], extra["arch"], extra["kind"], extra["version"]),
+            ("android", "universal", "apk", "1.0.0 (33)"),
+        )
+        key = f"ebirforms/releases/v0.2.0/{APK_NAME}"
+        self.assertIn(key, result["planned_keys"])
+        manifest_key = "ebirforms/releases/v0.2.0/manifest.json"
+        # The manifest is still the last object of the version's folder.
+        self.assertLess(result["planned_keys"].index(key), result["planned_keys"].index(manifest_key))
+        self.assertEqual(result["planned_keys"][-1], manifest_key)
+
+    def test_extra_file_without_a_version_label_carries_none(self) -> None:
+        spec = json.loads(extra_spec())
+        del spec["version"]
+        result = run_publish(FakeCommands(), dry_run=True, extra_file=json.dumps(spec))
+        extra = result["manifest"]["files"][-1]
+        self.assertNotIn("version", extra)
+
+    def test_extra_file_size_mismatch_is_refused_before_uploads(self) -> None:
+        fake = FakeCommands()
+        wrong = len(fake.files[APK_NAME]) + 1
+        with self.assertRaisesRegex(publisher.PublishError, "not the expected"):
+            run_publish(fake, dry_run=True, extra_file=extra_spec(size=wrong))
+        self.assertEqual(fake.aws_calls(), [])
+
+    def test_extra_file_sha256_mismatch_is_refused_before_uploads(self) -> None:
+        fake = FakeCommands()
+        with self.assertRaisesRegex(publisher.PublishError, "not the expected"):
+            run_publish(fake, dry_run=True, extra_file=extra_spec(sha256="0" * 64))
+        self.assertEqual(fake.aws_calls(), [])
+
+    def test_extra_file_object_is_immutable_and_uploaded_once(self) -> None:
+        key = f"ebirforms/releases/v0.2.0/{APK_NAME}"
+        same = FakeCommands(existing={key: fixture_files()[APK_NAME]})
+        result = run_publish(same, dry_run=False, extra_file=extra_spec())
+        self.assertIn(key, result["skipped_keys"])
+        self.assertNotIn(key, [put["key"] for put in same.puts])
+
+        different = FakeCommands(existing={key: b"older bytes"})
+        with self.assertRaisesRegex(publisher.PublishError, "refusing to overwrite immutable R2 object"):
+            run_publish(different, dry_run=False, extra_file=extra_spec())
+        self.assertEqual(different.puts, [])
+
+    def test_extra_file_comes_from_a_draft_release_asset(self) -> None:
+        # The extra file's source is a draft release on purpose: only the
+        # main release's draft state is refused, never the asset source's.
+        fake = FakeCommands()
+        result = run_publish(fake, dry_run=True, extra_file=extra_spec())
+        downloads = [call for call in fake.calls if call[:3] == ["gh", "release", "download"]]
+        apk_downloads = [call for call in downloads if APK_NAME in call]
+        self.assertEqual(len(apk_downloads), 1)
+        call = apk_downloads[0]
+        self.assertEqual(call[call.index("--repo") + 1], "buwiz-com/buwiz-com")
+        self.assertEqual(call[3], "android-apk-1.0.0-33")
+        self.assertIn(APK_NAME, [entry["file"] for entry in result["manifest"]["files"]])
+
+    def test_extra_file_download_is_isolated_from_release_assets_and_the_compare_folder(self) -> None:
+        fake = FakeCommands()
+        fake.files["existing"] = b"asset named like the compare folder"
+        spec = json.loads(extra_spec(asset="existing"))
+        spec["size"] = len(fake.files["existing"])
+        spec["sha256"] = sha256(fake.files["existing"])
+        result = run_publish(fake, dry_run=False, extra_file=json.dumps(spec))
+        key = f"ebirforms/releases/v0.2.0/{APK_NAME}"
+        self.assertIn(key, result["uploaded_keys"])
+        downloads = [call for call in fake.calls if call[:3] == ["gh", "release", "download"]]
+        release_download = next(call for call in downloads if "install-linux.sh" in call)
+        extra_download = next(call for call in downloads if "existing" in call)
+        self.assertNotEqual(
+            release_download[release_download.index("--dir") + 1],
+            extra_download[extra_download.index("--dir") + 1],
+        )
+
+    def test_duplicate_r2_keys_are_refused_before_uploads(self) -> None:
+        fake = FakeCommands()
+        with self.assertRaisesRegex(publisher.PublishError, "duplicate R2 object keys"):
+            run_publish(fake, dry_run=False, extra_file=extra_spec(file="manifest.json"))
+        self.assertEqual(fake.puts, [])
+
+    def test_apk_upload_uses_the_android_package_content_type(self) -> None:
+        fake = FakeCommands()
+        run_publish(fake, dry_run=False, extra_file=extra_spec())
+        key = f"ebirforms/releases/v0.2.0/{APK_NAME}"
+        apk = next(put for put in fake.puts if put["key"] == key)
+        self.assertEqual(apk["content_type"], "application/vnd.android.package-archive")
+        installers = [put for put in fake.puts if put["key"].endswith("install-linux.sh")]
+        self.assertEqual(installers[0]["content_type"], "application/octet-stream")
+
+    def test_make_latest_refuses_to_drop_an_existing_apk_entry(self) -> None:
+        latest = json.dumps({
+            "version": "0.1.0",
+            "files": [{"platform": "android", "arch": "universal", "kind": "apk", "file": APK_NAME}],
+        }).encode()
+        fake = FakeCommands(existing={"ebirforms/latest.json": latest})
+        with self.assertRaisesRegex(publisher.PublishError, "latest.json has an Android APK"):
+            run_publish(fake, dry_run=False, make_latest=True)
+        self.assertEqual(fake.puts, [])
+
+        complete = FakeCommands(existing={"ebirforms/latest.json": latest})
+        result = run_publish(complete, dry_run=False, make_latest=True, extra_file=extra_spec())
+        self.assertIn("ebirforms/latest.json", result["uploaded_keys"])
+
+    def test_gh_failure_is_a_clear_publish_error(self) -> None:
+        def failing(args: list[str], check: bool = True):
+            return completed(args, 1, stderr="release not found")
+
+        with patch.object(publisher, "execute", failing):
+            with self.assertRaisesRegex(publisher.PublishError, "reading release v0.2.0 from owner/repo failed: release not found"):
+                publisher.publish_downloads("v0.2.0", "owner/repo", dry_run=True)
+
+    def test_extra_file_spec_validation_is_exact(self) -> None:
+        for raw, message in [
+            ("not json", "not a JSON object"),
+            ("[]", "not a JSON object"),
+            (json.dumps({k: v for k, v in json.loads(extra_spec()).items() if k != "size"}), "misses required key: size"),
+            (extra_spec(platform="ios"), "does not install on ios"),
+            (extra_spec(kind="flatpak"), "kind is not one"),
+            (extra_spec(arch="riscv64"), "arch is not"),
+            (extra_spec(size="big"), "positive integer"),
+            (extra_spec(sha256="0" * 63), "64 lowercase hex"),
+            (extra_spec(sha256="A" + "0" * 63), "64 lowercase hex"),
+            (extra_spec(version="1.0.0\n1.0.1"), "printable ASCII"),
+            (extra_spec(version="x" * 41), "printable ASCII"),
+            (extra_spec(file="../evil.apk"), "plain safe name"),
+            (extra_spec(file=".hidden.apk"), "plain safe name"),
+            (extra_spec(file="a..b.apk"), "plain safe name"),
+            (extra_spec(repo="noproperrepo"), "owner/name"),
+            (extra_spec(tag="-v1"), "plain release tag"),
+            (extra_spec(tag="bad tag"), "plain release tag"),
+            (extra_spec(platform="linux", kind="sh", arch="x64"), "always universal"),
+        ]:
+            with self.assertRaisesRegex(publisher.PublishError, message, msg=raw[:60]):
+                run_publish(FakeCommands(), dry_run=True, extra_file=raw)
+
+
+    def test_workflow_is_dispatch_only_write_permitted_for_drafts_and_secret_guarded(self) -> None:
         workflow = WORKFLOW_PATH.read_text(encoding="utf-8")
         self.assertIn("workflow_dispatch:", workflow)
         self.assertNotIn("pull_request:", workflow)
         self.assertNotIn("push:", workflow)
-        self.assertIn("contents: read", workflow)
+        self.assertIn("contents: write", workflow)
+        self.assertNotIn("contents: read", workflow)
         for name in ("R2_ACCOUNT_ID", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY"):
             self.assertIn(name, workflow)
         self.assertIn("R2_ACCOUNT_ID is not set (Settings, Secrets and variables, Actions, Variables)", workflow)

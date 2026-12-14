@@ -339,9 +339,9 @@ async fn account_actions(signed_in: bool, sign_in: String, sign_up: String) -> R
 }
 
 /// The hero's one Download button for `device`: its label and its counted
-/// link. A store that is not live is not shown; phones then have nothing
-/// direct to download, so they get the download page, as does a Chromebook
-/// or a device we cannot tell.
+/// link. A store that is not live is not shown; a phone without a direct
+/// file then gets the download page, as does a Chromebook or a device we
+/// cannot tell.
 fn download_button(release: Option<&Release>, device: Option<Device>, stores: &StoreLinks) -> (&'static str, String) {
     let platform = match device {
         Some(Device::Platform(platform)) => platform,
@@ -350,12 +350,13 @@ fn download_button(release: Option<&Release>, device: Option<Device>, stores: &S
     };
     let store_live = downloads::store_link(platform, stores).is_some_and(|store| store.live);
     // `/download/linux` is the x64 deb; the other installers are whatever
-    // `pick` gives. Phones have no direct installer: their stores alone count.
+    // `pick` gives. Android has its APK as a direct file; iOS's store alone counts.
     let installer = match platform {
         Platform::Linux => {
             release.is_some_and(|release| release.pick(Platform::Linux, Some(Kind::Deb), Some(Arch::X64)).is_some())
         }
-        Platform::Android | Platform::Ios => false,
+        Platform::Android => release.is_some_and(|release| release.pick(platform, None, None).is_some()),
+        Platform::Ios => false,
         _ => release.is_some_and(|release| release.pick(platform, None, None).is_some()),
     };
     let label = match platform {

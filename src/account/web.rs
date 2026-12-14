@@ -756,6 +756,23 @@ fn present(value: Option<&String>) -> Option<&str> {
     }
 }
 
+/// The released file a `/download/{platform}` query asks for: of `kind`
+/// when given (a kind of another platform never matches), for `arch` when
+/// given, `pick`'s choice otherwise. Used for the platforms whose files a
+/// query can name exactly, without the Linux deb defaulting.
+fn asked_file<'a>(
+    release: &'a downloads::Release,
+    platform: Platform,
+    query: &DownloadQuery,
+) -> Option<&'a downloads::File> {
+    let kind = match present(query.kind.as_ref()) {
+        None => None,
+        Some(name) => Some(Kind::from_name(name).filter(|kind| kind.platform() == platform)?),
+    };
+    let arch = present(query.arch.as_ref()).and_then(Arch::from_name);
+    release.pick(platform, kind, arch)
+}
+
 /// The platform's official store first, or its released installer when the
 /// store is not live (or on Linux, which has none). `?kind=deb&arch=arm64`
 /// and so on choose an installer explicitly, so the desktop page's
@@ -781,15 +798,37 @@ async fn download(
         && let Some(store) = downloads::store_for(platform)
         && store.link(&state.config.stores).live
     {
+        // A phone's explicit file ask is answered from the manifest when the
+        // file exists (the Android APK beside Google Play). An explicit APK
+        // ask never becomes a store click; anything else on a live store goes
+        // to the store without waiting for `latest.json`.
+        if phone && installer_asked {
+            if let Some(release) = state.downloads.latest().await
+                && let Some(file) = asked_file(&release, platform, &query)
+            {
+                return hand_out(&state, &method, &headers, &release.version, file).await;
+            }
+            let asks_apk = platform == Platform::Android
+                && present(query.kind.as_ref()).and_then(Kind::from_name) == Some(Kind::Apk);
+            if asks_apk {
+                return found(&format!("/download#{}", platform.slug()));
+            }
+        }
         // A store redirect never waits for `latest.json`. Count it under
         // the version already in memory; before one is known the version
         // field is empty, which means exactly that.
         let version = state.downloads.last_known_version().unwrap_or_default();
         return hand_out_store(&state, &method, &headers, &version, platform, store).await;
     }
-    // Phones are store-only. Until the store is live there is nothing to
-    // hand out, not even an APK already in an older manifest.
     if phone {
+        // iOS is store-only. Android hands out its APK while Google Play is
+        // not live, and redirects to the card while there is no file.
+        if platform == Platform::Android
+            && let Some(release) = state.downloads.latest().await
+            && let Some(file) = asked_file(&release, platform, &query)
+        {
+            return hand_out(&state, &method, &headers, &release.version, file).await;
+        }
         return found(&format!("/download#{}", platform.slug()));
     }
     let Some(release) = state.downloads.latest().await else {
@@ -860,14 +899,16 @@ async fn hand_out_store(
     found(&store.link(&state.config.stores).url)
 }
 
-/// Sends the browser on to `file`, counting the download (see
-/// [`downloads::count`]) unless it is a HEAD or a crawler. A count that
-/// fails is logged, never in the way of the download.
+/// Sends the browser on to `file`, counting the download under the file's
+/// own version label when it has one (see [`downloads::count`]) unless it is
+/// a HEAD or a crawler. A count that fails is logged, never in the way of
+/// the download.
 async fn hand_out(state: &AppState, method: &Method, headers: &HeaderMap, version: &str, file: &File) -> Response {
     let agent = headers.get(header::USER_AGENT).and_then(|value| value.to_str().ok()).unwrap_or_default();
+    let count_version = file.version_label.as_deref().unwrap_or(version);
     if method != Method::HEAD
         && downloads::is_download(agent)
-        && let Err(error) = downloads::count(&state.db, state.downloads.app(), version, file).await
+        && let Err(error) = downloads::count(&state.db, state.downloads.app(), count_version, file).await
     {
         tracing::warn!(%error, file = file.name, "could not count a download");
     }

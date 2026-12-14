@@ -199,15 +199,10 @@ async fn root_layout(cx: &Cx, slot: Slot<'_>) -> Result<impl View> {
         head.title = "Sign in to eBIRForms · Buwiz";
     }
     // Search engines find the download page once there is something on it:
-    // a live store link or a desktop installer release.
+    // a live store link or any installer release, Android's APK included.
     if path == "/download" {
-        let desktop_release = state(cx)
-            .downloads
-            .latest()
-            .await
-            .as_deref()
-            .is_some_and(crate::sites::downloads::Release::has_desktop_file);
-        if !state(cx).config.stores.any_live() && !desktop_release {
+        let installer_release = state(cx).downloads.latest().await.is_some();
+        if !state(cx).config.stores.any_live() && !installer_release {
             head.index = false;
         }
     }

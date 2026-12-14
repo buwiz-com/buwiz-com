@@ -797,7 +797,7 @@ fn pin_reset_notice_message(device: &str, at: time::OffsetDateTime, site_origin:
     );
     let site = site_origin.split_once("://").map_or(site_origin, |(_, host)| host).trim_end_matches('/');
     (
-        "A PIN reset was asked for in eBIRForms".to_owned(),
+        "A PIN reset was asked for in Buwiz Forms".to_owned(),
         format!(
             "A PIN reset was asked for on {device} on {when}, Manila time ({utc}).\n\n\
              If this was you, there is nothing to do.\n\n\
@@ -900,7 +900,7 @@ impl CodeMessage {
     /// request, not even the device's name.
     fn pin_reset(code: &str, minutes: i64, logo_url: &str) -> Self {
         let text = AppCodeText {
-            subject: "Your eBIRForms PIN reset code".to_owned(),
+            subject: "Your Buwiz Forms PIN reset code".to_owned(),
             heading: "Reset your eBIRForms PIN",
             lead: "Enter this verification code in eBIRForms to reset your PIN.".to_owned(),
             asked: "Someone asked to reset the eBIRForms PIN on a device signed in to your Buwiz account. \
@@ -1076,7 +1076,7 @@ mod tests {
     #[test]
     fn a_pin_reset_code_mail_has_the_code_only_and_its_own_words() {
         let message = CodeMessage::pin_reset("042917", 5, "https://account.buwiz.com/x.png");
-        assert_eq!(message.subject, "Your eBIRForms PIN reset code");
+        assert_eq!(message.subject, "Your Buwiz Forms PIN reset code");
         assert!(
             message.text.contains("Enter this verification code in eBIRForms to reset your PIN."),
             "{}",
@@ -1087,7 +1087,7 @@ mod tests {
         let seen = visible(&message.html);
         assert!(seen.contains("Reset your eBIRForms PIN") && seen.contains("Expires in five minutes"), "{seen}");
         assert!(seen.contains("Sent because a PIN reset was asked for in the eBIRForms app."), "{seen}");
-        assert!(message.html.contains("<title>Your eBIRForms PIN reset code</title>"));
+        assert!(message.html.contains("<title>Your Buwiz Forms PIN reset code</title>"));
         assert!(!message.html.contains("{{"));
         for part in [message.text.as_str(), seen.as_str()] {
             assert!(numbers(part).iter().all(|number| *number == "042917"), "{part}");
@@ -1106,7 +1106,7 @@ mod tests {
     fn the_pin_reset_notice_says_where_and_when_with_no_link_or_code() {
         let at = time::OffsetDateTime::from_unix_timestamp(1_795_590_240).unwrap();
         let (subject, text) = pin_reset_notice_message("Ana's iPhone", at, "https://account.buwiz.com");
-        assert_eq!(subject, "A PIN reset was asked for in eBIRForms");
+        assert_eq!(subject, "A PIN reset was asked for in Buwiz Forms");
         assert_eq!(
             text,
             "A PIN reset was asked for on Ana's iPhone on November 25, 2026 at 3:04 PM, Manila time \

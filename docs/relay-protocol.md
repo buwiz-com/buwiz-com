@@ -1071,8 +1071,14 @@ list of fields:
 
 Any other field is refused, including PINs, authenticator secrets, keys,
 mail passwords and OAuth tokens: those never leave the device. Text is
-trimmed before storage; an empty optional text field is stored as absent.
-Outside the two names, `null` is the same as omitting the field.
+trimmed before storage. On a branch (any branch code but `00000`), an
+empty string for `registered_address`, `zip_code`, `rdo_code`, `phone`
+or `email` — the facts a branch can take from its head office — is a
+deliberate blank: it is stored and answered as `""`, distinct from an
+absent key, and no format check applies to it. Every other empty
+optional text field, and every empty field on the head office, is
+stored as absent. Outside the two names, `null` is the same as omitting
+the field, on a branch too.
 
 `registered_name` and `trade_name` have one home: the tax profile row.
 Details answers include them read-only; a trade name of none is absent,

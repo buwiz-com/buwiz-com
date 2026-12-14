@@ -993,6 +993,33 @@ async fn owner_details_answers_the_owners_details_for_a_live_view_or_file_grant(
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn owner_details_carry_a_branch_owners_deliberate_blanks(db: PgPool) {
+    let site = Site::new(db);
+    let (ana, bob, ana_row, owner_row) = sharing_accounts(&site, "000222028").await;
+    // Both rows are the same branch, not the head office.
+    sqlx::query("UPDATE tin_claims SET branch_code = '00001' WHERE id = ANY($1)")
+        .bind(vec![ana_row, owner_row])
+        .execute(&site.db)
+        .await
+        .unwrap();
+    let bob_token = app_token(&site.db, bob).await;
+    let body =
+        json!({ "version": 0, "details": { "registered_address": "2 Branch Road, Cebu", "email": "", "phone": "" } });
+    let response = api(&site, &bob_token, "PUT", &format!("/api/tax-profiles/{owner_row}/details"), Some(body)).await;
+    assert_eq!(response.status().as_u16(), 200, "{}", text(response).await);
+    ask_and_answer(&site, ana, bob, ana_row, "view").await;
+    let ana_token = app_token(&site.db, ana).await;
+
+    let (status, body) = owner_details(&site, &ana_token, ana_row).await;
+    assert_eq!(status, 200, "{body}");
+    let details = &body["details"];
+    assert_eq!(details["registered_address"], "2 Branch Road, Cebu", "{body}");
+    assert_eq!(details["email"], "", "the owner's deliberate blank: {body}");
+    assert_eq!(details["phone"], "", "the owner's deliberate blank: {body}");
+    assert!(details.get("zip_code").is_none(), "omitted stays absent: {body}");
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn an_owner_without_saved_details_answers_empty_details(db: PgPool) {
     let site = Site::new(db);
     let (ana, bob, ana_row, _) = sharing_accounts(&site, "000222024").await;

@@ -255,6 +255,73 @@ class PublishDownloadsTests(unittest.TestCase):
             run_publish(fake, dry_run=False)
         self.assertEqual(fake.puts, [])
 
+    def test_a_version_manifest_may_gain_a_file_as_a_strict_superset(self) -> None:
+        manifest_key = "ebirforms/releases/v0.2.0/manifest.json"
+        first = FakeCommands()
+        run_publish(first, dry_run=False)
+        old_manifest = first.objects[manifest_key]
+
+        second = FakeCommands(existing=first.objects)
+        result = run_publish(second, dry_run=False, extra_file=extra_spec())
+        apk_key = f"ebirforms/releases/v0.2.0/{APK_NAME}"
+        self.assertEqual([put["key"] for put in second.puts], [apk_key, manifest_key])
+        self.assertIn(manifest_key, result["uploaded_keys"])
+        manifest_put = second.puts[-1]
+        old = json.loads(old_manifest)
+        new = json.loads(manifest_put["bytes"])
+        self.assertEqual(new["files"][:-1], old["files"])
+        self.assertEqual(len(new["files"]), len(old["files"]) + 1)
+        self.assertEqual(new["files"][-1]["file"], APK_NAME)
+
+    def test_an_identical_version_manifest_is_a_no_op(self) -> None:
+        manifest_key = "ebirforms/releases/v0.2.0/manifest.json"
+        first = FakeCommands()
+        run_publish(first, dry_run=False)
+
+        second = FakeCommands(existing=first.objects)
+        result = run_publish(second, dry_run=False)
+        self.assertEqual(second.puts, [])
+        self.assertIn(manifest_key, result["skipped_keys"])
+
+    def test_a_changed_or_removed_manifest_entry_is_refused(self) -> None:
+        manifest_key = "ebirforms/releases/v0.2.0/manifest.json"
+        first = FakeCommands()
+        run_publish(first, dry_run=False, extra_file=extra_spec())
+
+        changed_manifest = json.loads(first.objects[manifest_key])
+        changed_manifest["files"][0]["size"] += 1
+        changed_objects = dict(first.objects)
+        changed_objects[manifest_key] = (json.dumps(changed_manifest, indent=2) + "\n").encode()
+        changed = FakeCommands(existing=changed_objects)
+        with self.assertRaisesRegex(publisher.PublishError, "refusing to overwrite immutable R2 object"):
+            run_publish(changed, dry_run=False, extra_file=extra_spec())
+        self.assertEqual(changed.puts, [])
+
+        removed = FakeCommands(existing=first.objects)
+        with self.assertRaisesRegex(publisher.PublishError, "refusing to overwrite immutable R2 object"):
+            run_publish(removed, dry_run=False)
+        self.assertEqual(removed.puts, [])
+
+    def test_manifest_superset_top_level_rules(self) -> None:
+        entry = {"platform": "linux", "arch": "x64", "kind": "deb", "file": "one.deb", "size": 1, "sha256": "0" * 64}
+        added = {"platform": "android", "arch": "universal", "kind": "apk", "file": "two.apk", "size": 2, "sha256": "1" * 64}
+        stored = {"version": "0.2.0", "published_at": "2026-01-02T03:04:05Z", "files": [entry]}
+        new = {"version": "0.2.0", "published_at": "2026-01-03T03:04:05Z", "files": [entry, added]}
+        def encode(value):
+            return (json.dumps(value, indent=2) + "\n").encode()
+
+        self.assertTrue(publisher.manifest_is_strict_superset(encode(stored), encode(new)))
+
+        changed_version = dict(new, version="0.2.1")
+        self.assertFalse(publisher.manifest_is_strict_superset(encode(stored), encode(changed_version)))
+        only_time = dict(new, files=[entry])
+        self.assertFalse(publisher.manifest_is_strict_superset(encode(stored), encode(only_time)))
+        missing_time = dict(new)
+        del missing_time["published_at"]
+        self.assertFalse(publisher.manifest_is_strict_superset(encode(stored), encode(missing_time)))
+        changed_type = dict(new, files=[dict(entry, size=1.0), added])
+        self.assertFalse(publisher.manifest_is_strict_superset(encode(stored), encode(changed_type)))
+
     def test_make_latest_only_with_flag_and_manifest_is_last_versioned_upload(self) -> None:
         plain_fake = FakeCommands()
         plain = run_publish(plain_fake, dry_run=False, make_latest=False)

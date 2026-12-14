@@ -247,11 +247,6 @@ def existing_object_bytes(endpoint: str, key: str, folder: Path) -> bytes | None
     return None if path is None else path.read_bytes()
 
 
-def existing_object_sha256(endpoint: str, key: str, folder: Path) -> str | None:
-    path = download_existing_object(endpoint, key, folder)
-    return None if path is None else sha256_file(path)
-
-
 def put_object(endpoint: str, key: str, body: Path, content_type: str, sha256: str, cache_control: str | None = None) -> None:
     args = aws_args(
         endpoint,
@@ -378,6 +373,59 @@ def manifest_bytes_have_android_apk(data: bytes) -> bool:
     except (UnicodeDecodeError, json.JSONDecodeError):
         return False
     return isinstance(manifest, dict) and entries_have_android_apk(manifest.get("files"))
+
+
+def json_identical(left: Any, right: Any) -> bool:
+    """Exact JSON equality, including each value's type."""
+    if type(left) is not type(right):
+        return False
+    if isinstance(left, dict):
+        if set(left) != set(right):
+            return False
+        return all(json_identical(left[key], right[key]) for key in left)
+    if isinstance(left, list):
+        return len(left) == len(right) and all(json_identical(old, new) for old, new in zip(left, right))
+    return left == right
+
+
+def manifest_files_by_name(files: Any) -> dict[str, dict[str, Any]] | None:
+    if not isinstance(files, list):
+        return None
+    by_name: dict[str, dict[str, Any]] = {}
+    for entry in files:
+        if not isinstance(entry, dict):
+            return None
+        name = entry.get("file")
+        if not isinstance(name, str) or name in by_name:
+            return None
+        by_name[name] = entry
+    return by_name
+
+
+def manifest_is_strict_superset(stored_bytes: bytes, new_bytes: bytes) -> bool:
+    """Whether the new manifest only adds files to the stored one.
+
+    `files` is the superset. Of the other top-level fields, only
+    `published_at` may differ; the key set itself must be the same.
+    """
+    try:
+        stored = json.loads(stored_bytes)
+        new = json.loads(new_bytes)
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return False
+    if not isinstance(stored, dict) or not isinstance(new, dict) or set(stored) != set(new) or "files" not in stored:
+        return False
+    for key in stored:
+        if key not in {"files", "published_at"} and not json_identical(stored[key], new[key]):
+            return False
+    stored_files = manifest_files_by_name(stored["files"])
+    new_files = manifest_files_by_name(new["files"])
+    if stored_files is None or new_files is None or len(new["files"]) <= len(stored["files"]):
+        return False
+    return all(
+        name in new_files and json_identical(entry, new_files[name])
+        for name, entry in stored_files.items()
+    )
 
 
 def publish_downloads(
@@ -510,12 +558,19 @@ def publish_downloads(
         compare_root = root / "existing"
         compare_root.mkdir()
         for item in upload_plan:
-            existing_digest = existing_object_sha256(endpoint, item["key"], compare_root)
-            if existing_digest is None:
+            existing_bytes = existing_object_bytes(endpoint, item["key"], compare_root)
+            if existing_bytes is None:
                 item["needs_upload"] = True
                 continue
-            if existing_digest != item["sha256"]:
-                raise PublishError(f"refusing to overwrite immutable R2 object with different bytes: {item['key']}")
+            if hashlib.sha256(existing_bytes).hexdigest() != item["sha256"]:
+                is_manifest_superset = (
+                    item["key"] == f"{prefix}/manifest.json"
+                    and manifest_is_strict_superset(existing_bytes, item["path"].read_bytes())
+                )
+                if not is_manifest_superset:
+                    raise PublishError(f"refusing to overwrite immutable R2 object with different bytes: {item['key']}")
+                item["needs_upload"] = True
+                continue
             item["needs_upload"] = False
 
         for item in upload_plan:

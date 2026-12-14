@@ -562,3 +562,77 @@ async fn api_answers_are_no_store_unless_they_say_otherwise(db: PgPool) {
     assert_ne!(cache_control(&response), "no-store", "/.well-known is left as it is");
     assert!(cache_control(&response).is_empty(), "no Cache-Control appears on it at all");
 }
+
+/// The facts a branch can take from its head office.
+const BRANCH_FACTS: [&str; 5] = ["registered_address", "zip_code", "rdo_code", "phone", "email"];
+
+fn blank_details() -> Value {
+    json!({
+        "registered_address": "",
+        "zip_code": "  ",
+        "rdo_code": "",
+        "phone": "",
+        "email": " ",
+        "line_of_business": ""
+    })
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_branch_keeps_deliberate_blanks_and_the_head_office_does_not(db: PgPool) {
+    let site = Site::new(db.clone());
+    let owner = account(&db, "owner@example.test").await;
+    let head = claim(&db, owner, "123456789", "00000", "approved").await;
+    let branch = claim(&db, owner, "123456789", "00001", "approved").await;
+    let app = app_token(&db, owner).await;
+
+    let response = put_details(&site, Some(&app), &details_path(branch), &put_body(0, blank_details())).await;
+    assert_eq!(response.status(), 200);
+    let written = json_body(response).await;
+    let read = json_body(get_details(&site, Some(&app), &details_path(branch)).await).await;
+    let rows = profiles(&site, &app, "/api/tax-profiles?include=all,details").await;
+    let listed = rows.as_array().unwrap().iter().find(|row| row["id"] == json!(branch)).unwrap().clone();
+    for (what, details) in
+        [("PUT", &written["details"]), ("GET", &read["details"]), ("include=all", &listed["details"])]
+    {
+        for key in BRANCH_FACTS {
+            assert_eq!(details[key], "", "{what}: {key} is a deliberate blank: {details}");
+        }
+        assert!(details.get("line_of_business").is_none(), "{what}: not a branch fact, so absent: {details}");
+    }
+
+    let response = put_details(&site, Some(&app), &details_path(head), &put_body(0, blank_details())).await;
+    assert_eq!(response.status(), 200);
+    let read = json_body(get_details(&site, Some(&app), &details_path(head)).await).await;
+    for key in BRANCH_FACTS {
+        assert!(read["details"].get(key).is_none(), "the head office stores {key} as absent: {read}");
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_branch_blank_is_distinct_from_null_and_omitted(db: PgPool) {
+    let site = Site::new(db.clone());
+    let owner = account(&db, "owner@example.test").await;
+    let branch = claim(&db, owner, "123456789", "00001", "approved").await;
+    let app = app_token(&db, owner).await;
+    let path = details_path(branch);
+
+    // A blank email, a null phone, the rest omitted.
+    let response = put_details(&site, Some(&app), &path, &put_body(0, json!({ "email": "", "phone": null }))).await;
+    assert_eq!(response.status(), 200);
+    let read = json_body(get_details(&site, Some(&app), &path).await).await;
+    assert_eq!(read["details"]["email"], "", "{read}");
+    for key in ["phone", "registered_address", "zip_code", "rdo_code"] {
+        assert!(read["details"].get(key).is_none(), "{key} absent: {read}");
+    }
+
+    // A blank skips the format check; a bad value is still refused.
+    let response = put_details(&site, Some(&app), &path, &put_body(1, json!({ "zip_code": "12" }))).await;
+    assert_eq!(response.status(), 400);
+    assert_eq!(json_body(response).await["error"]["code"], "bad_field");
+
+    // The write replaces the object: omitting the blank removes it.
+    let response = put_details(&site, Some(&app), &path, &put_body(1, json!({}))).await;
+    assert_eq!(response.status(), 200);
+    let read = json_body(get_details(&site, Some(&app), &path).await).await;
+    assert!(read["details"].get("email").is_none(), "{read}");
+}

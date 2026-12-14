@@ -40,6 +40,12 @@ const FIELDS: [&str; 10] = [
     "birth_date",
 ];
 
+/// The facts a branch can take from its head office. On a branch row an
+/// empty string for one of these is a deliberate blank, kept as `""` and
+/// distinct from an absent key; on the head office it is stored as absent.
+const BRANCH_BLANK_FIELDS: [&str; 5] = ["registered_address", "zip_code", "rdo_code", "phone", "email"];
+const HEAD_OFFICE: &str = "00000";
+
 const TAXPAYER_TYPES: [&str; 6] = ["individual", "corporation", "partnership", "cooperative", "estate", "trust"];
 const VERSION_CONFLICT: &str = "The profile details changed on another device. Read them again before writing.";
 const BAD_PUT: &str = "Send a JSON object with version and details.";
@@ -376,6 +382,10 @@ struct ValidatedDetails {
     /// Outer `Some` when the input names a trade name; inner `None` for
     /// `null`, which means no trade name, as an empty string does.
     trade_name: Option<Option<String>>,
+    /// The [`BRANCH_BLANK_FIELDS`] sent as text that is empty after
+    /// trimming. They are not in `fields`: a branch row keeps each as
+    /// `""`, the head office leaves them absent. `null` is not a blank.
+    blanks: Vec<String>,
 }
 
 fn validate_details(input: &Map<String, Value>) -> Result<ValidatedDetails, ApiError> {
@@ -387,6 +397,7 @@ fn validate_details(input: &Map<String, Value>) -> Result<ValidatedDetails, ApiE
     let mut output = Map::new();
     let mut registered_name = None;
     let mut trade_name = None;
+    let mut blanks = Vec::new();
     for (key, value) in input {
         if value.is_null() {
             match key.as_str() {
@@ -472,14 +483,18 @@ fn validate_details(input: &Map<String, Value>) -> Result<ValidatedDetails, ApiE
             }
             _ => unreachable!("unknown fields were refused first"),
         };
-        if let Some(stored) = stored {
-            output.insert(key.clone(), Value::String(stored));
+        match stored {
+            Some(stored) => {
+                output.insert(key.clone(), Value::String(stored));
+            }
+            None if BRANCH_BLANK_FIELDS.contains(&key.as_str()) => blanks.push(key.clone()),
+            None => {}
         }
     }
     if output.contains_key("birth_date") && output.get("taxpayer_type").and_then(Value::as_str) != Some("individual") {
         return Err(bad_field("birth_date", "A birth date is only for an individual taxpayer type."));
     }
-    Ok(ValidatedDetails { fields: output, registered_name, trade_name })
+    Ok(ValidatedDetails { fields: output, registered_name, trade_name, blanks })
 }
 
 fn bad_name(notice: Notice, registered_name: &str) -> ApiError {
@@ -525,8 +540,10 @@ fn version_conflict(registered_name: &str, trade_name: &str, current: &Details) 
 }
 
 /// `PUT /api/tax-profiles/{id}/details`: replace the whole object at the
-/// version the writer read. The version check and increment happen in one
-/// transaction under an advisory key lock, so two devices cannot both win.
+/// version the writer read. On a branch row, an empty string for a fact
+/// the branch can take from its head office is kept as a deliberate
+/// blank. The version check and increment happen in one transaction under
+/// an advisory key lock, so two devices cannot both win.
 pub async fn put_details(
     State(state): State<AppState>,
     Path(raw): Path<String>,
@@ -576,7 +593,13 @@ pub async fn put_details(
             .await?;
     }
 
-    let plaintext = serde_json::to_vec(&validated.fields).expect("serializing a JSON object cannot fail");
+    let mut fields = validated.fields;
+    if row.branch_code != HEAD_OFFICE {
+        for key in validated.blanks {
+            fields.insert(key, Value::String(String::new()));
+        }
+    }
+    let plaintext = serde_json::to_vec(&fields).expect("serializing a JSON object cannot fail");
     let (nonce, ciphertext) = crypto::seal(
         &state.config.document_key,
         &context(bearer.account.id, &row.tin_root, &row.branch_code),
@@ -620,7 +643,7 @@ pub async fn put_details(
         return Err(version_conflict(&row.registered_name, old_trade, &current));
     };
     tx.commit().await?;
-    let details = Details { version: i64::from(version), updated_at: Some(updated_at), fields: validated.fields };
+    let details = Details { version: i64::from(version), updated_at: Some(updated_at), fields };
     Ok(answer(&registered_name, trade_name, &details))
 }
 
@@ -749,5 +772,30 @@ mod tests {
         assert!(validate(json!({ "taxpayer_type": "individual", "birth_date": "1990-01-15" })).is_ok());
         assert!(validate(json!({ "taxpayer_type": "corporation", "birth_date": "1990-01-15" })).is_err());
         assert!(validate(json!({ "taxpayer_type": "Individual" })).is_err());
+    }
+
+    #[test]
+    fn validation_lists_blank_branch_facts_apart_from_the_fields() {
+        let validated = validate(json!({
+            "registered_address": "",
+            "zip_code": "  ",
+            "rdo_code": "",
+            "phone": "",
+            "email": " ",
+            "line_of_business": "",
+        }))
+        .unwrap();
+        let mut blanks = validated.blanks.clone();
+        blanks.sort();
+        assert_eq!(blanks, ["email", "phone", "rdo_code", "registered_address", "zip_code"]);
+        assert!(
+            validated.fields.is_empty(),
+            "blanks and an empty line of business are not stored values: {validated:?}"
+        );
+        // null is no blank, and a blank skips the format checks while a
+        // bad value is still refused.
+        let validated = validate(json!({ "email": null, "zip_code": "" })).unwrap();
+        assert_eq!(validated.blanks, ["zip_code"]);
+        assert!(validate(json!({ "zip_code": "12" })).is_err());
     }
 }

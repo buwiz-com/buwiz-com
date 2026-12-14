@@ -480,6 +480,127 @@ async fn worker_copy_turned_off_after_a_failed_first_try_sends_nothing(db: PgPoo
     assert!(sends(&db, claim).await.is_empty(), "the copy was dropped");
 }
 
+/// The audit actions of a claim's copy, oldest first.
+async fn audit_actions(db: &PgPool, claim_id: Uuid) -> Vec<String> {
+    sqlx::query_scalar("SELECT action FROM tin_copy_audit WHERE claim_id = $1 ORDER BY id")
+        .bind(claim_id)
+        .fetch_all(db)
+        .await
+        .unwrap()
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn worker_copy_turned_off_while_its_send_is_under_way_is_marked_sent(db: PgPool) {
+    let site = site_on(&db);
+    let (account, _) = site.person("ana@example.com").await;
+    let claim = add_claim(&db, account, ROOT, "approved").await;
+    set_on(&db, claim, "copy@example.com").await;
+    let confirmation = seed_confirmation(&db, claim).await;
+    queue_copy(&site, confirmation, claim, account).await;
+    // The send takes a second: the copy is turned off after the attempt
+    // is counted and before the send returns.
+    site.state.mailer.delay_copies(1000);
+    let state = site.state.clone();
+    let worker =
+        tokio::spawn(async move { copy_worker::send_waiting(&state, 10, None, copy_worker::LEASE_SECS).await });
+    let mut counted = false;
+    for _ in 0..200 {
+        let attempts: i32 = sqlx::query_scalar("SELECT attempts FROM tin_copy_sends WHERE confirmation_id = $1")
+            .bind(confirmation)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        if attempts == 1 {
+            counted = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    assert!(counted, "the worker counted its attempt");
+    copy::turn_off(&db, claim, account).await.unwrap();
+    assert_eq!(sends(&db, claim).await, vec![(confirmation, false, false)], "the send under way is left to its worker");
+    worker.await.unwrap().unwrap();
+    assert_eq!(site.state.mailer.copy_mails().len(), 1, "the send under way went out");
+    assert_eq!(sends(&db, claim).await, vec![(confirmation, true, false)], "and is marked sent, not lost");
+    assert_eq!(audit_actions(&db, claim).await, vec!["off"], "off, and no drop of a copy that went out");
+    // Nothing more goes after off.
+    let next = seed_confirmation(&db, claim).await;
+    queue_copy(&site, next, claim, account).await;
+    copy_worker::send_waiting(&site.state, 10, None, copy_worker::LEASE_SECS).await.unwrap();
+    assert_eq!(site.state.mailer.copy_mails().len(), 1, "no copy after off");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn worker_a_leased_copy_left_by_off_is_dropped_when_its_lease_ends(db: PgPool) {
+    let site = site_on(&db);
+    let (account, _) = site.person("ana@example.com").await;
+    let claim = add_claim(&db, account, ROOT, "approved").await;
+    set_on(&db, claim, "copy@example.com").await;
+    let confirmation = seed_confirmation(&db, claim).await;
+    queue_copy(&site, confirmation, claim, account).await;
+    // A worker holds the copy when it is turned off: it is left to it.
+    sqlx::query("UPDATE tin_copy_sends SET claimed_until = now() + interval '4 minutes' WHERE confirmation_id = $1")
+        .bind(confirmation)
+        .execute(&db)
+        .await
+        .unwrap();
+    copy::turn_off(&db, claim, account).await.unwrap();
+    assert_eq!(sends(&db, claim).await, vec![(confirmation, false, false)], "left under the live lease");
+    // That worker's send never came back: once the lease ends, the next
+    // run drops the copy and sends nothing.
+    sqlx::query("UPDATE tin_copy_sends SET claimed_until = now() - interval '1 second' WHERE confirmation_id = $1")
+        .bind(confirmation)
+        .execute(&db)
+        .await
+        .unwrap();
+    copy_worker::send_waiting(&site.state, 10, None, copy_worker::LEASE_SECS).await.unwrap();
+    assert!(site.state.mailer.copy_mails().is_empty(), "nothing sent after off");
+    assert!(sends(&db, claim).await.is_empty(), "the copy was dropped");
+    assert_eq!(audit_actions(&db, claim).await, vec!["off", "dropped"]);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn worker_a_failed_send_left_by_an_ending_raises_no_staff_alert(db: PgPool) {
+    let site = site_on(&db);
+    let (account, _) = site.person("ana@example.com").await;
+    let claim = add_claim(&db, account, ROOT, "approved").await;
+    set_on(&db, claim, "copy@example.com").await;
+    let confirmation = seed_confirmation(&db, claim).await;
+    queue_copy(&site, confirmation, claim, account).await;
+    // The first try fails and keeps its lease; the row ends meanwhile.
+    site.state.mailer.fail_copies(true);
+    copy_worker::send_waiting(&site.state, 10, None, copy_worker::LEASE_SECS).await.unwrap();
+    let mut tx = db.begin().await.unwrap();
+    sqlx::query("UPDATE tin_claims SET status = 'removed', removed_at = now(), removed_by = $2 WHERE id = $1")
+        .bind(claim)
+        .bind(account)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    copy::end_for(&mut tx, claim, account).await.unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(sends(&db, claim).await, vec![(confirmation, false, false)], "left under the live lease");
+    // Past the lease and past the 23 hours: dropped, never given up on,
+    // so staff are not asked to mail a copy for a row that ended.
+    sqlx::query(
+        "UPDATE tin_copy_sends SET first_attempted_at = now() - interval '24 hours', claimed_until = NULL
+         WHERE confirmation_id = $1",
+    )
+    .bind(confirmation)
+    .execute(&db)
+    .await
+    .unwrap();
+    site.state.mailer.fail_copies(false);
+    copy_worker::send_waiting(&site.state, 10, None, copy_worker::LEASE_SECS).await.unwrap();
+    assert!(site.state.mailer.copy_mails().is_empty(), "nothing sent");
+    assert!(sends(&db, claim).await.is_empty(), "the copy was dropped");
+    assert!(
+        !site.state.mailer.notices().iter().any(|notice| notice.subject.contains("could not be sent")),
+        "no staff alert"
+    );
+    assert_eq!(audit_actions(&db, claim).await, vec!["ended", "dropped"]);
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn worker_banned_accounts_copy_goes_when_the_ban_ends(db: PgPool) {
     let site = site_on(&db);

@@ -103,8 +103,13 @@ async fn still_on(state: &AppState, claim: &Claimed) -> anyhow::Result<bool> {
 /// address in force when the copy is sent" means when it is first tried
 /// — sealed onto the row, so a retry's body never changes under the
 /// key. `None` when there is nothing to send to: the copy is dropped by
-/// the caller. Errors when the lease or the pin is lost, so no send goes
-/// out from a worker that no longer holds the copy.
+/// the caller. Each `UPDATE` checks again that the copy is on for an
+/// approved row, in the same statement that counts the attempt: a copy
+/// turned off after [`still_on`] is dropped here, never sent. A turn-off
+/// that lands after this is a send already under way: [`copy::turn_off`]
+/// leaves a copy under a live lease, so the send is marked sent, not
+/// lost. Errors when the lease or the pin is lost, so no send goes out
+/// from a worker that no longer holds the copy.
 async fn record_attempt(state: &AppState, claim: &Claimed, lease_secs: f64) -> anyhow::Result<Option<String>> {
     if let (Some(nonce), Some(ciphertext)) = (&claim.recipient_nonce, &claim.recipient_ciphertext) {
         let address = crypto::open(&state.config.document_key, &recipient_context(claim.claim_id), nonce, ciphertext)?;
@@ -112,7 +117,10 @@ async fn record_attempt(state: &AppState, claim: &Claimed, lease_secs: f64) -> a
             "UPDATE tin_copy_sends SET attempts = attempts + 1, claimed_until = now() + make_interval(secs => $3)
              WHERE confirmation_id = $1 AND claimed_until = $2
                AND sent_at IS NULL AND gave_up_at IS NULL
-               AND first_attempted_at > now() - interval '23 hours'",
+               AND first_attempted_at > now() - interval '23 hours'
+               AND EXISTS (
+                   SELECT 1 FROM tin_copy_settings t JOIN tin_claims cl ON cl.id = t.claim_id AND cl.status = 'approved'
+                   WHERE t.claim_id = tin_copy_sends.claim_id AND t.address_nonce IS NOT NULL)",
         )
         .bind(claim.confirmation_id)
         .bind(claim.claimed_until)
@@ -120,7 +128,9 @@ async fn record_attempt(state: &AppState, claim: &Claimed, lease_secs: f64) -> a
         .execute(&state.db)
         .await?
         .rows_affected();
-        anyhow::ensure!(counted == 1, "the lease is lost");
+        if counted == 0 {
+            return lost_or_off(state, claim).await;
+        }
         return Ok(Some(String::from_utf8(address)?));
     }
     let Some(settings) = copy::settings_of(&state.db, &state.config.document_key, claim.claim_id).await? else {
@@ -136,7 +146,10 @@ async fn record_attempt(state: &AppState, claim: &Claimed, lease_secs: f64) -> a
          SET attempts = attempts + 1, first_attempted_at = now(), recipient_nonce = $2, recipient_ciphertext = $3,
              claimed_until = now() + make_interval(secs => $5)
          WHERE confirmation_id = $1 AND first_attempted_at IS NULL AND claimed_until = $4
-           AND sent_at IS NULL AND gave_up_at IS NULL",
+           AND sent_at IS NULL AND gave_up_at IS NULL
+           AND EXISTS (
+               SELECT 1 FROM tin_copy_settings t JOIN tin_claims cl ON cl.id = t.claim_id AND cl.status = 'approved'
+               WHERE t.claim_id = tin_copy_sends.claim_id AND t.address_nonce IS NOT NULL)",
     )
     .bind(claim.confirmation_id)
     .bind(&nonce)
@@ -146,8 +159,34 @@ async fn record_attempt(state: &AppState, claim: &Claimed, lease_secs: f64) -> a
     .execute(&state.db)
     .await?
     .rows_affected();
-    anyhow::ensure!(pinned == 1, "the lease or the pin is lost");
+    if pinned == 0 {
+        return lost_or_off(state, claim).await;
+    }
     Ok(Some(address))
+}
+
+/// Why an attempt's `UPDATE` changed nothing: `None` (the caller drops
+/// the copy) when this worker still holds it and the copy is off or the
+/// row no longer approved; an error otherwise — the lease or the pin is
+/// lost, or the 23 hours ran out, and the copy is left as it is.
+async fn lost_or_off(state: &AppState, claim: &Claimed) -> anyhow::Result<Option<String>> {
+    let off: bool = sqlx::query_scalar(
+        "SELECT EXISTS (
+                    SELECT 1 FROM tin_copy_sends
+                    WHERE confirmation_id = $1 AND claimed_until = $2 AND sent_at IS NULL AND gave_up_at IS NULL
+                      AND (first_attempted_at IS NULL) = $3)
+                AND NOT EXISTS (
+                    SELECT 1 FROM tin_copy_settings t JOIN tin_claims cl ON cl.id = t.claim_id AND cl.status = 'approved'
+                    WHERE t.claim_id = $4 AND t.address_nonce IS NOT NULL)",
+    )
+    .bind(claim.confirmation_id)
+    .bind(claim.claimed_until)
+    .bind(claim.recipient_nonce.is_none())
+    .bind(claim.claim_id)
+    .fetch_one(&state.db)
+    .await?;
+    anyhow::ensure!(off, "the lease or the pin is lost");
+    Ok(None)
 }
 
 /// The sealing context of a send row's pinned recipient.
@@ -199,7 +238,10 @@ async fn drop_copy(db: &PgPool, claim: &Claimed) -> anyhow::Result<()> {
 /// the one confirmation the push handler just stored — never the whole
 /// queue.
 pub async fn send_waiting(state: &AppState, limit: i64, only: Option<Uuid>, lease_secs: f64) -> anyhow::Result<()> {
-    // First: what is past the key's window stops and tells staff, once.
+    // First: what a turn-off or an ending left under a lease is dropped,
+    // so it is never given up on as if it were still wanted.
+    drop_left_by_off(state).await?;
+    // Then: what is past the key's window stops and tells staff, once.
     give_up_on_expired(state).await?;
     // One run tries each copy at most once: a copy whose send fails
     // keeps its lease, but the run never waits on it — slow failures
@@ -241,6 +283,29 @@ async fn send_one(state: &AppState, claimed: &Claimed, lease_secs: f64) -> anyho
     };
     state.mailer.send_confirmation_copy(&recipient, &mail, &claimed.confirmation_id.to_string()).await?;
     mark_sent(&state.db, claimed.confirmation_id).await?;
+    Ok(())
+}
+
+/// Unsent copies whose copy is off or whose row ended, no longer under a
+/// lease: [`copy::turn_off`] and [`copy::end_for`] leave a copy under a
+/// live lease to the worker that holds it, so a send already under way is
+/// marked sent; if that send failed instead, the copy is dropped here once
+/// its lease ends.
+async fn drop_left_by_off(state: &AppState) -> anyhow::Result<()> {
+    let mut tx = state.db.begin().await?;
+    let dropped: Vec<(Uuid, Uuid)> = sqlx::query_as(
+        "DELETE FROM tin_copy_sends s USING tin_claims cl
+         WHERE cl.id = s.claim_id AND s.sent_at IS NULL AND s.gave_up_at IS NULL
+           AND (s.claimed_until IS NULL OR s.claimed_until < now())
+           AND NOT EXISTS (SELECT 1 FROM tin_copy_settings t WHERE t.claim_id = s.claim_id AND t.address_nonce IS NOT NULL)
+         RETURNING s.claim_id, cl.account_id",
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+    for (claim_id, account_id) in dropped {
+        copy::audit(&mut tx, claim_id, account_id, "dropped").await?;
+    }
+    tx.commit().await?;
     Ok(())
 }
 

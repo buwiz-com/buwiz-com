@@ -543,30 +543,52 @@ async fn worker_a_stale_batch_never_drops_a_copy_another_worker_is_sending(db: P
     let claim_b = add_claim(&db, bo, "555666777", "approved").await;
     set_on(&db, claim_a, "a@example.com").await;
     set_on(&db, claim_b, "b@example.com").await;
-    let first = seed_confirmation(&db, claim_a).await;
-    queue_copy(&site, first, claim_a, ana).await;
-    let second = seed_confirmation(&db, claim_b).await;
-    queue_copy(&site, second, claim_b, bo).await;
+    let copy_a = seed_confirmation(&db, claim_a).await;
+    queue_copy(&site, copy_a, claim_a, ana).await;
+    let copy_b = seed_confirmation(&db, claim_b).await;
+    queue_copy(&site, copy_b, claim_b, bo).await;
     // Worker W claims both under a one-second lease; its first send takes
-    // two seconds, so its lease on the second copy runs out meanwhile.
+    // two seconds, so its lease on the other copy runs out meanwhile.
     site.state.mailer.delay_copies(2000);
     let w_state = site.state.clone();
     let w = tokio::spawn(async move { copy_worker::send_waiting(&w_state, 10, None, 1.0).await });
+    // The batch's order is the database's: find the copy W sends first.
+    let mut in_flight = None;
+    for _ in 0..400 {
+        let counted: Vec<Uuid> = sqlx::query_scalar("SELECT confirmation_id FROM tin_copy_sends WHERE attempts > 0")
+            .fetch_all(&db)
+            .await
+            .unwrap();
+        if let Some(first) = counted.first() {
+            in_flight = Some(*first);
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    let in_flight = in_flight.expect("W counted its first attempt");
+    let (stale, stale_claim, stale_account) =
+        if in_flight == copy_a { (copy_b, claim_b, bo) } else { (copy_a, claim_a, ana) };
+    // W's lease on the other copy runs out; worker V re-claims it and
+    // counts its attempt.
     tokio::time::sleep(std::time::Duration::from_millis(1300)).await;
-    // Worker V re-claims the second copy and counts its attempt.
+    let attempts: i32 = sqlx::query_scalar("SELECT attempts FROM tin_copy_sends WHERE confirmation_id = $1")
+        .bind(stale)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(attempts, 0, "W has not reached the other copy yet");
     let v_state = site.state.clone();
-    let v =
-        tokio::spawn(
-            async move { copy_worker::send_waiting(&v_state, 10, Some(second), copy_worker::LEASE_SECS).await },
-        );
-    wait_for_attempt(&db, second).await;
+    let v = tokio::spawn(
+        async move { copy_worker::send_waiting(&v_state, 10, Some(stale), copy_worker::LEASE_SECS).await },
+    );
+    wait_for_attempt(&db, stale).await;
     // The copy is turned off while V's send is under way; then W, done
-    // with its first send, reaches the second copy and finds it off.
-    copy::turn_off(&db, claim_b, bo).await.unwrap();
+    // with its first send, reaches it and finds it off.
+    copy::turn_off(&db, stale_claim, stale_account).await.unwrap();
     w.await.unwrap().unwrap();
     v.await.unwrap().unwrap();
-    assert_eq!(sends(&db, claim_b).await, vec![(second, true, false)], "V's send is marked sent; W dropped nothing");
-    assert_eq!(audit_actions(&db, claim_b).await, vec!["off"], "no drop audited for a copy W did not hold");
+    assert_eq!(sends(&db, stale_claim).await, vec![(stale, true, false)], "V's send is marked sent; W dropped nothing");
+    assert_eq!(audit_actions(&db, stale_claim).await, vec!["off"], "no drop audited for a copy W did not hold");
     assert_eq!(site.state.mailer.copy_mails().len(), 2, "each copy went once");
 }
 
@@ -579,37 +601,54 @@ async fn worker_a_ban_that_lands_mid_batch_defers_the_copy(db: PgPool) {
     let claim_b = add_claim(&db, bo, "555666777", "approved").await;
     set_on(&db, claim_a, "a@example.com").await;
     set_on(&db, claim_b, "b@example.com").await;
-    let first = seed_confirmation(&db, claim_a).await;
-    queue_copy(&site, first, claim_a, ana).await;
-    let second = seed_confirmation(&db, claim_b).await;
-    queue_copy(&site, second, claim_b, bo).await;
-    // One batch claims both; the second copy's account is banned while
-    // the first copy's send is under way.
+    let copy_a = seed_confirmation(&db, claim_a).await;
+    queue_copy(&site, copy_a, claim_a, ana).await;
+    let copy_b = seed_confirmation(&db, claim_b).await;
+    queue_copy(&site, copy_b, claim_b, bo).await;
+    // One batch claims both; the other copy's account is banned while
+    // the batch's first send is under way (the order is the database's).
     site.state.mailer.delay_copies(1000);
     let state = site.state.clone();
     let worker =
         tokio::spawn(async move { copy_worker::send_waiting(&state, 10, None, copy_worker::LEASE_SECS).await });
-    wait_for_attempt(&db, first).await;
+    let mut in_flight = None;
+    for _ in 0..400 {
+        let counted: Vec<Uuid> = sqlx::query_scalar("SELECT confirmation_id FROM tin_copy_sends WHERE attempts > 0")
+            .fetch_all(&db)
+            .await
+            .unwrap();
+        if let Some(first) = counted.first() {
+            in_flight = Some(*first);
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    let in_flight = in_flight.expect("the worker counted its first attempt");
+    let (sent_to, banned, banned_copy, banned_claim) = if in_flight == copy_a {
+        ("a@example.com", bo, copy_b, claim_b)
+    } else {
+        ("b@example.com", ana, copy_a, claim_a)
+    };
     sqlx::query("UPDATE accounts SET banned_at = now(), banned_by = id, ban_reason = 'Abuse' WHERE id = $1")
-        .bind(bo)
+        .bind(banned)
         .execute(&db)
         .await
         .unwrap();
     worker.await.unwrap().unwrap();
     let mails = site.state.mailer.copy_mails();
     assert_eq!(mails.len(), 1, "only the unbanned account's copy went");
-    assert_eq!(mails[0].to, "a@example.com");
-    assert_eq!(sends(&db, claim_b).await, vec![(second, false, false)], "deferred, not dropped");
+    assert_eq!(mails[0].to, sent_to);
+    assert_eq!(sends(&db, banned_claim).await, vec![(banned_copy, false, false)], "deferred, not dropped");
     let (attempts, first_attempted): (i32, Option<OffsetDateTime>) =
         sqlx::query_as("SELECT attempts, first_attempted_at FROM tin_copy_sends WHERE confirmation_id = $1")
-            .bind(second)
+            .bind(banned_copy)
             .fetch_one(&db)
             .await
             .unwrap();
     assert_eq!((attempts, first_attempted), (0, None), "no attempt counted, so no window started");
     // The ban ends: the next run sends it.
     sqlx::query("UPDATE accounts SET banned_at = NULL, banned_by = NULL, ban_reason = NULL WHERE id = $1")
-        .bind(bo)
+        .bind(banned)
         .execute(&db)
         .await
         .unwrap();
@@ -617,7 +656,7 @@ async fn worker_a_ban_that_lands_mid_batch_defers_the_copy(db: PgPool) {
     site.state.mailer.delay_copies(0);
     copy_worker::send_waiting(&site.state, 10, None, copy_worker::LEASE_SECS).await.unwrap();
     assert_eq!(site.state.mailer.copy_mails().len(), 2, "it goes when the ban ends");
-    assert_eq!(sends(&db, claim_b).await, vec![(second, true, false)]);
+    assert_eq!(sends(&db, banned_claim).await, vec![(banned_copy, true, false)]);
 }
 
 #[sqlx::test(migrations = "./migrations")]

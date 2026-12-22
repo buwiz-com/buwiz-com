@@ -59,12 +59,13 @@ Content-Type: application/json
   branch fields, its form (the field prefix, `frm1601c` for `1601Cv2018`)
   and its period must be the name's. The fields are read by their exact
   names, a table with the 43 forms eBIRForms files
-  (`src/sender/identity/forms.rs`); another form is refused. The period is
-  put together from the return's month, day, year, ticked quarter and title
-  number as the form's file name writes them; after it the name may only
-  have the clock (0605, 2200S), `WB` or `WF` (0619F) and, when the return
-  is marked amended, `V1` to `V99`. None of those fields may come twice
-  with different values, and the markup must read the same to an XML reader as to a split on `<div>`: no comments, no
+  (`src/sender/identity/forms.rs`); another form, or another version of
+  one, is refused. The period is put together from the return's month,
+  day, year, ticked quarter and title number as the form's file name writes
+  them; after it the name may only have the clock (0605, 2200S), `WB` or
+  `WF` (0619F) and, when the return is marked amended, `V1` to `V99`. None
+  of those fields may come twice with different values, and the markup must
+  read the same to an XML reader as to a split on `<div>`: no comments, no
   CDATA, no processing instruction after the prolog, no `<div` with
   attributes or in other case. Otherwise
   `400 {"error":{"code":"return_mismatch","message":"The return does not

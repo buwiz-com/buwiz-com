@@ -38,8 +38,10 @@ pub(super) enum Tail {
 }
 
 pub(super) struct Form {
-    /// The form without its version: `1702RT` of `1702RTv2018C`.
-    pub code: &'static str,
+    /// The form type in its file names, with the version where eBIRForms
+    /// writes one: `1702RTv2018C`, `1604C`. Another version may keep its
+    /// fields elsewhere, so it needs a row of its own.
+    pub form_type: &'static str,
     /// The TIN's three parts and the branch code.
     pub tin: [&'static str; 4],
     pub period: &'static [Part],
@@ -54,8 +56,8 @@ const TIN: [&str; 4] = ["txtTIN1", "txtTIN2", "txtTIN3", "txtBranchCode"];
 const PAGE_1_TIN: [&str; 4] = ["txtPg1TIN1", "txtPg1TIN2", "txtPg1TIN3", "txtPg1TIN4"];
 const LETTERED_TIN: [&str; 4] = ["tinA", "tinB", "tinC", "branchCode"];
 
-const fn form(code: &'static str, tin: [&'static str; 4], period: &'static [Part], amended: &'static str) -> Form {
-    Form { code, tin, period, amended: Some(amended), tail: Tail::None, also: None }
+const fn form(form_type: &'static str, tin: [&'static str; 4], period: &'static [Part], amended: &'static str) -> Form {
+    Form { form_type, tin, period, amended: Some(amended), tail: Tail::None, also: None }
 }
 
 static FORMS: [Form; 43] = [
@@ -71,15 +73,15 @@ static FORMS: [Form; 43] = [
     },
     form("0619E", TIN, &[Month("txtMonth"), Year("txtYear")], "optAmend:Y"),
     Form { tail: Tail::TaxType, also: None, ..form("0619F", TIN, &[Month("txtMonth"), Year("txtYear")], "optAmend:Y") },
-    form("1600PT", PAGE_1_TIN, &[Month("txtPg1I1Month"), Year("txtPg1I1Year")], "rdoPg1I2AmendedYes"),
-    form("1600VT", PAGE_1_TIN, &[Month("txtPg1I1Month"), Year("txtPg1I1Year")], "rdoPg1I2AmendedYes"),
+    form("1600PTv2018", PAGE_1_TIN, &[Month("txtPg1I1Month"), Year("txtPg1I1Year")], "rdoPg1I2AmendedYes"),
+    form("1600VTv2018", PAGE_1_TIN, &[Month("txtPg1I1Month"), Year("txtPg1I1Year")], "rdoPg1I2AmendedYes"),
     form(
         "1600WP",
         TIN,
         &[Month("DateWithholdingMonth"), Day("DateWithholdingDay"), Year("DateWithholdingYear")],
         "AmendedReturn_1",
     ),
-    form("1601C", TIN, &[Month("txtMonth"), Year("txtYear")], "AmendedRtn_1"),
+    form("1601Cv2018", TIN, &[Month("txtMonth"), Year("txtYear")], "AmendedRtn_1"),
     form(
         "1601EQ",
         TIN,
@@ -92,25 +94,25 @@ static FORMS: [Form; 43] = [
         &[Year("txtYear"), Quarter(&["OptQuarter1", "OptQuarter2", "OptQuarter3", "OptQuarter4"])],
         "AmendedRtn_1",
     ),
-    form("1602Q", TIN, &[Year("txtYear"), Quarter(&["qtr_1", "qtr_2", "qtr_3", "qtr_4"])], "AmendedRtn1"),
+    form("1602Qv2018", TIN, &[Year("txtYear"), Quarter(&["qtr_1", "qtr_2", "qtr_3", "qtr_4"])], "AmendedRtn1"),
     form(
-        "1603Q",
+        "1603Qv2018",
         TIN,
         &[Year("txtYear"), Quarter(&["optQuarter1", "optQuarter2", "optQuarter3", "optQuarter4"])],
         "AmendedRtn_1",
     ),
     form("1604C", LETTERED_TIN, &[Year("txtYear")], "amendedRtn_1"),
-    form("1604E", TIN, &[Year("txtYear")], "AmendedRtn_1"),
+    form("1604Ev2018", TIN, &[Year("txtYear")], "AmendedRtn_1"),
     form("1604F", LETTERED_TIN, &[Year("txtYear")], "amendedRtn_1"),
     form("1606", TIN, &[Month("txtDateMonth"), Day("txtDateDay"), Year("txtDateYear"), Title("txtTCT")], "j_id217:_1"),
     form(
-        "1700",
+        "1700v2018",
         ["txtPg1I4TIN1", "txtPg1I4TIN2", "txtPg1I4TIN3", "txtPg1I4BranchCode"],
         &[Year("txtPg1I1Year")],
         "rdoPg1I2AmendedYes",
     ),
     form(
-        "1701",
+        "1701v2018",
         ["txtPg1I4TIN1", "txtPg1I4TIN2", "txtPg1I4TIN3", "txtPg1I4BranchCode"],
         &[Always("12"), Year("txtPg1I1Year")],
         "rdoPg1I2AmendedYes",
@@ -123,72 +125,77 @@ static FORMS: [Form; 43] = [
         "txtAmendedYesNo2",
     ),
     form(
-        "1701Q",
+        "1701Qv2018",
         TIN,
         &[Year("txtYear"), Quarter(&["DateQuarter_1", "DateQuarter_2", "DateQuarter_3"])],
         "AmendedRtn_1",
     ),
     form(
-        "1702EX",
+        "1702EXv2018C",
         ["txtPg1Pt1I6TINC1", "txtPg1Pt1I6TINC2", "txtPg1Pt1I6TINC3", "txtPg1Pt1I6TINC4"],
         &[Month("ddlPg1I2Date"), Year("txtPg1I2YearEnd")],
         "rdoPg1I3AmendedYes",
     ),
     form(
-        "1702MX",
+        "1702MXv2018C",
         ["txtPg1Pt1I6TINC1", "txtPg1Pt1I6TINC2", "txtPg1Pt1I6TINC3", "txtPg1Pt1I6TINC4"],
         &[Month("ddlPg1I2Date"), ShortYear("txtPg1I2YearEnd")],
         "rdoPg1I3AmendedYes",
     ),
     form(
-        "1702Q",
+        "1702Qv2018C",
         TIN,
         &[Year("txtYrEndYear"), Quarter(&["rbQuarter_1", "rbQuarter_2", "rbQuarter_3"])],
         "rbAmendedRtn_1",
     ),
     form(
-        "1702RT",
+        "1702RTv2018C",
         ["txtPg1Pt1I6TIN1", "txtPg1Pt1I6TIN2", "txtPg1Pt1I6TIN3", "txtPg1Pt1I6TIN4"],
         &[Month("ddlPg1I2Month"), Year("txtPg1I2Year")],
         "rdoPg1I3AmmendYes",
     ),
     form("1706", TIN, &[Month("txtDateMonth"), Day("txtDateDay"), Year("txtDateYear"), Title("txtTCT")], "j_id217:_1"),
-    form("1707", PAGE_1_TIN, &[Month("txtPg1I1Month"), Day("txtPg1I1Day"), Year("txtPg1I1Year")], "rdoPg1I2AmendedYes"),
+    form(
+        "1707v2021",
+        PAGE_1_TIN,
+        &[Month("txtPg1I1Month"), Day("txtPg1I1Day"), Year("txtPg1I1Year")],
+        "rdoPg1I2AmendedYes",
+    ),
     Form {
         tail: Tail::None,
         also: Some("frm1707"),
         ..form(
-            "1707A",
+            "1707Av2021",
             ["txtI5TIN1", "txtI5TIN2", "txtI5TIN3", "txtI5BranchMask"],
             &[Month("txtI1YearEndMonth"), Day("txtI1YearEndDay"), Year("txtI1YearEndYear")],
             "rdoI2AmemdedYes",
         )
     },
-    form("1800", TIN, &[Month("txtMonth"), Day("txtDate"), Year("txtYear")], "AmendedRtn_1"),
+    form("1800v2018", TIN, &[Month("txtMonth"), Day("txtDate"), Year("txtYear")], "AmendedRtn_1"),
     form(
-        "1801",
+        "1801v2018",
         ["tinA_1", "tinB_1", "tinC_1", "branchCode_1"],
         &[Month("txtDateMonth"), Day("txtDateDay"), Year("txtDateYear")],
         "amendedRtn_1",
     ),
-    form("2000", TIN, &[Month("txtMonth"), Year("txtYear")], "AmendedRtn_1"),
-    form("2000OT", TIN, &[Date("txtTransactionDate")], "AmendedRtn_1"),
-    form("2200A", LETTERED_TIN, &[Month("txtDateMonth"), Day("txtDateDay"), Year("txtDateYear")], "amendedRtn_1"),
-    form("2200AN", TIN, &[Month("txtMonth"), Day("txtDate"), Year("txtYear")], "AmendedRtn1"),
+    form("2000v2018", TIN, &[Month("txtMonth"), Year("txtYear")], "AmendedRtn_1"),
+    form("2000OTv2018", TIN, &[Date("txtTransactionDate")], "AmendedRtn_1"),
+    form("2200Av2020", LETTERED_TIN, &[Month("txtDateMonth"), Day("txtDateDay"), Year("txtDateYear")], "amendedRtn_1"),
+    form("2200ANv2018", TIN, &[Month("txtMonth"), Day("txtDate"), Year("txtYear")], "AmendedRtn1"),
     form(
-        "2200C",
+        "2200Cv2018",
         PAGE_1_TIN,
         &[Month("txtPg1I1Month"), Day("txtPg1I1Day"), Year("txtPg1I1Year")],
         "rdoPg1I2AmendedYes",
     ),
     form(
-        "2200M",
+        "2200Mv2018",
         PAGE_1_TIN,
         &[Month("txtPg1I1Month"), Day("txtPg1I1Day"), Year("txtPg1I1Year")],
         "rdoPg1I2AmendedYes",
     ),
     form(
-        "2200P",
+        "2200Pv2020",
         PAGE_1_TIN,
         &[Month("txtPg1I1Month"), Day("txtPg1I1Day"), Year("txtPg1I1Year")],
         "rdoPg1I2AmendedYes",
@@ -198,10 +205,10 @@ static FORMS: [Form; 43] = [
         also: None,
         ..form("2200S", TIN, &[Month("txtMonth1"), Day("txtDate"), Year("txtForYr")], "amendedRtn_1")
     },
-    form("2200T", LETTERED_TIN, &[Month("txtDateMonth"), Day("txtDateDay"), Year("txtDateYear")], "amendedRtn_1"),
+    form("2200Tv2020", LETTERED_TIN, &[Month("txtDateMonth"), Day("txtDateDay"), Year("txtDateYear")], "amendedRtn_1"),
     form("2550M", TIN, &[Month("RtnYear"), Year("txtYear")], "OptAmendedYN1"),
     form(
-        "2550Q",
+        "2550Qv2024",
         ["txtTIN1", "txtTIN2", "txtTIN3", "branchCode"],
         &[
             Month("selectedMonthNo2"),
@@ -211,12 +218,17 @@ static FORMS: [Form; 43] = [
         "amendedReturnYesNo5",
     ),
     form(
-        "2551Q",
+        "2551Qv2018",
         TIN,
         &[Month("rtnMonth"), Year("txtYear"), Quarter(&["qtr_1", "qtr_2", "qtr_3", "qtr_4"])],
         "amendedRtn_1",
     ),
-    form("2552", PAGE_1_TIN, &[Month("txtPg1I1Month"), Day("txtPg1I1Day"), Year("txtPg1I1Year")], "rdoPg1I2AmendedYes"),
+    form(
+        "2552v2018",
+        PAGE_1_TIN,
+        &[Month("txtPg1I1Month"), Day("txtPg1I1Day"), Year("txtPg1I1Year")],
+        "rdoPg1I2AmendedYes",
+    ),
     form(
         "2553",
         TIN,
@@ -231,7 +243,7 @@ static FORMS: [Form; 43] = [
 
 /// `1702RT` of `1702RTv2018C`: a form type without its version, a `v`, four
 /// digits and at most one letter.
-pub(super) fn code(form_type: &str) -> &str {
+fn unversioned(form_type: &str) -> &str {
     let Some(at) = form_type.rfind(['v', 'V']) else { return form_type };
     let version = &form_type.as_bytes()[at + 1..];
     let versioned = matches!(version.len(), 4 | 5)
@@ -241,15 +253,15 @@ pub(super) fn code(form_type: &str) -> &str {
 }
 
 pub(super) fn find(form_type: &str) -> Option<&'static Form> {
-    let code = code(form_type);
-    FORMS.iter().find(|form| form.code.eq_ignore_ascii_case(code))
+    FORMS.iter().find(|form| form.form_type == form_type)
 }
 
 impl Form {
-    /// Whether `prefix` (`frm1702RT`, `frm2550qv2024`) is this form's own.
+    /// Whether `prefix` is this form's own: `frm` and the form, without its
+    /// version (`frm1702RT`) or with it (`frm2550qv2024`).
     pub fn owns(&self, prefix: &str) -> bool {
         prefix.get(..3).is_some_and(|start| start.eq_ignore_ascii_case("frm"))
-            && code(&prefix[3..]).eq_ignore_ascii_case(self.code)
+            && [self.form_type, unversioned(self.form_type)].iter().any(|own| own.eq_ignore_ascii_case(&prefix[3..]))
     }
 
     /// Whether one of its returns may hold a field with this prefix.

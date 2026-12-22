@@ -602,8 +602,8 @@ mod tests {
         assert_eq!(quarterly, 9);
     }
 
-    /// A return is never taken for another form's, and a form the server
-    /// does not know is refused, whatever the return holds.
+    /// A return is never taken for another form's or another version's, and
+    /// a form the server does not know is refused, whatever the return holds.
     #[test]
     fn a_return_is_refused_under_every_other_forms_name() {
         let cases = first_of_each_form();
@@ -613,11 +613,36 @@ mod tests {
                 claims.form = other.form.clone();
                 assert!(check(case.xml.as_bytes(), &claims).is_err(), "{} as {}", case.name, other.form);
             }
+            // Another version of the form, or none where the app sends one.
+            for version in ["v2017", "v2027", "v2018A", ""] {
+                let bare = case.form.split('v').next().unwrap();
+                let mut claims = case.ticket();
+                claims.form = format!("{bare}{version}");
+                if claims.form != case.form {
+                    assert!(check(case.xml.as_bytes(), &claims).is_err(), "{} as {}", case.name, claims.form);
+                }
+            }
             let mut claims = case.ticket();
             claims.form = "9999v2018".into();
             let refused = check(case.xml.as_bytes(), &claims).unwrap_err();
             assert!(refused.contains("does not know"), "{refused}");
         }
+    }
+
+    /// Eight forms write their version in the field prefix: it is the
+    /// ticket's.
+    #[test]
+    fn a_prefix_of_another_version_is_refused() {
+        let mut versioned = 0;
+        for case in first_of_each_form() {
+            let Some((_, version)) = case.form.split_once('v') else { continue };
+            let other = case.xml.replace(&format!("v{version}:"), "v2017:");
+            if other != case.xml {
+                versioned += 1;
+                assert!(case.check(&other).is_err(), "{}", case.name);
+            }
+        }
+        assert_eq!(versioned, 8);
     }
 
     /// The TIN of another person in the return, and a later page's copy,

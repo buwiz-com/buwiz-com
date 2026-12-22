@@ -1108,7 +1108,9 @@ fn policy_words(markdown: &str) -> Vec<String> {
                 }
             }
         };
-        let line = line.replace("**", "").replace('`', "").replace('|', " ");
+        // The stars of a masked address (`r***@example.com`) are its own.
+        let line = line.replace("***@", "(stars)@").replace("**", "").replace('`', "").replace('|', " ");
+        let line = line.replace("(stars)@", "***@");
         words.extend(line.split_whitespace().map(str::to_owned));
     }
     words
@@ -1222,6 +1224,8 @@ async fn the_privacy_page_is_the_apps_policy(db: PgPool) {
     // What the stores and a reader must not miss is as the policy puts it.
     for said in [
         "<strong>The database is a standard SQLite file and the app does not encrypt it.</strong>",
+        "version 1.0.0 and later, published by Goldcoders Corp.",
+        "are in the app from version 1.0.2, and not in versions 1.0.0 and 1.0.1:",
         "You need a Buwiz account to use the app.",
         "that request contains the first nine digits of the TIN and the form number",
         "and uses HTTPS, falling back to plain HTTP if the BIR",

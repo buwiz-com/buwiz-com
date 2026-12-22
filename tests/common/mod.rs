@@ -523,12 +523,17 @@ impl TestDevice {
 
 /// A plaintext eBIRForms return as its file name describes it: the form's
 /// field prefix (`frm1701q` for `1701Qv2018`), the 14-digit TIN (root and
-/// branch) and the year. Synthetic, with only the fields the checks read.
+/// branch) and the year, for June (`062025`) or the first quarter
+/// (`2026Q1`). Synthetic, with only the fields the checks read.
 pub fn iaf_return(form_prefix: &str, tin: &str, year: &str) -> String {
     let line = |key: &str, value: &str| format!("<div>{form_prefix}:{key}={value}{form_prefix}:{key}=</div>\r\n");
     let mut xml = String::from("<?xml version='1.0'?>\r\n");
     for (key, value) in [
+        ("txtMonth", "06"),
         ("txtYear", year),
+        ("DateQuarter_1", "true"),
+        ("DateQuarter_2", "false"),
+        ("DateQuarter_3", "false"),
         ("txtTIN1", &tin[0..3]),
         ("txtTIN2", &tin[3..6]),
         ("txtTIN3", &tin[6..9]),

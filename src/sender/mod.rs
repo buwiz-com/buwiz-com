@@ -706,10 +706,17 @@ mod tests {
     /// A 1601C return for `tin` (root, branch) in 2025.
     fn return_1601c(tin: [&str; 4]) -> String {
         let line = |key: &str, value: &str| format!("<div>frm1601c:{key}={value}frm1601c:{key}=</div>");
-        [("txtYear", "2025"), ("txtTIN1", tin[0]), ("txtTIN2", tin[1]), ("txtTIN3", tin[2]), ("txtBranchCode", tin[3])]
-            .into_iter()
-            .map(|(key, value)| line(key, value))
-            .collect()
+        [
+            ("txtMonth", "06"),
+            ("txtYear", "2025"),
+            ("txtTIN1", tin[0]),
+            ("txtTIN2", tin[1]),
+            ("txtTIN3", tin[2]),
+            ("txtBranchCode", tin[3]),
+        ]
+        .into_iter()
+        .map(|(key, value)| line(key, value))
+        .collect()
     }
 
     fn v1_job(xml: &str) -> Job {
@@ -1258,6 +1265,7 @@ mod bir_tests {
     fn return_1601c(tin: &str) -> String {
         let line = |key: &str, value: &str| format!("<div>frm1601c:{key}={value}frm1601c:{key}=</div>");
         [
+            ("txtMonth", "06"),
             ("txtYear", "2025"),
             ("txtTIN1", &tin[..3]),
             ("txtTIN2", &tin[3..6]),

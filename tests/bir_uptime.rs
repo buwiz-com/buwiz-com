@@ -1782,6 +1782,7 @@ async fn test_root_claim_at(world: &World, branch: &str) -> Uuid {
 fn return_1601c(tin: &str) -> String {
     let line = |key: &str, value: &str| format!("<div>frm1601c:{key}={value}frm1601c:{key}=</div>");
     [
+        ("txtMonth", "06"),
         ("txtYear", "2025"),
         ("txtTIN1", &tin[..3]),
         ("txtTIN2", &tin[3..6]),

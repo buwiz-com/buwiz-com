@@ -61,6 +61,41 @@ pub struct IafName {
     pub email: String,
 }
 
+/// Whether `text` can be the form in a file name: 1 to 24 ASCII letters,
+/// digits or `_`.
+pub fn form_part(text: &str) -> bool {
+    (1..=24).contains(&text.len()) && text.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+}
+
+/// Whether `text` can be the period in a file name: 1 to 24 ASCII letters,
+/// digits or `_`, or the period of 1606 and 1706, whose title number can
+/// make it longer: `MMDDYYYY_` and a [`title_part`], with or without a
+/// [`version_part`].
+pub fn period_part(text: &str) -> bool {
+    form_part(text) || titled_period(text)
+}
+
+fn titled_period(text: &str) -> bool {
+    let Some((date, title)) = text.split_once('_') else { return false };
+    date.len() == 8
+        && date.bytes().all(|byte| byte.is_ascii_digit())
+        && (title_part(title)
+            || title.rfind('V').is_some_and(|at| title_part(&title[..at]) && version_part(&title[at..])))
+}
+
+/// Whether `text` can be the title number in a file name: 1 to 20 ASCII
+/// letters or digits, the most the app's 1606 and 1706 take.
+pub fn title_part(text: &str) -> bool {
+    (1..=20).contains(&text.len()) && text.bytes().all(|byte| byte.is_ascii_alphanumeric())
+}
+
+/// Whether `text` is an amended return's version: `V1` to `V99`.
+pub fn version_part(text: &str) -> bool {
+    text.strip_prefix('V').is_some_and(|number| {
+        matches!(number.len(), 1 | 2) && !number.starts_with('0') && number.bytes().all(|byte| byte.is_ascii_digit())
+    })
+}
+
 pub fn parse_filename(name: &str) -> Result<IafName, &'static str> {
     let invalid = "the file name must look like 123456789000-1601Cv2018-062025#you@example.com#.xml";
     let stem = name.strip_suffix("#.xml").ok_or(invalid)?;
@@ -74,10 +109,7 @@ pub fn parse_filename(name: &str) -> Result<IafName, &'static str> {
     }
     // A test TIN too: its send is a dry run.
     let tin = Tin::parse_any(&digits[..9], &digits[9..]).map_err(|_| invalid)?;
-    let word = |text: &str, max: usize| {
-        (1..=max).contains(&text.len()) && text.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
-    };
-    if !word(form_type, 24) || !word(period, 24) {
+    if !form_part(form_type) || !period_part(period) {
         return Err(invalid);
     }
     let email_ok = email.len() <= 254
@@ -1191,6 +1223,37 @@ mod tests {
         assert_eq!(old.tin.branch(), "00001");
         // A test TIN reads; its send is a dry run.
         assert!(parse_filename("00000000000000-1601Cv2018-062025#a@b.ph#.xml").unwrap().tin.is_test());
+    }
+
+    /// 1606 and 1706 end in the title number, up to 20 characters, and an
+    /// amended return's version may follow any period.
+    #[test]
+    fn takes_the_longest_title_and_a_version() {
+        let name = |period: &str| format!("12345678800000-1706-{period}#a@b.ph#.xml");
+        for good in [
+            "06152025_T",
+            "06152025_TCT1234567890123",
+            "06152025_ABCDEFGHIJ1234567890",
+            "06152025_ABCDEFGHIJ1234567890V1",
+            "06152025_ABCDEFGHIJ1234567890V99",
+            "06152025_T12345V1",
+            "122025Q1V1",
+            "2025V2",
+        ] {
+            assert_eq!(parse_filename(&name(good)).unwrap().period, good);
+        }
+        for bad in [
+            "06152025_ABCDEFGHIJ12345678901",
+            "06152025_ABCDEFGHIJ1234567890V0",
+            "06152025_ABCDEFGHIJ1234567890V100",
+            "06152025_ABCDEFGHIJ-123456789",
+            "06152025_ABCDEFGHIJ_1234567890",
+            "0615202X_ABCDEFGHIJ1234567890",
+            "062025_ABCDEFGHIJ123456789012",
+            "1234567890123456789012345",
+        ] {
+            assert!(parse_filename(&name(bad)).is_err(), "{bad}");
+        }
     }
 
     #[test]

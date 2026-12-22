@@ -50,14 +50,22 @@ Content-Type: application/json
 
 - `filename` follows eBIRForms: `{TIN}-{form}-{period}#{email}#.xml`. The
   TIN is 12 or 14 digits: the 9-digit root, then a 3- or 5-digit branch.
-  The email is where BIR sends its confirmation.
+  The email is where BIR sends its confirmation. The period is 1 to 24
+  letters, digits or `_`; 1606 and 1706 name the sale as
+  `MMDDYYYY_{title number}`, up to 20 letters or digits after the `_`.
 - `xml` is the plaintext IAF file, at most 2 MB. The server does the IAF
   encryption.
 - The return inside must be the one the file name names: its TIN and
   branch fields, its form (the field prefix, `frm1601c` for `1601Cv2018`)
-  and its year (and ticked quarter) must be the name's. None of those
-  fields may come twice with different values, and the markup must read
-  the same to an XML reader as to a split on `<div>`: no comments, no
+  and its period must be the name's. The fields are read by their exact
+  names, a table with the 43 forms eBIRForms files
+  (`src/sender/identity/forms.rs`); another form, or another version of
+  one, is refused. The period is put together from the return's month,
+  day, year, ticked quarter and title number as the form's file name writes
+  them; after it the name may only have the clock (0605, 2200S), `WB` or
+  `WF` (0619F) and, when the return is marked amended, `V1` to `V99`. None
+  of those fields may come twice with different values, and the markup must
+  read the same to an XML reader as to a split on `<div>`: no comments, no
   CDATA, no processing instruction after the prolog, no `<div` with
   attributes or in other case. Otherwise
   `400 {"error":{"code":"return_mismatch","message":"The return does not

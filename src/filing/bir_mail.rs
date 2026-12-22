@@ -29,6 +29,7 @@ use rsa::traits::PublicKeyParts;
 use time::{Date, Duration, Month, OffsetDateTime, Time};
 
 use crate::account::tin::Tin;
+use crate::filing::submissions;
 use crate::uptime::keys::MANILA;
 
 /// What a push's raw mail reads as.
@@ -492,9 +493,8 @@ pub fn read_lines(parsed: &mail_parser::Message<'_>) -> Lines {
 }
 
 /// `File name:`'s text as `{TIN}-{form}-{period}`: a final `.xml` (any
-/// case) and a trailing `#…#` part dropped, 12 or 14 digits, the form and
-/// period each 1 to 24 ASCII letters, digits or `_`, as
-/// `submissions::parse_filename`'s `word` reads them.
+/// case) and a trailing `#…#` part dropped, 12 or 14 digits, and the form
+/// and period `submissions::parse_filename` takes.
 pub fn read_file_name(text: &str) -> Option<FileName> {
     let mut rest = text.trim();
     // Byte-safe: when the last four bytes are `.xml`, len - 4 is a char
@@ -515,10 +515,7 @@ pub fn read_file_name(text: &str) -> Option<FileName> {
     if !matches!(digits.len(), 12 | 14) || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
     }
-    let word = |text: &str| {
-        (1..=24).contains(&text.len()) && text.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
-    };
-    if !word(form_type) || !word(period) {
+    if !submissions::form_part(form_type) || !submissions::period_part(period) {
         return None;
     }
     let tin = Tin::parse_any(&digits[..9], &digits[9..]).ok()?;
@@ -608,6 +605,14 @@ mod tests {
             ("123456789001-1601Cv2018-102026#you@example.com#", "123456789", "00001", "1601Cv2018", "102026"),
             ("123456789001-1601Cv2018-102026.XML", "123456789", "00001", "1601Cv2018", "102026"),
             ("123456789001-1601C-102026", "123456789", "00001", "1601C", "102026"),
+            // The longest title number of a 1606 or 1706.
+            (
+                "12345678900001-1706-06152025_ABCDEFGHIJ1234567890.xml",
+                "123456789",
+                "00001",
+                "1706",
+                "06152025_ABCDEFGHIJ1234567890",
+            ),
         ] {
             let name = read_file_name(text).unwrap_or_else(|| panic!("{text}"));
             assert_eq!(
@@ -627,6 +632,7 @@ mod tests {
             "\u{20ac}ab",
             "x#\u{fc}\u{20ac}\u{e9}#",
             "123456789001-1601Cv2018",
+            "12345678900001-1706-06152025_ABCDEFGHIJ12345678901.xml",
             "",
         ] {
             assert!(read_file_name(bad).is_none(), "{bad}");

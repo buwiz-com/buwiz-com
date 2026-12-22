@@ -2,26 +2,28 @@
 //! ticket (v2) or its file name (v1) names?
 //!
 //! The XML is a list of `<div>{form}:{field}={value}{form}:{field}=</div>`
-//! lines. The checks:
-//! - the field prefix is the ticket's form (`frm1701q` for `1701Qv2018`;
-//!   some forms keep the version, `frm2550qv2024`);
-//! - the first `…TIN1`, `…TIN2`, `…TIN3` and branch-code fields spell the
-//!   ticket's TIN;
-//! - the first year field's year is in the ticket's period, and when the
-//!   return ticks a quarter (`…Quarter_N` / `…QuarterN`) and the period
-//!   names one (`…Q3`), they agree;
+//! lines. Where each form keeps them is a table of exact field names
+//! ([`forms`]); a form that is not in it is refused. The checks:
+//! - every field prefix is the form's (`frm1701q` for `1701Qv2018`; some
+//!   forms keep the version, `frm2550qv2024`);
+//! - page 1's TIN and branch-code fields spell the ticket's TIN. The TIN of
+//!   another person in the return (a spouse, a buyer, a seller) and the
+//!   copies on later pages have other names and are not read;
+//! - the period the return's own fields spell (month, day, year, ticked
+//!   quarter, title number, as the form's file name writes them) is the
+//!   ticket's. What follows it may only be what the form's name adds: the
+//!   clock (0605, 2200S), the tax type (0619F), and `V` with a number when
+//!   the return is marked amended;
 //! - none of those fields comes twice with different values, and nothing
 //!   in the markup reads otherwise to an XML reader than to the split on
 //!   `<div>` (comments, CDATA, processing instructions after the prolog,
 //!   `<div` with attributes or in other case).
-//!
-//! What it still assumes: BIR's reader takes the identity fields this
-//! check takes (the first whose name ends in `TIN1`, …). A decoy field
-//! with another name (`xTIN1`) placed first is read by this check and may
-//! not be by BIR's; telling them apart needs each form's exact field names
-//! as BIR reads them, which are not public.
 
-use super::super::submissions::IafName;
+mod forms;
+
+use forms::{Form, Part, Tail};
+
+use super::super::submissions::{self, IafName};
 use super::super::tickets::TicketClaims;
 
 struct Field<'a> {
@@ -43,17 +45,123 @@ fn fields(xml: &str) -> Vec<Field<'_>> {
     out
 }
 
-fn first<'a>(fields: &'a [Field<'a>], test: impl Fn(&str) -> bool) -> Option<&'a str> {
-    fields.iter().find(|field| test(&field.name.to_ascii_lowercase())).map(|field| field.value.trim())
+/// The value of the field `name`, or empty where the return has none.
+fn value<'a>(fields: &[Field<'a>], name: &str) -> &'a str {
+    fields.iter().find(|field| field.name.eq_ignore_ascii_case(name)).map_or("", |field| field.value.trim())
 }
 
-/// A field this check reads to name the return: a TIN part, the branch, a
-/// year or a quarter tick (`name` lowercased).
-fn names_the_return(name: &str) -> bool {
-    ["tin1", "tin2", "tin3", "branchcode"].iter().any(|suffix| name.ends_with(suffix))
-        || (name.contains("year") && !name.contains("birth"))
-        || name.starts_with("datequarter_")
-        || name.starts_with("optquarter")
+/// `text` as a number of `width` digits: `6` and `06` are both `06`.
+fn padded(text: &str, width: usize) -> Option<String> {
+    let digits = (1..=width).contains(&text.len()) && text.bytes().all(|byte| byte.is_ascii_digit());
+    digits.then(|| format!("{text:0>width$}"))
+}
+
+/// Four digits, or two of this century.
+fn full_year(text: &str) -> Option<String> {
+    let digits = text.bytes().all(|byte| byte.is_ascii_digit());
+    match text.len() {
+        4 if digits => Some(text.to_owned()),
+        2 if digits => Some(format!("20{text}")),
+        _ => None,
+    }
+}
+
+/// The period a return's own fields spell.
+struct Period {
+    /// As the form's file name writes it.
+    text: String,
+    year: Option<String>,
+    quarter: Option<usize>,
+}
+
+fn period_of(form: &Form, fields: &[Field<'_>]) -> Result<Period, String> {
+    let mut period = Period { text: String::new(), year: None, quarter: None };
+    for part in form.period {
+        let piece = match part {
+            Part::Always(text) => (*text).to_owned(),
+            Part::Month(name) => padded(value(fields, name), 2).ok_or("the return has no month")?,
+            Part::Day(name) => padded(value(fields, name), 2).ok_or("the return has no day")?,
+            Part::Year(name) => {
+                let year = full_year(value(fields, name)).ok_or("the return has no year")?;
+                period.year.insert(year).clone()
+            }
+            Part::ShortYear(name) => {
+                let year = full_year(value(fields, name)).ok_or("the return has no year")?;
+                period.year.insert(year[2..].to_owned()).clone()
+            }
+            Part::Date(name) => {
+                let mut date = value(fields, name).split('/');
+                let (Some(month), Some(day), Some(year), None) = (date.next(), date.next(), date.next(), date.next())
+                else {
+                    return Err("the return has no date".into());
+                };
+                let (Some(month), Some(day), Some(year)) = (padded(month, 2), padded(day, 2), full_year(year)) else {
+                    return Err("the return has no date".into());
+                };
+                let date = format!("{month}{day}{year}");
+                period.year = Some(year);
+                date
+            }
+            Part::Quarter(boxes) => {
+                let mut ticked = (1..).zip(*boxes).filter(|(_, name)| value(fields, name) == "true");
+                let (Some((quarter, _)), None) = (ticked.next(), ticked.next()) else {
+                    return Err("the return does not tick one quarter".into());
+                };
+                period.quarter = Some(quarter);
+                format!("Q{quarter}")
+            }
+            Part::Title(name) => {
+                let title = value(fields, name).replace('-', "").to_ascii_uppercase();
+                if !submissions::title_part(&title) {
+                    return Err("the return has no title number a file name can hold".into());
+                }
+                format!("_{title}")
+            }
+        };
+        period.text += &piece;
+    }
+    Ok(period)
+}
+
+/// The end of the `named` period after the one the return spells, without
+/// what the form's file name adds.
+fn after_tail(rest: &str, tail: Tail) -> Option<&str> {
+    match tail {
+        Tail::None => Some(rest),
+        Tail::Clock => {
+            let clock = rest.get(..6)?;
+            clock.bytes().all(|byte| byte.is_ascii_digit()).then(|| &rest[6..])
+        }
+        Tail::TaxType => rest.strip_prefix("WB").or_else(|| rest.strip_prefix("WF")),
+    }
+}
+
+/// The return's period is `expected`'s.
+fn same_period(form: &Form, fields: &[Field<'_>], expected: &Expected<'_>) -> Result<(), String> {
+    let (by, named) = (expected.named_by, expected.period);
+    let period = period_of(form, fields)?;
+    if let Some(rest) = named.strip_prefix(&period.text).and_then(|rest| after_tail(rest, form.tail)) {
+        if rest.is_empty() {
+            return Ok(());
+        }
+        if submissions::version_part(rest) {
+            let amended = form.amended.is_some_and(|name| value(fields, name) == "true");
+            return if amended {
+                Ok(())
+            } else {
+                Err(format!("the {by}'s period {named} is an amended return's, and the return is not marked amended"))
+            };
+        }
+    }
+    if let Some(year) = period.year.filter(|year| !named.contains(year.as_str())) {
+        return Err(format!("the return is for {year}, not the {by}'s period {named}"));
+    }
+    if let Some(quarter) = period.quarter
+        && !named.contains(&format!("Q{quarter}"))
+    {
+        return Err(format!("the return is for quarter {quarter}, not the {by}'s period {named}"));
+    }
+    Err(format!("the return is for {}, not the {by}'s period {named}", period.text))
 }
 
 /// At most 40 characters of something taken from the return, for a
@@ -106,13 +214,13 @@ fn plain_markup(xml: &str) -> Result<(), String> {
 /// Refuses a field that names the return given twice with different
 /// values: a reader that keeps the last copy, or matches names in another
 /// case, would read another TIN, branch or period than this check's first.
-fn one_value_each(fields: &[Field<'_>]) -> Result<(), String> {
+fn one_value_each(form: &Form, fields: &[Field<'_>]) -> Result<(), String> {
     let mut seen: Vec<(String, &str)> = Vec::new();
     for field in fields {
-        let name = field.name.to_ascii_lowercase();
-        if !names_the_return(&name) {
+        if !form.reads(field.name) {
             continue;
         }
+        let name = field.name.to_ascii_lowercase();
         let value = field.value.trim();
         match seen.iter().find(|(known, _)| *known == name) {
             Some((_, first)) if *first != value => {
@@ -154,51 +262,32 @@ pub fn check_against(xml: &[u8], expected: &Expected<'_>) -> Result<(), String> 
     let xml = std::str::from_utf8(xml).map_err(|_| "the return is not UTF-8 text".to_owned())?;
     plain_markup(xml)?;
     let fields = fields(xml);
-    let Some(prefix) = fields.first().map(|field| field.prefix.to_ascii_lowercase()) else {
+    if fields.is_empty() {
         return Err("the return has no form fields".into());
-    };
-    if fields.iter().any(|field| !field.prefix.eq_ignore_ascii_case(&prefix)) {
-        return Err("the return mixes fields of several forms".into());
     }
-    let form = expected.form.to_ascii_lowercase();
-    let base = match form.rfind('v') {
-        Some(at) if form.len() - at == 5 && form[at + 1..].bytes().all(|byte| byte.is_ascii_digit()) => &form[..at],
-        _ => form.as_str(),
+    let Some(form) = forms::find(expected.form) else {
+        return Err(format!("this server does not know the {by}'s form {}", quoted(expected.form)));
     };
-    if prefix != format!("frm{form}") && prefix != format!("frm{base}") {
-        return Err(format!("the return is a {} form, not the {by}'s {}", quoted(&prefix), expected.form));
+    if let Some(field) = fields.iter().find(|field| !form.holds(field.prefix)) {
+        return Err(match fields.iter().any(|field| form.owns(field.prefix)) {
+            true => "the return mixes fields of several forms".into(),
+            false => {
+                let prefix = field.prefix.to_ascii_lowercase();
+                format!("the return is a {} form, not the {by}'s {}", quoted(&prefix), expected.form)
+            }
+        });
     }
-    one_value_each(&fields)?;
+    if !fields.iter().any(|field| form.owns(field.prefix)) {
+        return Err(format!("the return has no field of the {by}'s form {}", expected.form));
+    }
+    one_value_each(form, &fields)?;
 
-    let part = |suffix: &str| first(&fields, |name| name.ends_with(suffix)).unwrap_or_default();
-    let tin = format!("{}{}{}", part("tin1"), part("tin2"), part("tin3"));
-    let branch = first(&fields, |name| name.ends_with("branchcode")).unwrap_or_default();
-    let branch = match branch.len() {
-        3 => format!("00{branch}"),
-        _ => branch.to_owned(),
-    };
-    if format!("{tin}{branch}") != expected.tin {
+    let [root1, root2, root3, branch] = form.tin.map(|name| value(&fields, name));
+    let zeros = if branch.len() == 3 { "00" } else { "" };
+    if format!("{root1}{root2}{root3}{zeros}{branch}") != expected.tin {
         return Err(format!("the TIN in the return is not the {by}'s TIN"));
     }
-
-    let year = first(&fields, |name| name.contains("year") && !name.contains("birth"))
-        .filter(|year| year.len() == 4 && year.bytes().all(|byte| byte.is_ascii_digit()))
-        .ok_or("the return has no year")?;
-    if !expected.period.contains(year) {
-        return Err(format!("the return is for {year}, not the {by}'s period {}", expected.period));
-    }
-    let ticked_quarter = fields.iter().find_map(|field| {
-        let name = field.name.to_ascii_lowercase();
-        let digit = name.strip_prefix("datequarter_").or_else(|| name.strip_prefix("optquarter"))?;
-        (field.value == "true" && digit.len() == 1).then(|| digit.to_owned())
-    });
-    let period_quarter = expected.period.rsplit_once('Q').map(|(_, quarter)| quarter.to_owned());
-    if let (Some(ticked), Some(named)) = (ticked_quarter, period_quarter)
-        && ticked != named
-    {
-        return Err(format!("the return is for quarter {ticked}, not the {by}'s period {}", expected.period));
-    }
-    Ok(())
+    same_period(form, &fields, expected)
 }
 
 #[cfg(test)]
@@ -367,18 +456,230 @@ mod tests {
         let xml = format!("<div>frm{long}:txtYear=2026frm{long}:txtYear=</div>");
         let refused = refused(xml.as_bytes());
         assert!(refused.chars().count() < 200, "{refused}");
-        let field = format!("{long}TIN1");
-        let xml = format!(
-            "{}{}{}",
-            String::from_utf8(with("")).unwrap(),
-            line(&format!("frm1701q:{field}"), "1"),
-            line(&format!("frm1701q:{field}"), "2")
-        );
-        assert!(refused_len(&xml) < 200);
+        // Every field that names the return, on every form.
+        for case in first_of_each_form() {
+            for (name, _) in case.read().iter().filter(|(_, value)| value != "false") {
+                let refused = case.check(&case.with(name, &long)).unwrap_err();
+                assert!(refused.chars().count() < 200, "{} {name}: {refused}", case.form);
+            }
+        }
     }
 
-    fn refused_len(xml: &str) -> usize {
-        refused(xml.as_bytes()).chars().count()
+    /// A file name and the return in it, as the app made them
+    /// (`tests/fixtures/app_returns.md`).
+    #[derive(serde::Deserialize)]
+    struct Case {
+        form: String,
+        name: String,
+        case: String,
+        xml: String,
+    }
+
+    impl Case {
+        fn all(text: &str) -> Vec<Case> {
+            text.lines().map(|line| serde_json::from_str(line).unwrap()).collect()
+        }
+
+        fn named(&self) -> IafName {
+            submissions::parse_filename(&self.name).unwrap_or_else(|error| panic!("{}: {error}", self.name))
+        }
+
+        fn ticket(&self) -> TicketClaims {
+            let name = self.named();
+            ticket(&format!("{}{}", name.tin.root(), name.tin.branch()), &name.form_type, &name.period)
+        }
+
+        fn check(&self, xml: &str) -> Result<(), String> {
+            check(xml.as_bytes(), &self.ticket())
+        }
+
+        /// The fields the check reads in this return, with their values.
+        fn read(&self) -> Vec<(String, String)> {
+            let form = forms::find(&self.form).unwrap();
+            fields(&self.xml)
+                .iter()
+                .filter(|field| form.reads(field.name) && !form.amended.is_some_and(|name| name == field.name))
+                .map(|field| (field.name.to_owned(), field.value.to_owned()))
+                .collect()
+        }
+
+        /// The return with every field `name` holding `value`.
+        fn with(&self, name: &str, value: &str) -> String {
+            self.rebuilt(|field| Some(if field.name == name { value.to_owned() } else { field.value.to_owned() }))
+        }
+
+        fn without(&self, name: &str) -> String {
+            self.rebuilt(|field| (field.name != name).then(|| field.value.to_owned()))
+        }
+
+        fn rebuilt(&self, value: impl Fn(&Field<'_>) -> Option<String>) -> String {
+            fields(&self.xml)
+                .iter()
+                .filter_map(|field| Some(line(&format!("{}:{}", field.prefix, field.name), &value(field)?)))
+                .collect()
+        }
+    }
+
+    fn app_returns() -> Vec<Case> {
+        Case::all(include_str!("../../tests/fixtures/app_returns.jsonl"))
+    }
+
+    fn first_of_each_form() -> Vec<Case> {
+        let mut seen = std::collections::HashSet::new();
+        app_returns().into_iter().filter(|case| seen.insert(case.form.clone())).collect()
+    }
+
+    /// The app's name and return of every form, by ticket and by file name,
+    /// and the name as the BIR's confirmation mail repeats it.
+    fn all_match(cases: &[Case]) {
+        for case in cases {
+            let at = format!("{} ({})", case.name, case.case);
+            assert_eq!(case.check(&case.xml), Ok(()), "{at}");
+            let name = case.named();
+            assert_eq!(check_named(case.xml.as_bytes(), &name), Ok(()), "{at}");
+            let mailed = crate::filing::bir_mail::read_file_name(&case.name).unwrap_or_else(|| panic!("{at}"));
+            assert_eq!((mailed.form_type, mailed.period), (name.form_type, name.period), "{at}");
+        }
+    }
+
+    #[test]
+    fn the_apps_return_of_every_form_matches_its_name() {
+        assert_eq!(first_of_each_form().len(), 43);
+        all_match(&app_returns());
+    }
+
+    /// The same over whole returns, from the file the app's export wrote
+    /// (`tests/fixtures/app_returns.md`).
+    #[test]
+    #[ignore = "needs APP_RETURNS, the app's export"]
+    fn the_apps_whole_returns_match_their_names() {
+        let cases = Case::all(&std::fs::read_to_string(std::env::var("APP_RETURNS").unwrap()).unwrap());
+        assert!(cases.len() > 600, "{}", cases.len());
+        all_match(&cases);
+    }
+
+    /// One digit, tick or letter changed in any field that names the
+    /// return, or the field left out: refused, on every form.
+    #[test]
+    fn another_tin_branch_date_quarter_or_title_is_refused_on_every_form() {
+        for case in app_returns() {
+            let form = forms::find(&case.form).unwrap();
+            for (name, value) in case.read() {
+                let other = match value.as_str() {
+                    "true" => "false".to_owned(),
+                    "false" => "true".to_owned(),
+                    _ => {
+                        let last = if value.ends_with('1') { '2' } else { '1' };
+                        format!("{}{last}", &value[..value.len() - 1])
+                    }
+                };
+                let at = format!("{} {name}: {value} to {other}", case.name);
+                let refused = case.check(&case.with(&name, &other)).expect_err(&at);
+                assert_eq!(refused.contains("TIN"), form.tin.contains(&name.as_str()), "{at}: {refused}");
+                let tick = value == "false";
+                assert_eq!(case.check(&case.without(&name)).is_ok(), tick, "{at}: left out");
+            }
+        }
+    }
+
+    /// Another quarter ticked instead of the named one.
+    #[test]
+    fn another_quarter_is_refused_on_every_quarterly_form() {
+        let mut quarterly = 0;
+        for case in first_of_each_form() {
+            let ticks: Vec<_> =
+                case.read().into_iter().filter(|(_, value)| matches!(value.as_str(), "true" | "false")).collect();
+            quarterly += usize::from(!ticks.is_empty());
+            for (other, _) in ticks.iter().filter(|(_, value)| value == "false") {
+                let xml = case.rebuilt(|field| {
+                    let tick = ticks.iter().any(|(name, _)| name == field.name);
+                    Some(if tick { (field.name == other).to_string() } else { field.value.to_owned() })
+                });
+                let refused = case.check(&xml).expect_err(other);
+                assert!(refused.contains("for quarter"), "{} {other}: {refused}", case.name);
+            }
+        }
+        assert_eq!(quarterly, 9);
+    }
+
+    /// A return is never taken for another form's or another version's, and
+    /// a form the server does not know is refused, whatever the return holds.
+    #[test]
+    fn a_return_is_refused_under_every_other_forms_name() {
+        let cases = first_of_each_form();
+        for case in &cases {
+            for other in cases.iter().filter(|other| other.form != case.form) {
+                let mut claims = case.ticket();
+                claims.form = other.form.clone();
+                assert!(check(case.xml.as_bytes(), &claims).is_err(), "{} as {}", case.name, other.form);
+            }
+            // Another version of the form, or none where the app sends one.
+            for version in ["v2017", "v2027", "v2018A", ""] {
+                let bare = case.form.split('v').next().unwrap();
+                let mut claims = case.ticket();
+                claims.form = format!("{bare}{version}");
+                if claims.form != case.form {
+                    assert!(check(case.xml.as_bytes(), &claims).is_err(), "{} as {}", case.name, claims.form);
+                }
+            }
+            let mut claims = case.ticket();
+            claims.form = "9999v2018".into();
+            let refused = check(case.xml.as_bytes(), &claims).unwrap_err();
+            assert!(refused.contains("does not know"), "{refused}");
+        }
+    }
+
+    /// Eight forms write their version in the field prefix: it is the
+    /// ticket's.
+    #[test]
+    fn a_prefix_of_another_version_is_refused() {
+        let mut versioned = 0;
+        for case in first_of_each_form() {
+            let Some((_, version)) = case.form.split_once('v') else { continue };
+            let other = case.xml.replace(&format!("v{version}:"), "v2017:");
+            if other != case.xml {
+                versioned += 1;
+                assert!(case.check(&other).is_err(), "{}", case.name);
+            }
+        }
+        assert_eq!(versioned, 8);
+    }
+
+    /// The TIN of another person in the return, and a later page's copy,
+    /// never stand in for the filer's.
+    #[test]
+    fn another_persons_tin_in_the_return_is_not_the_filers() {
+        for (code, tin) in [("1606", "98765432100000"), ("1706", "11122233300000"), ("1801", "11122233300000")] {
+            let case = first_of_each_form().into_iter().find(|case| case.form.starts_with(code)).unwrap();
+            assert!(case.xml.contains(&format!("={}", &tin[..3])), "{code}");
+            let mut claims = case.ticket();
+            claims.tin = tin.into();
+            assert!(check(case.xml.as_bytes(), &claims).unwrap_err().contains("TIN"), "{code}");
+        }
+        let case = first_of_each_form().into_iter().find(|case| case.form == "1604F").unwrap();
+        assert!(case.xml.contains("txtPg2TIN1=123"));
+        assert!(case.check(&case.with("tinA", "124")).unwrap_err().contains("TIN"));
+    }
+
+    /// `V1` after the period of a return marked amended, on every form
+    /// that can be amended; on any other return it is refused.
+    #[test]
+    fn a_version_is_taken_only_on_an_amended_return() {
+        for case in app_returns() {
+            let form = forms::find(&case.form).unwrap();
+            let period = case.named().period;
+            for (version, right) in
+                [("V1", true), ("V12", true), ("V0", false), ("V", false), ("V100", false), ("X1", false)]
+            {
+                let mut claims = case.ticket();
+                claims.period = format!("{period}{version}");
+                for amended in ["true", "false"] {
+                    let xml = form.amended.map_or(case.xml.clone(), |name| case.with(name, amended));
+                    let taken = right && amended == "true" && form.amended.is_some();
+                    assert_eq!(check(xml.as_bytes(), &claims).is_ok(), taken, "{}{version} {amended}", case.name);
+                }
+            }
+        }
     }
 
     /// The fixtures (`tests/fixtures/iaf/`) belong to the BIR relay files.

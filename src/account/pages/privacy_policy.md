@@ -1,6 +1,6 @@
 # Privacy Policy for Buwiz Forms
 
-**Last updated:** December 12, 2026
+**Last updated:** December 22, 2026
 
 This policy covers Buwiz Forms for macOS, Windows, Linux, iPhone, iPad and Android, version 1.0.0 and later, published by
 Goldcoders Corp. It says what the app stores, what it sends, and to whom.

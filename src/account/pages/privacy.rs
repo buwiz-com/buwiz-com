@@ -120,11 +120,11 @@ pub async fn privacy_page(cx: &Cx) -> Result<impl View> {
                     </p>
                     <p>
                         <strong>"When the app contacts our server ("<code>"api.buwiz.com"</code>"):"</strong>
-                        " when you sign in or out or reset a forgotten lock PIN, each time the app starts (to renew the sign-in), when it syncs account TINs, profile details and the account's confirmations, when you add papers to verify a TIN or remove one, send a TIN for review or delete its row, start a phone hand-off or check how a review stands, when you ask to file a TIN, answer an ask, invite or share, or look at the account's shares, when you open a confirmation to read its email, and when you send a return. A send also renews the sign-in if it has expired, registers the device the first time (its name and public key), and downloads two public documents: our signed list of trusted keys and servers, and the sending service's public key. Preparing, checking and printing a return works without a connection to our server once you have signed in."
+                        " when you sign in or out or reset a forgotten lock PIN, each time the app starts (to renew the sign-in), while it is open and unlocked, to check that you are still signed in (every five minutes, every minute while a return is queued, and when its window comes back), when it syncs account TINs, profile details and the account's confirmations, when you add papers to verify a TIN or remove one, send a TIN for review or delete its row, start a phone hand-off or check how a review stands, when you ask to file a TIN, answer an ask, invite or share, or look at the account's shares, when you open a confirmation to read its email, and when you send a return. A send also renews the sign-in if it has expired, registers the device the first time (its name and public key), and downloads two public documents: our signed list of trusted keys and servers, and the sending service's public key. Preparing, checking and printing a return works without a connection to our server once you have signed in."
                     </p>
                     <p>
                         <strong>"Practice accounts."</strong>
-                        " An administrator can mark an account as a practice account (the kind app-store reviewers use). Its profile details and TIN rows are stored in the same way so the app can be tried. Queue is simulated for a practice account: its permission request reaches our server and is refused before any ticket is issued, the return is never sealed or handed to the sending service, and nothing from that account is ever sent to the BIR. Every verification write — adding papers, sending a TIN for review, or starting a phone hand-off — is refused for a practice account: Buwiz never reviews its papers. Sharing and the confirmation-copy feature are not performed for practice accounts."
+                        " An administrator can mark an account as a practice account (the kind app-store reviewers use). Its profile details and TIN rows are stored in the same way so the app can be tried. Queue does not send for a practice account: our server refuses the permission request before any ticket is issued, the return is never sealed or handed to the sending service, and nothing from that account is ever sent to the BIR. Every verification write — adding papers, sending a TIN for review, or starting a phone hand-off — is refused for a practice account: Buwiz never reviews its papers. Sharing and the confirmation-copy feature are not performed for practice accounts."
                     </p>
 
                     <h2>"2. What is stored on your device"</h2>
@@ -170,7 +170,7 @@ pub async fn privacy_page(cx: &Cx) -> Result<impl View> {
                         </li>
                         <li>
                             <strong>"Settings and locks:"</strong>
-                            " if you set a PIN, a recovery key or an authenticator, the app stores what it needs to check them (a hash for the PIN and the recovery key)."
+                            " if you set a PIN, a recovery key or an authenticator, the app stores what it needs to check them (a hash for the PIN and the recovery key). If you unlock the app with Touch ID, Face ID or Windows Hello, your device checks your face or fingerprint and tells the app only whether that worked. The app never receives your face or fingerprint. On Apple devices it also keeps, on the device, a code from the system that changes when a face or fingerprint is added or removed there, so that it can ask for your PIN again; the code shows neither."
                         </li>
                         <li>
                             <strong>"Inbox access, if you turn on receipt tracking:"</strong>
@@ -233,7 +233,7 @@ pub async fn privacy_page(cx: &Cx) -> Result<impl View> {
                         " — the first nine digits of the TIN at Buwiz's mail domain. When a return carries that address, the BIR's confirmation email is delivered there."
                     </p>
                     <ul>
-                        <li>"The confirmation mail service receives the message and hands it to the account server. Only a confirmation that passes the sender, signature, size, file-name and approved-TIN checks is accepted into the account's confirmations."</li>
+                        <li>"The confirmation mail service, which we run on Cloudflare, receives the message and hands it to the account server. Only a confirmation that passes the sender, signature, size, file-name and approved-TIN checks is accepted into the account's confirmations."</li>
                         <li>"When the account server accepts a message, or finally refuses it, the mail service deletes its copy. If the account server cannot answer yet, the mail service retries with growing gaps for at most 30 days and then deletes its copy. After a successful hand-off the mail service keeps no copy."</li>
                         <li>"The account server stores the accepted confirmation email encrypted (sealed) and shows it in the account feed. The feed matches it to a return when the confirmation names the return's ticket. For a return sent through a share it can say that someone the TIN is shared with sent it; otherwise it shows that no return could be matched. The app reads only the feed item first; it downloads the email itself when you open it, and then keeps that copy on your device."</li>
                         <li>"A TIN row's confirmations are kept for at most 400 days and end with that row. They are deleted when the account is deleted."</li>
@@ -274,8 +274,8 @@ pub async fn privacy_page(cx: &Cx) -> Result<impl View> {
                             <tbody>
                                 <tr>
                                     <td>"Cloudflare"</td>
-                                    <td>"Carries all traffic to our servers and protects sign-in from abuse; stores the encrypted TIN documents"</td>
-                                    <td>"Everything the app sends to our server passes through it, including the permission request in step 1 of section 3. The sealed return stays sealed, and the upload to the BIR stays encrypted. For the sign-in check it receives your network address."</td>
+                                    <td>"Carries all traffic to our servers and protects sign-in from abuse; stores the encrypted TIN documents; receives mail sent to "<code>"buwiz.com"</code>" addresses and runs our confirmation mail service"</td>
+                                    <td>"Everything the app sends to our server passes through it, including the permission request in step 1 of section 3. The sealed return stays sealed, and the upload to the BIR stays encrypted. For the sign-in check it receives your network address. Where a TIN has a Buwiz address, each BIR confirmation sent there passes through it, with the TIN and the return's file name in it, and is held there until our server has taken or refused it, for at most 30 days."</td>
                                 </tr>
                                 <tr>
                                     <td>"Neon"</td>
@@ -289,8 +289,8 @@ pub async fn privacy_page(cx: &Cx) -> Result<impl View> {
                                 </tr>
                                 <tr>
                                     <td>"Resend"</td>
-                                    <td>"Sends the account and confirmation-copy codes, and the optional confirmation copies"</td>
-                                    <td>"The email address and code for a code message; for a copy, the confirmed copy address and the BIR confirmation attached as an email message. Resend keeps its own log of sent messages for its own retention period."</td>
+                                    <td>"Sends our account mails: the codes (sign-in, account deletion, PIN reset, confirmation copy), notices about your account (a new device, a repeated sign-in, a PIN reset, a changed copy address), and the optional confirmation copies"</td>
+                                    <td>"The email address and what the mail says: the code, or for a notice the device, the time or the hint of the new address; for a copy, the confirmed copy address and the BIR confirmation attached as an email message. Resend keeps its own log of sent messages for its own retention period."</td>
                                 </tr>
                             </tbody>
                         </table>
@@ -299,7 +299,7 @@ pub async fn privacy_page(cx: &Cx) -> Result<impl View> {
                     <p>"The BIR receives the return you send and its file name. We do not sell personal data, and we do not share it for advertising."</p>
 
                     <h2>"7. Update checks"</h2>
-                    <p>"The Mac App Store, Microsoft Store, App Store (iPhone and iPad) and Google Play versions never check for updates themselves; the store delivers them. Versions downloaded from the app's website or its release page ask GitHub, where the releases are published, whether a newer version exists, shortly after starting and every few hours. That request carries no information about you beyond what any web request does, such as your IP address."</p>
+                    <p>"The Mac App Store, Microsoft Store, App Store (iPhone and iPad) and Google Play versions never check for updates themselves; the store delivers them. Versions downloaded from the app's website or its release page ask GitHub, where the releases are published, whether a newer version exists, shortly after starting and every few hours. Where the app can update itself, it also downloads the newer version from there by itself, unless you turn off \"Download updates automatically\" in Settings. These requests carry no information about you beyond what any web request does, such as your IP address."</p>
 
                     <h2>"8. What the app does not do"</h2>
                     <ul>

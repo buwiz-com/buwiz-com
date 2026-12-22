@@ -26,7 +26,7 @@ use uuid::Uuid;
 use common::*;
 
 const ANA: &str = "ana@example.test";
-/// The eBIRForms app's client id on every platform.
+/// The Buwiz Forms app's client id on every platform.
 const CLIENT: &str = "buwiz-desktop";
 /// A token the fake Turnstile accepts from the app-check page's widget.
 const GOOD_TOKEN: &str = "an-app";
@@ -531,15 +531,15 @@ async fn only_bir_apps_and_addresses_are_taken(db: PgPool) {
 async fn the_mail_names_the_device_in_fixed_words_only(db: PgPool) {
     let site = Site::with_mailbox(db);
     let platforms = [
-        (json!("ios"), "eBIRForms on iPhone"),
-        (json!("ipados"), "eBIRForms on iPad"),
-        (json!("android"), "eBIRForms on Android"),
-        (json!("macos"), "eBIRForms on Mac"),
-        (json!("windows"), "eBIRForms on Windows"),
-        (json!("linux"), "eBIRForms on Linux"),
-        (json!("<a href=x>Evil phone</a>"), "eBIRForms"),
-        (json!(42), "eBIRForms"),
-        (Value::Null, "eBIRForms"),
+        (json!("ios"), "Buwiz Forms on iPhone"),
+        (json!("ipados"), "Buwiz Forms on iPad"),
+        (json!("android"), "Buwiz Forms on Android"),
+        (json!("macos"), "Buwiz Forms on Mac"),
+        (json!("windows"), "Buwiz Forms on Windows"),
+        (json!("linux"), "Buwiz Forms on Linux"),
+        (json!("<a href=x>Evil phone</a>"), "Buwiz Forms"),
+        (json!(42), "Buwiz Forms"),
+        (Value::Null, "Buwiz Forms"),
     ];
     for (n, (platform, device)) in platforms.iter().enumerate() {
         let email = format!("person{n}@example.test");
@@ -578,7 +578,7 @@ async fn a_resend_keeps_the_platform(db: PgPool) {
     assert_eq!(resend(&site, &started).await.0, 200);
     let mails = site.state.mailer.app_sign_in_mails();
     assert_eq!(mails.len(), 2);
-    assert_eq!(mails[1].subject, "Your Buwiz sign-in code for eBIRForms on Android");
+    assert_eq!(mails[1].subject, "Your Buwiz sign-in code for Buwiz Forms on Android");
     assert!(mails[1].text.contains("to create your Buwiz account"));
 }
 
@@ -875,7 +875,7 @@ async fn the_mail_has_the_code_and_no_link(db: PgPool) {
     assert!(mail.text.contains(&mail.code) && mail.html.contains(&mail.code));
     assert!(mail.text.contains("It expires in five minutes"), "{}", mail.text);
     for part in [&mail.text, &mail.html] {
-        assert!(!part.contains("app-sign-in") && !part.contains("Open in eBIRForms"), "{part}");
+        assert!(!part.contains("app-sign-in") && !part.contains("Open in Buwiz Forms"), "{part}");
     }
     let stored: bool = sqlx::query_scalar("SELECT link_token_hash IS NULL FROM app_sign_ins WHERE id = $1::uuid")
         .bind(&started.id)
@@ -906,7 +906,7 @@ async fn the_link_page_says_to_type_the_code(db: PgPool) {
     assert!(page.contains(r#"<meta name="robots" content="noindex">"#));
     assert!(page.contains("Type the 6-digit code from the email into the app."), "{page}");
     assert_eq!(page.matches("6-digit code").count(), 1, "one sentence: {page}");
-    assert!(!page.contains("Open eBIRForms") && !page.contains("open-app"), "{page}");
+    assert!(!page.contains("Open Buwiz Forms") && !page.contains("open-app"), "{page}");
     assert!(!page.contains("ebirforms://") && !page.contains("app-sign-in.js"), "{page}");
     assert!(!page.contains("http-equiv=\"refresh\""));
     assert_eq!(site.get("/assets/app-sign-in.js", "").await.status(), StatusCode::NOT_FOUND);

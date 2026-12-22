@@ -69,7 +69,7 @@ pub async fn app_check_done_page(cx: &Cx) -> Result<impl View> {
             <section class="auth-card">
                 <span class="auth-brand">brand_wordmark(height: 32)</span>
                 <h1>"You can close this window"</h1>
-                <p class="auth-lead">"Go back to eBIRForms to go on."</p>
+                <p class="auth-lead">"Go back to Buwiz Forms to go on."</p>
             </section>
         </main>
     })

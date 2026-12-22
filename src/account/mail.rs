@@ -116,7 +116,7 @@ pub struct AppCodeMail {
 /// text from the request goes into a mail.
 #[derive(Clone, Copy, Debug)]
 pub struct AppCodeWords {
-    /// What asked, such as "eBIRForms on iPhone".
+    /// What asked, such as "Buwiz Forms on iPhone".
     pub device: &'static str,
     /// The person asked to create an account rather than sign in.
     pub create: bool,
@@ -581,7 +581,7 @@ impl Mailer {
         }
     }
 
-    /// Tells `to` that `device` (fixed words, such as "eBIRForms on
+    /// Tells `to` that `device` (fixed words, such as "Buwiz Forms on
     /// iPhone") signed in to the account at `at`, and where its devices
     /// are listed (`devices_page`), as plain text. The third in 24 hours
     /// (`third_in_24_hours`), the most there are, says so and asks the
@@ -878,7 +878,7 @@ impl CodeMessage {
             )
         } else {
             (
-                "Sign in to eBIRForms",
+                "Sign in to Buwiz Forms",
                 format!("Enter this verification code in {device} to sign in."),
                 format!("Someone asked to sign in to {device} with this address. If it wasn't you, ignore this mail."),
             )
@@ -889,7 +889,7 @@ impl CodeMessage {
             lead,
             asked,
             safe: "Nobody can get into your account without this code.",
-            why: "Sent because this address was entered in the eBIRForms app.",
+            why: "Sent because this address was entered in the Buwiz Forms app.",
             minutes: words.minutes,
         };
         Self::app_words(code, text, logo_url)
@@ -901,13 +901,13 @@ impl CodeMessage {
     fn pin_reset(code: &str, minutes: i64, logo_url: &str) -> Self {
         let text = AppCodeText {
             subject: "Your Buwiz Forms PIN reset code".to_owned(),
-            heading: "Reset your eBIRForms PIN",
-            lead: "Enter this verification code in eBIRForms to reset your PIN.".to_owned(),
-            asked: "Someone asked to reset the eBIRForms PIN on a device signed in to your Buwiz account. \
+            heading: "Reset your Buwiz Forms PIN",
+            lead: "Enter this verification code in Buwiz Forms to reset your PIN.".to_owned(),
+            asked: "Someone asked to reset the Buwiz Forms PIN on a device signed in to your Buwiz account. \
                     If it wasn't you, ignore this mail."
                 .to_owned(),
             safe: "Nobody can reset the PIN without this code.",
-            why: "Sent because a PIN reset was asked for in the eBIRForms app.",
+            why: "Sent because a PIN reset was asked for in the Buwiz Forms app.",
             minutes,
         };
         Self::app_words(code, text, logo_url)
@@ -991,9 +991,9 @@ mod tests {
     #[test]
     fn an_app_code_names_the_device_and_is_still_the_only_number() {
         for create in [false, true] {
-            let words = AppCodeWords { device: "eBIRForms on iPhone", create, minutes: 5 };
+            let words = AppCodeWords { device: "Buwiz Forms on iPhone", create, minutes: 5 };
             let message = CodeMessage::app("042917", words, "https://account.buwiz.com/assets/brand/x.png");
-            assert_eq!(message.subject, "Your Buwiz sign-in code for eBIRForms on iPhone");
+            assert_eq!(message.subject, "Your Buwiz sign-in code for Buwiz Forms on iPhone");
             assert!(message.text.contains("Never give this code to anyone"));
             assert!(message.text.contains("It expires in five minutes"), "{}", message.text);
             assert!(message.html.contains("Expires in five minutes"));
@@ -1007,10 +1007,10 @@ mod tests {
 
     #[test]
     fn an_app_code_mail_has_the_code_and_no_link_or_button() {
-        let words = AppCodeWords { device: "eBIRForms on Mac", create: false, minutes: 5 };
+        let words = AppCodeWords { device: "Buwiz Forms on Mac", create: false, minutes: 5 };
         let message = CodeMessage::app("042917", words, "https://account.buwiz.com/x.png");
         assert!(
-            message.text.contains("Enter this verification code in eBIRForms on Mac to sign in."),
+            message.text.contains("Enter this verification code in Buwiz Forms on Mac to sign in."),
             "{}",
             message.text
         );
@@ -1018,25 +1018,25 @@ mod tests {
         assert!(message.text.contains("It expires in five minutes and works once."), "{}", message.text);
         assert!(message.text.contains("If it wasn't you, ignore this mail."), "{}", message.text);
         let seen = visible(&message.html);
-        assert!(seen.contains("Enter this verification code in eBIRForms on Mac to sign in."), "{seen}");
+        assert!(seen.contains("Enter this verification code in Buwiz Forms on Mac to sign in."), "{seen}");
         assert!(seen.contains("042917") && seen.contains("Expires in five minutes"), "{seen}");
         for part in [message.text.as_str(), message.html.as_str()] {
             assert!(!part.contains("app-sign-in") && !part.contains("ebirforms://"), "{part}");
-            assert!(!part.contains("Open in eBIRForms") && !part.contains("open this link"), "{part}");
+            assert!(!part.contains("Open in Buwiz Forms") && !part.contains("open this link"), "{part}");
         }
         // The footer's buwiz.com is the mail's only link.
         assert_eq!(message.html.matches("<a ").count(), 1, "{}", message.html);
 
         let web = CodeMessage::new("042917", "https://account.buwiz.com/x.png");
         for part in [&web.subject, &web.text, &web.html] {
-            assert!(!part.contains("app-sign-in") && !part.contains("eBIRForms"), "{part}");
+            assert!(!part.contains("app-sign-in") && !part.contains("Buwiz Forms"), "{part}");
         }
     }
 
     #[test]
     fn the_replaced_sign_in_mail_has_fixed_words_and_the_devices_link() {
-        let (subject, text) = sign_in_replaced_message("eBIRForms on iPhone", "https://account.buwiz.com");
-        assert_eq!(subject, "New sign-in to eBIRForms on iPhone");
+        let (subject, text) = sign_in_replaced_message("Buwiz Forms on iPhone", "https://account.buwiz.com");
+        assert_eq!(subject, "New sign-in to Buwiz Forms on iPhone");
         assert!(text.contains("The earlier sign-in on that device was ended."), "{text}");
         assert!(text.contains("https://account.buwiz.com/tins#devices-h"), "{text}");
     }
@@ -1044,17 +1044,17 @@ mod tests {
     #[test]
     fn the_new_device_mail_says_where_and_when_in_philippine_time() {
         let at = time::OffsetDateTime::from_unix_timestamp(1_795_590_240).unwrap();
-        let (subject, text) = new_device_message("eBIRForms on iPhone", at, "https://account.buwiz.com/tins", false);
-        assert_eq!(subject, "New device signed in: eBIRForms on iPhone");
-        let (replaced, _) = sign_in_replaced_message("eBIRForms on iPhone", "https://account.buwiz.com");
+        let (subject, text) = new_device_message("Buwiz Forms on iPhone", at, "https://account.buwiz.com/tins", false);
+        assert_eq!(subject, "New device signed in: Buwiz Forms on iPhone");
+        let (replaced, _) = sign_in_replaced_message("Buwiz Forms on iPhone", "https://account.buwiz.com");
         assert_ne!(subject, replaced, "the two mails are told apart by their subjects");
         assert!(
-            text.contains("signed in to eBIRForms on iPhone on November 25, 2026 at 3:04 PM, Philippine time"),
+            text.contains("signed in to Buwiz Forms on iPhone on November 25, 2026 at 3:04 PM, Philippine time"),
             "{text}"
         );
         assert!(text.contains("If this wasn't you, log it out at https://account.buwiz.com/tins\n"), "{text}");
         let (_, midnight) = new_device_message(
-            "eBIRForms on Mac",
+            "Buwiz Forms on Mac",
             time::OffsetDateTime::from_unix_timestamp(1_795_624_200).unwrap(),
             "x",
             false,
@@ -1062,7 +1062,7 @@ mod tests {
         assert!(midnight.contains("November 26, 2026 at 12:30 AM"), "{midnight}");
         assert!(!text.contains("this is the third"), "{text}");
         assert!(!text.contains("today"), "{text}");
-        let (_, last) = new_device_message("eBIRForms on iPhone", at, "https://account.buwiz.com/tins", true);
+        let (_, last) = new_device_message("Buwiz Forms on iPhone", at, "https://account.buwiz.com/tins", true);
         assert!(
             last.contains(
                 "We send at most three new-device notices in 24 hours, and this is the third. Check My devices \
@@ -1078,15 +1078,15 @@ mod tests {
         let message = CodeMessage::pin_reset("042917", 5, "https://account.buwiz.com/x.png");
         assert_eq!(message.subject, "Your Buwiz Forms PIN reset code");
         assert!(
-            message.text.contains("Enter this verification code in eBIRForms to reset your PIN."),
+            message.text.contains("Enter this verification code in Buwiz Forms to reset your PIN."),
             "{}",
             message.text
         );
         assert!(message.text.contains("Nobody can reset the PIN without this code."), "{}", message.text);
         assert!(!message.text.contains("sign in") && !message.html.contains("sign-in code"), "{}", message.text);
         let seen = visible(&message.html);
-        assert!(seen.contains("Reset your eBIRForms PIN") && seen.contains("Expires in five minutes"), "{seen}");
-        assert!(seen.contains("Sent because a PIN reset was asked for in the eBIRForms app."), "{seen}");
+        assert!(seen.contains("Reset your Buwiz Forms PIN") && seen.contains("Expires in five minutes"), "{seen}");
+        assert!(seen.contains("Sent because a PIN reset was asked for in the Buwiz Forms app."), "{seen}");
         assert!(message.html.contains("<title>Your Buwiz Forms PIN reset code</title>"));
         assert!(!message.html.contains("{{"));
         for part in [message.text.as_str(), seen.as_str()] {
@@ -1095,10 +1095,10 @@ mod tests {
         assert_eq!(message.html.matches("<a ").count(), 1, "{}", message.html);
 
         // The sign-in mail keeps its own words.
-        let words = AppCodeWords { device: "eBIRForms on Mac", create: false, minutes: 5 };
+        let words = AppCodeWords { device: "Buwiz Forms on Mac", create: false, minutes: 5 };
         let sign_in = CodeMessage::app("042917", words, "https://account.buwiz.com/x.png");
-        assert!(sign_in.html.contains("<title>Your Buwiz sign-in code for eBIRForms on Mac</title>"));
-        assert!(visible(&sign_in.html).contains("Sent because this address was entered in the eBIRForms app."));
+        assert!(sign_in.html.contains("<title>Your Buwiz sign-in code for Buwiz Forms on Mac</title>"));
+        assert!(visible(&sign_in.html).contains("Sent because this address was entered in the Buwiz Forms app."));
         assert!(sign_in.text.contains("Nobody can get into your account without this code."), "{}", sign_in.text);
     }
 

@@ -1,4 +1,4 @@
-//! In-app email sign-in for the eBIRForms apps (docs/accounts.md, "In-app
+//! In-app email sign-in for the Buwiz Forms apps (docs/accounts.md, "In-app
 //! sign-in"): the app asks for a code by email, the person types it in the
 //! app, and the app gets the same tokens the device flow gives.
 //!
@@ -260,13 +260,13 @@ impl Platform {
     /// What the mail calls the app on this device: fixed words only.
     pub fn device(platform: Option<Self>) -> &'static str {
         match platform {
-            Some(Self::Ios) => "eBIRForms on iPhone",
-            Some(Self::Ipados) => "eBIRForms on iPad",
-            Some(Self::Android) => "eBIRForms on Android",
-            Some(Self::Macos) => "eBIRForms on Mac",
-            Some(Self::Windows) => "eBIRForms on Windows",
-            Some(Self::Linux) => "eBIRForms on Linux",
-            None => "eBIRForms",
+            Some(Self::Ios) => "Buwiz Forms on iPhone",
+            Some(Self::Ipados) => "Buwiz Forms on iPad",
+            Some(Self::Android) => "Buwiz Forms on Android",
+            Some(Self::Macos) => "Buwiz Forms on Mac",
+            Some(Self::Windows) => "Buwiz Forms on Windows",
+            Some(Self::Linux) => "Buwiz Forms on Linux",
+            None => "Buwiz Forms",
         }
     }
 }
@@ -1107,19 +1107,19 @@ mod tests {
     #[test]
     fn only_known_platforms_name_a_device() {
         for (value, device) in [
-            ("ios", "eBIRForms on iPhone"),
-            ("ipados", "eBIRForms on iPad"),
-            ("android", "eBIRForms on Android"),
-            ("macos", "eBIRForms on Mac"),
-            ("windows", "eBIRForms on Windows"),
-            ("linux", "eBIRForms on Linux"),
+            ("ios", "Buwiz Forms on iPhone"),
+            ("ipados", "Buwiz Forms on iPad"),
+            ("android", "Buwiz Forms on Android"),
+            ("macos", "Buwiz Forms on Mac"),
+            ("windows", "Buwiz Forms on Windows"),
+            ("linux", "Buwiz Forms on Linux"),
         ] {
             assert_eq!(Platform::device(Platform::parse(Some(&json!(value)))), device);
         }
         for odd in [json!("iOS"), json!("<b>Windows</b>"), json!(7), json!(null)] {
-            assert_eq!(Platform::device(Platform::parse(Some(&odd))), "eBIRForms");
+            assert_eq!(Platform::device(Platform::parse(Some(&odd))), "Buwiz Forms");
         }
-        assert_eq!(Platform::device(Platform::parse(None)), "eBIRForms");
+        assert_eq!(Platform::device(Platform::parse(None)), "Buwiz Forms");
     }
 
     #[test]

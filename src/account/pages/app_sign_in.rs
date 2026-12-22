@@ -9,7 +9,7 @@ use http::header;
 use super::*;
 use crate::sites::canonical::Site;
 
-pub(super) const TITLE: &str = "Sign in to eBIRForms · Buwiz";
+pub(super) const TITLE: &str = "Sign in to Buwiz Forms · Buwiz";
 
 #[page("/app-sign-in")]
 pub async fn app_sign_in_page(cx: &Cx) -> Result<impl View> {
@@ -22,7 +22,7 @@ pub async fn app_sign_in_page(cx: &Cx) -> Result<impl View> {
             <section class="auth-card">
                 auth_brand()
                 <span class="auth-badge">icon(name: "devices")</span>
-                <h1>"Sign in to eBIRForms"</h1>
+                <h1>"Sign in to Buwiz Forms"</h1>
                 <p class="auth-lead">"Type the 6-digit code from the email into the app."</p>
             </section>
             <p class="auth-foot"><a href="/">"Buwiz"</a> " · Philippine tax filing, made modern"</p>

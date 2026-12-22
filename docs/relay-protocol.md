@@ -492,7 +492,7 @@ Replacing an install's row is by design: a sign-in that named the install
 when it began and was completed is proof of the account, so it takes the
 row whatever sign-in held it. When the sign-in it ends was still live
 (not ended, with a refresh token that works), the account is mailed "New
-sign-in to eBIRForms on <platform>" (after the registration commits; a
+sign-in to Buwiz Forms on <platform>" (after the registration commits; a
 failed mail never fails it), except a test account with a fixed code.
 
 Every v2 request then carries a signature, DPoP-style:

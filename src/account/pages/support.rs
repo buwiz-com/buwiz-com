@@ -12,12 +12,12 @@ use super::home::footer;
 use super::*;
 use crate::sites::canonical::Site;
 
-pub(super) const SUPPORT_TITLE: &str = "Support for eBIRForms · Buwiz";
+pub(super) const SUPPORT_TITLE: &str = "Support for Buwiz Forms · Buwiz";
 pub(super) const SUPPORT_DESCRIPTION: &str =
-    "How to reach Buwiz support for the eBIRForms app, and where to check the BIR's status.";
+    "How to reach Buwiz support for the Buwiz Forms app, and where to check the BIR's status.";
 pub(super) const DELETE_TITLE: &str = "Delete your Buwiz account · Buwiz";
 pub(super) const DELETE_DESCRIPTION: &str =
-    "How to delete the Buwiz account you use with eBIRForms, and what is removed and what is kept.";
+    "How to delete the Buwiz account you use with Buwiz Forms, and what is removed and what is kept.";
 
 /// The address the app and the listings send people to, to delete their
 /// account: the account site's signed-in page.
@@ -41,7 +41,7 @@ pub async fn support_page(cx: &Cx) -> Result<impl View> {
         <main class="home landing">
             <section class="section policy-page">
                 <article class="policy">
-                    <h1>"Support for eBIRForms"</h1>
+                    <h1>"Support for Buwiz Forms"</h1>
                     <p>
                         "Write to "
                         <a href="mailto:support@buwiz.com">"support@buwiz.com"</a>
@@ -87,7 +87,7 @@ pub async fn support_page(cx: &Cx) -> Result<impl View> {
 
                     <h2>"Who we are"</h2>
                     <p>
-                        "eBIRForms is published by Goldcoders Corp. The app's website is "
+                        "Buwiz Forms is published by Goldcoders Corp. The app's website is "
                         <a href="https://ebirforms.buwiz.com">"https://ebirforms.buwiz.com"</a>
                         "."
                     </p>
@@ -107,7 +107,7 @@ pub async fn delete_account_page(cx: &Cx) -> Result<impl View> {
                 <article class="policy">
                     <h1>"Delete your Buwiz account"</h1>
                     <p>
-                        "You can delete the Buwiz account you use with eBIRForms at any time, yourself. It takes a minute and cannot be undone."
+                        "You can delete the Buwiz account you use with Buwiz Forms at any time, yourself. It takes a minute and cannot be undone."
                     </p>
 
                     <h2>"How"</h2>

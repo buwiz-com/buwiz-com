@@ -1,8 +1,8 @@
-# Privacy Policy for eBIRForms
+# Privacy Policy for Buwiz Forms
 
-**Last updated:** December 12, 2026
+**Last updated:** December 22, 2026
 
-This policy covers eBIRForms for macOS, Windows, Linux, iPhone, iPad and Android, version 1.0.0 and later, published by
+This policy covers Buwiz Forms for macOS, Windows, Linux, iPhone, iPad and Android, version 1.0.0 and later, published by
 Goldcoders Corp. It says what the app stores, what it sends, and to whom.
 
 ## In short
@@ -233,7 +233,7 @@ for that. It does not withdraw returns the BIR has already received.
 
 ## 9. Children
 
-eBIRForms is a tool for filing tax returns and is not directed at children.
+Buwiz Forms is a tool for filing tax returns and is not directed at children.
 
 ## 10. Changes
 

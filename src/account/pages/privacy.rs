@@ -1,6 +1,7 @@
-//! The privacy policy of the eBIRForms app (`/privacy` on the filing site),
+//! The privacy policy of the Buwiz Forms app (`/privacy` on the filing site),
 //! the address the app stores list. The text is the app's own
-//! `PRIVACY_POLICY.md` (hexuria/buwiz-forms), copied beside this file as
+//! `PRIVACY_POLICY.md` (hexuria/buwiz-forms) of December 12, 2026 under the
+//! app's name, copied beside this file as
 //! `privacy_policy.md`; a test checks that the page says exactly what that
 //! copy says, so a new version of the policy is a new copy and then this
 //! page to match. Styles are in `src/sites/home.css`.
@@ -11,9 +12,9 @@ use super::home::footer;
 use super::*;
 use crate::sites::canonical::Site;
 
-pub(super) const TITLE: &str = "Privacy Policy for eBIRForms · Buwiz";
+pub(super) const TITLE: &str = "Privacy Policy for Buwiz Forms · Buwiz";
 pub(super) const DESCRIPTION: &str =
-    "What the eBIRForms app for macOS, Windows, Linux, iPhone, iPad and Android stores, what it sends, and to whom.";
+    "What the Buwiz Forms app for macOS, Windows, Linux, iPhone, iPad and Android stores, what it sends, and to whom.";
 
 #[page("/privacy")]
 pub async fn privacy_page(cx: &Cx) -> Result<impl View> {
@@ -27,10 +28,10 @@ pub async fn privacy_page(cx: &Cx) -> Result<impl View> {
         <main class="home landing">
             <section class="section policy-page">
                 <article class="policy">
-                    <h1>"Privacy Policy for eBIRForms"</h1>
-                    <p class="policy-updated"><strong>"Last updated:"</strong>" December 12, 2026"</p>
+                    <h1>"Privacy Policy for Buwiz Forms"</h1>
+                    <p class="policy-updated"><strong>"Last updated:"</strong>" December 22, 2026"</p>
                     <p>
-                        "This policy covers eBIRForms for macOS, Windows, Linux, iPhone, iPad and Android, version 1.0.0 and later, published by Goldcoders Corp. It says what the app stores, what it sends, and to whom."
+                        "This policy covers Buwiz Forms for macOS, Windows, Linux, iPhone, iPad and Android, version 1.0.0 and later, published by Goldcoders Corp. It says what the app stores, what it sends, and to whom."
                     </p>
 
                     <h2>"In short"</h2>
@@ -271,7 +272,7 @@ pub async fn privacy_page(cx: &Cx) -> Result<impl View> {
                     </p>
 
                     <h2>"9. Children"</h2>
-                    <p>"eBIRForms is a tool for filing tax returns and is not directed at children."</p>
+                    <p>"Buwiz Forms is a tool for filing tax returns and is not directed at children."</p>
 
                     <h2>"10. Changes"</h2>
                     <p>

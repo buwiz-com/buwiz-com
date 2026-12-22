@@ -1,4 +1,4 @@
-//! "Sign in with Buwiz" for the eBIRForms apps (docs/accounts.md): the
+//! "Sign in with Buwiz" for the Buwiz Forms apps (docs/accounts.md): the
 //! built-in client `buwiz-desktop` on `/oauth/authorize` with PKCE, its
 //! fixed redirect addresses, the first-party page, the exchange that
 //! stamps the install on the grant, and the new-device mail. Also that
@@ -195,11 +195,11 @@ async fn the_whole_flow_signs_the_app_in_with_its_install(db: PgPool) {
     let response = site.get(&authorize_path(&[]), &cookie).await;
     assert_eq!(response.status(), StatusCode::OK);
     let page = text(response).await;
-    assert!(page.contains("Sign in to eBIRForms on iPhone"), "{page}");
+    assert!(page.contains("Sign in to Buwiz Forms on iPhone"), "{page}");
     assert!(page.contains("Continue as ana@example.test"), "{page}");
     assert!(page.contains("Use another account") && page.contains("Cancel"), "{page}");
     assert!(page.contains("File and send returns for your TINs through Buwiz"), "{page}");
-    assert!(page.contains("<title>Sign in to eBIRForms · Buwiz</title>"), "{page}");
+    assert!(page.contains("<title>Sign in to Buwiz Forms · Buwiz</title>"), "{page}");
     assert!(!page.contains("Unverified app") && !page.contains("wants to read"), "{page}");
     // Never approved on its own: nothing is stored until the tap.
     assert_eq!(count(&site.db, "SELECT count(*) FROM oauth_codes").await, 0);
@@ -972,8 +972,8 @@ async fn a_new_install_is_mailed_and_a_known_device_is_not(db: PgPool) {
     let mails = site.state.mailer.new_device_mails();
     assert_eq!(mails.len(), 1);
     assert_eq!(mails[0].to, ANA);
-    assert_eq!(mails[0].subject, "New device signed in: eBIRForms on iPhone");
-    assert!(mails[0].text.contains("signed in to eBIRForms on iPhone on "), "{}", mails[0].text);
+    assert_eq!(mails[0].subject, "New device signed in: Buwiz Forms on iPhone");
+    assert!(mails[0].text.contains("signed in to Buwiz Forms on iPhone on "), "{}", mails[0].text);
     assert!(
         mails[0].text.contains(&format!("If this wasn't you, log it out at {ORIGIN}/tins#devices-h")),
         "{}",
@@ -993,7 +993,7 @@ async fn a_new_install_is_mailed_and_a_known_device_is_not(db: PgPool) {
     sign_in(&site, &cookie, LAPTOP, "macos").await;
     let mails = site.state.mailer.new_device_mails();
     assert_eq!(mails.len(), 2);
-    assert_eq!(mails[1].subject, "New device signed in: eBIRForms on Mac");
+    assert_eq!(mails[1].subject, "New device signed in: Buwiz Forms on Mac");
 }
 
 /// Whether the device is new is decided in the exchange, not on the mail's
@@ -1014,7 +1014,7 @@ async fn a_device_registered_before_the_mail_task_runs_is_still_mailed(db: PgPoo
     settled(&site, 1).await;
     let mails = site.state.mailer.new_device_mails();
     assert_eq!(mails.len(), 1);
-    assert_eq!((mails[0].to.as_str(), mails[0].subject.as_str()), (ANA, "New device signed in: eBIRForms on iPhone"));
+    assert_eq!((mails[0].to.as_str(), mails[0].subject.as_str()), (ANA, "New device signed in: Buwiz Forms on iPhone"));
 }
 
 /// A device the owner removed (My devices) that signs in again is a new
@@ -1034,7 +1034,7 @@ async fn a_removed_device_that_signs_in_again_is_mailed(db: PgPool) {
     sign_in(&site, &cookie, PHONE, "ios").await;
     let mails = site.state.mailer.new_device_mails();
     assert_eq!(mails.len(), 2);
-    assert_eq!(mails[1].subject, "New device signed in: eBIRForms on iPhone");
+    assert_eq!(mails[1].subject, "New device signed in: Buwiz Forms on iPhone");
 
     // Registering again brings the row back: no longer removed.
     let tokens = sign_in(&site, &cookie, PHONE, "ios").await;
@@ -1248,7 +1248,7 @@ async fn the_device_flow_mails_a_new_install_too(db: PgPool) {
     settled(&site, 1).await;
     let mails = site.state.mailer.new_device_mails();
     assert_eq!(mails.len(), 1, "{mails:?}");
-    assert_eq!((mails[0].to.as_str(), mails[0].subject.as_str()), (ANA, "New device signed in: eBIRForms"));
+    assert_eq!((mails[0].to.as_str(), mails[0].subject.as_str()), (ANA, "New device signed in: Buwiz Forms"));
 
     // A known device signing in again by the device flow mails nothing.
     let (status, device) = register(&site, tokens["access_token"].as_str().unwrap(), LAPTOP).await;

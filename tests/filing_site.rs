@@ -1151,7 +1151,7 @@ async fn the_support_and_delete_account_pages_are_public(db: PgPool) {
     for (path, title, said) in [
         (
             "/support",
-            "Support for eBIRForms · Buwiz",
+            "Support for Buwiz Forms · Buwiz",
             &[r#"<a href="mailto:support@buwiz.com">"#, r#"<a href="/delete-account">"#][..],
         ),
         (
@@ -1190,6 +1190,25 @@ async fn the_support_and_delete_account_pages_are_public(db: PgPool) {
     }
 }
 
+/// The privacy, support and account deletion pages call the app Buwiz Forms,
+/// in their titles and descriptions too. The one other name is the quoted
+/// one that versions 1.0.0 and 1.0.1 give a device.
+#[sqlx::test(migrations = "./migrations")]
+async fn the_store_pages_name_the_app_buwiz_forms(db: PgPool) {
+    let site = Site::new(db);
+    for (path, said) in [
+        ("/privacy", "<h1>Privacy Policy for Buwiz Forms</h1>"),
+        ("/support", "<h1>Support for Buwiz Forms</h1>"),
+        ("/delete-account", "the Buwiz account you use with Buwiz Forms at any time"),
+    ] {
+        let page = text(site.on_host(FORMS_HOST, path).await).await;
+        assert!(page.contains(said), "{path}: {said}");
+        let quoted = page.matches("eBIRForms on macos").count();
+        assert_eq!(quoted, usize::from(path == "/privacy"), "{path}");
+        assert_eq!(page.matches("eBIRForms").count(), quoted, "{path}");
+    }
+}
+
 /// `/privacy` on the filing site says word for word what the app's policy
 /// says, is for search engines, and is linked from the footer; no other host
 /// has it (buwiz.com is the Bot site's).
@@ -1212,7 +1231,7 @@ async fn the_privacy_page_is_the_apps_policy(db: PgPool) {
     ] {
         assert!(page.contains(said), "{said}");
     }
-    assert!(page.contains("<title>Privacy Policy for eBIRForms · Buwiz</title>"));
+    assert!(page.contains("<title>Privacy Policy for Buwiz Forms · Buwiz</title>"));
     assert!(page.contains(r#"<link rel="canonical" href="https://ebirforms.buwiz.com/privacy">"#));
     assert!(!page.contains("noindex"), "a public page");
     // Linked from the footer of the filing site's pages.

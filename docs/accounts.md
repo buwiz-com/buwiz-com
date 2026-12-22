@@ -629,8 +629,8 @@ code is verified. `intent` (`sign_in` or `create`) only picks the mail's
 words.
 
 **The mail.** Its own message, not the web's (which is unchanged): the
-subject is "Your Buwiz sign-in code for eBIRForms on iPhone", and the text
-says "Someone asked to sign in to eBIRForms on iPhone with this address.
+subject is "Your Buwiz sign-in code for Buwiz Forms on iPhone", and the text
+says "Someone asked to sign in to Buwiz Forms on iPhone with this address.
 If it wasn't you, ignore this mail.", "Never give this code to anyone"
 and how long it works, in words ("five minutes"), so the code stays its
 only number. The device's name comes from fixed words only, from
@@ -638,13 +638,13 @@ only number. The device's name comes from fixed words only, from
 
 | `platform` | Name in the mail |
 |---|---|
-| `ios` | eBIRForms on iPhone |
-| `ipados` | eBIRForms on iPad |
-| `android` | eBIRForms on Android |
-| `macos` | eBIRForms on Mac |
-| `windows` | eBIRForms on Windows |
-| `linux` | eBIRForms on Linux |
-| missing or anything else | eBIRForms |
+| `ios` | Buwiz Forms on iPhone |
+| `ipados` | Buwiz Forms on iPad |
+| `android` | Buwiz Forms on Android |
+| `macos` | Buwiz Forms on Mac |
+| `windows` | Buwiz Forms on Windows |
+| `linux` | Buwiz Forms on Linux |
+| missing or anything else | Buwiz Forms |
 
 An unknown `platform` is stored as nothing and is never an error; no text
 from the request goes into a mail.
@@ -791,7 +791,7 @@ load) the app falls back to the browser device flow, which stays.
 
 ### The mail
 
-The mail says to enter the code in eBIRForms on the device that asked,
+The mail says to enter the code in Buwiz Forms on the device that asked,
 gives the code and how long it lasts, and says what to do if the person
 did not ask. It has no link: the person types the code into the app.
 
@@ -899,7 +899,7 @@ the same `/oauth/authorize` and `/oauth/token` the agents use
    listens on its redirect address.
 2. Without a web session the page sends the person to sign in on the web
    and back to the same address. A banned account has no web session.
-3. The page is Buwiz's own, not the agents' consent: "Sign in to eBIRForms
+3. The page is Buwiz's own, not the agents' consent: "Sign in to Buwiz Forms
    on iPhone" (the platform's word), one button "Continue as
    <email>", **Cancel**, and **Use another account**, which signs the web
    out (`POST /logout` with `next`, same-origin as every form) and comes
@@ -961,7 +961,7 @@ why a new device is mailed.
 
 After the exchange (on its own task, so the token answer never waits for
 it), when the account had no live `devices` row for the install at the
-exchange, the account is mailed "New device signed in: eBIRForms on
+exchange, the account is mailed "New device signed in: Buwiz Forms on
 <platform>": when it happened (Philippine time), and "If this wasn't
 you, log it out at https://account.buwiz.com/tins#devices-h" (My
 devices). Fixed words only: nothing from the request but the platform's
@@ -997,7 +997,7 @@ word.
   device code stays unspent, so the app may try again.
 - The device flow sends it the same way, when its sign-in named an
   install (`/oauth/device/code` with `install_id`): it is approved in a
-  browser too. Its device word is "eBIRForms", as the device flow names
+  browser too. Its device word is "Buwiz Forms", as the device flow names
   no platform. Apps from before install ids are not mailed.
 - In-app sign-in does not send it: the code mailed to the address is
   already the notice.
@@ -1110,7 +1110,7 @@ ends that sign-in (`device_replaced`). The residual risk: someone who
 knows a device's install id and can complete a sign-in on the account
 replaces that device's sign-in. When the sign-in replaced was still live
 (not ended, with a refresh token that works), the account is mailed "New
-sign-in to eBIRForms on <platform>": that the earlier sign-in on that
+sign-in to Buwiz Forms on <platform>": that the earlier sign-in on that
 device was ended, and to log the device out under My devices
 (`/tins#devices-h`) if it wasn't them. Fixed words only; sent after the
 registration commits, off the request; a failure is logged with ids only
@@ -1165,7 +1165,7 @@ refused on another, and refused once used.
 **`POST /api/pin-reset/start`.** The body is empty, `{}`, or
 `{"device_name": "..."}` (at most 100 characters; only a practice
 account's notice uses it). A code of the purpose `pin_reset` is mailed to
-the account's own address ("Your eBIRForms PIN reset code": the in-app
+the account's own address ("Your Buwiz Forms PIN reset code": the in-app
 sign-in code's mail with words for a PIN reset, the code its only number).
 It lasts `APP_SIGN_IN_MINUTES`. Answer: `200 {"request_id", "expires_in"}`.
 A practice account is mailed nothing: its fixed code is accepted at
@@ -1216,7 +1216,7 @@ A code works only for its own purpose: a sign-in or deletion code never
 resets a PIN, and a PIN reset code never signs in (on the web or in the
 app) or deletes an account.
 
-**The notice** ("A PIN reset was asked for in eBIRForms"), plain text,
+**The notice** ("A PIN reset was asked for in Buwiz Forms"), plain text,
 with no code and no link: "A PIN reset was asked for on <device> on <date
 and time>, Manila time (<UTC time>)." Then "If this was you, there is
 nothing to do." and "If it was not you: sign in at account.buwiz.com, open

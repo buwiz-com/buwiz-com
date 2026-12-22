@@ -196,7 +196,7 @@ async fn root_layout(cx: &Cx, slot: Slot<'_>) -> Result<impl View> {
     };
     let mut head = head_for(&path);
     if path == "/oauth/authorize" && query(cx, "client_id").is_some_and(|id| oauth::client_name(&id).is_some()) {
-        head.title = "Sign in to eBIRForms · Buwiz";
+        head.title = "Sign in to Buwiz Forms · Buwiz";
     }
     // Search engines find the download page once there is something on it:
     // a live store link or any installer release, Android's APK included.
@@ -680,7 +680,7 @@ async fn device_page(cx: &Cx) -> Result<impl View> {
     })
 }
 
-/// An AI agent asks to read the account (OAuth consent), or an eBIRForms
+/// An AI agent asks to read the account (OAuth consent), or a Buwiz Forms
 /// app asks to sign in ("Sign in with Buwiz", [`app_authorize`]).
 #[page("/oauth/authorize")]
 async fn authorize_page(cx: &Cx) -> Result<impl View> {
@@ -788,7 +788,7 @@ async fn authorize_page(cx: &Cx) -> Result<impl View> {
     .boxed())
 }
 
-/// An eBIRForms app's sign-in: Buwiz's own app, so no consent wording,
+/// A Buwiz Forms app's sign-in: Buwiz's own app, so no consent wording,
 /// but never approved without the tap, even with a session. "Use another
 /// account" signs the website out and comes back here after signing in.
 #[component]
@@ -803,11 +803,11 @@ async fn app_authorize(
             <section class="auth-card">
                 auth_brand()
                 <span class="auth-badge">icon(name: "devices")</span>
-                <h1>"Sign in to eBIRForms on " (platform)</h1>
-                <p class="auth-lead">"Continue only if you are signing in to eBIRForms yourself, on your own device."</p>
+                <h1>"Sign in to Buwiz Forms on " (platform)</h1>
+                <p class="auth-lead">"Continue only if you are signing in to Buwiz Forms yourself, on your own device."</p>
                 <div class="consent-lists">
                     <div class="consent-can">
-                        <p class="consent-head">icon(name: "check_circle") "eBIRForms on this device can"</p>
+                        <p class="consent-head">icon(name: "check_circle") "Buwiz Forms on this device can"</p>
                         <ul>
                             <li>"File and send returns for your TINs through Buwiz"</li>
                             <li>"See your TINs and the returns you sent, with their receipts"</li>

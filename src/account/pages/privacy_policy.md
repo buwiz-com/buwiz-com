@@ -1,22 +1,23 @@
 # Privacy Policy for Buwiz Forms
 
-**Last updated:** December 22, 2026
+**Last updated:** December 23, 2026
 
-This policy covers Buwiz Forms for macOS, Windows, Linux, iPhone, iPad and Android, version 1.0.0 and later, published by
-Goldcoders Corp. It says what the app stores, what it sends, and to whom.
+This policy covers Buwiz Forms for macOS, Windows, Linux, iPhone, iPad and Android, version 1.0.0 and later, published
+by Goldcoders Corp. It says what the app stores, what it sends, and to whom.
 
 Four things it describes are in the app from version 1.0.2, and not in versions 1.0.0 and 1.0.1: syncing profile details
 with your account, sharing a TIN, BIR confirmations at a TIN's Buwiz address, and sending papers to verify a TIN.
 
 ## In short
 
-- Your taxpayer profiles and returns are stored on your own device. The registration details of a profile can also
-  sync to your Buwiz account so they come back on your other devices; the synced details object is encrypted on our
-  server.
-- You need a Buwiz account to use the app. Goldcoders holds the account's email address, the TINs registered with
-  it, the documents sent to verify a TIN, such as a TIN ID and a selfie (for a limited time; see section 1), sharing
-  and permission records, BIR confirmations received at a TIN's Buwiz address when the account service turns that
-  feature on, and a record of each return sent.
+- Your taxpayer profiles and returns are stored on your own device. The registration details of a profile on your
+  Buwiz account also sync to that account by themselves, so they come back on your other devices. Our server encrypts
+  these details (such as the address, phone, email and birth date) before it stores them; the TIN and the names are in
+  a list that is not encrypted in this way.
+- You need a Buwiz account to use the app. Goldcoders holds the account's email address, your devices and sign-ins
+  with an id for the app on each device, the TINs registered with it, the documents sent to verify a TIN, such as a
+  TIN ID and a selfie (until the request is decided or you remove them; see section 1), sharing and permission
+  records, BIR confirmations received at a TIN's Buwiz address, and a record of each return sent.
 - When you send a return, it travels through Buwiz's sending service on its way to the Bureau of Internal Revenue
   (BIR). That service opens the return in memory to check it and to encrypt it the way the BIR requires. It does not
   keep the return's contents after the send.
@@ -27,122 +28,164 @@ with your account, sharing a TIN, BIR confirmations at a TIN's Buwiz address, an
 
 The app asks you to sign in to a Buwiz account before it can be used. You enter the account's email address in the
 app; the account server sends a six-digit code to that address, and you enter the code in the app. Account management
-pages such as My TINs open on `account.buwiz.com` in your browser. The app never sees a password; there is none.
+pages such as My TINs open on `account.buwiz.com` in your browser. A Buwiz account has no password, so the app never
+sees one.
 
 **What Goldcoders holds about the account**
 
-- The email address and an account id, and any staff action on the account (a ban, for example), with the staff
-  member who took it.
-- A record of each sign-in code you asked for: the email address, the times, the number of attempts, and the code
-  only in scrambled form. These records are deleted after 30 days.
-- Each device you have signed in on: the name the app gives it (such as "Buwiz Forms on macos", or a similar name from
-  an earlier version), its operating system, an install id, a public key the app created on that device, and when it was
-  registered and last used. A device you remove is marked as removed; its record stays.
-- The install id tells one installation of the app from another. The app sends it from the first sign-in request on.
-  Our server uses it to keep one record per device, to mail you when a new device signs in, and to hold back repeated
-  requests for a code. A sign-in request is deleted after 30 days; the record of a device keeps the id for as long as
-  that record stays. On Android it is a scrambled form (a salted hash) of the Android device id; on a computer, of the
-  system's id and your user name there; on iPhone and iPad it is a random id that can stay when the app is deleted. The
-  ids it is made from never leave the device.
-- The sign-in sessions and tokens needed to keep you signed in.
+- The email address and an account id; any staff action on the account (a ban, for example), with the staff member who
+  took it; and a history of the changes to your TINs and their documents and of each completed PIN reset: what was
+  done, when and by whom, with a TIN in masked form and, for a PIN reset, the name and id of the device.
+- A record of each code you asked for (to sign in, to reset a forgotten lock PIN, to delete the account or to confirm
+  a copy address): the email address, the times, the number of attempts, and the code only in scrambled form; for a
+  PIN reset also the device. These records are deleted after about 30 days.
+- Each device the app has registered on your account, which it does the first time you send a return from it: the name
+  the app gives it (such as "Buwiz Forms on macos", or a similar name from an earlier version), its operating system,
+  an install id, a public key the app created on that device, and when it was registered and last used. A device you
+  remove is marked as removed; its record stays until the account is deleted.
+- The install id tells the app on one device from the app on another. The app sends it from the first sign-in request
+  on. Our server uses it to keep one record per device, to mail you when a new sign-in replaces an earlier one on the
+  same device or when a sign-in you approved in the browser comes from a new device, and to hold back repeated
+  requests for a code. A sign-in request is deleted after about 30 days; the records of your devices and of your
+  sign-ins keep the id for as long as those records stay. On Android it is a scrambled form (a salted hash) of the
+  Android device id; on a computer, of the system's id and your user name there, so it is normally the same again when
+  you delete the app and install it again; where Android or the computer gives no id, it is a random id. On iPhone and
+  iPad it is always a random id, which can stay when the app is deleted. The ids it is made from never leave the
+  device.
+- Each sign-in on the website, in the app, or of an AI agent you allowed (section 6): its times, its tokens (only in
+  scrambled form) and, for the app, the operating system and the install id. These records stay after you sign out,
+  until the account is deleted.
 
-We do not store your IP address. To measure whether the BIR's servers are reachable, we keep for 90 days a scrambled
-code of the network a request came from and one of the account (not the address or the account itself, and both made
-with a key that changes daily and is never stored), together with the app's name and version. They cannot be traced
-back to your account once the day's key is gone.
+We do not store your IP address. To measure whether the BIR's servers are reachable, we keep for 90 days, for each
+attempt to reach them, the time, the result, the app's name and version, and two scrambled codes: one of the network
+the request came from and one of the account (not the address or the account itself, and both made with a key that
+changes daily and is never stored). A BIR server proves who it is with a digital key. For each such key we have seen,
+we keep the 50 newest pairs of these codes after the 90 days, with no end date, to show how many people saw the same
+key. Once the day's key is gone, the codes themselves cannot be turned back into your account or your network.
 
-**The TINs on your account.** A return can be sent only for a TIN that is registered and approved on your account,
-or for a TIN another account has shared with yours for filing. For each TIN we hold: the TIN and branch code, the
+**The TINs on your account.** A return can be sent only for a TIN that is registered and approved on your account, or
+for a TIN another account has shared with yours for filing. For each TIN we hold: the TIN and branch code, the
 registered name and trade name, whether it is personal or business, its status, who decided it and when, any note or
-reason our staff recorded (for a correction, a pause or a removal), and the result of our automatic check (scores,
-not the text that was read). A TIN that was once approved keeps its record after you remove it, because the records
-of returns sent for it refer to it.
+reason our staff recorded (for a decision, a correction, a pause or a removal), and the result of our automatic check
+(its scores, or the reasons why it left the request to our staff). The details this check reads from a paper, such as
+the TIN, name and birth date, are kept only until that paper is deleted. A TIN that was once approved keeps its record
+after you remove it, until the account is deleted, because the records of returns sent for it refer to it.
 
 **The documents you send to verify a TIN.** For a personal TIN we ask for your TIN ID and a selfie, a photo of your
-face; for a business TIN, form 2303 and a government ID. You can add others, such as a National ID or proof
-that you can act for a business. You send them on `account.buwiz.com`, from a computer or a phone, or from the app in
-versions that offer it. The app keeps them in memory only until they are sent; it does not save them on your device.
+face; you can add a National ID. For a business TIN we ask for form 2303 and a government ID and, for a company, proof
+that you can act for it; the app asks for that proof for an estate or a trust too. On the website you can also add
+other papers. You send them on `account.buwiz.com`, from a computer or a phone, or from the app (from version 1.0.2).
+The app keeps them in memory until they are sent and does not save them with its data. While you take a photo on an
+Android device, the photo is in a temporary file of the app, which the app deletes as soon as it has read it; if the
+app is closed while the camera is open, that file can stay in the app's private storage until you take another photo
+at least a day later, or until you delete the app. When you pick a file on an iPhone or iPad, the system gives the app
+a temporary copy in the app's own storage; the app does not delete that copy itself, the system clears it with its
+temporary files, or it goes with the app. A photo you take in the app is sent without the hidden details a camera
+writes (such as when and where it was taken). A file you choose, in the app or on the website, can still hold such
+details, and we store it as it was sent.
 
 - **The selfie** is only for our staff to see, by eye, that the TIN ID belongs to the person sending it. No computer
-  reads it or compares it with anything: we do not use face recognition or face matching, and we keep no face data.
+  reads it or compares it with anything: we do not use face recognition or face matching, and we make no face
+  measurements from it. We keep only the photo itself, encrypted, until it is deleted as described below.
 - **Documents are encrypted on our server before they are stored.** Our staff open them only to review the request.
 - **Our server reads the text on a TIN ID or form 2303** (the TIN, names, birth date, RDO) to check it against what
-  you typed. This runs on our own server, and no outside service reads your documents. When the text matches, we may
-  approve the TIN at once; our staff then check its documents within 30 days, or the TIN is paused.
-- **Documents are deleted** when our staff decide the request or you withdraw it, when you replace or remove one, and,
-  for a TIN approved at once, when our staff confirm it. Their file name, type, size and a fingerprint stay as a record that
-  they were provided, unless you delete the request first. Documents on a TIN that you never send for review are
-  drafts: they do not reach the review queue, and they are deleted, record and file together, 30 days after they were
-  uploaded. Text we read from a document to check it is deleted with the document.
+  you typed. This runs on our own server; we do not send your documents to an outside service to be read. When this
+  check finds nothing to doubt, we may approve a personal TIN automatically; our staff then check its documents within
+  30 days, or the TIN is paused.
+- **Documents are deleted** when our staff approve or reject the request, when you withdraw it or delete it, when you
+  replace or remove one, and, for a TIN approved automatically, when our staff confirm it, even if you removed the TIN
+  before that. A request that waits for our staff, or that they sent back to you for a correction, keeps its documents
+  until then. After that, their file name, type, size and a check code calculated from the file (a hash) stay as a
+  record that they were provided, until the request or the account is deleted. For a document you remove or replace,
+  that record is deleted too, except when our staff sent the request back to you and you replace the document on the
+  website as you send the request again. Documents on a TIN that you never send for review are drafts: they do not
+  reach the review queue, and they are deleted, record and file together, 30 days after they were uploaded. Text we
+  read from a document to check it is deleted with the document.
 
-**Profile details synced to your account.** A tax profile's registration details — taxpayer type, registered
-address, ZIP code, RDO code, phone, email, line of business and birth date — can travel with your account in a
-details object. The registered name travels with the TIN rows the account syncs, and the server also places it
-inside the row's details object as a read-only value the app does not write; where a row has a trade name, the
-server places it inside the details object the same way. When a profile on the
-account is created or its details change, the app writes those details to the
-account server; when the app starts, when its window returns, or when you refresh, it reads them back and applies
-them to the account's profiles on that device. This makes the same details appear on your other devices signed in to
-the account.
+**Profile details synced to your account.** A tax profile's registration details — taxpayer type, registered address,
+ZIP code, RDO code, phone, email, line of business and birth date — are sent to your account by the app itself: when a
+profile on the account is created or its details change, when you add the TIN of a profile that is already on your
+device to the account, and when a version with this feature first syncs the profiles you already have. The app reads
+them back with the account's TINs (for example when the app starts, when you sign in, when its window returns, when a
+page shows a TIN's status, when you queue a return or when you refresh) and applies them to the account's profiles on
+that device. This makes the same details appear on your other devices signed in to the account. The registered name
+belongs to the TIN's entry on the account (above); the app sends a new name with the details only when you change the
+name of a profile whose TIN is not verified yet.
 
-The synced details object is encrypted before it is stored in the account server's database (sealed with AES-256-GCM).
-The registered name also appears in the TIN review row described above. The ciphertext is tied to the
-account, TIN and branch, so it cannot be moved to another profile. The server refuses any detail outside the listed
-profile fields: PINs, recovery keys, authenticator secrets, device keys, mailbox passwords,
-Google tokens and other secrets are never sent in this sync. Signing out clears lent confirmation addresses and copy
-settings that came through the account from profiles on that device; it does not delete the profile details or
-returns already stored there.
+The synced details are encrypted before they are stored in the account server's database (sealed with AES-256-GCM) and
+tied to the account, TIN and branch, so they cannot be moved to another profile. The TIN, the registered name and the
+trade name are also in our list of TINs (above), which is not encrypted in this way. The app sends only these details,
+and our server refuses anything else: PINs, recovery keys, authenticator secrets, device keys, mailbox passwords,
+Google tokens and other secrets are never sent. The synced details are deleted within about an hour after the TIN is
+no longer on your account, and at once when you delete the account. When you sign out, the app removes from its
+profiles the Buwiz confirmation addresses and copy settings that came from your account; your profile details and
+returns stay on the device.
 
-**Sharing a TIN.** Sharing happens only when the owner invites another account or when one account asks to file and
-the owner approves. There is no public directory and no open user-to-user message.
+**Sharing a TIN.** Sharing happens only when one account asks to file for a TIN and its owner approves, or when an
+owner invites another account, where the app or the website offers invitations. There is no public list of users, and
+users cannot send each other messages.
 
-- A **view** share lets the other account see the TIN in its list and prepare or print returns for it, but not send
-  them.
-- A **file** share lets the other account prepare and send returns for it while the owner's TIN is approved and not
-  paused.
+- A **view** share lets the other account see the TIN, its registered name and the profile details synced for it
+  (trade name, taxpayer type, address, ZIP code, RDO code, phone, email, line of business and birth date), and prepare
+  or print returns for it, but not send them.
+- A **file** share lets the other account do the same and also send returns for the TIN while it is approved on the
+  owner's account and not paused.
 - The owner sees the asking account's email address, the TIN and registered name, and can decline, allow viewing or
-  allow filing. The person asking does not learn the owner's account email address through Ask to file.
-- For an invitation, the invitee sees the inviter's email address, the TIN in masked form, the registered name, and
-  the role offered. An invite address is normalized and stored only in scrambled (HMAC) form; the owner's list shows
-  a hint such as `r***@example.com`, not the address itself.
-- While a share is live, the receiving account can see the shared TIN and registered name and prepare returns for
-  it under the role the owner allowed.
-- Each account's sign-in, devices, verification papers, locks and returns remain separate. A share never hands over
-  the owner's passwordless sign-in, device keys, verification documents or local database.
+  allow filing. Ask to file by itself does not show the person asking the owner's account email address.
+- With an invitation, the invited person sees the inviter's email address, the TIN in masked form, the registered
+  name, and the role offered. We store the invited email address only in scrambled form, with a hint such as
+  `r***@example.com` (its first letter and its domain); the owner's list of invitations shows the hint, not the
+  address itself.
+- While a share is live, the owner sees the receiving account's email address.
+- Each account's sign-in, devices, verification papers, locks and returns remain separate. The BIR's confirmation of a
+  return that carries the TIN's Buwiz address goes to the owner's account, also when the other account sent the return
+  (section 4). A share never hands over the owner's passwordless sign-in, device keys, verification documents or local
+  database.
 
-Sharing can be ended by the owner or the receiving account. The audit record that a share or ask existed can remain
-in staff records, without the invitee's clear email address, after it ends.
+Sharing can be ended by the owner or the receiving account. The other account can then no longer read the synced
+details or send for the TIN. Its own entry for the TIN, with the TIN and the registered name, stays on that account
+until it is removed there, and the profiles and returns already on its devices stay there. Our record that a share or
+a request existed stays as well; it names the accounts by an id, not by their email address.
 
-**What the app keeps on your device:** the saved sign-in (tokens, your email address and account id), in the
-operating system's credential store and in a file beside the app's database; and the device's key and id, in the
-credential store, or in files beside the database where the system has none.
+**What the app keeps on your device:** the saved sign-in (tokens, your email address and account id) and the device's
+key and id. On iPhone, iPad and Android they are in files in the app's own storage. On a computer they are in the
+operating system's credential store, or in files in the app's data folder where that store cannot be used; the saved
+sign-in is always in such a file as well. The app itself does not encrypt these files. While a sign-in waits for its
+code, the email address you typed and the secret of that request are kept in the same places.
 
-**When the app contacts our server (`api.buwiz.com`):** when you sign in or out or reset a forgotten lock PIN, each
-time the app starts (to renew the sign-in), while it is open and unlocked, to check that you are still signed in
-(every five minutes, every minute while a return is queued, and when its window comes back), when it syncs account
-TINs, profile details and the account's confirmations, when you add papers to verify a TIN or remove one, send a TIN
-for review or delete its row, start a phone hand-off or check how a review stands, when you ask to file a TIN, answer
-an ask, invite or share, or look at the account's shares, when you open a confirmation to read its email, and when you
-send a return. A send also renews the sign-in if it has expired, registers the device the first time (its name,
-operating system, install id and public key), and downloads two public documents: our signed list of trusted keys and
-servers, and the sending service's public key. Preparing, checking and printing a return works without a connection to
-our server once you have signed in.
+**When the app contacts our server (`api.buwiz.com`),** always over an encrypted connection (HTTPS):
+
+- when you sign in or out or reset a forgotten lock PIN, and each time the app starts, to check the sign-in and renew
+  it where needed;
+- while it is open and unlocked, to check that you are still signed in (every five minutes, every minute while a
+  return is queued, and when its window comes back);
+- when it syncs the account's TINs, the profile details, the requests from others to file for your TINs and the
+  account's confirmations (the confirmations also every minute while a sent return waits for one);
+- when you add a TIN to your account, add papers to verify a TIN or remove one, send a TIN for review or remove it,
+  continue on your phone to photograph the papers (while that is open, the app asks every few seconds whether the
+  photos have arrived) or check how a review stands;
+- when you ask to file for a TIN or answer such a request, and when you open a confirmation to read its email;
+- when you send a return, and to ask how a send that was cut off ended.
+
+A send also renews the sign-in if it has expired, registers the device the first time (its name, operating system,
+install id and public key), and downloads two public documents: our signed list of trusted keys and servers, and the
+sending service's public key. Preparing, checking and printing a return works without a connection to our server once
+you have signed in.
 
 **Practice accounts.** An administrator can mark an account as a practice account (the kind app-store reviewers use).
 Its profile details and TIN rows are stored in the same way so the app can be tried. Queue does not send for a
-practice account: our server refuses the permission request before any ticket is issued, the return is never sealed or
-handed to the sending service, and nothing from that account is ever sent to the BIR. Every verification write —
-adding papers, sending a TIN for review, or starting a phone hand-off — is refused for a practice account: Buwiz never
-reviews its papers. Sharing and the confirmation-copy feature are not performed for practice accounts.
+practice account: our server says no when the app asks for permission to send (section 3), the return never leaves the
+device, and nothing from that account is ever sent to the BIR. In the app, a practice account cannot add papers, send
+a TIN for review or continue on a phone; sharing and the copy of confirmations are not available to it.
 
 ## 2. What is stored on your device
 
-The app keeps its data in one folder:
+The app keeps its data in this folder:
 
 | System | Folder |
 | --- | --- |
 | macOS | `~/Library/Application Support/dev.goldcoders.bir/` (inside the app's container for the Mac App Store version) |
-| Windows | `%LOCALAPPDATA%\dev.goldcoders.bir\` |
+| Windows | `%LOCALAPPDATA%\dev.goldcoders.bir\` (for the Microsoft Store version it can be inside the app's package folder); the window's size and position and a few window settings are in `%APPDATA%\dev.goldcoders.bir\` |
 | Linux | `$XDG_DATA_HOME/dev.goldcoders.bir`, or `~/.local/share/dev.goldcoders.bir` |
 | iPhone, iPad and Android | The app's own storage on the device |
 
@@ -150,45 +193,63 @@ It holds:
 
 - **Taxpayer profiles:** name, TIN, RDO code, line of business, registered address, phone, email, taxpayer type and
   the other registration details you enter.
-- **Returns:** drafts, sent copies, amendments, the signed receipt for each send made through Buwiz, and BIR
-  confirmation emails the app has downloaded.
-- **The saved sign-in,** and the device's key where the system has no credential store.
+- **Returns:** drafts, sent copies, amendments, the signed receipt for each send made through Buwiz, BIR confirmation
+  emails the app has downloaded, a temporary PDF of a return you preview or print, safety copies of the app's data
+  made before an import or an upgrade, and on a phone or tablet a temporary copy of a file you import.
+- **The saved sign-in** (always), and the device's key and id when they are not in the system's credential store.
+- **The accounts used on this device:** the email address and account id of each Buwiz account that has signed in
+  here. This list stays after you sign out, so that the app can open that account's data again.
 - **Settings and locks:** if you set a PIN, a recovery key or an authenticator, the app stores what it needs to check
   them (a hash for the PIN and the recovery key). If you unlock the app with Touch ID, Face ID or Windows Hello, your
-  device checks your face or fingerprint and tells the app only whether that worked. The app never receives your face
-  or fingerprint. On Apple devices it also keeps, on the device, a code from the system that changes when a face or
-  fingerprint is added or removed there, so that it can ask for your PIN again; the code shows neither.
+  device checks your face or fingerprint (Windows Hello may also accept its own PIN) and tells the app only whether
+  that worked. The app never receives your face or fingerprint from this check. On Apple devices it also keeps, on the
+  device, a code from the system that changes when a face or fingerprint is added or removed there, so that it can ask
+  for your PIN again; the code shows neither.
 - **Inbox access, if you turn on receipt tracking:** the mailbox address and either an app password or the Google
   sign-in tokens kept by an inbox connected in version 0.2.
-- **Logs:** daily files kept for 7 days unless you change that. Passwords and tokens are removed from logs. A TIN
-  keeps only its last three root digits, plus a written branch code.
+- **Logs:** daily files kept for 7 days unless you change that. Passwords and tokens are removed from logs. A TIN is
+  shortened to its last three root digits and a written branch code, and an email address to its first two characters
+  and its domain.
 
 **The database is a standard SQLite file and the app does not encrypt it.** Anyone who can read your user account's
 files can read it, including a saved inbox password or Google token. Protect it the way you protect other private
 files: a password on your user account and disk encryption (FileVault, BitLocker or LUKS). On iPhone, iPad and
 Android the database is left out of device backups; on a computer, your own backups include it.
 
-To remove everything the app has stored on a device, sign out first (that clears the sign-in and the device's key
-from the credential store), then delete the folder above.
+To remove everything the app has stored on a computer, sign out first (that clears the sign-in and the device's key
+from the credential store), then delete the folder above (on Windows both folders) and clear the system's temporary
+files. If you used version 0.1 of the app, its earlier data is still in its own folder, which the app only reads:
+`~/Library/Group Containers/group.dev.goldcoders.bir` on macOS, the folder `Taxman` in `%LOCALAPPDATA%` on Windows,
+`~/.taxman-ebir` on Linux. Delete that folder too, and the entry `com.ebir.rust` in the system's credential store.
 
 On an iPhone, iPad or Android device there is no folder to delete: deleting the app removes what it stored, except the
-install id on an iPhone or iPad (section 1). Deleting the app does not remove the device from your Buwiz account: sign
-out first, or remove the device on the account site.
+install id on an iPhone or iPad (section 1). Deleting the app does not end that device's access to your Buwiz account:
+sign out first, or remove the device on the account site.
 
 ## 3. Sending a return to the BIR
 
-Nothing is sent until you press Queue on a return. The app first downloads our signed list of trusted keys and
+A return holds what its form asks for, such as your name, TIN, address, phone number, email address and line of
+business or occupation, and the tax amounts. Some forms also ask for a birth date, citizenship, civil status, a
+foreign tax number, details of a spouse, the names, TINs and addresses of other people (such as a buyer, a seller, an
+employer, a person you paid, a person who receives a gift or a company's officers), a tax agent's accreditation number
+or a lawyer's roll number, the location and title number of a property, shares or other things you sold or gave away
+(with a stock certificate number), or the bank and the check or reference number of a payment. The estate tax return
+1801 also asks for the date of death, the administrator's name and TIN and what the estate owns, and can hold a bank
+account number.
+
+Nothing from a return is sent until you press Queue on it. The app first downloads our signed list of trusted keys and
 servers, and seals nothing unless the sending service's key is on a list signed by the key built into the app. Then:
 
 1. **The app asks our server for permission to send.** That request carries your sign-in, the device's id and a
-   signature made with the device's key, the app's name and version and the operating system's name, the TIN, the form, the period, the email
-   address the BIR should confirm to, a fingerprint (a hash) of the return, and a request id. Our server checks
-   that the TIN can send on your account — your own approved TIN, or one shared with filing permission — and that you
-   are within the send limits. It refuses a practice account before any ticket is issued, so that refusal leaves no
-   ticket or send record; the attempt is covered by the id-only server logs described below. Otherwise the server
-   answers with a signed ticket.
-2. **The app seals the return on your device** for Buwiz's sending service, and hands it to our server. Our server
-   stores it sealed and cannot open it; only the sending service holds the key that opens it.
+   signature made with the device's key, the app's name and version and the operating system's name, the TIN, the
+   form, the period, the email address the BIR should confirm to, a check code calculated from the return (a hash),
+   and a request id. Our server checks that the TIN can send on your account — your own approved TIN, or one shared
+   with filing permission — and that you are within the send limits. It refuses a practice account before any ticket
+   is issued, so that refusal leaves no ticket and no send record; asking can register the device on the account
+   (section 1). Otherwise the server answers with a signed permission for this one return (a ticket).
+2. **The app seals the return on your device** (encrypts it so that only Buwiz's sending service can open it) and
+   hands it to our server. Our server stores it sealed and cannot open it; only the sending service, a separate
+   program that we run, holds the key that opens it.
 3. **The sending service opens the return in memory,** checks that it matches the ticket (the same TIN, form and
    period), and encrypts it in the format the BIR requires. It writes the return to no disk, no database and no log,
    and its memory is never swapped to disk.
@@ -205,64 +266,68 @@ servers, and seals nothing unless the sending service's key is on a list signed 
 
 **What we keep about each send, and for how long**
 
-- A record of the send: the account, the device, the TIN, the form, the period, the file name (it contains the TIN
-  and the confirmation email address), fingerprints of the return and of the file sent to the BIR, the times, the
-  outcome, an error message if it failed, the ticket from step 1, and a copy of the signed receipt. We keep these
-  records for as long as the account exists, and delete them when the account is deleted.
-- When a send is held because the BIR's servers were offline or busy, a record of that (the account, the TIN, the
-  form and the period) is kept for 90 days, so that an outage on a deadline day can be shown. A signed proof of an
-  outage names the TIN only in masked form.
+- A record of the send: the account, the device, the TIN, the form, the period, the file name (it contains the TIN and
+  the confirmation email address), check codes of the return and of the file sent to the BIR, the times, the outcome,
+  an error message if it failed, the ticket from step 1, and a copy of the signed receipt. We keep these records for
+  as long as the account exists, and delete them when the account is deleted.
+- The permission from step 1 is kept in the same way, also when no return follows it: with the TIN, the form, the
+  period, the confirmation email address and the check code of the return.
 - The sealed return itself is deleted from our database as soon as the send ends, whether it succeeded or failed. A
   return that was handed over but never sent is deleted within about 70 minutes.
-- Our database provider keeps a history of changes for 6 hours, so the database can be restored after a fault.
-  A record or a sealed return that was deleted can still exist in that history for up to 6 hours, and is then
-  gone. (Read from the provider's settings on 2026-11-25.)
-- Our server's logs record ids, not TINs or email addresses, and are kept for 30 days. They record which page or
-  address was asked for, never what was typed after it.
+- Our database provider keeps a history of changes for 6 hours, so the database can be restored after a fault. A
+  record or a sealed return that was deleted can still exist in that history for up to 6 hours, and is then gone.
+- Our server's logs record ids, not TINs or email addresses, and are kept for 30 days. They can also show which page
+  of our site was opened, never what was typed there.
 
-**What does not go through us.** The app's own dry run (a simulation you can switch on; development builds use it
-by default) sends nothing to the BIR and nothing about a return to us.
+**What is never sent to the BIR.** A simulated send, which development builds of the app use by default, sends nothing
+to the BIR and nothing about a return to us. A return for one of our own test TINs goes through our server like any
+other and leaves a record there, but it is never sent to the BIR.
 
 ## 4. BIR confirmations at the TIN's Buwiz address
-
-This section applies only when the account service turns the Buwiz confirmation address, account feed or copy
-feature on for the account. Those parts are server-controlled; where the service has not turned them on, the TIN
-has no Buwiz confirmation address, feed or copy.
 
 For a verified TIN, the account server can give that TIN an address of the form `123456789@buwiz.com` — the first
 nine digits of the TIN at Buwiz's mail domain. When a return carries that address, the BIR's confirmation email is
 delivered there.
 
+We turn the Buwiz confirmation address, the list of confirmations in the app (the account feed) and the copy on for an
+account. Until then the app and the website show none of them. A BIR confirmation that still reaches the address of a
+verified TIN is checked, kept and deleted as described here.
+
 - The confirmation mail service, which we run on Cloudflare, receives the message and hands it to the account server.
-  Only a confirmation that passes the sender, signature, size, file-name and approved-TIN checks is accepted into the
-  account's confirmations.
+  Only a confirmation that passes our checks (that it really comes from the BIR and belongs to an approved TIN) is
+  accepted into the account's confirmations.
 - When the account server accepts a message, or finally refuses it, the mail service deletes its copy. If the account
   server cannot answer yet, the mail service retries with growing gaps for at most 30 days and then deletes its copy.
   After a successful hand-off the mail service keeps no copy.
-- The account server stores the accepted confirmation email encrypted (sealed) and shows it in the account feed. The
-  feed matches it to a return when the confirmation names the return's ticket. For a return sent through a share it
-  can say that someone the TIN is shared with sent it; otherwise it shows that no return could be matched. The app
-  reads only the feed item first; it downloads the email itself when you open it, and then keeps that copy on your
-  device.
-- A TIN row's confirmations are kept for at most 400 days and end with that row. They are deleted when the account is
-  deleted.
-- For a return filed through a share, the confirmation belongs to the TIN owner's account feed. The account that
-  pressed Queue does not receive the owner's confirmation mail.
+- The account server stores the accepted confirmation email encrypted (sealed) and shows the confirmation in the
+  account feed. Beside it, not sealed, it keeps the file name (it contains the TIN), the form, the period, the times,
+  the size, the mail server's signature on the email and the id of the matching send. Our server matches a
+  confirmation to a send by the TIN, the form, the period and the time in the email. The app shows it with the return
+  on the device that has that return, and otherwise as a confirmation that matches no return there; for a return sent
+  through a share, it can say that someone the TIN is shared with sent it. The app reads only the feed item first; it
+  downloads the email itself when you open it, and then keeps that copy on your device.
+- A TIN's confirmations are kept for at most 400 days. If the TIN is removed from your account, they are deleted
+  within about an hour, and when the account is deleted, with it.
+- When a return filed through a share carries the TIN's Buwiz address, the confirmation belongs to the TIN owner's
+  account feed, and the account that pressed Queue does not receive it. When the return carries another email address,
+  the BIR sends the confirmation there.
 
-**The optional copy to your own email.** On the website's My TINs page, the owner can turn on a copy for a TIN's
-Buwiz confirmations. The copy address is confirmed with a code sent to it. A confirmed address is sealed before it
-is stored, and it is shown only as a hint such as `r***@example.com`. A confirmed new or changed address takes effect
-24 hours after confirmation; until then the address already in force, if any, still receives copies. Turning the copy
-off is immediate, though one send already under way may still arrive once. While an address is in force, each new BIR
-confirmation is sent once to it through the same email sender used for sign-in codes, with the BIR's message attached
-as an email message. Confirmations received while the copy is off or still waiting for its first address are not
-copied later. Confirming a new address mails a notice naming only its hint to the account's own email address and to
-the copy address already in force, if any.
+**The optional copy to your own email.** On the website's My TINs page, the owner can turn on a copy for a TIN's Buwiz
+confirmations. The copy address is confirmed with a code sent to it. In the settings of the copy the address is stored
+encrypted (sealed), and it is shown only as a hint such as `r***@example.com`. A confirmed new or changed address
+takes effect 24 hours after confirmation; until then the address already in force, if any, still receives copies.
+Turning the copy off is immediate, though one send already under way may still arrive once. While an address is in
+force, each new BIR confirmation is sent to it, at most once, through the same email sender used for sign-in codes,
+with the BIR's message attached as an email message; if the sender cannot take it for about a day, no copy is sent and
+our staff are told, by ids only. Confirmations received while the copy is off or still waiting for its first address
+are not copied later. Confirming a new address mails a notice naming only its hint to the account's own email address
+and to the copy address already in force, if any.
 
-The address in clear and the scrambled code are kept in the same kind of code record used for sign-in, including after
-confirmation, until that record is deleted 30 days after it was made. The sender keeps its own delivery record for its
-own retention period. Practice accounts and test TINs carry no Buwiz confirmation address, and no copies are sent for
-them.
+The record of the code we sent to a copy address holds the address in clear and the code in scrambled form, including
+after confirmation, until that record is deleted about 30 days after it was made. The address a copy went to is kept,
+sealed, with that confirmation until the confirmation is deleted, also after the copy is turned off. Resend, which
+sends our mails (section 6), keeps its own log of them for its own retention period. A practice account cannot turn on
+the copy, and our test TINs have no Buwiz confirmation address.
 
 ## 5. Receipt tracking for another mailbox (optional)
 
@@ -277,47 +342,65 @@ a mail program does. The app opens only the inbox and reads only messages from `
 not change them. Outlook.com, Hotmail, Live and Microsoft 365 mailboxes cannot be used: Microsoft accepts only its own
 sign-in for this kind of access, not a password or an app password.
 
-Version 0.2 also offered **Google sign-in**. Versions 1.0.0 and later do not offer a new Google connection: an inbox connected
-that way in version 0.2 and kept through the upgrade still has its Google tokens on the device until you switch it to
-an app password or disconnect it. If Google sign-in returns in a later version, this policy will describe what it may
-access before that version is released.
+Version 0.2 also offered **Google sign-in**. Versions 1.0.0 and later do not offer a new Google connection: an inbox
+connected that way in version 0.2 and kept through the upgrade still has its Google tokens on the device until you
+switch it to an app password or disconnect it. If Google sign-in returns in a later version, this policy will describe
+what it may access before that version is released.
 
-The mailbox is read from your device. Nothing from it is sent to Goldcoders. Disconnecting removes the saved password
-or tokens from your device; it does not change anything Google or your mail provider holds. Goldcoders does not operate
-that mailbox service, and Buwiz sends nothing to it. Your mail provider handles the mailbox and its app passwords under
-its own terms and privacy policy.
+The mailbox is read from your device. Nothing from it is sent to Goldcoders. Disconnecting a Google inbox removes its
+saved tokens from your device. A saved app password stays on your device until you replace it or delete that taxpayer
+in the app; turning receipt tracking off does not remove it. A safety copy of the app's data made earlier (section 2)
+can still hold a password or token. None of this changes anything Google or your mail provider holds; you can cancel
+an app password there, and it then no longer works anywhere. Goldcoders does not operate that mailbox service, and our
+servers never connect to it: only the app on your device does, to sign in with the address and the app password (or
+the Google token) and to look for the BIR's messages. Mails we send you still arrive there if it is the mailbox of
+your account's address or of a copy address. Your mail provider handles the mailbox and its app passwords under its
+own terms and privacy policy.
 
 ## 6. Who else handles this data
 
-We use these companies to run the service. Each receives only what its job needs.
+We use these companies to run the service; the table says what each of them receives. Versions from our website also
+ask GitHub for updates (section 7).
 
 | Company | What it does for us | What it receives |
 | --- | --- | --- |
-| Cloudflare | Carries all traffic to our servers and protects sign-in from abuse; stores the encrypted TIN documents; receives mail sent to `buwiz.com` addresses and runs our confirmation mail service | Everything the app sends to our server passes through it, including the permission request in step 1 of section 3. The sealed return stays sealed, and the upload to the BIR stays encrypted. For the sign-in check it receives your network address. Where a TIN has a Buwiz address, each BIR confirmation sent there passes through it, with the TIN and the return's file name in it, and is held there until our server has taken or refused it, for at most 30 days. |
-| Neon | Our database (hosted in Singapore) | Everything listed in sections 1, 3 and 4 as held by us, including encrypted profile details, verification-paper records, sharing records and encrypted confirmations |
-| Amazon Web Services | The servers that run our service (Singapore) | The same data while it is being processed, and server logs |
-| Resend | Sends our account mails: the codes (sign-in, account deletion, PIN reset, confirmation copy), notices about your account (a new device, a repeated sign-in, a PIN reset, a changed copy address), and the optional confirmation copies | The email address and what the mail says: the code, or for a notice the device, the time or the hint of the new address; for a copy, the confirmed copy address and the BIR confirmation attached as an email message. Resend keeps its own log of sent messages for its own retention period. |
+| Cloudflare | Carries all traffic to our servers and protects sign-in from abuse; stores the encrypted TIN documents; receives mail sent to `buwiz.com` addresses and runs our confirmation mail service | Everything the app and your browser send to our server passes through it, including TIN documents and the permission request in step 1 of section 3, and with it your IP address (your network address). The sealed return stays sealed, and the upload to the BIR stays encrypted. For the check against robots at sign-in, your browser runs a script from Cloudflare, which reads technical details of the browser. Where a TIN has a Buwiz address, each BIR confirmation sent there passes through it, with the TIN and the return's file name in it, and is held there until our server has taken or refused it, for at most 30 days. Mails you write to support@buwiz.com arrive there too, with your address, your message and what you attach. |
+| Neon | Our database (hosted in Singapore) | Everything listed in sections 1, 3 and 4 as held by us, including encrypted profile details, verification-paper records, sharing records and encrypted confirmations, but not the TIN documents themselves or the server logs |
+| Amazon Web Services | The servers that run our service (Singapore) | The same data and the TIN documents while they are being processed, the return itself while the sending service has it open in memory, and server logs |
+| Resend | Sends our account mails: the codes (sign-in, account deletion, PIN reset, confirmation copy), notices about your account (a new device, a repeated sign-in, a PIN reset, a changed copy address), and the optional confirmation copies | The email address and what the mail says: the code, or for a notice the device, the time or the hint of the new address; for a copy, the confirmed copy address and the BIR confirmation attached as an email message; in an alert to our own staff, only ids (of an account, a confirmation or a request). Resend keeps its own log of sent messages for its own retention period. |
 
-If you turn on receipt tracking, your device connects directly to your own mail provider; Goldcoders does not use that
-provider for the app's service, and Buwiz sends nothing to it.
+Some of our code mails ask your mail program to load a font from Google and our logo from our own site. A mail program
+that does so shows both of them your IP address. The logo has the same address for everyone.
 
-The BIR receives the return you send and its file name. We do not sell personal data, and we do not share it for
-advertising.
+If you turn on receipt tracking, your device connects directly to your own mail provider (section 5); our servers take
+no part in that.
+
+If you allow an AI agent to connect to your account on the account site, it can read your account's email address and
+id, the list of your devices and sign-ins, your TINs in masked form (only the last three digits and the branch code
+show), their registered names and review status, with the reason a request was sent back or rejected, and the records
+of the returns you sent, but not the full TIN, the email address the BIR confirms to, or the receipt. It cannot send a
+return or see your documents. What it reads goes to the company that runs the agent, under that company's own terms.
+You can end the connection on the account site.
+
+The BIR receives the return you send, its file name (with the TIN and the confirmation email address), the short
+request before it that section 3 describes, and your IP address. We do not sell personal data, and we do not share it
+for advertising.
 
 ## 7. Update checks
 
 The Mac App Store, Microsoft Store, App Store (iPhone and iPad) and Google Play versions never check for updates
-themselves; the store delivers them. Versions downloaded from the app's website or its release page ask GitHub, where
-the releases are published, whether a newer version exists, shortly after starting and every few hours. Where the app
-can update itself, it also downloads the newer version from there by itself, unless you turn off "Download updates
-automatically" in Settings. These requests carry no information about you beyond what any web request does, such as
-your IP address.
+themselves; the store delivers them. Versions for macOS, Windows and Linux downloaded from the app's website or its
+release page ask GitHub, where the releases are published, whether a newer version exists, shortly after starting and
+every few hours. Where the app can update itself, it also downloads the newer version from there by itself; if you
+turn off "Download updates automatically" in Settings, it downloads it only when you check for updates yourself. These
+requests carry no information about you beyond what any web request does, such as your IP address.
 
 ## 8. What the app does not do
 
 - No analytics, advertising, behavioural tracking, crash reporting or remote logging.
-- No access to your contacts, microphone or location. The camera and your photos are used only when you choose to
-  photograph or pick a document to verify a TIN, in versions that offer it.
+- The app does not ask your device for your contacts, microphone or location. A photo file you choose yourself can
+  hold the place where it was taken (section 1). The camera and your photos are used only when you choose to
+  photograph or pick a document, or take the selfie, to verify a TIN (from version 1.0.2).
 - No sale of personal data and no sharing for advertising. A tax profile is shared with another account only when its
   owner invites that account or approves its Ask to file request, as section 1 says.
 
@@ -327,24 +410,57 @@ Use Settings > Account > Delete account in the app, which opens `account.buwiz.c
 yourself. You sign in, ask for a code by email, and type it; that code is separate from the one you sign in with.
 The page `https://forms.buwiz.com/delete-account` explains the steps and needs no sign-in.
 
-**What is deleted:** the account and its email address; your devices, sign-ins and tokens (the app is signed out);
-the TINs on the account with their documents; synced profile details; sharing invitations, requests and grants
-involving the account; confirmation-copy settings and queued copies; BIR confirmations received at those TINs'
-Buwiz addresses; the records of the returns you sent, with their tickets and receipts; the records of sends held
-during a BIR outage; and the records of sign-in codes you asked for.
+**What is deleted:**
 
-**What stays:** lines in our staff audit logs, which name a TIN only in masked form and the account only by its id;
-the scrambled records described in section 1, for their 90 days; server logs, which carry ids only, for
-their 30 days; and whatever our database provider's backups and our email provider's message log still hold for
-their own limited time.
+- the account and its email address;
+- your devices, sign-ins and tokens (the app is signed out);
+- the TINs on the account with their documents, and the synced profile details;
+- the sharing invitations you made, the requests to file you made or got, and the access you gave or were given;
+- confirmation-copy settings and queued copies, and the BIR confirmations received at those TINs' Buwiz addresses;
+- the records of the returns you sent, with their tickets and receipts;
+- the records of the codes we sent to the account's email address.
 
-**When deletion is refused:** an account with a staff role must ask an administrator; an account that is named in
-staff work on other accounts must write to support@buwiz.com; an account that has been banned must write to
-support@buwiz.com from its address, and we delete it for you; and while a return is being sent, try again a few
-minutes later.
+If a stored document cannot be deleted at that moment, our server tries again every hour until it is gone.
 
-Deleting the account does not delete what is stored on your device; sign out and delete the folder in section 2
-for that. It does not withdraw returns the BIR has already received.
+**What stays:**
+
+- the history of the account and its TINs (section 1), with a line that the account was deleted: what was done and
+  when, with a TIN in masked form and the account by its id; a line can also hold the reason our staff wrote and, for
+  a PIN reset, the name and id of the device;
+- a record of each sharing step, returns sent under a share included, and of each change of a confirmation copy, with
+  ids only;
+- if our staff made or changed your login, or added or moved a TIN on it, with their setup tool, the records of that,
+  with your email address and the TIN in masked form;
+- the record of a code sent to a confirmation-copy address, with that address, for up to about 30 days;
+- if another account invited you to a TIN, its record of that invitation, with your address in scrambled form and a
+  hint of it;
+- if another account sends or sent copies of its BIR confirmations to your address: your address, encrypted, in that
+  setting and with each confirmation that was copied, until that confirmation is deleted;
+- if you shared a TIN, the other account's own entry for it, with the TIN and the registered name, and its records of
+  the returns it sent for it;
+- the BIR's confirmations of returns you sent for a TIN that another account shared with you, which belong to that
+  account;
+- the records of whether the BIR's servers could be reached (section 1), which hold scrambled codes instead of your
+  account;
+- the mails you wrote to support, with your address, and our answers (section 12);
+- our server's logs, which carry ids only, for their 30 days;
+- the history our database provider keeps for restoring the database (section 3) and our email provider's log of the
+  mails we sent you, for their own limited time.
+
+The history and the records of sharing have no end date: we keep them so that we can show who did what.
+
+**When deletion is refused:**
+
+- while a return is being sent: try again a few minutes later;
+- if you have a staff role at Buwiz: ask an administrator to remove it first;
+- if our staff records about other accounts name your account: write to support@buwiz.com;
+- if the account has been banned: write to support@buwiz.com from its address; we then delete its data by hand and
+  tell you if a record has to stay.
+
+Deleting the account does not delete what is stored on your device. On a computer, open the app once afterwards, so
+that it signs out by itself, and then follow the steps at the end of section 2; on an iPhone, iPad or Android device,
+delete the app. Files you exported stay where you saved them. Deleting the account does not withdraw returns the BIR
+has already received.
 
 ## 10. Children
 
@@ -352,9 +468,11 @@ Buwiz Forms is a tool for filing tax returns and is not directed at children.
 
 ## 11. Changes
 
-When this policy changes, the date at the top changes with it. The history of this file is public in the app's
-repository.
+When this policy changes, the date at the top changes with it. Its earlier versions are public in the app's source
+code repository (the file `PRIVACY_POLICY.md`).
 
 ## 12. Contact
 
-Write to support@buwiz.com. The app's website is https://forms.buwiz.com.
+Write to support@buwiz.com. If you write to support, we receive your address, your message and what you attach, and
+keep them to answer you; deleting your account does not delete these mails. The app's website is
+https://forms.buwiz.com.

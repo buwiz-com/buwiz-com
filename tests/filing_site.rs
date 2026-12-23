@@ -1234,9 +1234,9 @@ async fn the_privacy_page_is_the_apps_policy(db: PgPool) {
         "every five minutes, every minute while a return is queued, and when its window comes back",
         "The app sends it from the first sign-in request on.",
         "The ids it is made from never leave the device.",
-        "The app never receives your face or fingerprint.",
+        "The app never receives your face or fingerprint from this check.",
         "The confirmation mail service, which we run on Cloudflare,",
-        "our server refuses the permission request before any ticket is issued",
+        "our server says no when the app asks for permission to send (section 3), the return never leaves the device",
     ] {
         assert!(page.contains(said), "{said}");
     }

@@ -298,11 +298,17 @@ site's own dialog, before the account is deleted.
 
 **What is deleted,** in one transaction: the account, and with it (`ON
 DELETE CASCADE`) its browser sessions, devices and app and agent sign-ins
-with their tokens, device and agent sign-in requests, every TIN with its
-files and their readings, its returns with their receipts, its tickets,
-its BIR queue reports and turns, and its held requests and proofs of
-outage. Also its codes in `email_codes` (no foreign key) and the recent
-signatures of its devices (`request_nonces`). After the commit, the stored
+with their tokens, device and agent sign-in requests, PIN reset requests,
+phone handoffs, its new-device mails (`new_device_mails`), every TIN with
+its files and their readings, its synced profile details
+(`claim_details`), the grants, asks and invites on it (`claim_grants`,
+`claim_access_requests`, `claim_invites`), its BIR confirmations with
+their signatures, its copy settings and queued copies, its returns with
+their receipts, and its tickets. The tables for BIR queue reports and
+turns, held requests and proofs of outage go too; nothing writes them yet.
+Also its codes in `email_codes` and its in-app sign-in requests in
+`app_sign_ins` (no foreign key), and the recent signatures of its devices
+(`request_nonces`). After the commit, the stored
 objects of files that were still kept (claims still open) are deleted, as
 when a claim is deleted: a failure is recorded and retried by the hourly
 upkeep until the store confirms it. The browser is signed out. An app signed in to
@@ -310,19 +316,35 @@ the account hears `401 invalid_token` on its calls and `invalid_grant` on
 its refresh, as for any ended sign-in.
 
 **What stays:**
-- Audit lines. `claim_audit` names a TIN only masked and `account_audit`
-  names the account by its id. A `deleted` line is added (actor: the
-  account itself, no address). Lines where the person was the actor on
-  their own account lose the address (`actor_email` becomes empty); staff
-  lines keep the staff member's. A seed run's summary keeps the address of
-  a login it made.
-- BIR uptime tries (`bir_tries`), 90 days. They hold only keyed daily
-  hashes, not the account.
-- Server logs, which carry ids only.
-- The database provider's backups, for their window.
+- Audit lines, the person's own actions and staff's. `claim_audit` names a
+  TIN only masked and `account_audit` names the account by its id. A
+  `deleted` line is added (actor: the account itself, no address). Lines
+  where the person was the actor on their own account lose the address
+  (`actor_email` becomes empty); staff lines keep the staff member's, with
+  the reason they wrote, and a PIN reset's line keeps the device's name and
+  id. A seed run's summary keeps the address of a login it made or changed,
+  or added or moved a TIN on, with TINs masked. They have no end date.
+- `grant_audit` and `tin_copy_audit`: each sharing step, returns sent under
+  a share included, and each change of a confirmation copy, with ids only.
+  They have no end date.
+- What other accounts hold: their invitation to the person (a keyed hash of
+  the address and a hint of it), the person's address, sealed, in their
+  copy setting and with each confirmation already copied
+  (`tin_copy_sends`), the grantee's own row for a TIN that was shared (with
+  the TIN and its registered name), its records of the returns it sent, and
+  the confirmations of returns the person sent for a TIN shared with them.
+- A code mailed to a confirmation-copy address, until the hourly upkeep
+  deletes it 30 days after it was made.
+- BIR uptime tries (`bir_tries`), 90 days, and the 50 newest pairs of daily
+  hashes on each upload server's identity key (`bir_host_keys.seen`). They
+  name the account and the network only as keyed daily hashes.
+- The mails the person wrote to support, and the answers.
+- Server logs, which carry ids only, for 30 days.
+- The database provider's backups and the email provider's log, for their
+  window.
 
 Returns the BIR already received are not withdrawn. Nothing stored in the
-app on the person's computer is touched.
+app on the person's devices is touched.
 
 **Refused,** with the reason on the page, both when the code is asked for
 and when it is typed:
@@ -1310,7 +1332,11 @@ How an agent signs in (`src/account/agents.rs`):
 Agent tokens carry the `mcp` scope and can never file a return. `/mcp`
 accepts only those: an app's token (`app`, `books`) gets 403
 `insufficient_scope`. So every agent that reads an account shows on the
-account page, where the person can remove it.
+account page, where the person can remove it. The same token also opens
+`GET /me` (the account's id and email), `GET /api/devices`,
+`GET /api/tax-profiles` and `GET /api/submissions` (and `/{id}`), with TINs
+masked. The consent page and the privacy policy (section 6) name what an
+agent can read: change them together.
 
 ## Fonts and icons
 

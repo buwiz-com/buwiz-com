@@ -824,8 +824,10 @@ async fn the_binder_cookie_carries_its_flags(db: PgPool) {
     }
 }
 
-/// Every phone page sends no-store, the no-referrer policy, the noindex
-/// tag and the site's CSP — the tokenless pages as much as the link's.
+/// Every phone page sends no-store, the noindex tag and the site's CSP —
+/// the tokenless pages as much as the link's. Their referrer policy keeps the
+/// token out of every referrer and lets a form post name its origin: under
+/// `no-referrer` a browser posts with `Origin: null`.
 #[sqlx::test(migrations = "./migrations")]
 async fn the_handoff_pages_send_their_headers(db: PgPool) {
     let site = Site::new(db);
@@ -841,7 +843,7 @@ async fn the_handoff_pages_send_their_headers(db: PgPool) {
         let robots = headers.get("x-robots-tag").and_then(|v| v.to_str().ok()).unwrap_or("");
         assert!(robots.contains("noindex"), "{what}: X-Robots-Tag {robots}");
         let referrer = headers.get(header::REFERRER_POLICY).and_then(|v| v.to_str().ok()).unwrap_or("");
-        assert_eq!(referrer, "no-referrer", "{what}");
+        assert_eq!(referrer, "strict-origin", "{what}");
     };
 
     let response = site.on_host(ACCOUNT_HOST, &format!("/handoff/{token}")).await;

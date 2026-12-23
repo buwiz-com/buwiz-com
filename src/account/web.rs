@@ -304,8 +304,10 @@ pub fn router(state: AppState, pages: topcoat::router::Router) -> Router {
             async move { render_page(&pages, &state, request).await }
         })
         .layer(DefaultBodyLimit::max(64 * 1024))
-        // The phone hand-off's pages tell no referrer (the server design,
-        // D22): the link's token must never travel in one.
+        // The phone hand-off's pages tell where a visitor comes from by the
+        // site's name alone (the server design, D22): the link's token must
+        // never travel in a referrer, and a form post must still name its
+        // origin, which `same_origin` asks for.
         .layer(axum::middleware::from_fn(|request: axum::extract::Request, next: axum::middleware::Next| async move {
             let handoff = request.uri().path().starts_with("/handoff");
             // The token and account answers outside /api carry the same:
@@ -324,7 +326,7 @@ pub fn router(state: AppState, pages: topcoat::router::Router) -> Router {
             let mut response = next.run(request).await;
             if handoff {
                 let headers = response.headers_mut();
-                headers.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+                headers.insert(header::REFERRER_POLICY, HeaderValue::from_static("strict-origin"));
                 headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
                 headers.insert("x-robots-tag", HeaderValue::from_static("noindex"));
             }

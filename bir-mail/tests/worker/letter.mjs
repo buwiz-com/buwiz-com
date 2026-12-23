@@ -157,15 +157,28 @@ try {
   });
   await worker.dispose();
 
-  const { TIN_PUSH_SECRET: _, ...half } = complete;
-  worker = start(half, 'half');
+  const { TIN_PUSH_SECRET: _, ...withoutSecret } = complete;
+  worker = start(withoutSecret, 'no-secret');
   base = `https://${(await worker.ready).host}`;
-  await step('with one setting missing every letter must come again', async () => {
+  await step("without the secret the BIR's letter waits here", async () => {
+    const raw = letter(BIR, TO);
+    assert.deepEqual(await hand(raw, BIR, TO), TAKEN);
+    assert.deepEqual(await hand(raw.slice(raw.indexOf('From:')), BIR, TO), REFUSED);
+    await clock();
+    assert.deepEqual([(await kept()).map(({ size }) => size), pushes.length], [[0, raw.length], 3]);
+    assert.ok(log.some((line) => line.includes('TIN_PUSH_SECRET')), 'the log names the setting');
+  });
+  await worker.dispose();
+
+  const { BIR_MAIL_DOMAIN: __, ...withoutDomain } = complete;
+  worker = start(withoutDomain, 'no-domain');
+  base = `https://${(await worker.ready).host}`;
+  await step('without the domain every letter must come again', async () => {
     assert.deepEqual(await hand(letter(BIR, TO), BIR, TO), LATER);
     assert.deepEqual(await hand(letter(BIR, `support@${DOMAIN}`), BIR, `support@${DOMAIN}`), REFUSED);
     await clock();
     assert.deepEqual([await kept(), pushes.length], [[], 3]);
-    assert.ok(log.some((line) => line.includes('TIN_PUSH_SECRET')), 'the log names the setting');
+    assert.ok(log.some((line) => line.includes('BIR_MAIL_DOMAIN')), 'the log names the setting');
   });
   await worker.dispose();
 

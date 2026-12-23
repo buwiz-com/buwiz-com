@@ -12,8 +12,9 @@
 //!    it is taken, whether the TIN has a mail box or not: so nobody learns
 //!    from here which TIN has one, and the BIR's mail server never takes an
 //!    address for a dead one.
-//! 4. Only when the server gives no final answer is the letter kept here. The
-//!    scheduled run hands it over later, for at most 30 days.
+//! 4. Only when the server gives no final answer, or cannot be asked yet, is
+//!    the letter kept here. The scheduled run hands it over later, for at most
+//!    28 days.
 //!
 //! Every path ends as taken, refused or "try again later". Logs name a
 //! letter's own number, the reason and the answer. They never name the
@@ -47,8 +48,12 @@ const MIN_SECRET_CHARS: usize = 32;
 const FIRST_PUSH_TIMEOUT: Duration = Duration::from_secs(15);
 const PUSH_TIMEOUT: Duration = Duration::from_secs(30);
 const DAY: i64 = 86_400;
-/// A letter is kept for at most this long.
-const KEEP_FOR: i64 = 30 * DAY;
+/// A letter is kept for this long. The store's own rule has a day more, and
+/// another day to carry it out: people are promised 30 days at most.
+const KEEP_FOR: i64 = 28 * DAY;
+/// An entry is written before its letter. One without a letter is cleared away
+/// this long after it is due and not before: the letter may be on its way.
+const LETTER_FOLLOWS: i64 = 600;
 /// When a kept letter is tried again, in seconds after it came in. After the
 /// last of these it is once a day until [KEEP_FOR].
 const RETRY_AT: [i64; 7] = [60, 300, 900, 3_600, 3 * 3_600, 6 * 3_600, 12 * 3_600];
@@ -117,29 +122,29 @@ pub trait Outside {
     fn complain(&self, line: &str);
 }
 
-/// The settings when all of them work. There is no Debug: it holds the
+/// The settings once the domain is known. There is no Debug: it holds the
 /// secret and the tester's address.
 pub struct Config {
     domain: String,
-    push_url: String,
-    secret: String,
     tester: Option<String>,
+    /// Where the letters go, or which setting is missing for that.
+    server: Result<Server, &'static str>,
+}
+
+struct Server {
+    url: String,
+    secret: String,
 }
 
 /// What the deployment's settings amount to.
 pub enum Settings {
     /// None is there: every address is refused.
     Off,
-    /// Some are there, and one is missing or cannot work. Mail for nine-digit
-    /// addresses must come again later, so a slip loses none.
-    Incomplete {
-        /// The domain whose nine-digit addresses wait. Empty when that is what
-        /// is missing: then those of every domain do.
-        domain: String,
-        /// Which setting cannot work, for the log.
-        reason: &'static str,
-    },
-    /// Every setting works.
+    /// Some are there, but not the domain: mail for a nine-digit address of
+    /// any domain must come again later.
+    NoDomain,
+    /// Letters are checked and taken. While they cannot go to the server,
+    /// they wait here.
     On(Config),
 }
 
@@ -160,20 +165,18 @@ impl Settings {
         let push_url = push_url.map(str::trim).unwrap_or_default();
         // The key is the secret's text as it stands, so it is not trimmed.
         let secret = secret.unwrap_or_default();
-        if domain.is_empty() && push_url.is_empty() && secret.is_empty() {
-            return Self::Off;
-        }
         if domain.is_empty() {
-            return Self::Incomplete { domain, reason: "BIR_MAIL_DOMAIN is missing" };
+            return if push_url.is_empty() && secret.is_empty() { Self::Off } else { Self::NoDomain };
         }
-        if !is_https(push_url) {
-            return Self::Incomplete { domain, reason: "BIR_MAIL_PUSH_URL must be an https address" };
-        }
-        if secret.chars().count() < MIN_SECRET_CHARS {
-            return Self::Incomplete { domain, reason: "TIN_PUSH_SECRET must be at least 32 characters" };
-        }
+        let server = if !is_https(push_url) {
+            Err("BIR_MAIL_PUSH_URL must be an https address")
+        } else if secret.chars().count() < MIN_SECRET_CHARS {
+            Err("TIN_PUSH_SECRET must be at least 32 characters")
+        } else {
+            Ok(Server { url: push_url.to_owned(), secret: secret.to_owned() })
+        };
         let tester = tester.map(str::trim).filter(|tester| !tester.is_empty()).map(str::to_ascii_lowercase);
-        Self::On(Config { domain, push_url: push_url.to_owned(), secret: secret.to_owned(), tester })
+        Self::On(Config { domain, tester, server })
     }
 
     /// What the log should say about the test TINs, if anything is wrong.
@@ -194,9 +197,7 @@ impl Settings {
         };
         let config = match self {
             Self::On(config) if domain.eq_ignore_ascii_case(&config.domain) => config,
-            Self::Incomplete { domain: ours, .. } if ours.is_empty() || domain.eq_ignore_ascii_case(ours) => {
-                return Door::Later;
-            }
+            Self::NoDomain => return Door::Later,
             _ => return Door::Shut,
         };
         let sender = if TEST_ROOTS.contains(&root) {
@@ -255,7 +256,7 @@ pub async fn receive<O: Outside, E>(
     let (config, sender, to) = match settings.door(to) {
         Door::Open { config, sender, to } => (config, sender, to),
         Door::Later => {
-            outside.complain("a letter must come again later: a setting is missing");
+            outside.complain("a letter must come again later: BIR_MAIL_DOMAIN is missing");
             return Answer::Later;
         }
         Door::Shut => {
@@ -291,7 +292,12 @@ pub async fn receive<O: Outside, E>(
         }
     };
     let letter = Letter { id: &id, to: &to, received_at: now, raw: &raw };
-    match push(outside, config, &letter, FIRST_PUSH_TIMEOUT).await {
+    let pushed = match &config.server {
+        Ok(server) => push(outside, server, &letter, FIRST_PUSH_TIMEOUT).await,
+        // The scheduled run says which setting is missing.
+        Err(_) => Pushed::Unsettled,
+    };
+    match pushed {
         Pushed::Stored | Pushed::Refused => Answer::Taken,
         // Not in the store until now: a sender that waited in vain sends the
         // letter again, and the server counts it once.
@@ -330,7 +336,7 @@ fn read_due_key(key: &str) -> Option<(i64, &str, i64)> {
 }
 
 /// The next moment to try a letter that came in at received_at, or None
-/// when its 30 days are over.
+/// when its days are over.
 fn next_try(received_at: i64, now: i64) -> Option<i64> {
     let age = now - received_at;
     let after = RETRY_AT
@@ -340,34 +346,32 @@ fn next_try(received_at: i64, now: i64) -> Option<i64> {
     (after <= KEEP_FOR).then(|| received_at + after)
 }
 
-/// Keeps a letter. It is written first, so that no entry names one that is not
-/// there. If the entry cannot be written, nothing leads to the letter, and the
-/// sender sends it again.
+/// Keeps a letter. Its entry is written first: an entry without its letter is
+/// cleared away when it is due, but a letter without its entry would lie there
+/// unseen.
 async fn keep<O: Outside>(outside: &O, letter: &Letter<'_>) -> Result<(), Fault> {
     let due = next_try(letter.received_at, outside.now()).unwrap_or(letter.received_at);
-    let key = letter_key(letter.id);
-    outside.put(&key, letter.to, letter.raw).await?;
-    let entry = outside.put(&due_key(due, letter.id), "", &[]).await;
-    if entry.is_err() {
-        // Should this fail too, the store's own rule ends the letter.
-        let _ = outside.delete(&key).await;
-    }
-    entry
+    outside.put(&due_key(due, letter.id), "", &[]).await?;
+    outside.put(&letter_key(letter.id), letter.to, letter.raw).await
 }
 
 /// Hands over the kept letters that are due. With the receiver off or a
-/// setting missing none is handed over, and none outlives its 30 days.
+/// setting missing none is handed over, and none outlives [KEEP_FOR].
 pub async fn push_due<O: Outside>(outside: &O, settings: &Settings) -> Result<(), Fault> {
     if let Some(note) = settings.test_door_note() {
         outside.complain(note);
     }
-    let config = match settings {
-        Settings::On(config) => config,
-        Settings::Off => return delete_expired(outside).await,
-        Settings::Incomplete { reason, .. } => {
-            outside.complain(&format!("letters wait at their senders: {reason}"));
+    let server = match settings {
+        Settings::On(Config { server: Ok(server), .. }) => server,
+        Settings::On(Config { server: Err(reason), .. }) => {
+            outside.complain(&format!("letters wait here: {reason}"));
             return delete_expired(outside).await;
         }
+        Settings::NoDomain => {
+            outside.complain("letters wait at their senders: BIR_MAIL_DOMAIN is missing");
+            return delete_expired(outside).await;
+        }
+        Settings::Off => return delete_expired(outside).await,
     };
     let mut unanswered = 0;
     for key in outside.keys(PUSH_BATCH).await? {
@@ -385,14 +389,15 @@ pub async fn push_due<O: Outside>(outside: &O, settings: &Settings) -> Result<()
         let done = match outside.get(&letter_key(id)).await {
             Ok(Some((to, raw))) => {
                 let letter = Letter { id, to: &to, received_at, raw: &raw };
-                let pushed = push(outside, config, &letter, PUSH_TIMEOUT).await;
+                let pushed = push(outside, server, &letter, PUSH_TIMEOUT).await;
                 unanswered = if matches!(pushed, Pushed::Unanswered) { unanswered + 1 } else { 0 };
                 match pushed {
                     Pushed::Stored | Pushed::Refused => forget(outside, &key, id).await,
                     Pushed::Unsettled | Pushed::Unanswered => put_off(outside, &key, id, received_at).await,
                 }
             }
-            // Another run has just finished it, or its days are over.
+            Ok(None) if outside.now() < due + LETTER_FOLLOWS => Ok(()),
+            // Another run has finished it, or its letter was never written.
             Ok(None) => outside.delete(&key).await,
             Err(fault) => Err(fault),
         };
@@ -418,7 +423,7 @@ async fn forget<O: Outside>(outside: &O, entry: &str, id: &str) -> Result<(), Fa
 /// at once write the same one.
 async fn put_off<O: Outside>(outside: &O, entry: &str, id: &str, received_at: i64) -> Result<(), Fault> {
     let Some(next) = next_try(received_at, outside.now()) else {
-        outside.complain(&format!("letter {id} is deleted: the server did not take it in 30 days"));
+        outside.complain(&format!("letter {id} is deleted: the server did not take it in {} days", KEEP_FOR / DAY));
         return forget(outside, entry, id).await;
     };
     let next = due_key(next, id);
@@ -434,7 +439,8 @@ async fn delete_expired<O: Outside>(outside: &O) -> Result<(), Fault> {
     for key in outside.keys(LIST_LIMIT).await? {
         let Some((_, id, received_at)) = read_due_key(&key) else { continue };
         if now - received_at >= KEEP_FOR {
-            outside.complain(&format!("letter {id} is deleted: the receiver was off for its last days"));
+            outside
+                .complain(&format!("letter {id} is deleted: it could not go to the server in {} days", KEEP_FOR / DAY));
             forget(outside, &key, id).await?;
         }
     }
@@ -462,7 +468,7 @@ enum Pushed {
     Unanswered,
 }
 
-async fn push<O: Outside>(outside: &O, config: &Config, letter: &Letter<'_>, limit: Duration) -> Pushed {
+async fn push<O: Outside>(outside: &O, server: &Server, letter: &Letter<'_>, limit: Duration) -> Pushed {
     let body = serde_json::json!({
         "delivery_id": letter.id,
         "envelope_to": letter.to,
@@ -472,10 +478,10 @@ async fn push<O: Outside>(outside: &O, config: &Config, letter: &Letter<'_>, lim
     .to_string();
     // Signed now: a letter handed over days later carries its own time.
     let timestamp = outside.now().to_string();
-    let signature = sign(&config.secret, &timestamp, &body);
+    let signature = sign(&server.secret, &timestamp, &body);
     let request = Request {
         method: "POST",
-        url: config.push_url.clone(),
+        url: server.url.clone(),
         headers: vec![
             ("Content-Type", "application/json".to_owned()),
             ("Buwiz-Timestamp", timestamp),
@@ -613,7 +619,7 @@ mod tests {
     }
 
     #[test]
-    fn the_tries_get_rarer_and_end_at_thirty_days() {
+    fn the_tries_get_rarer_and_end_in_time() {
         let came = 1_796_947_200;
         let (mut now, mut gap, mut tries) = (came, 0, 0);
         while let Some(next) = next_try(came, now) {
@@ -622,7 +628,7 @@ mod tests {
             (gap, now, tries) = (next - now, next, tries + 1);
         }
         assert_eq!(now, came + KEEP_FOR);
-        assert_eq!(tries, 37);
+        assert_eq!(tries, 35);
         // A run that comes late goes on from there and repeats nothing.
         assert_eq!(next_try(came, came + 2 * DAY + 5), Some(came + 3 * DAY));
         assert_eq!(next_try(came, came + 3_600), Some(came + 3 * 3_600));

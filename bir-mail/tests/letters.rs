@@ -412,7 +412,7 @@ async fn an_ed25519_signature_counts_too() {
 
 #[tokio::test]
 async fn the_date_limits_are_inclusive() {
-    for at in [NOW - 2 * DAY, NOW + 3_600] {
+    for at in [NOW - 7 * DAY, NOW + 3_600] {
         let world = World::with_server([stored()]);
         assert_eq!(receive(&world, TO, &sign(&letter(&with("Date", &date(at))))).await, Answer::Taken, "{at}");
     }
@@ -448,7 +448,7 @@ async fn everything_else_is_refused_and_goes_nowhere() {
         ("a second To", sign(&letter(&plus("To", TO)))),
         ("a second Date", sign(&letter(&plus("Date", &date(NOW))))),
         ("a second Content-Type", sign(&letter(&plus("Content-Type", "text/html")))),
-        ("too old", sign(&letter(&with("Date", &date(NOW - 2 * DAY - 1))))),
+        ("too old", sign(&letter(&with("Date", &date(NOW - 7 * DAY - 1))))),
         ("too new", sign(&letter(&with("Date", &date(NOW + 3_601))))),
         ("not a letter", b"\0\0\0".to_vec()),
         ("empty", Vec::new()),
@@ -600,18 +600,19 @@ async fn a_letter_that_can_be_neither_handed_over_nor_kept_must_come_again_later
         let world = World::new();
         world.broken.set(Some(fault));
         assert_eq!(receive(&world, TO, &good_letter()).await, Answer::Later, "{fault}");
-        assert!(world.kept.borrow().is_empty(), "{fault}: nothing is left of it");
         // When it comes again, the server has it after all: it counts it once.
         world.broken.set(None);
         world.server.replace(vec![stored()]);
         assert_eq!(receive(&world, TO, &good_letter()).await, Answer::Taken, "{fault}");
-        assert!(world.kept.borrow().is_empty(), "{fault}");
+        // No letter is left behind, and what led to one goes with a later run.
+        assert!(world.kept.borrow().keys().all(|key| !key.starts_with("letter/")), "{fault}");
+        run_at(&world, &settings(), NOW + DAY).await;
+        assert_eq!((world.push_count(), world.kept.borrow().len()), (2, 0), "{fault}");
     }
 }
 
 #[tokio::test]
-async fn half_set_settings_make_the_senders_wait() {
-    let domain = Some("buwiz.example");
+async fn while_letters_cannot_go_to_the_server_they_wait_here() {
     for (url, secret) in [
         (None, Some(SECRET)),
         (Some(""), Some(SECRET)),
@@ -622,31 +623,31 @@ async fn half_set_settings_make_the_senders_wait() {
         (None, None),
     ] {
         let case = format!("{url:?} {secret:?}");
-        // One letter was kept before the setting broke.
-        let world = world_with_kept(1).await;
-        world.lookups.borrow_mut().clear();
-        let broken = Settings::from_values(domain, url, secret, Some(TESTER));
-
-        // Every nine-digit address of the domain gets the same answer, and
-        // nobody waits for another one.
-        for (to, raw) in [(TO, good_letter()), (TO, b"no letter".to_vec()), ("987654321@BUWIZ.example", good_letter())]
-        {
-            assert_eq!(receive_with(&world, &broken, to, &raw).await, Answer::Later, "{case}");
+        let broken = Settings::from_values(Some("buwiz.example"), url, secret, Some(TESTER));
+        let world = World::new();
+        let raw = good_letter();
+        assert_eq!(receive_with(&world, &broken, TO, &raw).await, Answer::Taken, "{case}");
+        // The rules are the same as ever: nothing else is taken.
+        for (to, other) in [
+            (TO, letter(&headers())),
+            ("987654321@buwiz.example", good_letter()),
+            ("123456789@mail.example", good_letter()),
+            ("support@buwiz.example", good_letter()),
+        ] {
+            assert_eq!(receive_with(&world, &broken, to, &other).await, Answer::Refused, "{case}: {to}");
         }
-        for to in ["123456789@mail.example", "support@buwiz.example"] {
-            assert_eq!(receive_with(&world, &broken, to, &good_letter()).await, Answer::Refused, "{case}: {to}");
-        }
-        assert!(world.lookups.borrow().is_empty(), "{case}");
 
         run_at(&world, &broken, NOW + 60).await;
         assert!(world.logged("BIR_MAIL_PUSH_URL") || world.logged("TIN_PUSH_SECRET"), "{case}: the log names it");
         assert!(!world.logged("too short"), "{case}: and not its value");
-        assert_eq!((world.push_count(), world.waiting().len()), (0, 1), "{case}");
+        assert_eq!(world.push_count(), 0, "{case}");
+        assert_eq!(world.waiting(), [(TO.to_owned(), raw)], "{case}");
 
-        // Repaired: the letter that waited here goes out.
+        // Put right ten days later: the letter goes out, with the time it came.
         world.server.replace(vec![stored()]);
-        run_at(&world, &settings(), NOW + DAY).await;
+        run_at(&world, &settings(), NOW + 10 * DAY).await;
         assert_eq!((world.push_count(), world.kept.borrow().len()), (1, 0), "{case}");
+        assert_eq!(world.pushed(0)["received_at"], NOW, "{case}");
     }
 }
 
@@ -744,27 +745,27 @@ async fn a_kept_letter_that_the_server_refuses_is_deleted() {
 }
 
 #[tokio::test]
-async fn a_lasting_fault_ends_after_thirty_days() {
+async fn a_lasting_fault_ends_after_28_days() {
     let world = world_with_kept(1).await;
     let mut last = NOW;
     while let Some(due) = world.due().first().copied() {
-        assert!(due > last && due <= NOW + 30 * DAY);
+        assert!(due > last && due <= NOW + 28 * DAY);
         assert!(!world.logged("is deleted"));
         world.server.replace(vec![says(401, "bad_signature")]);
         run_at(&world, &settings(), due).await;
         last = due;
     }
-    assert_eq!((last, world.push_count()), (NOW + 30 * DAY, 37));
-    assert!(world.logged("is deleted: the server did not take it in 30 days"));
+    assert_eq!((last, world.push_count()), (NOW + 28 * DAY, 35));
+    assert!(world.logged("is deleted: the server did not take it in 28 days"));
 }
 
 #[tokio::test]
 async fn while_the_receiver_is_off_nothing_goes_out_and_nothing_outlives_its_days() {
     let world = world_with_kept(2).await;
     let off = Settings::from_values(None, None, None, None);
-    run_at(&world, &off, NOW + 30 * DAY - 1).await;
+    run_at(&world, &off, NOW + 28 * DAY - 1).await;
     assert_eq!((world.push_count(), world.waiting().len()), (0, 2));
-    run_at(&world, &off, NOW + 30 * DAY).await;
+    run_at(&world, &off, NOW + 28 * DAY).await;
     assert_eq!((world.push_count(), world.kept.borrow().len()), (0, 0));
 }
 
@@ -807,7 +808,9 @@ async fn a_fault_of_the_store_loses_no_letter() {
     assert_eq!(world.due(), [NOW + 60, NOW + 300]);
     world.broken.set(None);
     world.server.replace(vec![stored()]);
-    run_at(&world, &settings(), NOW + 300).await;
+    for at in [NOW + 300, NOW + 900] {
+        run_at(&world, &settings(), at).await;
+    }
     assert_eq!((world.push_count(), world.kept.borrow().len()), (2, 0));
 
     // A letter that the server has cannot be deleted: it goes out again, and
@@ -834,10 +837,13 @@ async fn a_fault_of_the_store_loses_no_letter() {
     run_at(&world, &settings(), NOW + 120).await;
     assert_eq!((world.push_count(), world.due()), (0, vec![NOW + 60]));
 
-    // An entry whose letter is gone is cleared away.
+    // An entry without its letter waits a while, for the letter is written
+    // after it. Then it is cleared away.
     world.broken.set(None);
     world.kept.borrow_mut().retain(|key, _| !key.starts_with("letter/"));
-    run_at(&world, &settings(), NOW + 120).await;
+    run_at(&world, &settings(), NOW + 60 + 599).await;
+    assert_eq!(world.due(), [NOW + 60]);
+    run_at(&world, &settings(), NOW + 60 + 600).await;
     assert_eq!((world.push_count(), world.kept.borrow().len()), (0, 0));
 
     // The whole store is down: the run says so.

@@ -19,7 +19,8 @@ command = "cargo install -q worker-build --locked --version 0.9.0 && worker-buil
 [triggers]
 crons = ["*/5 * * * *"]
 
-# Letters that the server could not take yet, for at most 30 days.
+# Letters that the server could not take yet, for 28 days. The bucket's own rule
+# ends everything after 29 (README.md, "Going live").
 [[r2_buckets]]
 binding = "LETTERS"
 bucket_name = "buwiz-bir-mail-letters"

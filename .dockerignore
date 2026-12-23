@@ -3,8 +3,8 @@
 *.log
 .git
 .github
+bir-mail
 scripts
 !scripts/ocr-models.sh
 ocr-models
 bot-site/target
-bir-mail

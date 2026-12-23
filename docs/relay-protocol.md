@@ -1495,7 +1495,7 @@ constant time, and the body is read only up to the limit.
 |---|---|
 | `200`, `201` | Deletes its copy |
 | `404 no_address` or `no_owner`; `422 not_confirmation`, `file_tin_mismatch` or `delivery_conflict`; `413 file_too_big` | Deletes its copy; the mail goes nowhere else |
-| Anything else: `400`, `401`, `422 not_bir`, `503`, another status or code, no answer | Keeps the mail and tries again with growing gaps, each try signed anew, for 30 days at most; then deletes it |
+| Anything else: `400`, `401`, `422 not_bir`, `503`, another status or code, no answer | Keeps the mail and tries again with growing gaps, each try signed anew, for 28 days; then deletes it, within the 30 days of D46 |
 
 `422 not_bir` ends nothing, because the mail server accepted the mail by the
 same rule (D44): one of the two sides has to be put right, and the mail waits
@@ -1504,9 +1504,9 @@ for it.
 Each of these is an error in the mail server's log: a `413` or a `422` (the
 two sides disagree about a mail the mail server accepted); a `400` or a
 `401` (a fault, different secrets, or clocks more than 300 seconds apart);
-and a mail deleted after 30 days. The line carries the `delivery_id`, the
+and a mail deleted after 28 days. The line carries the `delivery_id`, the
 answer and the time, nothing of the mail (D50). A change of secret loses
-nothing as long as both sides match again within those 30 days.
+nothing as long as both sides match again within those 28 days.
 
 ### 11.4 What the Gatekeeper keeps and logs
 

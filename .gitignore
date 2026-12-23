@@ -1,4 +1,8 @@
 /target
+/bir-mail/target
+/bir-mail/build
+/bir-mail/.wrangler
+/bir-mail/tests/worker/node_modules
 __pycache__/
 *.pyc
 .env
@@ -7,10 +11,6 @@ __pycache__/
 !.env.example
 e2e/target/
 e2e/Cargo.lock
-/bir-mail/target
-/bir-mail/build
-/bir-mail/.wrangler
-/bir-mail/tests/worker/node_modules
 /ocr-models
 
 # EC2 deploy settings (bucket, instance)

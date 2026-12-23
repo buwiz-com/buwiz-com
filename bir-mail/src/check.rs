@@ -29,6 +29,9 @@ use crate::{MAX_BYTES, Outside, Request, within};
 
 const DOH_ENDPOINT: &str = "https://cloudflare-dns.com/dns-query";
 const LOOKUP_TIMEOUT: Duration = Duration::from_secs(10);
+/// How old a letter may be when it comes: a mail server that is told "later",
+/// or is slow itself, tries for some days.
+const MAX_AGE: i64 = 7 * 86_400;
 /// Key names looked up for one letter; signatures past them count for nothing.
 const MAX_KEY_NAMES: usize = 8;
 // What one letter may cost, whatever the library allows. The BIR's letters are
@@ -149,7 +152,7 @@ pub async fn check<O: Outside>(outside: &O, raw: &[u8], sender: &Sender<'_>, to:
     let Some(date) = parsed.date().map(|date| date.to_timestamp()) else {
         return Verdict::Refused(Why::Headers);
     };
-    if date < now - 2 * 86_400 || date > now + 3_600 {
+    if date < now - MAX_AGE || date > now + 3_600 {
         return Verdict::Refused(Why::Date);
     }
 

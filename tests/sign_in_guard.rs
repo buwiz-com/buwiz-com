@@ -149,21 +149,49 @@ async fn strangers_codes(site: &Site, count: i32, age: &str) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn new_addresses_share_an_hourly_limit_that_never_holds_back_an_account(db: PgPool) {
-    let site = Site::new(db);
+    let site = Site::with_mailbox(db);
     site.person("ana@example.test").await;
     strangers_codes(&site, 19, "5 minutes").await;
     let sent = ask(&site, "email=new%40example.test", None).await;
-    assert!(location(&sent).starts_with("/login/verify"), "{}", location(&sent));
-    assert_eq!(codes(&site).await, 20);
-    // That was the twentieth: the next new address gets no code, and the
-    // same answer, so the page tells nothing about who has an account ...
+    assert!(code_page(&sent).ends_with("notice=code_sent"), "{}", location(&sent));
+    let page = text(site.get(&location(&sent), "").await).await;
+    assert!(page.contains("We sent a 6-digit code to "), "{page}");
+    // That was the twentieth: the next new address gets no code, and
+    // someone with an account signs in as ever.
     let held = ask(&site, "email=newer%40example.test", None).await;
-    assert_eq!(code_page(&held), code_page(&sent).replace("new%40", "newer%40"));
     assert_eq!(codes(&site).await, 20);
-    // ... and someone with an account signs in as ever.
-    let sent = ask(&site, "email=ana%40example.test", None).await;
-    assert!(location(&sent).starts_with("/login/verify"), "{}", location(&sent));
+    let known = ask(&site, "email=ana%40example.test", None).await;
     assert_eq!(codes(&site).await, 21);
+    let mailed: Vec<String> = site.state.mailer.sign_in_codes().into_iter().map(|(to, _)| to).collect();
+    assert_eq!(mailed, ["new@example.test", "ana@example.test"]);
+    // Both read the same page, which tells nothing about who has an account
+    // and promises a mail only to someone who has one.
+    assert!(code_page(&held).ends_with("notice=code_for_accounts"), "{}", location(&held));
+    assert_eq!(code_page(&held), code_page(&known).replace("ana%40", "newer%40"));
+    let page = text(site.get(&location(&held), "").await).await;
+    for part in [" has a Buwiz account, we sent it a 6-digit code.", "send codes to new addresses right now"] {
+        assert!(page.contains(part), "{part}: {page}");
+    }
+    assert!(!page.contains("We sent"), "{page}");
+    // Nor does the page say so after a try at a code.
+    let tried = site.post("/auth/email/verify", "", "email=newer%40example.test&code=123456").await;
+    assert!(code_page(&tried).ends_with("notice=code_invalid"), "{}", location(&tried));
+    let page = text(site.get(&location(&tried), "").await).await;
+    assert!(page.contains("Enter the 6-digit code for ") && !page.to_lowercase().contains("we sent"), "{page}");
+    // The one who was mailed nothing is counted, and staff are told.
+    assert_eq!(site.state.sign_in_guard.refusals_this_hour().web_by_cap, 1);
+    let mut notices = site.state.mailer.notices();
+    for _ in 0..100 {
+        if !notices.is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        notices = site.state.mailer.notices();
+    }
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert_eq!(notices[0].to, STAFF);
+    assert_eq!(notices[0].subject, "Web sign-in: the codes to new addresses are at their limit");
+    assert!(notices[0].text.contains("(20 an hour, 60 a day)"), "{}", notices[0].text);
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -177,7 +205,7 @@ async fn new_addresses_share_a_daily_limit_too(db: PgPool) {
     assert!(location(&sent).starts_with("/login/verify"), "{}", location(&sent));
     assert_eq!(codes(&site).await, 90);
     let held = ask(&site, "email=newer%40example.test", None).await;
-    assert!(location(&held).starts_with("/login/verify"), "{}", location(&held));
+    assert!(code_page(&held).ends_with("notice=code_for_accounts"), "{}", location(&held));
     assert_eq!(codes(&site).await, 90);
 }
 

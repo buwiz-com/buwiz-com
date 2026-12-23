@@ -452,7 +452,7 @@ async fn add_request(
             Ok(Planned::Code(hash, code)) => (hash, code),
             Err(CodeError::TooMany) => return Err(ApiError::rate_limited(Duration::seconds(HOUR_S)).into()),
             // The account exists, so no budget for new addresses applies.
-            Ok(Planned::Busy) => {
+            Ok(Planned::Busy(_)) => {
                 return Err(ApiError::Internal(anyhow::anyhow!("an account's address planned as new")).into());
             }
             Err(error) => return Err(ApiError::Internal(anyhow::anyhow!(error)).into()),

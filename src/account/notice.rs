@@ -46,6 +46,7 @@ macro_rules! notices {
 notices! {
     EmailInvalid = "email_invalid" => error "Enter a valid email address.",
     CodeSent = "code_sent" => info "Please check your email",
+    CodeForAccounts = "code_for_accounts" => info "Please check your email. New here? We can't send codes to new addresses right now. Please try again later.",
     CodeTooMany = "code_too_many" => error "Too many codes were sent to this address. Try again in an hour.",
     CodeNetworkTooMany = "code_network_too_many" => error "Too many codes were asked for from your network. Try again in an hour.",
     NotHuman = "not_human" => error "We could not confirm that you are not a robot. Wait a moment, then try again.",

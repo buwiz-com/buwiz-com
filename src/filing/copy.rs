@@ -311,7 +311,7 @@ pub async fn issue_code(
     let mut tx = db.begin().await?;
     accounts::lock_address(&mut tx, email).await?;
     match accounts::plan_code(&mut tx, email, admin_emails, accounts::NewAddressBudget::Copy).await? {
-        accounts::Planned::Busy => return Err(CodeError::Busy),
+        accounts::Planned::Busy(_) => return Err(CodeError::Busy),
         // Never a fixed code: whoever turns a copy on must read the new
         // address's mailbox, as with a deletion code.
         accounts::Planned::Code(_, accounts::IssuedCode::Fixed)

@@ -15,7 +15,7 @@ use serde::Deserialize;
 use tower_http::trace::TraceLayer;
 use uuid::Uuid;
 
-use crate::account::accounts::{self, Account, CodeError, IssuedCode};
+use crate::account::accounts::{self, Account, CodeError, IssuedCode, NewAddressBudget};
 use crate::account::admin;
 use crate::account::agents;
 use crate::account::app_sign_in;
@@ -24,7 +24,7 @@ use crate::account::claims::{
     self, By, ClaimKind, DecideError, Decision, DocumentKind, NewClaim, Papers, Resend, SubmitError, Upload,
 };
 use crate::account::deletion::{self, DeleteError};
-use crate::account::guard::Refused;
+use crate::account::guard::{Capped, Refused};
 use crate::account::handoff;
 use crate::account::mcp;
 use crate::account::notice::Notice;
@@ -1058,7 +1058,7 @@ async fn unbound_alert(state: AppState) {
     let text = "Cloudflare Turnstile answered a sign-in form's check without the hostname or the action. \
                 The web form lets such answers through, as before these fields were checked, so web sign-in \
                 goes on; the apps' checks are refused until the fields are back.\n\n\
-                This is mailed at most once an hour. See docs/accounts.md, \"The app check and the testing cap\".";
+                This is mailed at most once an hour. See docs/accounts.md, \"The app check and the caps\".";
     app_sign_in::mail_staff(&state, subject, text).await;
 }
 
@@ -1089,21 +1089,30 @@ async fn email_start(State(state): State<AppState>, headers: HeaderMap, Form(for
     // so it never outlasts the code.
     let expires =
         ((time::OffsetDateTime::now_utc() + accounts::CODE_TTL).unix_timestamp_nanos() / 1_000_000).to_string();
+    // Looked at for every address, before its code: while the codes to
+    // addresses without an account are at their limit, everybody reads the
+    // same page, and it promises a mail only to someone who has an account.
+    // So nobody waits for a mail that was never sent, and the page still
+    // tells nothing about which addresses have an account.
+    let full = match accounts::new_address_wait(&state.db, NewAddressBudget::Web).await {
+        Ok(wait) => wait.is_some(),
+        Err(error) => return internal(error),
+    };
     let issued = match accounts::issue_code(&state.db, &email, &state.config.admin_emails).await {
         Ok(issued) => Some(issued),
         Err(CodeError::TooMany) => {
             state.sign_in_guard.forgive(&counted);
             return see_other(link("/login", Some(Notice::CodeTooMany), &[("next", &next), ("email", &email)]));
         }
-        // The limit for addresses without an account: nothing is mailed,
-        // and the answer is the one a mailed code gets, so the page tells
-        // nothing about which addresses have an account.
+        // An address without an account, at their limit: nothing is mailed.
         Err(CodeError::Busy) => {
             state.sign_in_guard.forgive(&counted);
+            app_sign_in::note_capped(&state, Capped::Web);
             None
         }
         Err(error) => return internal(anyhow::anyhow!(error)),
     };
+    let notice = if full || issued.is_none() { Notice::CodeForAccounts } else { Notice::CodeSent };
     match issued {
         // A test account with a fixed code: its holder has the code
         // already. Logs carry no address (docs/deploy.md#logs).
@@ -1117,11 +1126,7 @@ async fn email_start(State(state): State<AppState>, headers: HeaderMap, Form(for
         }
         None => {}
     }
-    see_other(link(
-        "/login/verify",
-        Some(Notice::CodeSent),
-        &[("email", &email), ("next", &next), ("expires", &expires)],
-    ))
+    see_other(link("/login/verify", Some(notice), &[("email", &email), ("next", &next), ("expires", &expires)]))
 }
 
 #[derive(Deserialize)]

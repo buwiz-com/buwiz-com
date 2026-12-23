@@ -21,15 +21,20 @@ to mail strangers. Four checks come before a code is mailed
 | Cloudflare Turnstile on the three forms that ask for a code (sign in, sign up, "send a new one") | The form post must carry a token Turnstile accepts. On when `TURNSTILE_SITE_KEY` and `TURNSTILE_SECRET_KEY` are both set | "We could not confirm that you are not a robot." |
 | Per network (an IPv4 /24 or IPv6 /48, from `CF-Connecting-IP`) | 10 codes an hour. Kept in memory, so a restart clears it | "Too many codes were asked for from your network." |
 | Per address | 5 codes an hour | "Too many codes were sent to this address." |
-| All addresses without an account, together | 20 codes an hour and 60 a day | The code page, as if a code was mailed; none is |
+| All addresses without an account, together | 20 codes an hour and 60 a day | The code page, which then says that no codes go to new addresses right now |
 
 An address that has an account is never held back by the last limit, so a
 flood of made-up addresses cannot stop people from signing in. While that
-limit is reached, a new address is answered exactly like one with an
-account, so the page tells nothing about who has one; the server logs a
-warning each time. A post that mails nothing (the last limit, or the
-address's own) is not counted against its network. The per-network count
-here is the web form's only: the apps' requests have their own
+limit is reached, everybody reads the same code page, with an account or
+without: "If ana@example.test has a Buwiz account, we sent it a 6-digit
+code." and "New here? We can't send codes to new addresses right now.
+Please try again later." So nobody waits for a mail that was not sent, and
+the page tells nothing about who has an account. The server logs a warning
+each time, counts it for the hour's line
+([deploy.md](deploy.md#migration-17-in-app-sign-in)) and mails Admins and
+Support at most once a day. A post that mails nothing (the last limit, or
+the address's own) is not counted against its network. The per-network
+count here is the web form's only: the apps' requests have their own
 ([In-app sign-in](#in-app-sign-in)) and never touch it.
 
 Turnstile's answer must name the form's widget (action `sign-in`) and the
@@ -570,8 +575,8 @@ its hash). The same six digits typed into another device's request are a
 wrong try on that request's code; a web code typed in the app is wrong
 there, and an app code typed on the web's form is wrong there. The limits
 of [Who can be mailed a code](#who-can-be-mailed-a-code) count both
-together: five codes an hour per address, and the totals for addresses
-without an account. The count per network is not shared: the apps have
+together: five codes an hour per address. The totals are apart
+([the caps](#the-caps)), and so is the count per network: the apps have
 their own, of tries rather than codes (below). Test accounts with a fixed code get a
 copy of its hash on each request, and nothing is mailed. A banned account
 gets no sign-in. The browser device flow above stays: it is what an app
@@ -589,10 +594,8 @@ number. The web's codes keep their ten minutes. Within it:
 - a start for the same address from the same install (`install_id`) while
   its code can still be used (unspent, unexpired, tries left) mails
   nothing and makes no request: `429 code_already_sent`, with
-  `retry_after`. A code that was not mailed because a budget was full
-  ([below](#what-a-flood-can-cost)) holds the install exactly the same
-  way. Once its five tries are used the next start goes through (under the
-  limits). A start from another install is
+  `retry_after`. Once its five tries are used the next start goes through
+  (under the limits). A start from another install is
   a new request with its own mail, held only by the limits above; both
   codes then work, each with its own request. A start without
   `install_id` is never held this way. A test account with a fixed code is
@@ -610,23 +613,17 @@ app's secret, not the victim's, and the victim's code works only in the
 app that asked.
 
 **Nothing tells whether an address has an account.** Start answers the
-same whether or not it has one, and whether its code was mailed or not.
-When a budget of mail is full (the new-address budgets below), the
-request still gets a real code, made and stored as a mailed one is (the
-same random six digits, the same hash, expiry and five tries), that is
-simply never mailed (`email_codes.mailed` is false). So everything after
-the answer is the same too: the install is held (`code_already_sent`),
-wrong codes count down (`invalid_code` with `attempts_left`, then
-`too_many_attempts` on the same try), and the address's sixth start in
-the hour is refused. Nobody knows such a code's digits; it can only be
-guessed, at a mailed code's odds. A code not mailed counts towards the
-address's five an hour and towards no budget of mail (the new-address
-budgets, the testing cap). A test account with a fixed code is answered
-the same (nothing is mailed; the fixed code works) but is never held, as
-above: accepted, since only staff make such accounts. There is no
+same whether or not it has one, and everything after it is the same too:
+the hold on the install (`code_already_sent`), the wrong codes counted
+down (`invalid_code` with `attempts_left`, then `too_many_attempts`), the
+address's sixth start in the hour. A cap on codes to every address
+together ([below](#the-caps)) refuses every address alike. There is no
 "unknown email" error; an address without an account gets one when its
-code is verified. `intent` (`sign_in` or `create`) only picks the mail's
-words.
+code is verified. A test account with a fixed code is answered the same
+(nothing is mailed, and `email_codes.mailed` is false; the fixed code
+works) but is never held, as above, nor refused by a cap: accepted, since
+only staff make such accounts. `intent` (`sign_in` or `create`) only
+picks the mail's words.
 
 **The mail.** Its own message, not the web's (which is unchanged): the
 subject is "Your Buwiz sign-in code for Buwiz Forms on iPhone", and the text
@@ -649,29 +646,56 @@ only number. The device's name comes from fixed words only, from
 An unknown `platform` is stored as nothing and is never an error; no text
 from the request goes into a mail.
 
-**The app check and the testing cap.** A request may carry `turnstile`, a
+<a id="the-caps"></a>
+**The app check and the caps.** A request may carry `turnstile`, a
 Cloudflare Turnstile token, checked as the web form's is
 (`src/account/guard.rs`), and bound to its widget: Turnstile's answer must
 name the action `app-check` and the account site's host (the sign-in
 forms' widget is `sign-in`), so a token from one widget never passes as
 the other's. An answer that lacks either field fails the app's check
 (the web form lets it through, [above](#who-can-be-mailed-a-code)). A
-token that fails is `403 turnstile_failed`. While the token
-is optional, codes given without one (start and resend alike) are held to
-a testing cap of 20 an hour and 50 a day across every address, counted in
-the database from the codes themselves (`email_codes.unchecked`), so the
-counts survive a restart and are shared by every server. Past it: `429
-too_many_requests` with `retry_after`. When a day's count reaches 25,
-Admins and Support are mailed once that (Manila) day, as BIR uptime's
-alerts are (`Mailer::send_notice` to `roles::staff_emails`). A request with
-a good token skips the cap, never the shared limits. Without Turnstile keys
-(local development) the token is ignored and the cap applies.
+token that fails is `403 turnstile_failed`. The token is optional. Codes
+given without one (start and resend alike) are held to two caps across
+every address together, counted in the database from the codes themselves
+(`email_codes.unchecked`), so the counts survive a restart and are shared
+by every server:
 
-Codes given without a token to addresses without an account have a
-budget of their own, 10 an hour and 30 a day, apart from the web's 20 and
-60, so the app path can never use up the web's. Over it the answer is
-200 and a code is stored and not mailed (above). A request with a good
-token counts against the web's caps, as the form does.
+| Cap | Settings | When unset |
+|---|---|---|
+| Every code | `APP_SIGN_IN_CODES_PER_HOUR`, `APP_SIGN_IN_CODES_PER_DAY` | 20 an hour, 50 a day |
+| Of those, the codes to addresses without an account | `APP_SIGN_IN_NEW_ADDRESS_CODES_PER_HOUR`, `APP_SIGN_IN_NEW_ADDRESS_CODES_PER_DAY` | 10 an hour, 30 a day |
+
+What the mail service's plan sends in a day sets them
+([deploy.md](deploy.md#how-many-codes-the-apps-may-have)). Whoever
+finishes a sign-in has an account from then on, so what the second cap
+counts is the sign-ins nobody finished: a few while people sign up, every
+one in a flood of made-up addresses, which it stops before the day's mail
+is used up. It is apart from the web's 20 and 60, so the apps' requests
+never use up the web's.
+
+While a cap is reached nobody is mailed a code, and every address gets the
+same answer, with an account or without: `503 mail_failed` with
+`retry_after` and the message "We can't send a code right now. Please try
+again in an hour." (or "in 5 hours": the time until there is room, rounded
+up). Nothing is stored, and no install is held. It is `mail_failed` because
+every version of the apps shows the message that comes with it; for
+`too_many_requests` they show one of their own, as if the person had asked
+too often. Signing in in the browser goes on meanwhile for everyone who
+has an account ([Sign in with Buwiz](#sign-in-with-buwiz)).
+
+Each refusal is logged and counted for the hour's line, and Admins and
+Support are mailed at most once a day, as BIR uptime's alerts are
+(`Mailer::send_notice` to `roles::staff_emails`). They are also mailed once
+a (Manila) day when half of the day's codes are used.
+
+Nothing is mailed to a test account with a fixed code, so no cap holds it
+and it takes no place in one: it can always sign in. Its five codes an
+hour, five tries a code and its network's tries hold as for everyone.
+
+A request with a good token skips the first cap and counts against the
+web's new-address budget instead of the second, as the form does; while
+that one is reached it is refused in the same words. Without Turnstile
+keys (local development) the token is ignored and the caps apply.
 
 <a id="what-a-flood-can-cost"></a>
 **What a flood can cost.** Start and resend do the cheap refusals first,
@@ -734,11 +758,11 @@ networks leave and make room.
 Then, in one transaction under the address's lock (`lock_address`, which
 every code of any purpose, web or app, is counted under, so requests at
 once cannot pass the five together): whether the account has a fixed
-code, `code_already_sent`, the testing cap (read without its lock, so a
-full cap refuses at once; its lock is taken only to add a code that
-counts), the address's five an hour, the new-address budget. The request
-is written with its code (mailed or not) in that transaction, or not at
-all; a refusal writes nothing and spends no place in any count, and a
+code, `code_already_sent`, the caps (read without their locks, so a cap
+that is reached refuses at once; a lock is taken only to add a code that
+counts), the address's five an hour. The request is written with its code
+in that transaction, or not at all; a refusal writes nothing and spends no
+place in any count, and a
 code that could not be mailed is taken back with its request, in one
 transaction. If that fails, the request is ended (`used_at`), so it holds
 the install no more. Both run in one of start's places, each waiting at
@@ -749,12 +773,12 @@ nor ended"), the request's and code's ids are logged (no address) and
 staff are mailed, at most once an hour. The app is answered
 `mail_failed` either way.
 
-The cap is for testing only. **A platform's 1.0.0 needs the token
-required**: from then on, a request from that platform without a token
-will be refused with `403 turnstile_required` (the code is reserved,
-`TURNSTILE_REQUIRED` in `src/account/app_sign_in.rs`, not used yet).
-Where the app's check cannot run, it falls back to the browser device
-flow ([below](#the-app-check-page)).
+Once a platform's app sends a token, its requests skip the first cap, and
+one from that platform without a token can be refused with `403
+turnstile_required` (the code is reserved, `TURNSTILE_REQUIRED` in
+`src/account/app_sign_in.rs`, not used yet). Where the app's check cannot
+run, it falls back to the browser device flow
+([below](#the-app-check-page)).
 
 ### The app-check page
 
@@ -880,10 +904,10 @@ flow's do.
 | 400 | `too_many_attempts` | The code's five tries are used up: ask for a new one |
 | 403 | `account_banned` | The account is banned (the message is `/me`'s for a banned account) |
 | 403 | `turnstile_failed` | A `turnstile` token that Turnstile refused |
-| 403 | `turnstile_required` | Reserved: not used yet (see the 1.0.0 rule above) |
+| 403 | `turnstile_required` | Reserved: not used yet ([above](#the-caps)) |
 | 429 | `code_already_sent` | A start from the same install for an address whose code from it still works; `retry_after` |
-| 429 | `too_many_requests` | Start and resend: the network's 200 tries an hour, a resend before the request's code expired, the testing cap, or the address's five codes an hour. Verify: the network's 300 tries at a code an hour. `retry_after` |
-| 502 | `mail_failed` | The mail provider failed; the request cannot be used (start again) |
+| 429 | `too_many_requests` | Start and resend: the network's 200 tries an hour, a resend before the request's code expired, or the address's five codes an hour. Verify: the network's 300 tries at a code an hour. `retry_after` |
+| 503 | `mail_failed` | No code was sent, and the message says so: the mail provider failed (the request cannot be used: start again), or a cap on codes to every address together is reached (with `retry_after`; [above](#the-caps)). Never 502, which Cloudflare answers with a page of its own |
 | 503 | `busy` | Start, resend and verify: too many requests at once, no place for the database work within 2 seconds, or a lock not had within 3. Nothing was done; `Retry-After: 5` (try again in a few seconds) |
 | 503 | `restarting` | The server is stopping (deploy.md, "What a deploy does at stop"); `Retry-After: 30` |
 
@@ -1237,18 +1261,18 @@ Reviewed and accepted for now (PR 81's review):
 - **M5.** Five requests an hour for an address, from anyone, hold that address for the hour, as on the web.
 - **L5.** Address aliases (`name+1@`, Gmail's dots) count as other addresses for the per-address limit; the new-address budgets bound them.
 - **L6.** `code_already_sent` tells someone who knows an install id that it has a live request for that address.
-- **L7.** Response times may differ for accounts with a fixed code or when a code is not mailed (a mailed code's mail is awaited before the answer); to be measured. The code path is otherwise the same: an unmailed code is made, stored and checked as a mailed one is.
+- **L7.** Response times may differ for accounts with a fixed code, and on the web form while its new-address cap is reached (a mailed code's mail is awaited before the answer, and then only an address with an account is mailed one); to be measured.
 - **Device replacement.** Someone who knows a device's install id and can complete a sign-in on the account replaces that device's sign-in ([Devices](#devices)); the account is mailed when the sign-in replaced was live.
-- **Fixed-code test accounts** are never held by `code_already_sent`, so a second start from one install tells them apart; only staff make them.
-- **The web form's new-address cap** stores nothing when full (unlike the apps' unmailed codes), so on the web an unknown address over that cap is not refused at its sixth start in the hour, as an address with an account is. It needs the web's 20 codes an hour for new addresses spent, through Turnstile.
+- **Fixed-code test accounts** are never held by `code_already_sent` nor refused by a cap, so a second start from one install, or a start while a cap is reached, tells them apart; only staff make them.
+- **The web form's new-address cap** stores nothing when full, so on the web an unknown address over that cap is not refused at its sixth start in the hour, as an address with an account is. It needs the web's 20 codes an hour for new addresses spent, through Turnstile.
 - **The network's 200 tries** at start and resend, and its 300 at verify, are shared by everyone on one /24 or /48 (an office, a carrier): a flood from it holds the others there for the hour. A `503 busy` counts too, by design.
 - **The per-network limits are a guess** (200 and 300 an hour): a large carrier range at a filing deadline may carry more. Refusals are counted, logged once an hour, and mailed to staff past 100 in an hour; the limits are settings, raised with a restart ([deploy.md](deploy.md#migration-17-in-app-sign-in)).
-- **A full map of networks** (100,000 in an hour) gives the networks new that hour one shared budget (20,000 tries at start and resend, 30,000 at verify), with no limit per network inside it. So one new network can spend the whole budget, and a burst can spend it in minutes (about 100 seconds when the start places are saturated); then every new network is refused until the hour ends, real people among them. An attacker needs 100,000 distinct networks in one hour first. What still holds: mail and guessing stay bounded (five codes an hour and five tries a code per address, the new-address budgets, the testing cap), and networks already counted keep their own limits. At that scale Cloudflare's rules in front are the control; there is no second map.
+- **A full map of networks** (100,000 in an hour) gives the networks new that hour one shared budget (20,000 tries at start and resend, 30,000 at verify), with no limit per network inside it. So one new network can spend the whole budget, and a burst can spend it in minutes (about 100 seconds when the start places are saturated); then every new network is refused until the hour ends, real people among them. An attacker needs 100,000 distinct networks in one hour first. What still holds: mail and guessing stay bounded (five codes an hour and five tries a code per address, the caps on codes to every address together), and networks already counted keep their own limits. At that scale Cloudflare's rules in front are the control; there is no second map.
 - **NEW-5.** The stuck-request alert goes over the mail service whose failure caused the stuck state, so it may not arrive; and the hour's alert is taken before the send, so a failed send is not tried again that hour (the log line stays).
 - **NEW-7.** In a mail outage during a flood, take-back may find no place, so more unmailed codes hold their installs until they expire (5 minutes).
 - **NEW-9.** "Public" is still only the https scheme of `ACCOUNT_ORIGIN` (with `SECURE_COOKIES`), not the ingress.
 - **L9, NL9.** Without `CF-Connecting-IP` there is no per-network count, at start, resend or verify. Production always sets it (the tunnel), and a missing header raises an hourly staff alert (BIR uptime's `NetworkReader`).
-- **NC1.** Unmailed codes count toward the address's five an hour and hold installs, by design, so an address without an account looks the same as one with an account; while the budgets of mail are full an address can be held for the hour, as M5 says.
+- **NC1.** A cap that is reached refuses everybody in the apps, people with an account among them, so that the answer is true and tells nothing about who has one. Until there is room they sign in in the browser. Staff are mailed, and the caps are settings.
 - **NW1.** The web form lets through a Turnstile answer that lacks the hostname or action (the app's check refuses it), with a staff alert at most once an hour.
 - **NI1.** The replacement mail goes to the owner even when they replaced their own live sign-in (a reinstall that lost its tokens): rare and harmless.
 - **NU1.** The loopback-host allowance (both kinds of sign-in on `localhost`) holds only when the deployment is not public (`secure_cookies` off); on a public one a loopback host is any other unknown host. An https `ACCOUNT_ORIGIN` with `SECURE_COOKIES` not `true` stops the server at start-up.

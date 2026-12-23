@@ -15,23 +15,21 @@ const CODES_PER_HOUR: i64 = 5;
 /// an hour and in a day. Whoever gets past the form's other checks
 /// ([`crate::account::guard`]) can still mail strangers no more than this;
 /// an address that has an account is never held back by it.
-const NEW_ADDRESS_CODES_PER_HOUR: i64 = 20;
-const NEW_ADDRESS_CODES_PER_DAY: i64 = 60;
+pub(crate) const NEW_ADDRESS_CODES_PER_HOUR: u32 = 20;
+pub(crate) const NEW_ADDRESS_CODES_PER_DAY: u32 = 60;
 /// The advisory lock that counting and adding a code for an address
 /// without an account are done under, so two posts at once cannot both
 /// take the last place.
 const NEW_ADDRESS_LOCK: i64 = 0x6275_7769_7a01;
-/// Codes the apps mail without an app check (Turnstile) to addresses
-/// without an account, together: a budget of their own, so token-less
-/// requests never use up the web's ([`NewAddressBudget::Unchecked`]).
-const UNCHECKED_NEW_ADDRESS_CODES_PER_HOUR: i64 = 10;
-const UNCHECKED_NEW_ADDRESS_CODES_PER_DAY: i64 = 30;
+/// The same for the codes the apps mail without an app check (Turnstile):
+/// a budget of their own, so token-less requests never use up the web's
+/// ([`NewAddressBudget::Unchecked`]).
 const UNCHECKED_NEW_ADDRESS_LOCK: i64 = 0x6275_7769_7a03;
 /// The copy's own budget for addresses without an account (D49): the
 /// same shape as the sign-in form's, so turning a copy on never uses up
 /// the form's, nor the other way round.
-const COPY_NEW_ADDRESS_CODES_PER_HOUR: i64 = 20;
-const COPY_NEW_ADDRESS_CODES_PER_DAY: i64 = 60;
+const COPY_NEW_ADDRESS_CODES_PER_HOUR: u32 = 20;
+const COPY_NEW_ADDRESS_CODES_PER_DAY: u32 = 60;
 const COPY_NEW_ADDRESS_LOCK: i64 = 0x6275_7769_7a04;
 pub(crate) const CODE_ATTEMPTS: i32 = 5;
 pub const SESSION_TTL: Duration = Duration::days(30);
@@ -98,8 +96,8 @@ pub fn normalize_email(raw: &str) -> Result<String, Notice> {
 pub enum CodeError {
     #[error("Too many codes were sent to this address. Try again in an hour.")]
     TooMany,
-    /// The limit for addresses without an account is reached. The person
-    /// is not told: the answer must not differ from an account's.
+    /// The limit for addresses without an account is reached, and nothing
+    /// was mailed. The answer must not differ from an account's.
     #[error("Too many addresses without an account asked for a code.")]
     Busy,
     #[error("That code is wrong or has expired. Request a new one.")]
@@ -150,8 +148,9 @@ pub async fn issue_code(db: &PgPool, email: &str, admin_emails: &[String]) -> Re
     lock_address(&mut tx, email).await?;
     let (hash, issued) = match plan_code(&mut tx, email, admin_emails, NewAddressBudget::Web).await? {
         Planned::Code(hash, issued) => (hash, issued),
-        // The web form stores nothing and answers as if mailed.
-        Planned::Busy => return Err(CodeError::Busy),
+        // The web form stores nothing, and its page then promises a mail
+        // only to someone who has an account ([`Notice::CodeForAccounts`]).
+        Planned::Busy(_) => return Err(CodeError::Busy),
     };
     add_code(&mut tx, email, hash, Purpose::SignIn, CODE_TTL, false, true).await?;
     tx.commit().await?;
@@ -164,12 +163,24 @@ pub(crate) enum NewAddressBudget {
     /// The web's, 20 an hour and 60 a day: the sign-in form, and the apps
     /// with an app check.
     Web,
-    /// The apps' without an app check, 10 an hour and 30 a day. Its codes
-    /// are marked `unchecked` and do not count towards the web's.
-    Unchecked,
+    /// The apps' without an app check, as the deployment set it
+    /// ([`crate::account::guard::SignInLimits`]). Its codes are marked
+    /// `unchecked` and do not count towards the web's.
+    Unchecked { per_hour: u32, per_day: u32 },
     /// The copy's own (D49), 20 an hour and 60 a day, counting only
     /// `copy_address` codes — and never counted by the other two.
     Copy,
+}
+
+impl NewAddressBudget {
+    /// The advisory lock its codes are counted and added under.
+    fn lock(self) -> i64 {
+        match self {
+            Self::Web => NEW_ADDRESS_LOCK,
+            Self::Unchecked { .. } => UNCHECKED_NEW_ADDRESS_LOCK,
+            Self::Copy => COPY_NEW_ADDRESS_LOCK,
+        }
+    }
 }
 
 /// Takes the address's lock for this transaction: every code for an
@@ -189,8 +200,8 @@ pub(crate) enum Planned {
     /// (a fixed code).
     Code(Vec<u8>, IssuedCode),
     /// The address has no account and `budget`'s mail to new addresses is
-    /// used up: nothing may be mailed to it now.
-    Busy,
+    /// used up: nothing may be mailed to it for so many seconds.
+    Busy(i64),
 }
 
 /// The checks before a sign-in code for `email` is stored, in the caller's
@@ -212,38 +223,10 @@ pub(crate) async fn plan_code(
         .fetch_one(&mut **tx)
         .await?;
     if !known {
-        let (lock, per_hour, per_day, unchecked, copy_purpose) = match budget {
-            NewAddressBudget::Web => {
-                (NEW_ADDRESS_LOCK, NEW_ADDRESS_CODES_PER_HOUR, NEW_ADDRESS_CODES_PER_DAY, false, false)
-            }
-            NewAddressBudget::Unchecked => (
-                UNCHECKED_NEW_ADDRESS_LOCK,
-                UNCHECKED_NEW_ADDRESS_CODES_PER_HOUR,
-                UNCHECKED_NEW_ADDRESS_CODES_PER_DAY,
-                true,
-                false,
-            ),
-            NewAddressBudget::Copy => {
-                (COPY_NEW_ADDRESS_LOCK, COPY_NEW_ADDRESS_CODES_PER_HOUR, COPY_NEW_ADDRESS_CODES_PER_DAY, false, true)
-            }
-        };
-        sqlx::query("SELECT pg_advisory_xact_lock($1)").bind(lock).execute(&mut **tx).await?;
-        // Codes mailed: one held back ([`add_code`]'s `mailed`) is no mail.
-        // The copy's purpose counts towards its own budget only (D49).
-        let (hour, day): (i64, i64) = sqlx::query_as(
-            "SELECT count(*) FILTER (WHERE c.created_at > now() - interval '1 hour'), count(*)
-             FROM email_codes c
-             WHERE c.created_at > now() - interval '1 day' AND c.unchecked = $1 AND c.mailed
-               AND (c.purpose = 'copy_address') = $2
-               AND NOT EXISTS (SELECT 1 FROM accounts a WHERE a.email = c.email)",
-        )
-        .bind(unchecked)
-        .bind(copy_purpose)
-        .fetch_one(&mut **tx)
-        .await?;
-        if hour >= per_hour || day >= per_day {
-            tracing::warn!(hour, day, ?budget, "sign-in codes for addresses without an account are at their limit");
-            return Ok(Planned::Busy);
+        sqlx::query("SELECT pg_advisory_xact_lock($1)").bind(budget.lock()).execute(&mut **tx).await?;
+        if let Some(wait) = new_address_wait(&mut **tx, budget).await? {
+            tracing::warn!(wait, ?budget, "sign-in codes for addresses without an account are at their limit");
+            return Ok(Planned::Busy(wait));
         }
     }
     let fixed: Option<Vec<u8>> = if known {
@@ -268,13 +251,57 @@ pub(crate) async fn plan_code(
     })
 }
 
-/// A real code for `email`, made and stored as a mailed one is (the same
-/// digits' generator and hash), that is never mailed: for an app's request
-/// when [`plan_code`] found the address [`Planned::Busy`], so the request
-/// has a code and is answered and held exactly as one that was mailed.
-/// Nobody knows its digits; it can only be guessed, at a mailed code's odds.
-pub(crate) fn unmailed_code(email: &str) -> Vec<u8> {
-    code_hash(email, &random_code())
+/// How long `budget`'s mail to addresses without an account stays used up
+/// ([`cap_wait`]). Whoever signs in has an account from then on and is not
+/// counted any more, so what counts is the codes nobody used.
+pub(crate) async fn new_address_wait(
+    db: impl sqlx::PgExecutor<'_>,
+    budget: NewAddressBudget,
+) -> sqlx::Result<Option<i64>> {
+    // The copy's purpose counts towards its own budget only (D49).
+    let (whose, per_hour, per_day) = match budget {
+        NewAddressBudget::Web => {
+            ("NOT c.unchecked AND c.purpose <> 'copy_address'", NEW_ADDRESS_CODES_PER_HOUR, NEW_ADDRESS_CODES_PER_DAY)
+        }
+        NewAddressBudget::Unchecked { per_hour, per_day } => ("c.unchecked", per_hour, per_day),
+        NewAddressBudget::Copy => {
+            ("c.purpose = 'copy_address'", COPY_NEW_ADDRESS_CODES_PER_HOUR, COPY_NEW_ADDRESS_CODES_PER_DAY)
+        }
+    };
+    let codes = format!("{whose} AND NOT EXISTS (SELECT 1 FROM accounts a WHERE a.email = c.email)");
+    cap_wait(db, &codes, per_hour, per_day).await
+}
+
+/// How long a cap on mailed codes is reached, in whole seconds, or `None`
+/// while it has room: until its `per_hour`-th newest code is an hour old
+/// and its `per_day`-th newest a day. `codes` is the SQL that picks its
+/// codes (rows `c` of `email_codes`), words of this crate only. A code that
+/// was not mailed ([`add_code`]'s `mailed`) takes no place in any cap.
+///
+/// Read without the cap's lock it is only a look; whoever adds a code asks
+/// again under the lock.
+pub(crate) async fn cap_wait(
+    db: impl sqlx::PgExecutor<'_>,
+    codes: &str,
+    per_hour: u32,
+    per_day: u32,
+) -> sqlx::Result<Option<i64>> {
+    let wait: Option<f64> = sqlx::query_scalar(&format!(
+        "WITH codes AS (
+             SELECT c.created_at FROM email_codes c
+             WHERE c.created_at > now() - interval '1 day' AND c.mailed AND {codes}
+         )
+         SELECT extract(epoch FROM greatest(
+             (SELECT created_at + interval '1 hour' FROM codes WHERE created_at > now() - interval '1 hour'
+              ORDER BY created_at DESC OFFSET $1 LIMIT 1),
+             (SELECT created_at + interval '1 day' FROM codes ORDER BY created_at DESC OFFSET $2 LIMIT 1)
+         ) - clock_timestamp())::float8"
+    ))
+    .bind(i64::from(per_hour) - 1)
+    .bind(i64::from(per_day) - 1)
+    .fetch_one(db)
+    .await?;
+    Ok(wait.map(|seconds| (seconds.ceil() as i64).max(1)))
 }
 
 /// Stores a code for deleting the account of `email` and returns it, for
@@ -323,10 +350,9 @@ async fn codes_this_hour(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, email: 
 }
 
 /// Stores a code for `email` and returns its id. `unchecked`: an app asked
-/// for it without an app check. `mailed`: false for an
-/// [`unmailed_code`], which counts towards the address's five an hour as
-/// every code does, and towards no budget of mail (the new addresses', the
-/// apps' testing cap).
+/// for it without an app check. `mailed`: false for a test account's fixed
+/// code in an app, which counts towards the address's five an hour as
+/// every code does, and towards no cap on mail ([`cap_wait`]).
 pub(crate) async fn add_code(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     email: &str,
@@ -575,8 +601,8 @@ pub(crate) async fn end_sign_ins(
 /// Codes go 30 days after they were made (the limits per address look back
 /// an hour and a day), and device, in-app and agent sign-ins and PIN reset
 /// requests 30 days after they expired (nothing reads one after that). The
-/// in-app testing cap's alert days and the new-device mails' record go
-/// after 30.
+/// days staff were mailed about the apps' codes and the new-device mails'
+/// record go after 30.
 pub async fn upkeep(db: &PgPool) -> sqlx::Result<()> {
     sqlx::query("DELETE FROM email_codes WHERE created_at < now() - make_interval(days => $1)")
         .bind(SIGN_IN_RECORDS_DAYS)

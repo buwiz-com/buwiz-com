@@ -576,6 +576,13 @@ async fn verify_page(cx: &Cx) -> Result<impl View> {
     let left = expires.map_or(Duration::ZERO, |at| at - now);
     let expired = left.whole_seconds() <= 0;
     let expires_at = expires.map(|at| (at.unix_timestamp_nanos() / 1_000_000).to_string()).unwrap_or_default();
+    let shown = notice(cx);
+    // Codes to addresses without an account are at their limit: the page
+    // promises a mail only to someone who has one, whoever reads it.
+    let accounts_only = shown == Some(Notice::CodeForAccounts);
+    // Back here after a try, the page does not know which of the two it
+    // said first, so it says neither.
+    let sent = matches!(shown, None | Some(Notice::CodeSent));
     Ok(view! {
         <main class="home auth">
             <section class="auth-card">
@@ -584,8 +591,14 @@ async fn verify_page(cx: &Cx) -> Result<impl View> {
                     <span class="auth-badge">icon(name: "mark_email_unread")</span>
                     <h1>"Check your email"</h1>
                 </div>
-                <p class="auth-lead">"We sent a 6-digit code to " <strong>(email.clone())</strong> "."</p>
-                auth_notice(notice: notice(cx))
+                if accounts_only {
+                    <p class="auth-lead">"If " <strong>(email.clone())</strong> " has a Buwiz account, we sent it a 6-digit code."</p>
+                } else if sent {
+                    <p class="auth-lead">"We sent a 6-digit code to " <strong>(email.clone())</strong> "."</p>
+                } else {
+                    <p class="auth-lead">"Enter the 6-digit code for " <strong>(email.clone())</strong> "."</p>
+                }
+                auth_notice(notice: shown)
                 <form class="auth-form" method="post" action="/auth/email/verify" data-code-form="">
                     <input type="hidden" name="next" value=(next.clone())>
                     <input type="hidden" name="email" value=(email.clone())>

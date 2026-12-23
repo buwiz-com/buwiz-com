@@ -14,6 +14,7 @@ document.documentElement.classList.add("js");
     for (const form of document.querySelectorAll("form[data-addtin]")) addTin(form);
     for (const button of document.querySelectorAll("button[data-copy]")) copier(button);
     for (const widget of document.querySelectorAll("form .cf-turnstile")) humanCheck(widget.closest("form"));
+    for (const page of document.querySelectorAll("[data-mail]")) mailPage(page);
 
     // Files chosen in a drop zone: show the name and size, flag big files.
     document.addEventListener("change", (event) => {
@@ -635,7 +636,7 @@ document.documentElement.classList.add("js");
     button.addEventListener("click", () => {
       navigator.clipboard.writeText(button.dataset.copy).then(
         () => {
-          status.textContent = "Copied";
+          status.textContent = button.dataset.copied || "Copied";
         },
         () => {
           status.textContent = "Could not copy; select the text instead";
@@ -646,6 +647,325 @@ document.documentElement.classList.add("js");
         status.textContent = "";
       }, 4000);
     });
+  }
+
+  // Mail. Every link of the page works as a link; this loads the same
+  // address and puts its parts in place, so the cards, the list and the
+  // person's place in it stay. Where that fails, the link is followed.
+  function mailPage(page) {
+    const phone = window.matchMedia("(max-width: 639.98px)");
+    const still = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const header = document.querySelector("header.top");
+    const BOX_PARTS = ["top", "whose", "boxes", "list", "letter"];
+    const part = (name, from = page) => from.querySelector(`[data-mail-part="${name}"]`);
+    const cards = () => Array.from(page.querySelectorAll(".mail-card"));
+    const cardLink = (card) => card.querySelector("a");
+    let turn = 0;
+
+    function setCurrent(links, current) {
+      for (const link of links) {
+        if (link === current) link.setAttribute("aria-current", "true");
+        else link.removeAttribute("aria-current");
+      }
+    }
+
+    function setCount(mark, count) {
+      if (!(count > 0)) {
+        mark.remove();
+        return;
+      }
+      const short = count > 99 ? "99+" : String(count);
+      mark.dataset.count = count;
+      if (mark.children.length === 2) {
+        mark.children[0].textContent = short;
+        mark.children[1].textContent = ` ${count} new`;
+      } else {
+        mark.textContent = `${short} new`;
+      }
+    }
+
+    // The numbers of new letters, as a page just loaded has them.
+    function takeCounts(fresh) {
+      const counts = new Map();
+      for (const mark of fresh.querySelectorAll("[data-new-of]")) counts.set(mark.dataset.newOf, Number(mark.dataset.count));
+      for (const mark of document.querySelectorAll("[data-new-of]")) setCount(mark, counts.get(mark.dataset.newOf) || 0);
+    }
+
+    const rowOf = (letter) => page.querySelector(`a[data-letter="${letter}"]`);
+
+    function showRead(letter) {
+      const row = rowOf(letter);
+      if (!row) return;
+      row.classList.remove("new");
+      const word = row.querySelector("[data-new-word]");
+      if (word) word.remove();
+    }
+
+    async function load(url, names) {
+      turn += 1;
+      const mine = turn;
+      const response = await fetch(url, { credentials: "same-origin" });
+      if (!response.ok || response.redirected) throw new Error("not the page");
+      const fresh = new DOMParser().parseFromString(await response.text(), "text/html");
+      if (mine !== turn) return false;
+      const freshPage = fresh.querySelector("[data-mail]");
+      if (!freshPage || !part("letter", freshPage)) throw new Error("not the page");
+      for (const name of names) {
+        const [old, next] = [part(name), part(name, freshPage)];
+        if (!old || !next) continue;
+        old.replaceWith(next);
+        for (const button of next.querySelectorAll("button[data-copy]")) copier(button);
+        wire(next);
+      }
+      page.className = freshPage.className;
+      takeCounts(fresh);
+      settle();
+      return true;
+    }
+
+    // On a phone an open letter covers the page, so nothing under it takes
+    // focus.
+    function settle() {
+      const covered = phone.matches && page.classList.contains("mail-opened");
+      for (const under of [header, ...["top", "deck", "whose", "boxes", "list"].map((name) => part(name))]) {
+        if (under) under.inert = covered;
+      }
+      markSeen();
+    }
+
+    // The letter that opened by itself is read once it is on the screen:
+    // never on a phone, where its column does not show.
+    function markSeen() {
+      const paper = page.querySelector(".mail-paper[data-unseen]");
+      if (!paper || document.visibilityState !== "visible" || !paper.getClientRects().length) return;
+      paper.removeAttribute("data-unseen");
+      const { paper: letter, box } = paper.dataset;
+      fetch("/mail/read", { method: "POST", credentials: "same-origin", body: new URLSearchParams({ letter }) }).then(
+        (response) => {
+          if (response.status !== 204) return;
+          showRead(letter);
+          for (const mark of document.querySelectorAll("[data-new-of]")) {
+            if (mark.dataset.newOf === "all" || mark.dataset.newOf === box) setCount(mark, Number(mark.dataset.count) - 1);
+          }
+        },
+        () => {},
+      );
+    }
+
+    function openLetter(url, next) {
+      load(url, ["letter"]).then(
+        (done) => {
+          if (!done) return;
+          if (next) history.replaceState(null, "", url);
+          else history.pushState(null, "", url);
+          const letter = part("letter");
+          letter.classList.toggle("mail-still", next);
+          letter.scrollTop = 0;
+          const id = letter.querySelector(".mail-paper").dataset.paper;
+          showRead(id);
+          setCurrent(page.querySelectorAll("a.mail-row"), rowOf(id));
+          letter.querySelector("[data-mail-heading]").focus({ preventScroll: true });
+        },
+        () => window.location.assign(url),
+      );
+    }
+
+    function closeLetter() {
+      const letter = part("letter");
+      const paper = letter && letter.querySelector(".mail-paper");
+      if (!paper) return;
+      const url = new URL(paper.querySelector("[data-mail-close]").href);
+      url.hash = "";
+      history.replaceState(null, "", url);
+      turn += 1;
+      const row = rowOf(paper.dataset.paper);
+      const nothing = element("div", "mail-nothing");
+      const picture = element("span", "mail-nothing-picture");
+      picture.append(iconElement("mail"));
+      nothing.append(picture, element("p", "", "Pick a letter"));
+      letter.className = "mail-letter no-letter";
+      letter.replaceChildren(nothing);
+      page.classList.remove("mail-opened");
+      setCurrent(page.querySelectorAll("a.mail-row"), null);
+      settle();
+      if (row) row.focus({ preventScroll: phone.matches });
+    }
+
+    function showView(paper, view) {
+      const original = view === "original";
+      paper.classList.toggle("original", original);
+      setCurrent(paper.querySelectorAll(".mail-views a"), paper.querySelector(`.mail-views a[data-view="${view}"]`));
+      const other = paper.querySelector(original ? ".mail-hide" : ".mail-see");
+      if (other.getClientRects().length) other.focus();
+    }
+
+    function toCard(card, behavior) {
+      const strip = card.parentElement;
+      const edge = parseFloat(getComputedStyle(strip).paddingLeft) || 0;
+      const left = strip.scrollLeft + card.getBoundingClientRect().left - strip.getBoundingClientRect().left - edge;
+      strip.scrollTo({ left, behavior });
+    }
+
+    function currentCard() {
+      return cards().find((card) => cardLink(card).hasAttribute("aria-current"));
+    }
+
+    // The box of a card: its list takes the place of the one before.
+    function chooseCard(card) {
+      const all = cards();
+      const url = cardLink(card).href;
+      setCurrent(all.map(cardLink), cardLink(card));
+      page.querySelectorAll(".mail-dots span").forEach((dot, at) => dot.classList.toggle("on", all[at] === card));
+      load(url, BOX_PARTS).then(
+        (done) => {
+          if (!done) return;
+          history.replaceState(null, "", url);
+          const rank = page.querySelector("[data-mail-rank]");
+          if (rank) rank.textContent = card.dataset.rank;
+        },
+        () => window.location.assign(url),
+      );
+    }
+
+    function wireDeck(strip) {
+      let resting = 0;
+      strip.addEventListener("scroll", () => {
+        clearTimeout(resting);
+        resting = setTimeout(() => {
+          if (!strip.getClientRects().length) return;
+          const from = strip.getBoundingClientRect().left;
+          const away = (card) => Math.abs(card.getBoundingClientRect().left - from - 14);
+          const nearest = cards().reduce((best, card) => (away(card) < away(best) ? card : best));
+          if (nearest !== currentCard()) chooseCard(nearest);
+        }, 160);
+      });
+    }
+
+    // Finding a TIN while typing, in the list that is already here.
+    function wireShelf(shelf) {
+      const field = shelf.querySelector('input[name="find"]');
+      if (!field || field.defaultValue) return;
+      field.form.addEventListener("submit", (event) => event.preventDefault());
+      field.addEventListener("input", () => {
+        const text = field.value.trim().toLowerCase();
+        let found = 0;
+        for (const group of shelf.querySelectorAll("[data-shelf-group]")) {
+          let shown = 0;
+          for (const row of group.querySelectorAll("li[data-find]")) {
+            row.hidden = !row.dataset.find.includes(text);
+            if (!row.hidden) shown += 1;
+          }
+          group.hidden = shown === 0;
+          found += shown;
+        }
+        const all = shelf.querySelector("[data-shelf-all]");
+        if (all) all.hidden = text !== "";
+        shelf.querySelector("[data-shelf-none]").hidden = found > 0;
+      });
+    }
+
+    function wireSearch(search) {
+      const field = search.querySelector('input[name="q"]');
+      search.addEventListener("toggle", () => {
+        if (search.open) field.focus();
+        else if (field.defaultValue) window.location.assign(search.dataset.clear);
+      });
+    }
+
+    // What needs this script starts hidden.
+    function wireButtons(buttons) {
+      const print = buttons.querySelector("[data-mail-print]");
+      const share = buttons.querySelector("[data-mail-share]");
+      print.hidden = false;
+      print.addEventListener("click", () => window.print());
+      if (!navigator.share) return;
+      share.hidden = false;
+      buttons.classList.add("shares");
+      share.addEventListener("click", () => {
+        const text = buttons.closest(".mail-paper").querySelector("[data-mail-text]").textContent;
+        navigator.share({ text }).catch(() => {});
+      });
+    }
+
+    function wire(root) {
+      for (const shelf of root.querySelectorAll("[data-shelf]")) wireShelf(shelf);
+      for (const search of root.querySelectorAll(".mail-find")) wireSearch(search);
+      for (const buttons of root.querySelectorAll(".mail-buttons")) wireButtons(buttons);
+    }
+
+    page.addEventListener("click", (event) => {
+      if (event.defaultPrevented || event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      const link = event.target.closest("a");
+      if (!link) return;
+      const card = link.closest(".mail-card");
+      if (link.matches("a.mail-row")) openLetter(link.href, false);
+      else if (link.hasAttribute("data-mail-next")) openLetter(link.href, true);
+      else if (link.hasAttribute("data-mail-close")) closeLetter();
+      else if (link.dataset.view) showView(link.closest(".mail-paper"), link.dataset.view);
+      else if (card) {
+        toCard(card, still.matches ? "auto" : "smooth");
+        if (card !== currentCard()) chooseCard(card);
+      } else return;
+      event.preventDefault();
+    });
+
+    // A press beside the list of boxes, or beside a phone's open letter,
+    // closes it and does nothing else.
+    document.addEventListener(
+      "click",
+      (event) => {
+        const whose = part("whose");
+        if (whose && whose.open && !whose.contains(event.target)) {
+          whose.open = false;
+          if (!phone.matches) return;
+        } else if (phone.matches && page.classList.contains("mail-opened") && !part("letter").contains(event.target)) {
+          closeLetter();
+        } else return;
+        event.preventDefault();
+        event.stopPropagation();
+      },
+      true,
+    );
+    document.addEventListener(
+      "keydown",
+      (event) => {
+        if (event.key !== "Escape" || document.querySelector("details.top-menu[open]")) return;
+        const whose = part("whose");
+        if (whose && whose.open) {
+          whose.open = false;
+          whose.querySelector("summary").focus();
+        } else if (!event.target.matches("input")) closeLetter();
+      },
+      true,
+    );
+    window.addEventListener("popstate", () => {
+      load(window.location.href, BOX_PARTS).then(
+        (done) => {
+          if (!done) return;
+          const card = cards().find((card) => new URL(cardLink(card).href).pathname === window.location.pathname);
+          if (!card) return;
+          setCurrent(cards().map(cardLink), cardLink(card));
+          page.querySelectorAll(".mail-dots span").forEach((dot, at) => dot.classList.toggle("on", cards()[at] === card));
+          toCard(card, "auto");
+        },
+        () => window.location.reload(),
+      );
+    });
+    document.addEventListener("visibilitychange", markSeen);
+    const resized = () => {
+      settle();
+      const card = currentCard();
+      if (card && phone.matches) toCard(card, "auto");
+    };
+    phone.addEventListener("change", resized);
+
+    wire(page);
+    for (const strip of page.querySelectorAll(".mail-cards")) wireDeck(strip);
+    resized();
+    if (page.classList.contains("mail-opened")) {
+      const heading = page.querySelector("[data-mail-heading]");
+      if (heading) heading.focus({ preventScroll: true });
+    }
   }
 
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", ready);

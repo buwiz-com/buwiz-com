@@ -33,6 +33,7 @@ mod delete;
 mod download;
 mod handoff;
 mod home;
+mod mail;
 mod privacy;
 mod staff;
 mod support;
@@ -67,6 +68,8 @@ pub fn router(state: AppState) -> Router {
         .page(tins::claim_id::fix_page)
         .page(tins::claim_id::files_page)
         .page(tins::claim_id::verify_page)
+        .page(mail::mail_page)
+        .page(mail::box_id::box_page)
         .page(staff::overview_page)
         .page(staff::old_overview_page)
         .page(staff::search_page)
@@ -221,6 +224,7 @@ async fn root_layout(cx: &Cx, slot: Slot<'_>) -> Result<impl View> {
     // The app-check pages run in an app's web view: no header, so nothing
     // on them leads off the account host.
     let bare = path == "/app-check" || path == "/app-check/done";
+    let new_mail = if staff_area || bare { None } else { mail::new_letters(cx).await? };
     Ok(view! {
         if staff_area {
             staff::shell::document(
@@ -255,13 +259,16 @@ async fn root_layout(cx: &Cx, slot: Slot<'_>) -> Result<impl View> {
                     if bir_styles {
                         <link rel="stylesheet" href=(assets::href(&assets::BIR_STATUS_CSS))>
                     }
+                    if new_mail.is_some() {
+                        <link rel="stylesheet" href=(assets::href(&assets::MAIL_CSS))>
+                    }
                     // Not deferred: it marks the page as scripted before the
                     // first paint, then sets itself up once the page is parsed.
                     <script src=(assets::href(&assets::ACCOUNT_JS))></script>
                 </head>
                 <body>
                     if !bare {
-                        site_header(account: account.clone(), admin: admin, path: path.clone(), sign_in: sign_in, sign_up: sign_up)
+                        site_header(account: account.clone(), admin: admin, path: path.clone(), new_mail: new_mail, sign_in: sign_in, sign_up: sign_up)
                     }
                     (slot)
                 </body>
@@ -310,6 +317,8 @@ fn head_for(path: &str) -> Head {
         _ if path.starts_with("/tins/") && path.ends_with("/verify") => "Verify a TIN · Buwiz",
         _ if path.starts_with("/tins/") && path.ends_with("/files") => "Your files · Buwiz",
         _ if path.starts_with("/tins/") => "Fix and send again · Buwiz",
+        "/mail" => "Mail · Buwiz",
+        _ if path.starts_with("/mail/") => "Mail · Buwiz",
         "/staff" => "Overview · Staff · Buwiz",
         "/staff/queue" => "Staff · Buwiz",
         "/staff/users" => "Staff · Buwiz",
@@ -327,17 +336,20 @@ fn initials(email: &str) -> String {
     email.chars().filter(char::is_ascii_alphanumeric).take(2).collect::<String>().to_uppercase()
 }
 
-/// The light header of the account site. `sign_in` and `sign_up` are on
+/// The light header of the account site. `new_mail` is the number of new
+/// letters, for an account that has Mail. `sign_in` and `sign_up` are on
 /// the account host (see [`account_url`]).
 #[component]
 async fn site_header(
     account: Option<Account>,
     admin: bool,
     path: String,
+    new_mail: Option<usize>,
     sign_in: String,
     sign_up: String,
 ) -> Result<impl View> {
     let on_tins = path.starts_with("/tins");
+    let on_mail = mail::is_mail(&path);
     Ok(view! {
         <header class="home top">
             <div class="top-in">
@@ -347,6 +359,12 @@ async fn site_header(
                 if let Some(account) = account {
                     <nav class="top-nav" aria-label="Account">
                         <a href="/tins" class=(if on_tins { "on" } else { "" })>"My TINs"</a>
+                        if let Some(new) = new_mail {
+                            <a href="/mail" class=(if on_mail { "on" } else { "" })>
+                                "Mail"
+                                mail::new_count(new: new, of: "all".to_owned())
+                            </a>
+                        }
                     </nav>
                     account_menu(email: account.email.clone(), admin: admin, staff_area: false)
                 } else {
@@ -986,6 +1004,8 @@ mod tests {
             ("/tins/claims/0b6e/fix", "Fix and send again · Buwiz"),
             ("/tins/claims/0b6e/verify", "Verify a TIN · Buwiz"),
             ("/tins/claims/0b6e/files", "Your files · Buwiz"),
+            ("/mail", "Mail · Buwiz"),
+            ("/mail/7f3a", "Mail · Buwiz"),
             ("/staff", "Overview · Staff · Buwiz"),
             ("/staff/queue", "Staff · Buwiz"),
             ("/staff/users", "Staff · Buwiz"),

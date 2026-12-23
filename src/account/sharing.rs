@@ -7,7 +7,8 @@
 //! to file (`claim_access_requests`, D28), answered by the owner; or the
 //! owner's invite of an email address (`claim_invites`, D27), accepted by
 //! the invitee in the app. A grant is per row, as ownership is; it ends
-//! when the owner revokes it, the grantee leaves, or either row ends.
+//! when the owner revokes it, the grantee leaves, or either row ends. It
+//! gives nothing of the TIN's letters until the owner says so ([`set_mail`]).
 //!
 //! Sends go through the sender's own row (D31): the gate asks
 //! [`grant_standing`] when a claim of its own cannot send, so the ticket,
@@ -29,10 +30,10 @@ use crate::account::accounts::normalize_email;
 use crate::account::oauth::Bearer;
 use crate::account::profile_details;
 use crate::account::roles;
-use crate::account::tin::Tin;
+use crate::account::tin::{self, Tin};
 use crate::base::error::ApiError;
 use crate::base::state::AppState;
-use crate::filing::gate;
+use crate::filing::{gate, mail_box};
 use crate::uptime::keys::{RateLimiter, hmac_sha256};
 
 // ---------------------------------------------------------------------
@@ -951,10 +952,24 @@ pub async fn answer(
 // Grants (D30)
 
 /// One grant as the owner's list shows it (the grantee's email is the
-/// owner's own data: they chose it or answered the ask).
-async fn grant_json(db: &PgPool, grant_id: Uuid) -> sqlx::Result<Option<Value>> {
-    let row: Option<(Uuid, String, OffsetDateTime, Uuid, String, String, String)> = sqlx::query_as(
-        "SELECT g.id, g.role, g.created_at, g.grantee_claim_id, a.email, gc.tin_root, gc.branch_code
+/// owner's own data: they chose it or answered the ask). `can_read_mail`
+/// is there only while the owner has Mail (`mail_on`), and never on a test
+/// TIN.
+async fn grant_json(db: &PgPool, grant_id: Uuid, mail_on: bool) -> sqlx::Result<Option<Value>> {
+    #[derive(sqlx::FromRow)]
+    struct Grant {
+        id: Uuid,
+        role: String,
+        created_at: OffsetDateTime,
+        grantee_claim_id: Uuid,
+        email: String,
+        tin_root: String,
+        branch_code: String,
+        can_read_mail: bool,
+    }
+    let grant: Option<Grant> = sqlx::query_as(
+        "SELECT g.id, g.role, g.created_at, g.grantee_claim_id, a.email, gc.tin_root, gc.branch_code,
+                g.mail_since IS NOT NULL AS can_read_mail
          FROM claim_grants g
          JOIN tin_claims gc ON gc.id = g.grantee_claim_id
          JOIN accounts a ON a.id = gc.account_id
@@ -963,16 +978,20 @@ async fn grant_json(db: &PgPool, grant_id: Uuid) -> sqlx::Result<Option<Value>> 
     .bind(grant_id)
     .fetch_optional(db)
     .await?;
-    Ok(row.map(|(id, role, created_at, grantee_claim_id, email, root, branch)| {
-        let tin = Tin::parse_any(&root, &branch).expect("stored TINs have the shape of one");
-        json!({
-            "id": id,
-            "role": role,
-            "since": unix(created_at),
-            "grantee_email": email,
-            "grantee_tax_profile_id": grantee_claim_id,
+    Ok(grant.map(|grant| {
+        let tin = Tin::parse_any(&grant.tin_root, &grant.branch_code).expect("stored TINs have the shape of one");
+        let mut json = json!({
+            "id": grant.id,
+            "role": grant.role,
+            "since": unix(grant.created_at),
+            "grantee_email": grant.email,
+            "grantee_tax_profile_id": grant.grantee_claim_id,
             "tin_masked": tin.masked(),
-        })
+        });
+        if mail_on && !tin.is_test() {
+            json["can_read_mail"] = json!(grant.can_read_mail);
+        }
+        json
     }))
 }
 
@@ -998,9 +1017,10 @@ pub async fn list_grants(
     .bind(claim_id)
     .fetch_all(&state.db)
     .await?;
+    let mail_on = mail_box::is_on(&state.db, &state.config, bearer.account.id).await?;
     let mut grants = Vec::new();
     for id in ids {
-        if let Some(grant) = grant_json(&state.db, id).await? {
+        if let Some(grant) = grant_json(&state.db, id, mail_on).await? {
             grants.push(grant);
         }
     }
@@ -1060,8 +1080,94 @@ pub async fn change_grant(
     )
     .await?;
     tx.commit().await?;
-    let grant = grant_json(&state.db, grant_id).await?.ok_or_else(ApiError::not_found)?;
+    let mail_on = mail_box::is_on(&state.db, &state.config, bearer.account.id).await?;
+    let grant = grant_json(&state.db, grant_id, mail_on).await?.ok_or_else(ApiError::not_found)?;
     Ok(Json(json!({ "grant": grant })).into_response())
+}
+
+#[derive(Deserialize)]
+pub struct MailBody {
+    can_read_mail: bool,
+}
+
+/// `PUT /api/tax-profiles/{id}/grants/{grant_id}/mail` (§14): the owner
+/// lets the other account of a live grant read the TIN's letters, or no
+/// longer. `200 {"grant": …}`. A practice account turns it off, never on.
+pub async fn change_mail(
+    State(state): State<AppState>,
+    bearer: Bearer,
+    Path((claim_id, grant_id)): Path<(Uuid, Uuid)>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    bearer.require_app()?;
+    let body: MailBody = serde_json::from_slice(&body)
+        .map_err(|_| ApiError::bad_request("bad_request", "Send a JSON object with can_read_mail: true or false."))?;
+    if body.can_read_mail {
+        practice_check(&state.db, bearer.account.id).await?;
+    }
+    if !set_mail(&state, bearer.account.id, claim_id, grant_id, body.can_read_mail).await? {
+        return Err(ApiError::not_found());
+    }
+    let grant = grant_json(&state.db, grant_id, true).await?.ok_or_else(ApiError::not_found)?;
+    Ok(Json(json!({ "grant": grant })).into_response())
+}
+
+/// Sets "Can read mail" on a grant (D55), for the app and the website.
+/// `false`, and nothing changes, when the grant is not the account's or not
+/// live, when it is a test TIN's, and while the account has no Mail.
+pub async fn set_mail(
+    state: &AppState,
+    account_id: Uuid,
+    claim_id: Uuid,
+    grant_id: Uuid,
+    on: bool,
+) -> sqlx::Result<bool> {
+    if !mail_box::is_on(&state.db, &state.config, account_id).await? {
+        return Ok(false);
+    }
+    let mut tx = state.db.begin().await?;
+    // Locked as it is read, so two changes at once never write the same
+    // line twice. A second yes keeps the time of the first.
+    let found: Option<(bool, Uuid, Uuid)> = sqlx::query_as(&format!(
+        "UPDATE claim_grants g SET mail_since = CASE WHEN $4 THEN coalesce(g.mail_since, now()) END
+         FROM (SELECT s.id, s.mail_since IS NOT NULL AS was_on, s.grantee_claim_id, gc.account_id
+               FROM claim_grants s
+               JOIN tin_claims oc ON oc.id = s.owner_claim_id AND oc.account_id = $3 AND oc.{live}
+               JOIN tin_claims gc ON gc.id = s.grantee_claim_id AND gc.{live}
+               WHERE s.id = $1 AND s.owner_claim_id = $2 AND s.revoked_at IS NULL AND s.left_at IS NULL
+                 AND oc.tin_root NOT IN ({test_roots})
+               FOR UPDATE OF s) was
+         WHERE g.id = was.id
+         RETURNING was.was_on, was.grantee_claim_id, was.account_id",
+        live = gate::LIVE_SQL,
+        test_roots = tin::test_roots_sql()
+    ))
+    .bind(grant_id)
+    .bind(claim_id)
+    .bind(account_id)
+    .bind(on)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some((was_on, grantee_claim_id, grantee_account_id)) = found else {
+        return Ok(false);
+    };
+    if was_on != on {
+        audit(
+            &mut *tx,
+            if on { "mail_on" } else { "mail_off" },
+            Audit {
+                owner_account_id: Some(account_id),
+                grantee_account_id: Some(grantee_account_id),
+                owner_claim_id: Some(claim_id),
+                grantee_claim_id: Some(grantee_claim_id),
+                grant_id: Some(grant_id),
+                ..Audit::default()
+            },
+        )
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(true)
 }
 
 /// `DELETE /api/tax-profiles/{id}/grants/{grant_id}`: the owner revokes a
@@ -1781,13 +1887,15 @@ pub struct WebGrant {
     pub branch_code: String,
     pub registered_name: String,
     pub created_at: OffsetDateTime,
+    pub can_read_mail: bool,
 }
 
 /// The live grants of this account's rows, oldest first.
 pub async fn web_grants(db: &PgPool, account_id: Uuid) -> sqlx::Result<Vec<WebGrant>> {
     sqlx::query_as(&format!(
         "SELECT g.id, g.owner_claim_id, g.role, a.email AS grantee_email,
-                oc.tin_root, oc.branch_code, oc.registered_name, g.created_at
+                oc.tin_root, oc.branch_code, oc.registered_name, g.created_at,
+                g.mail_since IS NOT NULL AS can_read_mail
          FROM claim_grants g
          JOIN tin_claims oc ON oc.id = g.owner_claim_id AND oc.account_id = $1
          JOIN tin_claims gc ON gc.id = g.grantee_claim_id

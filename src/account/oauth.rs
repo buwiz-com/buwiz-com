@@ -560,6 +560,27 @@ pub struct Bearer {
     pub account: Account,
     pub grant_id: Uuid,
     pub scope: String,
+    /// The Buwiz Forms app's version, when the request names one.
+    pub app_version: Option<AppVersion>,
+}
+
+/// A version of the Buwiz Forms app: major, minor, patch.
+pub type AppVersion = (u32, u32, u32);
+
+/// The version in `User-Agent: buwiz-forms/1.0.3 (macos)`, which the app
+/// sends since 1.0.2. Only a plain version of the app's own name reads, so
+/// anything else is an app that says nothing about itself. It says what an
+/// app can show, never what an account may do.
+fn app_version(headers: &http::HeaderMap) -> Option<AppVersion> {
+    let agent = headers.get(http::header::USER_AGENT)?.to_str().ok()?;
+    let version = agent.split(' ').next()?.strip_prefix("buwiz-forms/")?;
+    let number = |part: Option<&str>| {
+        let part = part?;
+        part.bytes().all(|byte| byte.is_ascii_digit()).then(|| part.parse().ok())?
+    };
+    let mut parts = version.split('.');
+    let found = (number(parts.next())?, number(parts.next())?, number(parts.next())?);
+    parts.next().is_none().then_some(found)
 }
 
 impl Bearer {
@@ -624,7 +645,8 @@ impl FromRequestParts<AppState> for SigningOut {
         .fetch_optional(&state.db)
         .await?;
         let (grant_id, scope, id, email, banned) = row.ok_or(ApiError::InvalidToken)?;
-        Ok(Self { bearer: Bearer { account: Account { id, email }, grant_id, scope }, banned })
+        let app_version = app_version(&parts.headers);
+        Ok(Self { bearer: Bearer { account: Account { id, email }, grant_id, scope, app_version }, banned })
     }
 }
 
@@ -677,6 +699,36 @@ mod tests {
         assert_eq!(client_scope("buwiz-books"), SCOPE_BOOKS);
         assert_eq!(client_scope("an-unknown-agent"), SCOPE_MCP);
         assert!(known_client("buwiz-ebirforms").is_ok());
+    }
+
+    #[test]
+    fn the_apps_version_is_read_from_its_user_agent() {
+        let read = |agent: &'static str| {
+            let mut headers = http::HeaderMap::new();
+            headers.insert(http::header::USER_AGENT, http::HeaderValue::from_static(agent));
+            app_version(&headers)
+        };
+        assert_eq!(read("buwiz-forms/1.0.2 (macos)"), Some((1, 0, 2)));
+        assert_eq!(read("buwiz-forms/1.0.3"), Some((1, 0, 3)));
+        assert!(read("buwiz-forms/1.0.10 (android)") > read("buwiz-forms/1.0.3 (android)"));
+        assert!(read("buwiz-forms/1.1.0 (ios)") > read("buwiz-forms/1.0.10 (ios)"));
+        for other in [
+            "",
+            "buwiz-forms",
+            "buwiz-forms/",
+            "buwiz-forms/1.0 (macos)",
+            "buwiz-forms/1.0.3.1 (macos)",
+            "buwiz-forms/1.0.3-beta (macos)",
+            "buwiz-forms/+1.0.3 (macos)",
+            "buwiz-forms/1.0.99999999999 (macos)",
+            "buwiz-forms-mini/1.0.3",
+            "Buwiz-Forms/1.0.3",
+            "Mozilla/5.0 buwiz-forms/1.0.3",
+            "reqwest/0.12",
+        ] {
+            assert_eq!(read(other), None, "{other}");
+        }
+        assert_eq!(app_version(&http::HeaderMap::new()), None);
     }
 
     #[test]

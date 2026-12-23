@@ -175,8 +175,18 @@ impl Site {
         db: PgPool,
         keys: std::collections::HashMap<String, buwiz_cloud::filing::bir_mail::KeyAnswer>,
     ) -> Self {
+        Self::with_bir_mail_config(db, keys, |_| {})
+    }
+
+    /// [`Site::with_bir_mail`] with its settings changed by `change`.
+    pub fn with_bir_mail_config(
+        db: PgPool,
+        keys: std::collections::HashMap<String, buwiz_cloud::filing::bir_mail::KeyAnswer>,
+        change: impl FnOnce(&mut Config),
+    ) -> Self {
         let mut config = test_config(NO_DOWNLOADS, vec![STAFF.into()]);
         config.tin_push_secret = Some(zeroize::Zeroizing::new(PUSH_SECRET.to_owned()));
+        change(&mut config);
         let key = ed25519_dalek::SigningKey::from_bytes(&[9; 32]);
         let sender = SenderLink::new("http://127.0.0.1:9", Zeroizing::new("unused".into()));
         let mailer = buwiz_cloud::account::mail::Mailer::recording(ORIGIN);
@@ -372,8 +382,12 @@ fn test_config(downloads_url: &str, admin_emails: Vec<String>) -> Config {
         stores: Default::default(),
         tin_push_secret: None,
         tin_mail: Default::default(),
+        tin_test_sender: None,
     }
 }
+
+/// The `User-Agent` of a Buwiz Forms app that has Mail.
+pub const APP_AGENT: &str = "buwiz-forms/1.0.3 (macos)";
 
 /// The shared secret of a test site's push (`TIN_PUSH_SECRET`).
 pub const PUSH_SECRET: &str = "a test push secret, 32 characters long at least";
@@ -443,10 +457,49 @@ pub async fn add_claim(db: &PgPool, account_id: Uuid, root: &str, status: &str) 
     .unwrap()
 }
 
+/// An approved row of a reserved test root, as an Admin adds one.
+pub async fn add_test_tin(db: &PgPool, account_id: Uuid, root: &str, branch: &str) -> Uuid {
+    sqlx::query_scalar(
+        "INSERT INTO tin_claims (account_id, kind, tin_root, branch_code, registered_name, status, decided_at, verified_by)
+         VALUES ($1, 'business', $2, $3, 'Test Taxpayer', 'approved', now(), 'admin') RETURNING id",
+    )
+    .bind(account_id)
+    .bind(root)
+    .bind(branch)
+    .fetch_one(db)
+    .await
+    .unwrap()
+}
+
+/// Makes the account a practice account: the test label and a fixed
+/// sign-in code.
+pub async fn make_practice(db: &PgPool, account_id: Uuid) {
+    sqlx::query(
+        "UPDATE accounts SET test_account = true, fixed_code_hash = sha256('practice'::bytea),
+             fixed_code_set_by = id, fixed_code_set_at = now() WHERE id = $1",
+    )
+    .bind(account_id)
+    .execute(db)
+    .await
+    .unwrap();
+}
+
+/// A GET with a bearer token, by an app that names itself `agent`.
+pub async fn app_get_as(site: &Site, token: &str, path: &str, agent: Option<&str>) -> Response {
+    let mut request = Request::get(path).header(header::AUTHORIZATION, format!("Bearer {token}"));
+    if let Some(agent) = agent {
+        request = request.header(header::USER_AGENT, agent);
+    }
+    site.send(request.body(Body::empty()).unwrap()).await
+}
+
+/// A GET with a bearer token, by [`APP_AGENT`].
+pub async fn app_get(site: &Site, token: &str, path: &str) -> Response {
+    app_get_as(site, token, path, Some(APP_AGENT)).await
+}
+
 pub async fn profiles(site: &Site, token: &str, path: &str) -> Value {
-    let request =
-        Request::get(path).header(header::AUTHORIZATION, format!("Bearer {token}")).body(Body::empty()).unwrap();
-    serde_json::from_str::<Value>(&text(site.send(request).await).await).unwrap()["profiles"].clone()
+    serde_json::from_str::<Value>(&text(app_get(site, token, path).await).await).unwrap()["profiles"].clone()
 }
 
 pub fn content_type(response: &Response) -> &str {

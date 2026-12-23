@@ -13,6 +13,7 @@ pub async fn tins_page(cx: &Cx) -> Result<impl View> {
     let mut claims = claims::for_account(&state(cx).db, account.id).await?;
     let share_requests = sharing::web_requests(&state(cx).db, account.id).await?;
     let share_grants = sharing::web_grants(&state(cx).db, account.id).await?;
+    let mail_on = crate::filing::mail_box::is_on(&state(cx).db, &state(cx).config, account.id).await?;
     let devices = devices::for_account(&state(cx).db, account.id).await?;
     // Apps signed in that have not added this device yet: the same list
     // `GET /api/devices` gives as `pending`.
@@ -68,7 +69,7 @@ pub async fn tins_page(cx: &Cx) -> Result<impl View> {
                 <div class="tin-grid">
                     #[key(claim.id.as_u128())]
                     for (claim, copy) in claims.into_iter().map(|claim| { let copy = copies.remove(&claim.id); (claim, copy) }).collect::<Vec<_>>() {
-                        tin_card(claim: claim, copy: copy)
+                        tin_card(claim: claim, copy: copy, mail_on: mail_on)
                     }
                     <a class="tin-add" href="/tins/new">
                         <span class="tin-add-icon">icon(name: "add")</span>
@@ -94,7 +95,7 @@ pub async fn tins_page(cx: &Cx) -> Result<impl View> {
                         <ul class="device-list">
                             #[key(grant.id.as_u128())]
                             for grant in share_grants {
-                                share_grant_row(grant: grant)
+                                share_grant_row(grant: grant, mail_on: mail_on)
                             }
                         </ul>
                     </section>
@@ -263,7 +264,7 @@ async fn copy_box(claim_id: Uuid, state: crate::filing::copy::State) -> Result<i
 /// One claim on My TINs: its kind and status, where it is in the review,
 /// and what the person can do next.
 #[component]
-async fn tin_card(claim: ClaimRow, copy: Option<crate::filing::copy::State>) -> Result<impl View> {
+async fn tin_card(claim: ClaimRow, copy: Option<crate::filing::copy::State>, mail_on: bool) -> Result<impl View> {
     let (label, status_icon, tone) = status_look(claim.shown_status());
     let status = claim.shown_status().to_owned();
     let checked = match status.as_str() {
@@ -282,6 +283,7 @@ async fn tin_card(claim: ClaimRow, copy: Option<crate::filing::copy::State>) -> 
     let delete = format!("/tins/claims/{}/delete", claim.id);
     let remove = format!("/tins/claims/{}/remove", claim.id);
     let verify = format!("/tins/claims/{}/verify", claim.id);
+    let mail = format!("/mail/{}", claim.id);
     let tin = claim.tin().to_string();
     let test_tin = claim.tin().is_test();
     Ok(view! {
@@ -408,6 +410,9 @@ async fn tin_card(claim: ClaimRow, copy: Option<crate::filing::copy::State>) -> 
                         }
                     }
                     <div class="tin-actions">
+                        if mail_on {
+                            <a class="btn btn-ghost btn-small" href=(mail)>icon(name: "mail") "Mail"</a>
+                        }
                         confirm_form(
                             label: "Remove this TIN",
                             action: remove,
@@ -416,6 +421,13 @@ async fn tin_card(claim: ClaimRow, copy: Option<crate::filing::copy::State>) -> 
                             confirm: "Remove"
                         )
                     </div>
+                },
+                "paused" => {
+                    if mail_on {
+                        <div class="tin-actions">
+                            <a class="btn btn-ghost btn-small" href=(mail)>icon(name: "mail") "Mail"</a>
+                        </div>
+                    }
                 },
                 _ => "",
             }
@@ -1171,9 +1183,10 @@ async fn share_request_row(request: sharing::WebRequest) -> Result<impl View> {
 }
 
 /// One access in the People section: who, what they may do, since when,
-/// with the role change and the revoke.
+/// with the role change and the revoke, and whether they read the TIN's
+/// letters: a switch, there while the owner has Mail.
 #[component]
-async fn share_grant_row(grant: sharing::WebGrant) -> Result<impl View> {
+async fn share_grant_row(grant: sharing::WebGrant, mail_on: bool) -> Result<impl View> {
     let tin = crate::account::tin::Tin::parse_any(&grant.tin_root, &grant.branch_code)
         .expect("stored TINs have the shape of one");
     let role = format!("/tins/claims/{}/grants/{}/role", grant.owner_claim_id, grant.id);
@@ -1181,6 +1194,17 @@ async fn share_grant_row(grant: sharing::WebGrant) -> Result<impl View> {
     let other = if grant.role == "file" { "view" } else { "file" };
     let other_label = if grant.role == "file" { "Change to view only" } else { "Change to filing" };
     let role_label = if grant.role == "file" { "view and file" } else { "view only" };
+    let mail = format!("/tins/claims/{}/grants/{}/mail", grant.owner_claim_id, grant.id);
+    let mail_line_id = format!("mail-line-{}", grant.id);
+    let (checked, read, mail_line) = if grant.can_read_mail {
+        ("true", "off", "This person can read the BIR's letters for this TIN, the older ones too.")
+    } else {
+        (
+            "false",
+            "on",
+            "Off until you switch it on. Then this person can read the BIR's letters for this TIN, the older ones too.",
+        )
+    };
     Ok(view! {
         <li class="device-row share-row">
             <span class="device-icon">icon(name: "group")</span>
@@ -1198,6 +1222,16 @@ async fn share_grant_row(grant: sharing::WebGrant) -> Result<impl View> {
                     <button class="btn btn-ghost device-remove" type="submit">"Revoke"</button>
                 </form>
             </span>
+            if mail_on && !tin.is_test() {
+                <form class="mail-switch" method="post" action=(mail)>
+                    <input type="hidden" name="read" value=(read) />
+                    <button type="submit" role="switch" aria-checked=(checked) aria-describedby=(mail_line_id.clone())>
+                        <span class="mail-switch-track" aria-hidden="true"></span>
+                        "Can read mail"
+                    </button>
+                    <p id=(mail_line_id)>(mail_line)</p>
+                </form>
+            }
         </li>
     })
 }

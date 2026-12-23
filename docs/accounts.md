@@ -243,6 +243,17 @@ waiting is failed with those words. So nothing from a practice account
 reaches the BIR even from an app that does not read `practice`. Its TIN
 list is as anyone's. Clearing the code lets the account send again.
 
+**Its Mail holds test letters only.** With `TIN_MAIL` at `test`, `staff` or
+`on` the account has Mail, in the app and on the website, with the box of
+its test TIN: 000-000-000 or 111-111-114, added by an Admin. No other TIN's
+letters show there, and the account is given no address in any position of
+`TIN_MAIL`. While that is not `off`, the server keeps three letters in the
+box (`src/filing/test_letters.rs`); each says that Buwiz made it. It looks
+when it starts and every hour, so a new test TIN has its letters within the
+hour. They end after 400 days as every letter does, and are then written
+anew. The mail of `TIN_TEST_SENDER` to the TIN's address comes there too
+([relay-protocol.md](relay-protocol.md#14-mail)).
+
 **Stored as a hash.** Only `code_hash(email, code)` is kept
 (`accounts.fixed_code_hash`, the form `email_codes` uses), with who set it
 and when. The code is never shown again, on any page, and never logged: a
@@ -254,7 +265,8 @@ in the database): clear the code first. The seed file never sets one.
 **How to use it:**
 1. Give the account the test label ("New user" with "Test account" on
    `/staff/users`, "Mark as test" on its page, or the seed tool with
-   `test = true`). Give it no real TIN.
+   `test = true`). Give it no real TIN. For letters in its Mail, add a test
+   TIN on its staff page.
 2. On its staff page, under "Fixed sign-in code", press Set, type a random
    six-digit code (not 123456) and a reason.
 3. Give the address and the code to the stores. When the review is over,
@@ -303,17 +315,17 @@ phone handoffs, its new-device mails (`new_device_mails`), every TIN with
 its files and their readings, its synced profile details
 (`claim_details`), the grants, asks and invites on it (`claim_grants`,
 `claim_access_requests`, `claim_invites`), its BIR confirmations with
-their signatures, its copy settings and queued copies, its returns with
-their receipts, and its tickets. The tables for BIR queue reports and
-turns, held requests and proofs of outage go too; nothing writes them yet.
-Also its codes in `email_codes` and its in-app sign-in requests in
-`app_sign_ins` (no foreign key), and the recent signatures of its devices
-(`request_nonces`). After the commit, the stored
+their signatures, its read marks (`tin_mail_reads`), its copy settings and
+queued copies, its returns with their receipts, and its tickets. The
+tables for BIR queue reports and turns, held requests and proofs of outage
+go too; nothing writes them yet. Also its codes in `email_codes` and its
+in-app sign-in requests in `app_sign_ins` (no foreign key), and the recent
+signatures of its devices (`request_nonces`). After the commit, the stored
 objects of files that were still kept (claims still open) are deleted, as
 when a claim is deleted: a failure is recorded and retried by the hourly
-upkeep until the store confirms it. The browser is signed out. An app signed in to
-the account hears `401 invalid_token` on its calls and `invalid_grant` on
-its refresh, as for any ended sign-in.
+upkeep until the store confirms it. The browser is signed out. An app
+signed in to the account hears `401 invalid_token` on its calls and
+`invalid_grant` on its refresh, as for any ended sign-in.
 
 **What stays:**
 - Audit lines, the person's own actions and staff's. `claim_audit` names a
@@ -324,9 +336,9 @@ its refresh, as for any ended sign-in.
   the reason they wrote, and a PIN reset's line keeps the device's name and
   id. A seed run's summary keeps the address of a login it made or changed,
   or added or moved a TIN on, with TINs masked. They have no end date.
-- `grant_audit` and `tin_copy_audit`: each sharing step, returns sent under
-  a share included, and each change of a confirmation copy, with ids only.
-  They have no end date.
+- `grant_audit` and `tin_copy_audit`: each sharing step, returns sent
+  under a share and "Can read mail" turned on or off included, and each
+  change of a confirmation copy, with ids only. They have no end date.
 - What other accounts hold: their invitation to the person (a keyed hash of
   the address and a hint of it), the person's address, sealed, in their
   copy setting and with each confirmation already copied

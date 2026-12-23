@@ -20,6 +20,8 @@ pub const EFFECTIVE_DELAY: time::Duration = time::Duration::hours(24);
 /// The idempotency key's window, counted from the first attempt with one
 /// hour of margin on the provider's 24 (§13.4).
 pub const KEY_WINDOW: time::Duration = time::Duration::hours(23);
+/// The advisory lock under which the form's codes are counted and added.
+const CODES_LOCK: i64 = 0x6275_7769_7a05;
 
 /// The sealing context of a row's copy addresses.
 fn context(claim_id: Uuid) -> Vec<u8> {
@@ -205,7 +207,7 @@ pub async fn queue_for(
     if !on {
         return Ok(());
     }
-    if !tin_mail::visible_tx(tx, config, account_id).await? {
+    if !tin_mail::visible(&mut **tx, config, account_id).await? {
         return Ok(());
     }
     sqlx::query("INSERT INTO tin_copy_sends (confirmation_id, claim_id) VALUES ($1, $2) ON CONFLICT DO NOTHING")
@@ -297,10 +299,31 @@ pub async fn confirm(db: &PgPool, key: &[u8; 32], claim_id: Uuid, account_id: Uu
     Ok(())
 }
 
+/// Whether the copy's form may mail another code. Codes that nobody typed in
+/// count: 5 an hour for one account, and 20 an hour and 60 a day for all of
+/// them together. Every address counts alike, so the answer tells nobody which
+/// address has an account.
+async fn may_mail_a_code(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, claim_id: Uuid) -> sqlx::Result<bool> {
+    sqlx::query("SELECT pg_advisory_xact_lock($1)").bind(CODES_LOCK).execute(&mut **tx).await?;
+    let (own, hour, day): (i64, i64, i64) = sqlx::query_as(
+        "SELECT count(*) FILTER (WHERE recent AND account_id = (SELECT account_id FROM tin_claims WHERE id = $1)),
+                count(*) FILTER (WHERE recent),
+                count(*)
+         FROM (SELECT e.created_at > now() - interval '1 hour' AS recent, c.account_id
+               FROM email_codes e LEFT JOIN tin_claims c ON c.id = e.copy_claim_id
+               WHERE e.purpose = 'copy_address' AND e.consumed_at IS NULL
+                 AND e.created_at > now() - interval '1 day') codes",
+    )
+    .bind(claim_id)
+    .fetch_one(&mut **tx)
+    .await?;
+    Ok(own < 5 && hour < 20 && day < 60)
+}
+
 /// Mails the copy of a code for turning the copy on or changing its
 /// address: always random, of the copy's purpose, bound to the session
-/// that asked (§13.2). Counts towards the address's five an hour, and
-/// addresses without an account draw on the new-address budget.
+/// that asked (§13.2). Counts towards the address's five an hour and the
+/// form's own limits ([`may_mail_a_code`]).
 pub async fn issue_code(
     db: &PgPool,
     email: &str,
@@ -309,6 +332,9 @@ pub async fn issue_code(
     claim_id: Uuid,
 ) -> Result<String, CodeError> {
     let mut tx = db.begin().await?;
+    if !may_mail_a_code(&mut tx, claim_id).await? {
+        return Err(CodeError::Busy);
+    }
     accounts::lock_address(&mut tx, email).await?;
     match accounts::plan_code(&mut tx, email, admin_emails, accounts::NewAddressBudget::Copy).await? {
         accounts::Planned::Busy => return Err(CodeError::Busy),

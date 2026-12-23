@@ -158,7 +158,7 @@ async fn staff_can_sign_an_account_out_everywhere(db: PgPool) {
     assert_eq!(site.get("/tins", &cookie).await.status(), StatusCode::OK);
 
     let page = text(site.get(&format!("/staff/users/{juan}"), &staff).await).await;
-    assert!(page.contains("Buwiz app") && page.contains("1 browser signed in"), "{page}");
+    assert!(page.contains("<b>Buwiz Forms app</b>") && page.contains("1 browser signed in"), "{page}");
     // Staff must say why; nothing happens without a reason.
     let response = site.post(&format!("/staff/users/{juan}/sign-out"), &staff, "").await;
     assert_eq!(location(&response), format!("/staff/users/{juan}?notice=reason_missing"));

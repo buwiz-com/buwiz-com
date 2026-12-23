@@ -757,7 +757,7 @@ async fn authorize_page(cx: &Cx) -> Result<impl View> {
                             </ul>
                         </div>
                     </div>
-                    <p class="auth-hint">icon(name: "desktop_windows") "Returns are filed only from the Buwiz app on your computer, after you confirm them there."</p>
+                    <p class="auth-hint">icon(name: "desktop_windows") "Returns are filed only from the Buwiz app, after you confirm them there."</p>
                     <form class="auth-form" method="post" action="/oauth/authorize/decision">
                         for (name, value) in fields {
                             <input type="hidden" name=(name) value=(value)>

@@ -1152,7 +1152,11 @@ async fn the_support_and_delete_account_pages_are_public(db: PgPool) {
         (
             "/support",
             "Support for Buwiz Forms · Buwiz",
-            &[r#"<a href="mailto:support@buwiz.com">"#, r#"<a href="/delete-account">"#][..],
+            &[
+                r#"<a href="mailto:support@buwiz.com">"#,
+                r#"<a href="/delete-account">"#,
+                "(macOS, Windows, Linux, Android, iPhone or iPad)",
+            ][..],
         ),
         (
             "/delete-account",
@@ -1161,6 +1165,8 @@ async fn the_support_and_delete_account_pages_are_public(db: PgPool) {
                 r#"<a href="https://account.buwiz.com/delete">account.buwiz.com/delete</a>"#,
                 "Settings &gt; Account &gt; Delete account",
                 "We email a six-digit code to your address.",
+                "the app is signed out on every device",
+                "On a phone or tablet, deleting the app removes the profiles and returns stored there.",
                 "What is kept, and why",
                 r#"<a href="mailto:support@buwiz.com">"#,
             ][..],
@@ -1226,6 +1232,8 @@ async fn the_privacy_page_is_the_apps_policy(db: PgPool) {
         "It writes the return to no disk, no database and no log, and its memory is never swapped to disk.",
         "are kept for 30 days",
         "every five minutes, every minute while a return is queued, and when its window comes back",
+        "The app sends it from the first sign-in request on.",
+        "The ids it is made from never leave the device.",
         "The app never receives your face or fingerprint.",
         "The confirmation mail service, which we run on Cloudflare,",
         "our server refuses the permission request before any ticket is issued",

@@ -316,7 +316,7 @@ async fn tin_card(claim: ClaimRow, copy: Option<crate::filing::copy::State>) -> 
             match status.as_str() {
                 "unverified" => <p class="tin-note unverified">"Not verified yet. You can prepare and save returns for this TIN in the app. To send them to the BIR, verify it with " (verify_with) "."</p>,
                 "approved" if test_tin => <p class="tin-note unverified">"A test TIN, active since " (claim.decided_at.map(date).unwrap_or_default()) ". You can prepare returns for it in the app; Buwiz never sends them to the BIR."</p>,
-                "approved" => <p class="tin-note active">"Active since " (claim.decided_at.map(date).unwrap_or_default()) ". File from the Buwiz app on your computer."</p>,
+                "approved" => <p class="tin-note active">"Active since " (claim.decided_at.map(date).unwrap_or_default()) ". File from the Buwiz app."</p>,
                 "paused" => {
                     <div class="tin-note paused">
                         <p><strong>"Sending is paused."</strong> " Our staff paused this TIN on " (claim.paused_at.map(date).unwrap_or_default()) ". You can still prepare returns; sending to the BIR waits until it is resumed."</p>

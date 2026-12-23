@@ -127,7 +127,7 @@ sends work as usual.
 
 A **test TIN** is one whose root is a **reserved root**, at any branch.
 The reserved roots are a short list in code, `TEST_ROOTS` in
-`src/account/tin.rs`: `000-000-000` and `111-111-114`. The eBIRForms app
+`src/account/tin.rs`: `000-000-000` and `111-111-114`. Buwiz Forms
 refuses all zeros everywhere, so no release build of it can queue a return
 for one; `111-111-114` passes the app's check digit like any TIN, so the
 app takes it as an ordinary taxpayer. Every form people use refuses every
@@ -276,8 +276,8 @@ too.
 
 ### Deleting an account
 
-People delete their own account on `account.buwiz.com/delete`. The
-eBIRForms app's Settings > Account > Delete account opens that page. It
+People delete their own account on `account.buwiz.com/delete`. In Buwiz
+Forms, Settings > Account > Delete account opens that page. It
 needs a sign-in, and says what goes and what stays before anything
 happens. Code: `src/account/deletion.rs`, the page in
 `src/account/pages/delete.rs`.
@@ -540,7 +540,7 @@ Runtime. For a digital PDF, it reads the text layer first.
 
 The desktop app and the mini apps use the OAuth device flow (RFC 8628):
 `/oauth/device/code` and `/oauth/token`. Refresh tokens rotate, and reusing
-an old one ends the whole sign-in. The eBIRForms apps can also sign in by
+an old one ends the whole sign-in. The Buwiz Forms apps can also sign in by
 email inside the app ([below](#in-app-sign-in)), or in the browser with
 the authorization code flow ([Sign in with Buwiz](#sign-in-with-buwiz)).
 The device flow stays for the apps already in the field.
@@ -560,7 +560,7 @@ The clients and their scopes are in `CLIENTS` in `src/account/oauth.rs`:
 
 ## In-app sign-in
 
-The eBIRForms apps can also sign in without a browser: the person types
+The Buwiz Forms apps can also sign in without a browser: the person types
 their email in the app, gets a code by email, and types it in the app.
 Code: `src/account/app_sign_in.rs`. Each request gets its own code, a row
 of `email_codes` with the purpose `app_sign_in` (`issue_code_as`,
@@ -889,7 +889,7 @@ flow's do.
 
 ## Sign in with Buwiz
 
-The eBIRForms apps can sign in in the browser, as the built-in client
+The Buwiz Forms apps can sign in in the browser, as the built-in client
 `buwiz-desktop`, with the authorization code flow and PKCE (S256 only) on
 the same `/oauth/authorize` and `/oauth/token` the agents use
 (`check_app_authorize`, `redeem_code` in `src/account/agents.rs`):
@@ -951,7 +951,7 @@ without the verifier, which never left the app that started. `state`
 the request the app made, so the app takes no code it did not ask for (a
 link from someone else that lands on its redirect address).
 
-What neither covers: an app that pretends to be eBIRForms from the start
+What neither covers: an app that pretends to be Buwiz Forms from the start
 makes its own verifier and state, so if the person taps Continue it is
 signed in as them. Nothing in a browser can tell the real app from such a
 one. That is why the tap is never skipped, even with a live session, and
@@ -1147,7 +1147,7 @@ its sign-in ended (`signed_out_by_staff`), and the history gets an
 
 ## Resetting a forgotten app PIN
 
-The eBIRForms app locks with a PIN that lives on the device; the server
+Buwiz Forms locks with a PIN that lives on the device; the server
 never sees it. A person who forgot it proves they can read the account's
 mail, on this device, and the account is told. Two routes on the API host,
 for the BIR app's bearer only (`403 insufficient_scope` for any other;

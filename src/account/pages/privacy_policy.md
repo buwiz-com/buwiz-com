@@ -35,10 +35,15 @@ pages such as My TINs open on `account.buwiz.com` in your browser. The app never
   member who took it.
 - A record of each sign-in code you asked for: the email address, the times, the number of attempts, and the code
   only in scrambled form. These records are deleted after 30 days.
-- Each device you have signed in on: the name the app gives it (such as "Buwiz Forms on macos", or a
-  similar name from an earlier version), a public key the app
-  created on that device, and when it was registered and last used. A device you remove is marked as removed; its
-  record stays.
+- Each device you have signed in on: the name the app gives it (such as "Buwiz Forms on macos", or a similar name from
+  an earlier version), its operating system, an install id, a public key the app created on that device, and when it was
+  registered and last used. A device you remove is marked as removed; its record stays.
+- The install id tells one installation of the app from another. The app sends it from the first sign-in request on.
+  Our server uses it to keep one record per device, to mail you when a new device signs in, and to hold back repeated
+  requests for a code. A sign-in request is deleted after 30 days; the record of a device keeps the id for as long as
+  that record stays. On Android it is a scrambled form (a salted hash) of the Android device id; on a computer, of the
+  system's id and your user name there; on iPhone and iPad it is a random id that can stay when the app is deleted. The
+  ids it is made from never leave the device.
 - The sign-in sessions and tokens needed to keep you signed in.
 
 We do not store your IP address. To measure whether the BIR's servers are reachable, we keep for 90 days a scrambled
@@ -118,9 +123,9 @@ time the app starts (to renew the sign-in), while it is open and unlocked, to ch
 TINs, profile details and the account's confirmations, when you add papers to verify a TIN or remove one, send a TIN
 for review or delete its row, start a phone hand-off or check how a review stands, when you ask to file a TIN, answer
 an ask, invite or share, or look at the account's shares, when you open a confirmation to read its email, and when you
-send a return. A send also renews the sign-in if it has expired, registers the device the first time (its name and
-public key), and downloads two public documents: our signed list of trusted keys and servers, and the sending
-service's public key. Preparing, checking and printing a return works without a connection to our server once you have
+send a return. A send also renews the sign-in if it has expired, registers the device the first time (its name,
+operating system, install id and public key), and downloads two public documents: our signed list of trusted keys and
+servers, and the sending service's public key. Preparing, checking and printing a return works without a connection to our server once you have
 signed in.
 
 **Practice accounts.** An administrator can mark an account as a practice account (the kind app-store reviewers use).
@@ -166,8 +171,8 @@ Android the database is left out of device backups; on a computer, your own back
 To remove everything the app has stored on a device, sign out first (that clears the sign-in and the device's key
 from the credential store), then delete the folder above.
 
-On an iPhone, iPad or Android device there is no folder to delete: deleting the app removes what it stored.
-Deleting the app does not remove the device from your Buwiz account: sign out first, or remove the device on the
+On an iPhone, iPad or Android device there is no folder to delete: deleting the app removes what it stored, except the
+install id on an iPhone or iPad (section 1). Deleting the app does not remove the device from your Buwiz account: sign out first, or remove the device on the
 account site.
 
 ## 3. Sending a return to the BIR

@@ -51,7 +51,7 @@ pub async fn support_page(cx: &Cx) -> Result<impl View> {
                     <h2>"What to put in your message"</h2>
                     <ul>
                         <li>"Write from the email address of your Buwiz account, so we can find it."</li>
-                        <li>"Your computer's system (macOS, Windows or Linux) and the app's version, if you know it."</li>
+                        <li>"Your device's system (macOS, Windows, Linux, Android, iPhone or iPad) and the app's version, if you know it."</li>
                         <li>"What you did, what you expected, and what happened instead. A screenshot helps."</li>
                         <li>"Never send a password, a sign-in code or a recovery key. We never ask for one."</li>
                     </ul>
@@ -119,13 +119,13 @@ pub async fn delete_account_page(cx: &Cx) -> Result<impl View> {
                         </li>
                         <li>"Sign in with your email address, if you are not signed in already."</li>
                         <li>"Read what will be removed, then ask for a confirmation code. We email a six-digit code to your address."</li>
-                        <li>"Type the code and confirm. The account is deleted at once, and the app is signed out on every computer."</li>
+                        <li>"Type the code and confirm. The account is deleted at once, and the app is signed out on every device."</li>
                     </ol>
 
                     <h2>"What is removed"</h2>
                     <ul>
                         <li>"Your account and its email address."</li>
-                        <li>"Every computer and sign-in connected to it."</li>
+                        <li>"Every device and sign-in connected to it."</li>
                         <li>"Every TIN on the account, with the documents you sent to verify it and what we read from them."</li>
                         <li>"The details kept for each TIN, such as its address and RDO code."</li>
                         <li>"The records of the returns you sent through Buwiz, with their receipts."</li>
@@ -142,9 +142,9 @@ pub async fn delete_account_page(cx: &Cx) -> Result<impl View> {
                         <li>"Our database provider's backups hold a copy for their limited time, then it is gone."</li>
                     </ul>
                     <p>
-                        "Deleting your account does not withdraw returns the BIR has already received, and it does not touch what the app stores on your computer. To remove that, delete the app's folder, as the "
+                        "Deleting your account does not withdraw returns the BIR has already received, and it does not touch what the app stores on your device. On a computer, delete the app's folder to remove that, as the "
                         <a href="/privacy">"privacy policy"</a>
-                        " explains."
+                        " explains. On a phone or tablet, deleting the app removes the profiles and returns stored there. Files you exported stay."
                     </p>
 
                     <h2>"When it cannot be done right away"</h2>

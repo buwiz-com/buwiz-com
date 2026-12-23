@@ -61,13 +61,15 @@ None of them stands in `wrangler.toml`, and a deploy leaves them as they are.
 The two secrets are the server's as well. `./secrets.sh new` makes the shared
 one and gives it to both, `./secrets.sh again` gives this program the server's
 once more, and `./secrets.sh tester` asks for the tester's address. It shows
-none of them. The server reads its settings when it starts.
+none of them. The server reads its settings when it starts. If it stops half
+way, the same command again puts both sides right. A sign-in with more than one
+Cloudflare account needs `CLOUDFLARE_ACCOUNT_ID` to name the one.
 
 ## Tests
 
 ```sh
 cargo test                                # the rules, with made-up letters
-tests/secrets.sh                          # the secrets, with made-up programs
+tests/secrets.sh                          # the secrets, with the AWS CLI and nothing real behind it
 worker-build --release -- --locked        # the program for Cloudflare
 node tests/worker/calls.mjs               # no call that stops it there
 npm ci --prefix tests/worker

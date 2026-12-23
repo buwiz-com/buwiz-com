@@ -8,18 +8,21 @@
 #   secrets.sh tester   asks for the tester's address, TIN_TEST_SENDER, for both
 #
 # The server reads its settings when it starts. Until it is restarted after
-# "new", every letter waits at the receiver.
+# "new", every letter waits at the receiver. Stopped half way, the same command
+# again puts both sides right. A sign-in with more than one Cloudflare account
+# needs CLOUDFLARE_ACCOUNT_ID.
 set -euo pipefail
 export LC_ALL=C AWS_PROFILE=${AWS_PROFILE:-buwiz} AWS_REGION=${AWS_REGION:-ap-southeast-1}
 cd "$(dirname "$0")"
 stop() { echo "Stopped: $*" >&2; exit 1; }
 server() { # name value
-  printf '{"Name":"/buwiz/%s","Type":"SecureString","Value":"%s","Overwrite":true}' "$1" "$2" \
-    | aws ssm put-parameter --cli-input-json file:///dev/stdin >/dev/null || stop "the server did not take $1"
+  # Of the AWS CLI's ways to read a pipe, this one reads it once.
+  printf '%s' "$2" | aws ssm put-parameter --name "/buwiz/$1" --type SecureString --overwrite --value file:///dev/stdin >/dev/null \
+    || stop "the server did not take $1, and the receiver was not asked"
   echo "The server has $1 from its next start."
 }
 receiver() { # name value
-  printf '%s' "$2" | wrangler secret put "$1" >/dev/null || stop "the receiver did not take $1"
+  printf '%s' "$2" | wrangler secret put "$1" >/dev/null || stop "the receiver did not take $1. Put that right, then the same command again"
   echo "The receiver has $1."
 }
 case ${1:-} in

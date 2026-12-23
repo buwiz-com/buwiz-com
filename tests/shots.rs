@@ -261,6 +261,13 @@ async fn pictures(db: PgPool) {
         letter(&db, gil, gil_row, of("1601Cv2018", "112026", day * (number * 6) + hour).read()).await;
     }
 
+    // Nora: more new letters than the header has room for.
+    let (nora, nora_cookie) = site.person("nora@example.test").await;
+    let nora_row = tin(&db, nora, "000852963", "00000", "Nora Ramos", None, "approved").await;
+    for number in 0..120 {
+        letter(&db, nora, nora_row, of("1601Cv2018", "112026", hour * (number * 3 + 1))).await;
+    }
+
     // The firm: 24 clients who lend their mail.
     let (firm, firm_cookie) = site.person("firm@example.test").await;
     for (number, name) in CLIENTS.iter().enumerate() {
@@ -287,7 +294,7 @@ async fn pictures(db: PgPool) {
     let scenes = serde_json::json!({
         "people": {
             "juana": juana_cookie, "ben": ben_cookie, "cora": cora_cookie, "eva": eva_cookie, "gil": gil_cookie,
-            "firm": firm_cookie, "pia": pia_cookie,
+            "firm": firm_cookie, "pia": pia_cookie, "nora": nora_cookie,
         },
         "ids": {
             "bakery": bakery, "catering": catering, "unverified": unverified, "pending": pending, "fix": fix,

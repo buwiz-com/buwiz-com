@@ -411,15 +411,15 @@ pub fn sign_in_limits(var: impl Fn(&str) -> Option<String>) -> anyhow::Result<Si
         token_failures_past_full: read("TOKEN_FAILURES_PAST_FULL", today.token_failures_past_full, 0, 10_000_000)?,
         app_codes_per_hour: read("APP_SIGN_IN_CODES_PER_HOUR", today.app_codes_per_hour, 1, 1_000_000)?,
         app_codes_per_day: read("APP_SIGN_IN_CODES_PER_DAY", today.app_codes_per_day, 1, 1_000_000)?,
-        app_new_codes_per_hour: read(
-            "APP_SIGN_IN_NEW_ADDRESS_CODES_PER_HOUR",
-            today.app_new_codes_per_hour,
+        app_unused_codes_per_hour: read(
+            "APP_SIGN_IN_UNUSED_CODES_PER_HOUR",
+            today.app_unused_codes_per_hour,
             1,
             1_000_000,
         )?,
-        app_new_codes_per_day: read(
-            "APP_SIGN_IN_NEW_ADDRESS_CODES_PER_DAY",
-            today.app_new_codes_per_day,
+        app_unused_codes_per_day: read(
+            "APP_SIGN_IN_UNUSED_CODES_PER_DAY",
+            today.app_unused_codes_per_day,
             1,
             1_000_000,
         )?,
@@ -724,8 +724,8 @@ mod tests {
                 token_failures_past_full: 30_000,
                 app_codes_per_hour: 20,
                 app_codes_per_day: 50,
-                app_new_codes_per_hour: 10,
-                app_new_codes_per_day: 30,
+                app_unused_codes_per_hour: 10,
+                app_unused_codes_per_day: 30,
             }
         );
         let set = from(&[
@@ -738,8 +738,8 @@ mod tests {
             ("TOKEN_FAILURES_PAST_FULL", "0"),
             ("APP_SIGN_IN_CODES_PER_HOUR", "200"),
             ("APP_SIGN_IN_CODES_PER_DAY", "800"),
-            ("APP_SIGN_IN_NEW_ADDRESS_CODES_PER_HOUR", "100"),
-            ("APP_SIGN_IN_NEW_ADDRESS_CODES_PER_DAY", "300"),
+            ("APP_SIGN_IN_UNUSED_CODES_PER_HOUR", "100"),
+            ("APP_SIGN_IN_UNUSED_CODES_PER_DAY", "300"),
         ])
         .unwrap();
         assert_eq!(
@@ -754,8 +754,8 @@ mod tests {
                 token_failures_past_full: 0,
                 app_codes_per_hour: 200,
                 app_codes_per_day: 800,
-                app_new_codes_per_hour: 100,
-                app_new_codes_per_day: 300,
+                app_unused_codes_per_hour: 100,
+                app_unused_codes_per_day: 300,
             }
         );
         for (name, bad) in [
@@ -772,8 +772,8 @@ mod tests {
             ("TOKEN_FAILURES_PAST_FULL", "10000001"),
             ("APP_SIGN_IN_CODES_PER_HOUR", "0"),
             ("APP_SIGN_IN_CODES_PER_DAY", "1000001"),
-            ("APP_SIGN_IN_NEW_ADDRESS_CODES_PER_HOUR", "0"),
-            ("APP_SIGN_IN_NEW_ADDRESS_CODES_PER_DAY", "none"),
+            ("APP_SIGN_IN_UNUSED_CODES_PER_HOUR", "0"),
+            ("APP_SIGN_IN_UNUSED_CODES_PER_DAY", "none"),
         ] {
             let error = from(&[(name, bad)]).unwrap_err().to_string();
             assert!(error.starts_with(name) && error.contains(bad), "{name}={bad}: {error}");

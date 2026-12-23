@@ -5,8 +5,8 @@
 //! limit per address ([`crate::account::accounts::issue_code`]), so two
 //! more checks come before a code is made: Cloudflare Turnstile on the form
 //! (when `TURNSTILE_SITE_KEY` and `TURNSTILE_SECRET_KEY` are set) and a
-//! limit per network. The limit on codes for addresses without an account
-//! is the last one, in `issue_code`.
+//! limit per network. The limit on codes nobody used, past which an address
+//! without an account gets none, is the last one, in `issue_code`.
 //!
 //! The apps' requests ([`crate::account::app_sign_in`]) have a budget of
 //! their own per network ([`SignInGuard::count_app_attempt`]): every try
@@ -105,12 +105,11 @@ pub const REFUSALS_ALERT_AT: u32 = 100;
 pub const APP_CODES_PER_HOUR: u32 = 20;
 pub const APP_CODES_PER_DAY: u32 = 50;
 
-/// Of those, the codes to addresses without an account. Whoever signs in
-/// has one from then on, so what counts is the sign-ins nobody finished: a
-/// few when people sign up, every one in a flood of made-up addresses,
-/// which this stops before it has used up the day.
-pub const APP_NEW_ADDRESS_CODES_PER_HOUR: u32 = 10;
-pub const APP_NEW_ADDRESS_CODES_PER_DAY: u32 = 30;
+/// Of those, the codes nobody used: a few when people sign in, every one in
+/// a flood of made-up addresses, which this stops before it has used up the
+/// day.
+pub const APP_UNUSED_CODES_PER_HOUR: u32 = 10;
+pub const APP_UNUSED_CODES_PER_DAY: u32 = 30;
 
 /// The limits a deployment may set (`APP_SIGN_IN_STARTS_PER_NETWORK` and
 /// the others, docs/deploy.md), today's values when unset.
@@ -134,10 +133,10 @@ pub struct SignInLimits {
     pub app_codes_per_hour: u32,
     /// [`APP_CODES_PER_DAY`].
     pub app_codes_per_day: u32,
-    /// [`APP_NEW_ADDRESS_CODES_PER_HOUR`].
-    pub app_new_codes_per_hour: u32,
-    /// [`APP_NEW_ADDRESS_CODES_PER_DAY`].
-    pub app_new_codes_per_day: u32,
+    /// [`APP_UNUSED_CODES_PER_HOUR`].
+    pub app_unused_codes_per_hour: u32,
+    /// [`APP_UNUSED_CODES_PER_DAY`].
+    pub app_unused_codes_per_day: u32,
 }
 
 impl Default for SignInLimits {
@@ -152,18 +151,19 @@ impl Default for SignInLimits {
             token_failures_past_full: TOKEN_FAILURES_PAST_FULL,
             app_codes_per_hour: APP_CODES_PER_HOUR,
             app_codes_per_day: APP_CODES_PER_DAY,
-            app_new_codes_per_hour: APP_NEW_ADDRESS_CODES_PER_HOUR,
-            app_new_codes_per_day: APP_NEW_ADDRESS_CODES_PER_DAY,
+            app_unused_codes_per_hour: APP_UNUSED_CODES_PER_HOUR,
+            app_unused_codes_per_day: APP_UNUSED_CODES_PER_DAY,
         }
     }
 }
 
-/// Which sign-in a cap on codes to every address together stopped.
+/// Whose cap on codes to every address together stopped a sign-in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Capped {
-    /// An app's start or resend.
+    /// One of the apps' two, for a start or resend without an app check.
     App,
-    /// The web form's, for an address without an account.
+    /// The web's: the form's code for an address without an account, or an
+    /// app's start or resend with an app check.
     Web,
 }
 
@@ -183,10 +183,10 @@ pub struct RefusalCounts {
     pub tokens_by_network: u64,
     /// Tries at a token of new networks past the shared budget: served too.
     pub tokens_by_budget: u64,
-    /// Starts and resends whose code a cap on codes to every address
-    /// together stopped ([`Capped::App`]).
+    /// Codes the apps' caps on every address together stopped
+    /// ([`Capped::App`]).
     pub starts_by_cap: u64,
-    /// The web form's codes such a cap stopped ([`Capped::Web`]).
+    /// Codes the web's cap stopped ([`Capped::Web`]).
     pub web_by_cap: u64,
 }
 
@@ -264,7 +264,7 @@ pub struct SignInGuard {
     refused_many: StaffAlert,
     refusals_alert_at: u64,
     /// A cap on codes to every address together was reached, for the staff
-    /// alert: the apps', and the web form's.
+    /// alert: the apps', and the web's.
     capped_app: StaffAlert,
     capped_web: StaffAlert,
 }
@@ -495,7 +495,7 @@ impl SignInGuard {
     /// the hour's refusals reach `refusals_alert_at`, raises the staff
     /// alert.
     fn note(&self, tries: Tries, refused: Option<Bucket>, now: OffsetDateTime) {
-        let total = self.add_to_hour(now, |counts| match (tries, refused) {
+        let (_, total) = self.add_to_hour(now, |counts| match (tries, refused) {
             (_, None) => {}
             (Tries::Starts, Some(Bucket::Key)) => counts.starts_by_network += 1,
             (Tries::Starts, Some(Bucket::Overflow)) => counts.starts_by_budget += 1,
@@ -515,12 +515,15 @@ impl SignInGuard {
         self.note_capped_at(by, OffsetDateTime::now_utc());
     }
 
-    fn note_capped_at(&self, by: Capped, now: OffsetDateTime) {
-        self.add_to_hour(now, |counts| match by {
+    /// [`Self::note_capped`] at `now`, answering the counts of the hour it
+    /// ended, as they were logged.
+    fn note_capped_at(&self, by: Capped, now: OffsetDateTime) -> Option<RefusalCounts> {
+        let (ended, _) = self.add_to_hour(now, |counts| match by {
             Capped::App => counts.starts_by_cap += 1,
             Capped::Web => counts.web_by_cap += 1,
         });
         self.capped_alert(by).raise_every(CAPPED_ALERT_EVERY, now);
+        ended
     }
 
     /// Whether staff are to be told now that such a cap is reached: once per
@@ -538,8 +541,9 @@ impl SignInGuard {
 
     /// Adds to the hour's counts at `now`, and answers their
     /// [`RefusalCounts::total`] so far. When an hour with refusals has
-    /// ended, logs one line of its counts (no network, no address).
-    fn add_to_hour(&self, now: OffsetDateTime, add: impl FnOnce(&mut RefusalCounts)) -> u64 {
+    /// ended, logs one line of its counts (no network, no address), and
+    /// answers those too.
+    fn add_to_hour(&self, now: OffsetDateTime, add: impl FnOnce(&mut RefusalCounts)) -> (Option<RefusalCounts>, u64) {
         let (ended, total) = {
             let mut hour = self.refusals.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             let mut ended = None;
@@ -564,7 +568,7 @@ impl SignInGuard {
                  stopped by the caps on every address together"
             );
         }
-        total
+        (ended, total)
     }
 
     /// The refusals of the hour so far.
@@ -989,8 +993,9 @@ mod tests {
         let counts = RefusalCounts { starts_by_cap: 3, web_by_cap: 1, ..RefusalCounts::default() };
         assert_eq!(guard.refusals_this_hour(), counts);
         assert_eq!((counts.total(), guard.take_refusal_alert()), (0, None), "not among the other refusals");
-        // The next hour counts from nothing, and the day's alert is spent.
-        guard.note_capped_at(Capped::App, now + Duration::hours(1));
+        // The next hour counts from nothing, once this one's line is logged,
+        // though nothing but caps refused in it. The day's alert is spent.
+        assert_eq!(guard.note_capped_at(Capped::App, now + Duration::hours(1)), Some(counts));
         assert_eq!(guard.refusals_this_hour(), RefusalCounts { starts_by_cap: 1, ..RefusalCounts::default() });
         guard.note_capped_at(Capped::App, now + Duration::hours(23));
         assert!(!guard.take_capped_alert(Capped::App));

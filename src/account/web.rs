@@ -15,7 +15,7 @@ use serde::Deserialize;
 use tower_http::trace::TraceLayer;
 use uuid::Uuid;
 
-use crate::account::accounts::{self, Account, CodeError, IssuedCode, NewAddressBudget};
+use crate::account::accounts::{self, Account, CodeError, IssuedCode};
 use crate::account::admin;
 use crate::account::agents;
 use crate::account::app_sign_in;
@@ -1089,30 +1089,26 @@ async fn email_start(State(state): State<AppState>, headers: HeaderMap, Form(for
     // so it never outlasts the code.
     let expires =
         ((time::OffsetDateTime::now_utc() + accounts::CODE_TTL).unix_timestamp_nanos() / 1_000_000).to_string();
-    // Looked at for every address, before its code: while the codes to
-    // addresses without an account are at their limit, everybody reads the
-    // same page, and it promises a mail only to someone who has an account.
-    // So nobody waits for a mail that was never sent, and the page still
-    // tells nothing about which addresses have an account.
-    let full = match accounts::new_address_wait(&state.db, NewAddressBudget::Web).await {
-        Ok(wait) => wait.is_some(),
-        Err(error) => return internal(error),
-    };
-    let issued = match accounts::issue_code(&state.db, &email, &state.config.admin_emails).await {
-        Ok(issued) => Some(issued),
+    let (issued, full) = match accounts::issue_code(&state.db, &email, &state.config.admin_emails).await {
+        Ok(issued) => (Some(issued.code), issued.full),
         Err(CodeError::TooMany) => {
             state.sign_in_guard.forgive(&counted);
             return see_other(link("/login", Some(Notice::CodeTooMany), &[("next", &next), ("email", &email)]));
         }
-        // An address without an account, at their limit: nothing is mailed.
+        // An address without an account, while the codes to those are at
+        // their limit: nothing is mailed. The post counts against its
+        // network all the same, as one for an address with an account does.
         Err(CodeError::Busy) => {
-            state.sign_in_guard.forgive(&counted);
             app_sign_in::note_capped(&state, Capped::Web);
-            None
+            (None, true)
         }
         Err(error) => return internal(anyhow::anyhow!(error)),
     };
-    let notice = if full || issued.is_none() { Notice::CodeForAccounts } else { Notice::CodeSent };
+    // While that limit is reached everybody reads the same page, and it
+    // promises a mail only to someone who has an account. So nobody waits
+    // for a mail that was never sent, and the page tells nothing about which
+    // addresses have an account.
+    let notice = if full { Notice::CodeForAccounts } else { Notice::CodeSent };
     match issued {
         // A test account with a fixed code: its holder has the code
         // already. Logs carry no address (docs/deploy.md#logs).

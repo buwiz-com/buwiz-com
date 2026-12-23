@@ -9,9 +9,10 @@
 //!
 //! All three take JSON; the web's form posts to the first two paths stay
 //! the web's ([`crate::account::web`] tells them apart by content type).
-//! Each request has its own code ([`accounts::issue_code_as`], purpose
-//! `app_sign_in`), which works with that request only, under the web's
-//! limits and counters. A request belongs to the device that made it: the
+//! Each request has its own code ([`accounts::plan_code`], purpose
+//! `app_sign_in`), which works with that request only, under the address's
+//! five codes an hour, which the web shares, and the caps on codes to every
+//! address together. A request belongs to the device that made it: the
 //! app makes a secret, sends only its SHA-256 at the start, and must show
 //! the secret itself to resend or verify. A code lasts
 //! `APP_SIGN_IN_MINUTES` (5), and no new one is mailed for the request,
@@ -45,7 +46,7 @@ use sha2::{Digest, Sha256};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-use crate::account::accounts::{self, CODE_ATTEMPTS, CodeError, IssuedCode, NewAddressBudget, Planned, Purpose, Tried};
+use crate::account::accounts::{self, CODE_ATTEMPTS, CodeError, IssuedCode, NewAddressBudget, Purpose, Tried};
 use crate::account::guard::{Capped, SignInLimits};
 use crate::account::mail::AppCodeWords;
 use crate::account::oauth::{self, SCOPE_APP};
@@ -64,7 +65,13 @@ const BODY_LIMIT: usize = 16 * 1024;
 /// have in an hour and in a day are settings
 /// ([`SignInLimits::app_codes_per_hour`], [`SignInLimits::app_codes_per_day`]).
 const UNCHECKED_CODES: &str = "c.unchecked";
-/// The advisory lock that cap is counted and added under, so two requests
+/// Of those, the ones nobody used, with a cap of their own
+/// ([`SignInLimits::app_unused_codes_per_hour`],
+/// [`SignInLimits::app_unused_codes_per_day`]). An address's codes count
+/// whether it has an account or not, so what the next request is answered
+/// tells nothing about the last one's address.
+const UNUSED_CODES: &str = "c.unchecked AND c.consumed_at IS NULL";
+/// The advisory lock both caps are counted and added under, so two requests
 /// at once cannot both take the last place.
 const UNCHECKED_LOCK: i64 = 0x6275_7769_7a02;
 /// How long a refusal by a per-hour limit asks to wait, when the wait is
@@ -722,28 +729,19 @@ async fn app_check(state: &AppState, headers: &HeaderMap, turnstile: Option<&str
     }
 }
 
-/// What a request's code is.
-enum Code {
-    /// A random code, to mail.
-    Mail(String),
-    /// A test account's fixed code: nothing is mailed.
-    Fixed,
-}
-
-/// A code [`code_in`] stored: its row, and what it is.
-type Issued = (Uuid, Code);
+/// A code [`code_in`] stored: its row, and the code to mail, or that it is a
+/// test account's fixed one and nothing is mailed.
+type Issued = (Uuid, IssuedCode);
 
 /// The code, in the caller's transaction under the address's lock: the caps
-/// on codes to every address together, then the address's own limit
-/// ([`accounts::plan_code`]). A refusal writes nothing.
+/// on codes to every address together ([`caps_wait`]), then the address's
+/// own limit ([`accounts::plan_code`]). A refusal writes nothing.
 ///
-/// The caps are the one on codes without an app check (unless `checked`),
-/// and the one on codes to addresses without an account: the web's when
-/// `checked`, else the apps' own. Once one is reached it refuses every
-/// address alike ([`capped`]), before anybody looks whether the address has
-/// an account. So the answer is true for everyone, and tells nothing about
-/// who has one. Nothing is mailed to a test account with a fixed code
-/// (`fixed`), so no cap holds it and it takes no place in one.
+/// A cap that is reached refuses every address alike ([`capped`]), and
+/// nobody looks whether the address has an account. So the answer is true
+/// for everyone, and tells nothing about who has one. Nothing is mailed to a
+/// test account with a fixed code (`fixed`), so no cap holds it and it takes
+/// no place in one.
 ///
 /// With the code, the day's count of codes without an app check when staff
 /// are to be told now ([`half_used`]).
@@ -755,38 +753,27 @@ async fn code_in(
     fixed: bool,
 ) -> Result<(Issued, Option<i64>), Refusal> {
     let limits = &state.config.sign_in_limits;
-    let budget = if checked {
-        NewAddressBudget::Web
-    } else {
-        NewAddressBudget::Unchecked { per_hour: limits.app_new_codes_per_hour, per_day: limits.app_new_codes_per_day }
-    };
     // A look first, so a cap that is reached refuses before any lock but
     // the address's.
-    if !fixed {
-        if !checked && let Some(wait) = unchecked_wait(tx, limits).await? {
-            return Err(capped(state, wait));
-        }
-        if let Some(wait) = accounts::new_address_wait(&mut **tx, budget).await? {
-            return Err(capped(state, wait));
-        }
+    if !fixed && let Some(wait) = caps_wait(tx, limits, checked).await? {
+        return Err(capped(state, checked, wait));
     }
-    let planned = match accounts::plan_code(tx, email, &state.config.admin_emails, budget).await {
+    let (hash, code) = match accounts::plan_code(tx, email, &state.config.admin_emails).await {
         Ok(planned) => planned,
         Err(CodeError::TooMany) => return Err(Refusal::too_many(HOUR_S)),
         Err(error) => return Err(Refusal::internal(anyhow::anyhow!(error))),
     };
-    let (hash, code) = match planned {
-        Planned::Code(hash, IssuedCode::Mail(code)) => (hash, Code::Mail(code)),
-        Planned::Code(hash, IssuedCode::Fixed) => (hash, Code::Fixed),
-        // The last place went since the look above.
-        Planned::Busy(wait) => return Err(capped(state, wait)),
-    };
-    let mailed = matches!(code, Code::Mail(_));
-    if mailed && !checked {
-        // The cap again, under its lock, for the code that takes a place.
-        sqlx::query("SELECT pg_advisory_xact_lock($1)").bind(UNCHECKED_LOCK).execute(&mut **tx).await?;
-        if let Some(wait) = unchecked_wait(tx, limits).await? {
-            return Err(capped(state, wait));
+    let mailed = matches!(code, IssuedCode::Mail(_));
+    if mailed {
+        // The caps again, under their lock, for the code that takes a
+        // place: the last one may have gone since the look.
+        if checked {
+            NewAddressBudget::Web.lock(tx).await?;
+        } else {
+            sqlx::query("SELECT pg_advisory_xact_lock($1)").bind(UNCHECKED_LOCK).execute(&mut **tx).await?;
+        }
+        if let Some(wait) = caps_wait(tx, limits, checked).await? {
+            return Err(capped(state, checked, wait));
         }
     }
     let id = accounts::add_code(tx, email, hash, Purpose::AppSignIn, ttl(state), !checked, mailed).await?;
@@ -794,13 +781,22 @@ async fn code_in(
     Ok(((id, code), alert))
 }
 
-/// How long the cap on codes without an app check, every address together,
-/// is reached, or `None` while it has room ([`accounts::cap_wait`]).
-async fn unchecked_wait(
+/// How long the caps on codes to every address together hold a request, or
+/// `None` while they have room: the web's budget when it came with an app
+/// check (`checked`), else the apps' two, and of those the longer wait, so
+/// that nobody is told to come back while the other still holds.
+async fn caps_wait(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     limits: &SignInLimits,
+    checked: bool,
 ) -> sqlx::Result<Option<i64>> {
-    accounts::cap_wait(&mut **tx, UNCHECKED_CODES, limits.app_codes_per_hour, limits.app_codes_per_day).await
+    if checked {
+        return accounts::new_address_wait(tx, NewAddressBudget::Web).await;
+    }
+    let every = accounts::cap_wait(tx, UNCHECKED_CODES, limits.app_codes_per_hour, limits.app_codes_per_day).await?;
+    let unused =
+        accounts::cap_wait(tx, UNUSED_CODES, limits.app_unused_codes_per_hour, limits.app_unused_codes_per_day).await?;
+    Ok(every.max(unused))
 }
 
 /// The day's count of codes without an app check, the one just added among
@@ -828,17 +824,22 @@ async fn half_used(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, limits: &Sign
 }
 
 /// Refuses a start or resend because a cap on codes to every address
-/// together is reached, for `wait` more seconds. Counted, and staff are told
-/// ([`note_capped`]).
-fn capped(state: &AppState, wait: i64) -> Refusal {
-    tracing::warn!(wait, "in-app sign-in: the codes to every address together are at a cap; nothing is mailed");
-    note_capped(state, Capped::App);
+/// together is reached, for `wait` more seconds: the web's budget when it
+/// came with an app check (`checked`), else one of the apps' own. Counted,
+/// and staff are told ([`note_capped`]).
+fn capped(state: &AppState, checked: bool, wait: i64) -> Refusal {
+    tracing::warn!(
+        wait,
+        checked,
+        "in-app sign-in: the codes to every address together are at a cap; nothing is mailed"
+    );
+    note_capped(state, if checked { Capped::Web } else { Capped::App });
     Refusal::cannot_send(wait)
 }
 
 /// Counts a code that a cap on codes to every address together stopped, for
 /// the hourly log line, and mails staff about it, at most once a day for the
-/// apps and once for the web form.
+/// apps' caps and once for the web's.
 pub(crate) fn note_capped(state: &AppState, by: Capped) {
     state.sign_in_guard.note_capped(by);
     if state.sign_in_guard.take_capped_alert(by) {
@@ -860,45 +861,46 @@ fn capped_alert_words(by: Capped, limits: &SignInLimits) -> (&'static str, Strin
                 "The codes mailed to the apps are at a limit for all people together, so nobody is mailed one until \
                  there is room. The app says so, and when to try again. Test accounts with a fixed code still sign \
                  in.\n\n\
-                 The limits are {} codes an hour and {} a day; of those, {} an hour and {} a day to addresses without \
-                 an account. Whoever finishes a sign-in has an account and is not counted among the second any \
-                 more.\n\n\
+                 The limits are {} codes an hour and {} a day; of those, {} an hour and {} a day that nobody used. A \
+                 code somebody signed in with is not counted among the second any more.\n\n\
                  If these are people signing up, raise APP_SIGN_IN_CODES_PER_HOUR, APP_SIGN_IN_CODES_PER_DAY, \
-                 APP_SIGN_IN_NEW_ADDRESS_CODES_PER_HOUR and APP_SIGN_IN_NEW_ADDRESS_CODES_PER_DAY, as far as the \
-                 mail service's plan goes, and restart (docs/deploy.md). If nobody finishes, it is a flood: leave \
-                 them.",
+                 APP_SIGN_IN_UNUSED_CODES_PER_HOUR and APP_SIGN_IN_UNUSED_CODES_PER_DAY, as far as the mail \
+                 service's plan goes, and restart (docs/deploy.md). If nobody finishes, it is a flood: leave them.",
                 limits.app_codes_per_hour,
                 limits.app_codes_per_day,
-                limits.app_new_codes_per_hour,
-                limits.app_new_codes_per_day,
+                limits.app_unused_codes_per_hour,
+                limits.app_unused_codes_per_day,
             ),
         ),
         Capped::Web => (
             "Web sign-in: the codes to new addresses are at their limit",
             format!(
-                "The sign-in form's codes to addresses without an account are at their limit ({} an hour, {} a day), \
-                 so nobody new is mailed one until there is room. The code page says so. People who have an account \
-                 are mailed theirs as ever.",
+                "The website's codes that nobody used are at their limit ({} an hour, {} a day), so an address \
+                 without an account is mailed none until there is room. The code page says so. People who have an \
+                 account are mailed theirs as ever.\n\n\
+                 An app that sends an app check (Turnstile) is held to the same limit: while it is reached the app \
+                 says that no code can be sent right now, whoever asks.",
                 accounts::NEW_ADDRESS_CODES_PER_HOUR,
                 accounts::NEW_ADDRESS_CODES_PER_DAY,
             ),
         ),
     };
-    let last = "This is mailed at most once a day. The log has one line an hour with how many codes were stopped.";
+    let last = "This is mailed at most once a day, unless the server restarts. The log has one line an hour with how \
+                many codes were stopped.";
     (subject, format!("{first}\n\n{last}"))
 }
 
 /// Mails what [`code_in`] made: the code only, no link. A fixed code (a
 /// test account) is not mailed: its holder has it.
-async fn mail(state: &AppState, email: &str, code: &Code, words: AppCodeWords) -> Result<(), Refusal> {
+async fn mail(state: &AppState, email: &str, code: &IssuedCode, words: AppCodeWords) -> Result<(), Refusal> {
     match code {
-        Code::Mail(code) => state.mailer.send_app_sign_in_code(email, code, words).await.map_err(|error| {
+        IssuedCode::Mail(code) => state.mailer.send_app_sign_in_code(email, code, words).await.map_err(|error| {
             tracing::error!(error = ?error, "an app's sign-in code could not be mailed");
             // Not 502: Cloudflare answers a 502 with a page of its own, and
             // the app would never see this sentence.
             Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "mail_failed", "The code could not be mailed. Try again.")
         }),
-        Code::Fixed => {
+        IssuedCode::Fixed => {
             tracing::info!("an app asked a code for a test account with a fixed code: nothing is mailed");
             Ok(())
         }
@@ -928,7 +930,7 @@ async fn alert_staff(state: &AppState, count: i64) {
     let limits = &state.config.sign_in_limits;
     let subject = "In-app sign-in: half of the day's codes are used";
     let text = format!(
-        "{count} in-app sign-in requests came without an app check (Turnstile) in the last day.\n\n\
+        "{count} codes were mailed to the apps without an app check (Turnstile) in the last day.\n\n\
          Requests without one get at most {} codes an hour and {} a day, every address together. Past that the \
          app says that no code can be sent right now, and when to try again. If these are people signing up, raise \
          APP_SIGN_IN_CODES_PER_HOUR and APP_SIGN_IN_CODES_PER_DAY, as far as the mail service's plan goes, and \

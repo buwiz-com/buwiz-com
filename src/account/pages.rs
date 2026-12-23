@@ -619,21 +619,27 @@ async fn verify_page(cx: &Cx) -> Result<impl View> {
                         autofocus=(true)
                         data-code=""
                     >
-                    // The time the code has left, from when it was sent;
-                    // account.js counts it down. Only its running out is
-                    // announced, by the status line after it.
-                    <p class=(if expired { "auth-hint code-timer expired" } else { "auth-hint code-timer" }) data-expires-at=(expires_at)>
-                        icon(name: "timer")
-                        <span data-timer-text="">(code_timer_text(left))</span>
-                    </p>
-                    <p class="visually-hidden" role="status" data-timer-status=""></p>
+                    if accounts_only {
+                        // Whoever reads this may have been sent nothing, so
+                        // nothing counts down.
+                        <p class="auth-hint">icon(name: "timer") "A code works for 10 minutes."</p>
+                    } else {
+                        // The time the code has left, from when it was sent;
+                        // account.js counts it down. Only its running out is
+                        // announced, by the status line after it.
+                        <p class=(if expired { "auth-hint code-timer expired" } else { "auth-hint code-timer" }) data-expires-at=(expires_at.clone())>
+                            icon(name: "timer")
+                            <span data-timer-text="">(code_timer_text(left))</span>
+                        </p>
+                        <p class="visually-hidden" role="status" data-timer-status=""></p>
+                    }
                     <button class="btn btn-solid auth-submit" type="submit">"Sign in" icon(name: "arrow_forward")</button>
                 </form>
                 <form class=(if expired { "auth-resend due" } else { "auth-resend" }) method="post" action="/auth/email/start">
                     <input type="hidden" name="next" value=(next)>
                     <input type="hidden" name="email" value=(email)>
                     human_check()
-                    <span>"No code? Check spam, or"</span>
+                    <span>(if accounts_only { "Have an account and no code? Check spam, or" } else { "No code? Check spam, or" })</span>
                     <button class="auth-link" type="submit">"send a new one"</button>
                 </form>
                 <p class="auth-switch"><a href=(restart)>"Use a different email"</a></p>

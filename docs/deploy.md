@@ -1055,15 +1055,15 @@ restart (`sudo systemctl restart buwiz.service`) and no release:
 | `SIGN_IN_REFUSALS_ALERT_AT` | 100 | 1 to 10,000,000 | Refusals by the four sign-in limits above, plus tries at a token past the two counts above, in an hour at which staff are mailed (at most once an hour) |
 | `APP_SIGN_IN_CODES_PER_HOUR` | 20 | 1 to 1,000,000 | Codes mailed to the apps in an hour, every address together ([below](#how-many-codes-the-apps-may-have)) |
 | `APP_SIGN_IN_CODES_PER_DAY` | 50 | 1 to 1,000,000 | The same in 24 hours |
-| `APP_SIGN_IN_NEW_ADDRESS_CODES_PER_HOUR` | 10 | 1 to 1,000,000 | Of those, the codes in an hour to addresses without an account |
-| `APP_SIGN_IN_NEW_ADDRESS_CODES_PER_DAY` | 30 | 1 to 1,000,000 | The same in 24 hours |
+| `APP_SIGN_IN_UNUSED_CODES_PER_HOUR` | 10 | 1 to 1,000,000 | Of those, the codes of an hour that nobody signed in with |
+| `APP_SIGN_IN_UNUSED_CODES_PER_DAY` | 30 | 1 to 1,000,000 | The same in 24 hours |
 
 Every hour with refusals, the log has one line (`tries refused in the
 last hour`) with how many starts and tries at a code were refused by a
 network's limit and by the shared budget, how many tries at a token came
 past the counts (served, never refused), and how many codes the caps on
-every address together stopped (`starts_by_cap` in the apps, `web_by_cap`
-on the web form). Many refusals by a
+every address together stopped (`starts_by_cap` by the apps' caps,
+`web_by_cap` by the web's). Many refusals by a
 network's limit near a filing deadline can be a carrier's range being
 squeezed: raise the per-network settings and restart. The line is
 written at the first try after the hour ends.
@@ -1085,15 +1085,15 @@ service's plan sends sets them. Every code is a mail, the website's too,
 and a sign-in on a further device mails a notice as well, so give the apps
 at most half of what the plan sends in a day:
 
-| The plan sends | `…PER_HOUR` | `…PER_DAY` | `…NEW_ADDRESS…PER_HOUR` | `…NEW_ADDRESS…PER_DAY` |
+| The plan sends | `…CODES_PER_HOUR` | `…CODES_PER_DAY` | `…UNUSED_CODES_PER_HOUR` | `…UNUSED_CODES_PER_DAY` |
 |---|---|---|---|---|
 | 100 a day | 20 | 50 | 10 | 30 |
 | 50,000 a month (about 1,600 a day) | 200 | 800 | 100 | 300 |
 
 The first line is the default. Staff are mailed once a day when half of
-the day's codes are used, and once a day when a cap is reached: when those
-are people signing up, raise the settings, as far as the plan goes, and
-restart.
+the day's codes are used, and once a day when a cap is reached (that one is
+remembered in memory: a restart starts it again). When those are people
+signing up, raise the settings, as far as the plan goes, and restart.
 
 The release before it (at 16) refuses to start on a database at 17.
 

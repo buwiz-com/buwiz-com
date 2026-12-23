@@ -259,7 +259,7 @@ async fn an_admin_emails_address_never_signs_in_with_one(db: PgPool) {
     set_code(&site, &admin, reviewer, CODE).await;
     // The address is put in ADMIN_EMAILS later.
     let listed = Site::with_admins(site.db.clone(), &[REVIEWER]);
-    let issued = buwiz_cloud::accounts::issue_code(&listed.db, REVIEWER, &[REVIEWER.to_owned()]).await.unwrap();
+    let issued = buwiz_cloud::accounts::issue_code(&listed.db, REVIEWER, &[REVIEWER.to_owned()]).await.unwrap().code;
     assert!(matches!(issued, buwiz_cloud::accounts::IssuedCode::Mail(_)), "{issued:?}");
     assert_eq!(practice(&listed, reviewer).await, Some(false));
     assert_eq!(practice(&site, reviewer).await, Some(true));

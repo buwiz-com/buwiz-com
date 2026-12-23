@@ -310,12 +310,15 @@ pub async fn issue_code(
 ) -> Result<String, CodeError> {
     let mut tx = db.begin().await?;
     accounts::lock_address(&mut tx, email).await?;
-    match accounts::plan_code(&mut tx, email, admin_emails, accounts::NewAddressBudget::Copy).await? {
-        accounts::Planned::Busy(_) => return Err(CodeError::Busy),
-        // Never a fixed code: whoever turns a copy on must read the new
-        // address's mailbox, as with a deletion code.
-        accounts::Planned::Code(_, accounts::IssuedCode::Fixed)
-        | accounts::Planned::Code(_, accounts::IssuedCode::Mail(_)) => {}
+    // Only for the address's five an hour. The code is the copy's own, never
+    // a fixed one: whoever turns a copy on must read the new address's
+    // mailbox, as with a deletion code.
+    accounts::plan_code(&mut tx, email, admin_emails).await?;
+    if !accounts::has_account(&mut tx, email).await?
+        && accounts::budget_wait(&mut tx, accounts::NewAddressBudget::Copy).await?.is_some()
+    {
+        tracing::warn!("TIN copy: codes for addresses without an account are at their limit; nothing is mailed");
+        return Err(CodeError::Busy);
     }
     let code = format!("{:06}", rand::rng().random_range(0..1_000_000));
     let id = accounts::add_code(

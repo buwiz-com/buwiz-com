@@ -324,8 +324,8 @@ do not know.
 
 The app must:
 
-- **Connect only to BIR's hosts**: BIR's dispatcher (HTTPS and HTTP, on a
-  primary and a backup host) and its SFTP upload server. The list is in the
+- **Connect only to BIR's hosts**: BIR's dispatcher (HTTPS, on a primary
+  and a backup host) and its SFTP upload server. The list is in the
   private BIR relay files. The v1 reference client hard-codes it and
   refuses anything else with `refused`. This keeps the server from using a
   taxpayer's computer as a general proxy. v2 apps take the list from the
@@ -337,8 +337,8 @@ The app must:
 
 What the server does over the pipe:
 
-1. Asks BIR's dispatcher for the upload server and its login, trying HTTPS
-   first, then HTTP, on the primary host, then the backup.
+1. Asks BIR's dispatcher for the upload server and its login, over HTTPS
+   only, on the primary host, then the backup.
 2. Unwraps the upload server and login on the server side.
 3. Checks the upload host against its own list.
 4. Runs SSH to it, refusing any host key that is not pinned.

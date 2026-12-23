@@ -32,6 +32,11 @@ use crate::account::tin::Tin;
 use crate::filing::submissions;
 use crate::uptime::keys::MANILA;
 
+/// How old a mail's `Date` may be when the mail server accepts the mail
+/// (D44): its sender tries again for some days when a mail does not get
+/// through.
+const MAX_AGE: Duration = Duration::days(7);
+
 /// What a push's raw mail reads as.
 pub enum Answer {
     /// D44 accepted it: a candidate signature verified.
@@ -405,7 +410,7 @@ pub async fn check(
     let Some(date) = parsed.date() else { return Answer::NotBir };
     let date = date.to_timestamp();
     let accepted = received_at.unix_timestamp();
-    if date < accepted - 2 * 86_400 || date > accepted + 3_600 {
+    if date < accepted - MAX_AGE.whole_seconds() || date > accepted + 3_600 {
         return Answer::NotBir;
     }
 

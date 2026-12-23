@@ -24,6 +24,37 @@ fn site_with(db: &PgPool, setting: TinMail) -> Site {
     Site::with_config(db.clone(), move |config| config.tin_mail = setting)
 }
 
+/// An approved row of the account: branch `code` of `root`.
+async fn add_branch(db: &PgPool, account: Uuid, root: &str, code: &str) -> Uuid {
+    sqlx::query_scalar(
+        "INSERT INTO tin_claims (account_id, kind, tin_root, branch_code, registered_name, status, decided_at, verified_by)
+         VALUES ($1, 'business', $2, $3, 'Juan', 'approved', now(), 'staff') RETURNING id",
+    )
+    .bind(account)
+    .bind(root)
+    .bind(code)
+    .fetch_one(db)
+    .await
+    .unwrap()
+}
+
+/// A return for 1601C of November 2026, sent for the row `claim` two hours
+/// ago with its TIN's own address in it.
+async fn add_return(db: &PgPool, claim: Uuid) {
+    sqlx::query(
+        "INSERT INTO submissions (account_id, claim_id, form_type, period, filename, xml_sha256, status,
+             sending_since, sent_at)
+         SELECT c.account_id, c.id, '1601Cv2018', '112026',
+                c.tin_root || c.branch_code || '-1601Cv2018-112026#' || c.tin_root || '@buwiz.com#.xml',
+                decode('aa', 'hex'), 'sent', now() - interval '2 hours', now() - interval '2 hours'
+         FROM tin_claims c WHERE c.id = $1",
+    )
+    .bind(claim)
+    .execute(db)
+    .await
+    .unwrap();
+}
+
 /// A BIR letter for 1601C of November 2026 with the text `text`, which came
 /// `hours` ago.
 async fn letter(db: &PgPool, claim_id: Uuid, hours: i32, text: &str) -> Uuid {
@@ -34,8 +65,9 @@ async fn letter(db: &PgPool, claim_id: Uuid, hours: i32, text: &str) -> Uuid {
         "INSERT INTO tin_confirmations
            (id, claim_id, delivery_id, signature, raw_nonce, raw_ciphertext, file_name, form_type, period,
             bir_received_at, received_at, signing_domain, size_bytes, created_at)
-         SELECT $1, $2, $3, $4, $5, $6, '', '1601Cv2018', '112026', t.at, t.at, 'bir.gov.ph', $7, t.at
-         FROM (SELECT now() - make_interval(hours => $8) AS at) t",
+         SELECT $1, c.id, $3, $4, $5, $6, c.tin_root || c.branch_code || '-1601Cv2018-112026.xml', '1601Cv2018',
+                '112026', t.at, t.at, 'bir.gov.ph', $7, t.at
+         FROM tin_claims c, (SELECT now() - make_interval(hours => $8) AS at) t WHERE c.id = $2",
     )
     .bind(id)
     .bind(claim_id)
@@ -74,6 +106,16 @@ async fn page(site: &Site, path: &str, cookie: &str) -> String {
     let response = site.get(path, cookie).await;
     assert_eq!(response.status(), StatusCode::OK, "{path}");
     text(response).await
+}
+
+/// How a letter's row begins in the list.
+fn row(id: Uuid) -> String {
+    format!(r#"id="letter-{id}""#)
+}
+
+/// The letters a page lists, from the top.
+fn listed(html: &str) -> Vec<Uuid> {
+    html.split(r#"id="letter-"#).skip(1).map(|rest| rest[..36].parse().unwrap()).collect()
 }
 
 async fn reads(db: &PgPool) -> i64 {
@@ -145,14 +187,56 @@ async fn another_persons_box_and_letter_are_not_there(db: PgPool) {
     let (ana, _) = site.person("ana@example.test").await;
     let (ben, cookie) = site.person("ben@example.test").await;
     let claim = add_claim(&db, ana, ROOT, "approved").await;
-    add_claim(&db, ben, LENT_ROOT, "approved").await;
-    let id = letter(&db, claim, 1, TEXT).await;
-    for path in [format!("/mail/{claim}"), format!("/mail?letter={id}"), "/mail/nothing".to_owned()] {
-        assert_eq!(site.get(&path, &cookie).await.status(), StatusCode::NOT_FOUND, "{path}");
+    let own = add_claim(&db, ben, LENT_ROOT, "approved").await;
+    let hers = letter(&db, claim, 1, TEXT).await;
+    let his = letter(&db, own, 1, TEXT).await;
+    let said = |here: &str, line: &str| format!(r#"<p class="mail-lost" data-here="{here}">{line}</p>"#);
+    let (no_letter, no_box) = ("This letter is no longer here.", "This mail box is no longer here.");
+    let own_box = format!("/mail/{own}");
+    for (path, line) in [
+        (format!("/mail?letter={hers}"), said("/mail", no_letter)),
+        (format!("{own_box}?q=1601c&letter={hers}"), said(&format!("{own_box}?q=1601c"), no_letter)),
+        (format!("/mail/{claim}"), said("/mail", no_box)),
+        (format!("/mail/{claim}?letter={hers}"), said("/mail", no_box)),
+        ("/mail/nothing".to_owned(), said("/mail", no_box)),
+    ] {
+        let response = site.get(&path, &cookie).await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
+        assert!(header_of(&response, "content-security-policy").contains("default-src 'none'"), "{path}");
+        // Ben's own page, with a line, and none of his letters in its place.
+        let html = text(response).await;
+        for words in [&line, "000222111@buwiz.com", &row(his), "Pick a letter"] {
+            assert!(html.contains(words), "{path}: {words}");
+        }
+        assert!(!html.contains(&row(hers)) && !html.contains("000-123-453"), "{path}");
     }
     assert_eq!(reads(&db).await, 0);
     // A value that says nothing is as if it were not there.
     page(&site, "/mail?letter=x&before=x&branch=x&waiting=x", &cookie).await;
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_box_that_is_gone_is_said_where_none_is_left_too(db: PgPool) {
+    let site = site_with(&db, TinMail::On);
+    let (_, cookie) = site.person("firm@example.test").await;
+    let response = site.get(&format!("/mail/{}", Uuid::new_v4()), &cookie).await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let html = text(response).await;
+    assert!(html.contains("This mail box is no longer here.") && html.contains("Open My TINs"));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn my_tins_leads_to_the_boxes_there_are(db: PgPool) {
+    let site = site_with(&db, TinMail::On);
+    let (pia, cookie) = site.person("pia@example.test").await;
+    let real = add_claim(&db, pia, ROOT, "approved").await;
+    let link = |claim: Uuid| format!(r#"href="/mail/{claim}""#);
+    assert!(page(&site, "/tins", &cookie).await.contains(&link(real)));
+    // A practice account has the box of its test TIN alone.
+    make_practice(&db, pia).await;
+    let test = add_test_tin(&db, pia, "000000000", "00000").await;
+    let html = page(&site, "/tins", &cookie).await;
+    assert!(html.contains(&link(test)) && !html.contains(&link(real)));
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -286,15 +370,90 @@ async fn fifty_letters_a_page_and_then_the_older_ones(db: PgPool) {
     for hours in 1..=51 {
         ids.push(letter(&db, claim, hours, TEXT).await);
     }
-    let row = |id: &Uuid| format!(r#"id="letter-{id}""#);
-    let html = page(&site, "/mail", &cookie).await;
-    assert!(html.contains(&row(&ids[49])) && !html.contains(&row(&ids[50])));
-    assert!(!html.contains("Letters stay here for 400 days."));
-    let (_, link) = html.split_once(r#"class="mail-older" href=""#).expect("a link to the older letters");
+    // They got here in the opposite order: the page goes by the BIR's time.
+    sqlx::query("UPDATE tin_confirmations SET created_at = now() - interval '52 hours' + (now() - created_at)")
+        .execute(&db)
+        .await
+        .unwrap();
+    let first = page(&site, "/mail", &cookie).await;
+    assert_eq!(listed(&first), ids[..50]);
+    assert!(!first.contains("Letters stay here for 400 days."));
+    let (_, link) = first.split_once(r#"class="mail-older" href=""#).expect("a link to the older letters");
     let link = link[..link.find('"').unwrap()].replace("&amp;", "&");
-    let html = page(&site, &link, &cookie).await;
-    assert!(html.contains(&row(&ids[50])) && !html.contains(&row(&ids[49])));
-    assert!(html.contains("Letters stay here for 400 days."));
+    let second = page(&site, &link, &cookie).await;
+    assert_eq!(listed(&second), ids[50..]);
+    assert!(second.contains("Letters stay here for 400 days."));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_branch_lists_its_own_letters_and_keeps_the_search(db: PgPool) {
+    let site = site_with(&db, TinMail::On);
+    let (ana, cookie) = site.person("ana@example.test").await;
+    let (head, cebu) = (add_branch(&db, ana, ROOT, "00000").await, add_branch(&db, ana, ROOT, "00003").await);
+    let (newest, older) = (letter(&db, head, 1, TEXT).await, letter(&db, cebu, 2, TEXT).await);
+    for (query, letters) in [
+        ("", vec![newest, older]),
+        ("?branch=00000", vec![newest]),
+        ("?branch=00003", vec![older]),
+        ("?branch=00003&q=1601c", vec![older]),
+        ("?q=branch+00003", vec![older]),
+        ("?q=000-123-453-00003", vec![older]),
+    ] {
+        assert_eq!(listed(&page(&site, &format!("/mail{query}"), &cookie).await), letters, "{query}");
+    }
+    let html = page(&site, "/mail?q=1601c", &cookie).await;
+    // The filter over the letters keeps the search; the list of boxes, where
+    // a person starts anew, does not.
+    for link in [r#"href="/mail?q=1601c""#, r#"href="/mail?branch=00003&amp;q=1601c""#, r#"href="/mail?branch=00003""#]
+    {
+        assert!(html.contains(link), "{link}");
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_letter_for_a_branch_on_no_account_says_that_branch(db: PgPool) {
+    let site = site_with(&db, TinMail::On);
+    let (ana, cookie) = site.person("ana@example.test").await;
+    let claim = add_claim(&db, ana, ROOT, "approved").await;
+    let id = letter(&db, claim, 1, TEXT).await;
+    let other = letter(&db, claim, 2, TEXT).await;
+    sqlx::query("UPDATE tin_confirmations SET file_name = $1 WHERE id = $2")
+        .bind(format!("{ROOT}00007-1601Cv2018-112026.xml"))
+        .bind(id)
+        .execute(&db)
+        .await
+        .unwrap();
+    let html = page(&site, &format!("/mail?letter={id}"), &cookie).await;
+    assert!(html.contains("Branch 00007") && html.contains("000-123-453-00007"));
+    assert!(!html.contains("000-123-453-00000"));
+    for search in ["branch+00007", "000-123-453-00007", "00012345300007"] {
+        assert_eq!(listed(&page(&site, &format!("/mail?q={search}"), &cookie).await), [id], "{search}");
+    }
+    assert_eq!(listed(&page(&site, "/mail?q=head+office", &cookie).await), [other]);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_return_without_a_letter_is_named_in_its_own_box(db: PgPool) {
+    let site = site_with(&db, TinMail::On);
+    let (ana, cookie) = site.person("ana@example.test").await;
+    let waits = add_claim(&db, ana, ROOT, "approved").await;
+    let other = add_claim(&db, ana, LENT_ROOT, "approved").await;
+    let id = letter(&db, waits, 3, TEXT).await;
+    add_return(&db, waits).await;
+    let strip = "1 return has no letter yet";
+    for (path, there) in [
+        ("/mail".to_owned(), true),
+        (format!("/mail/{waits}"), true),
+        (format!("/mail/{other}"), false),
+        ("/mail?q=000-123-453-00000".to_owned(), true),
+        ("/mail?q=2550q".to_owned(), false),
+    ] {
+        assert_eq!(page(&site, &path, &cookie).await.contains(strip), there, "{path}");
+    }
+    let html = page(&site, &format!("/mail/{waits}?waiting=1"), &cookie).await;
+    assert!(html.contains("Back to the letters") && html.contains("1601C Nov 2026"));
+    assert!(listed(&html).is_empty());
+    assert_eq!(listed(&page(&site, &format!("/mail/{waits}"), &cookie).await), [id]);
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -302,10 +461,27 @@ async fn a_search_finds_a_name_a_form_and_a_time(db: PgPool) {
     let site = site_with(&db, TinMail::On);
     let (ana, cookie) = site.person("ana@example.test").await;
     let claim = add_claim(&db, ana, ROOT, "approved").await;
-    let row = format!(r#"id="letter-{}""#, letter(&db, claim, 1, TEXT).await);
-    for search in ["juan", "000-123", "1601c", "november+2026"] {
+    let row = row(letter(&db, claim, 1, TEXT).await);
+    for search in ["juan", "000-123", "000-123-453-00000", "00012345300000", "1601c", "november+2026"] {
         assert!(page(&site, &format!("/mail?q={search}"), &cookie).await.contains(&row), "{search}");
     }
     let html = page(&site, "/mail?q=2550Q", &cookie).await;
     assert!(html.contains("Nothing found") && !html.contains(&row));
+    // A computer has no field for the search: a line says it, and ends it.
+    assert!(html.contains("Letters with “2550Q”") && html.contains(r#"<a href="/mail">Show all</a>"#));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_tin_searched_for_without_a_script_is_on_the_screen(db: PgPool) {
+    let site = site_with(&db, TinMail::On);
+    let (ana, cookie) = site.person("ana@example.test").await;
+    add_claim(&db, ana, ROOT, "approved").await;
+    add_claim(&db, ana, LENT_ROOT, "approved").await;
+    // The list of boxes stands behind a button on a small screen.
+    let opened = |html: &str| {
+        let (_, rest) = html.split_once(r#"<details class="mail-whose""#).unwrap();
+        rest[..rest.find('>').unwrap()].contains(" open")
+    };
+    assert!(!opened(&page(&site, "/mail", &cookie).await));
+    assert!(opened(&page(&site, "/mail?find=000-222", &cookie).await));
 }

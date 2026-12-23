@@ -298,22 +298,38 @@ async fn an_ended_grant_is_not_found(db: PgPool) {
     let site = site_with(&db, TinMail::On);
     let shared = Shared::new(&site).await;
     let token = app_token(&db, shared.owner).await;
-    // The firm left; then, the grant whole again, the firm's row ended.
-    for (end, again) in [
+    // Each end in turn, and the share whole again after it.
+    for (why, id, end, again) in [
         (
-            "UPDATE claim_grants SET left_at = now() WHERE grantee_claim_id = $1",
-            "UPDATE claim_grants SET left_at = NULL WHERE grantee_claim_id = $1",
+            "the owner took the share back",
+            shared.grant,
+            "UPDATE claim_grants SET revoked_at = now() WHERE id = $1",
+            "UPDATE claim_grants SET revoked_at = NULL WHERE id = $1",
         ),
         (
+            "the firm left",
+            shared.grant,
+            "UPDATE claim_grants SET left_at = now() WHERE id = $1",
+            "UPDATE claim_grants SET left_at = NULL WHERE id = $1",
+        ),
+        (
+            "the firm's row ended",
+            shared.firm_row,
             "UPDATE tin_claims SET status = 'removed', removed_at = now(), verified_by = 'staff' WHERE id = $1",
             "UPDATE tin_claims SET status = 'unverified', removed_at = NULL, verified_by = NULL WHERE id = $1",
         ),
+        (
+            "the owner's row ended",
+            shared.owner_row,
+            "UPDATE tin_claims SET status = 'removed', removed_at = now() WHERE id = $1",
+            "UPDATE tin_claims SET status = 'approved', removed_at = NULL WHERE id = $1",
+        ),
     ] {
-        sqlx::query(end).bind(shared.firm_row).execute(&db).await.unwrap();
+        sqlx::query(end).bind(id).execute(&db).await.unwrap();
         for on in [true, false] {
-            assert_eq!(put(&site, &token, &shared.api_path(), on).await.0, 404, "{end}");
+            assert_eq!(put(&site, &token, &shared.api_path(), on).await.0, 404, "{why}");
         }
-        sqlx::query(again).bind(shared.firm_row).execute(&db).await.unwrap();
+        sqlx::query(again).bind(id).execute(&db).await.unwrap();
     }
     assert!(audit_lines(&db).await.is_empty());
     assert_eq!(put(&site, &token, &shared.api_path(), true).await.0, 200);

@@ -382,8 +382,8 @@ async fn the_header_checks_refuse_other_mails(db: PgPool) {
     let mut cases: Vec<Case> = vec![
         ("from-other", set("From", "other@bir.gov.ph"), SIGNED.to_vec()),
         ("to-other", set("To", "999999999@buwiz.com"), SIGNED.to_vec()),
-        ("date-old", set("Date", &rfc2822(at - Duration::days(3))), SIGNED.to_vec()),
-        ("date-ahead", set("Date", &rfc2822(at + Duration::hours(2))), SIGNED.to_vec()),
+        ("date-old", set("Date", &rfc2822(at - Duration::days(7) - Duration::minutes(1))), SIGNED.to_vec()),
+        ("date-ahead", set("Date", &rfc2822(at + Duration::minutes(70))), SIGNED.to_vec()),
     ];
     // Two From, two To, a To with two addresses, two Content-Type.
     let mut two_from = base.clone();
@@ -399,6 +399,13 @@ async fn the_header_checks_refuse_other_mails(db: PgPool) {
     for (test, headers, signed) in &cases {
         let (status, code) = error_code(push_signed_mail(&site, test, headers, signed).await).await;
         assert_eq!((status, code.as_str()), (StatusCode::UNPROCESSABLE_ENTITY, "not_bir"), "{test}");
+    }
+    // The oldest and the newest Date that count.
+    for (test, date) in
+        [("date-oldest", at - Duration::days(7) + Duration::minutes(5)), ("date-newest", at + Duration::minutes(55))]
+    {
+        let response = push_signed_mail(&site, test, &set("Date", &rfc2822(date)), &SIGNED).await;
+        assert_eq!(response.status(), StatusCode::CREATED, "{test}");
     }
 }
 
@@ -1856,6 +1863,40 @@ async fn a_multipart_mixed_mail_reads_the_plain_part_even_after_the_html_part(db
     assert_eq!(response.status(), StatusCode::CREATED);
     let id = confirmation_id(response).await;
     assert_eq!(named_ticket(&site.db, id).await, Some(jti));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_mail_with_an_html_part_alone_is_read_as_its_text(db: PgPool) {
+    let site = Site::with_bir_mail_config(db.clone(), key_source(), |config| config.tin_mail = TinMail::On);
+    let (ana, cookie) = site.person("ana@example.test").await;
+    add_branch(&site.db, ana, ROOT, "00001").await;
+    let paragraphs: String = good_body().lines().map(|line| format!("<p>{line}</p>")).collect();
+    let headers: Vec<(&'static str, String)> = base_headers(OffsetDateTime::now_utc())
+        .into_iter()
+        .map(
+            |(name, value)| {
+                if name == "Content-Type" { (name, "text/html; charset=utf-8".to_owned()) } else { (name, value) }
+            },
+        )
+        .collect();
+    let body = format!("<html><body>{paragraphs}</body></html>");
+    let mail = sign_rsa(&mail_of(&headers, &body), "bir.gov.ph", &SIGNED, false);
+    let response = push_mail(&site, "html", &mail).await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let id = confirmation_id(response).await;
+    let row: (Option<String>, Option<String>, Option<OffsetDateTime>) =
+        sqlx::query_as("SELECT form_type, period, bir_received_at FROM tin_confirmations WHERE id = $1")
+            .bind(id)
+            .fetch_one(&site.db)
+            .await
+            .unwrap();
+    assert_eq!(row, (Some("1601Cv2018".to_owned()), Some("102026".to_owned()), Some(receipt())));
+    // Its page shows the lines, and no tag of the mail's.
+    let page = text(site.get(&format!("/mail?letter={id}&original=1"), &cookie).await).await;
+    for line in good_body().lines() {
+        assert!(page.contains(line), "{line}");
+    }
+    assert!(!page.contains("&lt;p"), "a tag");
 }
 
 #[sqlx::test(migrations = "./migrations")]

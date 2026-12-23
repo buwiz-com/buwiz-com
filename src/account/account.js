@@ -660,7 +660,28 @@ document.documentElement.classList.add("js");
     const part = (name, from = page) => from.querySelector(`[data-mail-part="${name}"]`);
     const cards = () => Array.from(page.querySelectorAll(".mail-card"));
     const cardLink = (card) => card.querySelector("a");
+    const rows = () => page.querySelectorAll("a.mail-row");
+
+    // The list a letter's address belongs to: the address without the letter.
+    function listOf(address) {
+      const url = new URL(address, window.location.href);
+      url.hash = "";
+      url.searchParams.delete("letter");
+      url.searchParams.delete("original");
+      return url.href;
+    }
+    const hasLetter = () => new URLSearchParams(window.location.search).has("letter");
+
+    // What was asked for is gone: from here on the address is that of the list
+    // on the screen, which a step back from a letter leads to.
+    const gone = page.querySelector(".mail-lost[data-here]");
+    if (gone) history.replaceState(null, "", gone.dataset.here);
+
     let turn = 0;
+    // The list on the screen; none while the box of another card comes in.
+    let shown = listOf(window.location.href);
+    // Whether the next "popstate" is this page's own step back to its list.
+    let closing = false;
 
     function setCurrent(links, current) {
       for (const link of links) {
@@ -717,6 +738,7 @@ document.documentElement.classList.add("js");
         for (const button of next.querySelectorAll("button[data-copy]")) copier(button);
         wire(next);
       }
+      if (names.includes("list")) shown = listOf(url);
       page.className = freshPage.className;
       takeCounts(fresh);
       settle();
@@ -752,19 +774,35 @@ document.documentElement.classList.add("js");
       );
     }
 
+    // The letter for an address, and its list where that is another one: the
+    // letter after the last of a list stands in the next.
+    function loadLetter(url) {
+      return load(url, listOf(url) === shown ? ["letter"] : BOX_PARTS);
+    }
+
+    // The letter of the address is on the screen: its row is the open one,
+    // and reading starts at its heading.
+    function startLetter() {
+      const letter = part("letter");
+      const id = letter.querySelector(".mail-paper").dataset.paper;
+      letter.scrollTop = 0;
+      const lost = page.querySelector(".mail-lost");
+      if (lost) lost.remove();
+      showRead(id);
+      setCurrent(rows(), rowOf(id));
+      letter.querySelector("[data-mail-heading]").focus({ preventScroll: true });
+    }
+
+    // One step back in the browser leads from a letter to its list, however
+    // many letters were read in between.
     function openLetter(url, next) {
-      load(url, ["letter"]).then(
+      loadLetter(url).then(
         (done) => {
           if (!done) return;
-          if (next) history.replaceState(null, "", url);
-          else history.pushState(null, "", url);
-          const letter = part("letter");
-          letter.classList.toggle("mail-still", next);
-          letter.scrollTop = 0;
-          const id = letter.querySelector(".mail-paper").dataset.paper;
-          showRead(id);
-          setCurrent(page.querySelectorAll("a.mail-row"), rowOf(id));
-          letter.querySelector("[data-mail-heading]").focus({ preventScroll: true });
+          if (hasLetter()) history.replaceState(history.state, "", url);
+          else history.pushState({ list: listOf(window.location.href) }, "", url);
+          part("letter").classList.toggle("mail-still", next);
+          startLetter();
         },
         () => window.location.assign(url),
       );
@@ -773,10 +811,14 @@ document.documentElement.classList.add("js");
     function closeLetter() {
       const letter = part("letter");
       const paper = letter && letter.querySelector(".mail-paper");
-      if (!paper) return;
-      const url = new URL(paper.querySelector("[data-mail-close]").href);
-      url.hash = "";
-      history.replaceState(null, "", url);
+      if (!paper || !shown) return;
+      const list = listOf(paper.querySelector("[data-mail-close]").href);
+      if (history.state && history.state.list === list) {
+        closing = true;
+        history.back();
+      } else {
+        history.replaceState(null, "", list);
+      }
       turn += 1;
       const row = rowOf(paper.dataset.paper);
       const nothing = element("div", "mail-nothing");
@@ -786,7 +828,7 @@ document.documentElement.classList.add("js");
       letter.className = "mail-letter no-letter";
       letter.replaceChildren(nothing);
       page.classList.remove("mail-opened");
-      setCurrent(page.querySelectorAll("a.mail-row"), null);
+      setCurrent(rows(), null);
       settle();
       if (row) row.focus({ preventScroll: phone.matches });
     }
@@ -810,12 +852,19 @@ document.documentElement.classList.add("js");
       return cards().find((card) => cardLink(card).hasAttribute("aria-current"));
     }
 
-    // The box of a card: its list takes the place of the one before.
-    function chooseCard(card) {
+    function markCard(card) {
       const all = cards();
-      const url = cardLink(card).href;
       setCurrent(all.map(cardLink), cardLink(card));
       page.querySelectorAll(".mail-dots span").forEach((dot, at) => dot.classList.toggle("on", all[at] === card));
+    }
+
+    // The box of a card: its list takes the place of the one before, whose
+    // letters take no more presses.
+    function chooseCard(card) {
+      const url = cardLink(card).href;
+      markCard(card);
+      shown = "";
+      part("list").inert = true;
       load(url, BOX_PARTS).then(
         (done) => {
           if (!done) return;
@@ -938,15 +987,30 @@ document.documentElement.classList.add("js");
       },
       true,
     );
+    // Back and forward. What is on the screen already stays: the list with
+    // its place in it, and the focus goes where the person was.
     window.addEventListener("popstate", () => {
-      load(window.location.href, BOX_PARTS).then(
+      if (closing) {
+        closing = false;
+        return;
+      }
+      const left = page.classList.contains("mail-opened") && page.querySelector(".mail-paper");
+      loadLetter(window.location.href).then(
         (done) => {
           if (!done) return;
           const card = cards().find((card) => new URL(cardLink(card).href).pathname === window.location.pathname);
-          if (!card) return;
-          setCurrent(cards().map(cardLink), cardLink(card));
-          page.querySelectorAll(".mail-dots span").forEach((dot, at) => dot.classList.toggle("on", cards()[at] === card));
-          toCard(card, "auto");
+          if (card && card !== currentCard()) {
+            markCard(card);
+            toCard(card, "auto");
+          }
+          if (hasLetter()) {
+            startLetter();
+            return;
+          }
+          const paper = page.querySelector(".mail-paper");
+          setCurrent(rows(), paper && rowOf(paper.dataset.paper));
+          const row = left && rowOf(left.dataset.paper);
+          if (row) row.focus({ preventScroll: phone.matches });
         },
         () => window.location.reload(),
       );

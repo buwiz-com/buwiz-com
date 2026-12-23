@@ -261,9 +261,10 @@ list is as anyone's. Clearing the code lets the account send again.
 **Its Mail holds test letters only.** With `TIN_MAIL` at `test`, `staff` or
 `on` the account has Mail, in the app and on the website, with the box of
 its test TIN: 000-000-000 or 111-111-114, added by an Admin. No other TIN's
-letters show there, and the account is given no address in any position of
-`TIN_MAIL`. While that is not `off`, the server keeps three letters in the
-box (`src/filing/test_letters.rs`); each says that Buwiz made it. It looks
+letters show there. The box names that TIN's address; the account's TIN
+list has no `confirmation_email` in any position of `TIN_MAIL`. While that
+is not `off`, the server keeps three letters in the box
+(`src/filing/test_letters.rs`); each says that Buwiz made it. It looks
 when it starts and every hour, so a new test TIN has its letters within the
 hour. They end after 400 days as every letter does, and are then written
 anew. The mail of `TIN_TEST_SENDER` to the TIN's address comes there too

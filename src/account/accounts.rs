@@ -10,7 +10,7 @@ use crate::account::roles;
 use crate::base::crypto;
 
 pub const CODE_TTL: Duration = Duration::minutes(10);
-const CODES_PER_HOUR: i64 = 5;
+pub(crate) const CODES_PER_HOUR: i64 = 5;
 /// How many of the web's codes may stay unused ([`UNUSED`]), those to every
 /// address together, in an hour and in a day, before an address without an
 /// account gets no more. Whoever gets past the form's other checks
@@ -21,12 +21,6 @@ pub(crate) const NEW_ADDRESS_CODES_PER_DAY: u32 = 60;
 /// The advisory lock they are counted and added under, so two posts at
 /// once cannot both take the last place.
 const NEW_ADDRESS_LOCK: i64 = 0x6275_7769_7a01;
-/// The copy's own budget for addresses without an account (D49): as large
-/// as the sign-in form's, so turning a copy on never uses up the form's, nor
-/// the other way round.
-const COPY_NEW_ADDRESS_CODES_PER_HOUR: u32 = 20;
-const COPY_NEW_ADDRESS_CODES_PER_DAY: u32 = 60;
-const COPY_NEW_ADDRESS_LOCK: i64 = 0x6275_7769_7a04;
 pub(crate) const CODE_ATTEMPTS: i32 = 5;
 pub const SESSION_TTL: Duration = Duration::days(30);
 /// How long sign-in records are kept: codes from when they were made,
@@ -197,12 +191,9 @@ pub(crate) enum NewAddressBudget {
     /// The web's, 20 an hour and 60 a day: the sign-in form, and the apps
     /// with an app check. It counts the unused codes ([`UNUSED`]) to every
     /// address: so it moves the same whether an address has an account or
-    /// not, and what the next one reads tells nothing about the last.
+    /// not, and what the next one reads tells nothing about the last. The
+    /// copy's form has limits of its own (D49).
     Web,
-    /// The copy's own (D49), 20 an hour and 60 a day, counting only
-    /// `copy_address` codes, to addresses without an account. The web's
-    /// never counts these.
-    Copy,
 }
 
 impl NewAddressBudget {
@@ -211,7 +202,6 @@ impl NewAddressBudget {
     pub(crate) async fn lock(self, tx: &mut sqlx::Transaction<'_, sqlx::Postgres>) -> sqlx::Result<()> {
         let key = match self {
             Self::Web => NEW_ADDRESS_LOCK,
-            Self::Copy => COPY_NEW_ADDRESS_LOCK,
         };
         sqlx::query("SELECT pg_advisory_xact_lock($1)").bind(key).execute(&mut **tx).await?;
         Ok(())
@@ -285,12 +275,6 @@ pub(crate) async fn new_address_wait(
             format!("NOT c.unchecked AND c.purpose IN ('sign_in', 'app_sign_in') AND {UNUSED}"),
             NEW_ADDRESS_CODES_PER_HOUR,
             NEW_ADDRESS_CODES_PER_DAY,
-        ),
-        // The copy's purpose counts towards its own budget only (D49).
-        NewAddressBudget::Copy => (
-            "c.purpose = 'copy_address' AND NOT EXISTS (SELECT 1 FROM accounts a WHERE a.email = c.email)".to_owned(),
-            COPY_NEW_ADDRESS_CODES_PER_HOUR,
-            COPY_NEW_ADDRESS_CODES_PER_DAY,
         ),
     };
     cap_wait(tx, None, &codes, per_hour, per_day).await
@@ -370,7 +354,7 @@ fn random_code() -> String {
 }
 
 /// Codes of any purpose made for `email` in the last hour.
-async fn codes_this_hour(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, email: &str) -> sqlx::Result<i64> {
+pub(crate) async fn codes_this_hour(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, email: &str) -> sqlx::Result<i64> {
     sqlx::query_scalar("SELECT count(*) FROM email_codes WHERE email = $1 AND created_at > now() - interval '1 hour'")
         .bind(email)
         .fetch_one(&mut **tx)

@@ -14,6 +14,7 @@ pub async fn tins_page(cx: &Cx) -> Result<impl View> {
     let share_requests = sharing::web_requests(&state(cx).db, account.id).await?;
     let share_grants = sharing::web_grants(&state(cx).db, account.id).await?;
     let mail_on = crate::filing::mail_box::is_on(&state(cx).db, &state(cx).config, account.id).await?;
+    let with_a_box = mail::rows_with_a_box(cx).await?;
     let devices = devices::for_account(&state(cx).db, account.id).await?;
     // Apps signed in that have not added this device yet: the same list
     // `GET /api/devices` gives as `pending`.
@@ -69,7 +70,7 @@ pub async fn tins_page(cx: &Cx) -> Result<impl View> {
                 <div class="tin-grid">
                     #[key(claim.id.as_u128())]
                     for (claim, copy) in claims.into_iter().map(|claim| { let copy = copies.remove(&claim.id); (claim, copy) }).collect::<Vec<_>>() {
-                        tin_card(claim: claim, copy: copy, mail_on: mail_on)
+                        tin_card(mail: with_a_box.contains(&claim.id), claim: claim, copy: copy)
                     }
                     <a class="tin-add" href="/tins/new">
                         <span class="tin-add-icon">icon(name: "add")</span>
@@ -264,7 +265,7 @@ async fn copy_box(claim_id: Uuid, state: crate::filing::copy::State) -> Result<i
 /// One claim on My TINs: its kind and status, where it is in the review,
 /// and what the person can do next.
 #[component]
-async fn tin_card(claim: ClaimRow, copy: Option<crate::filing::copy::State>, mail_on: bool) -> Result<impl View> {
+async fn tin_card(claim: ClaimRow, copy: Option<crate::filing::copy::State>, mail: bool) -> Result<impl View> {
     let (label, status_icon, tone) = status_look(claim.shown_status());
     let status = claim.shown_status().to_owned();
     let checked = match status.as_str() {
@@ -283,7 +284,7 @@ async fn tin_card(claim: ClaimRow, copy: Option<crate::filing::copy::State>, mai
     let delete = format!("/tins/claims/{}/delete", claim.id);
     let remove = format!("/tins/claims/{}/remove", claim.id);
     let verify = format!("/tins/claims/{}/verify", claim.id);
-    let mail = format!("/mail/{}", claim.id);
+    let mail = mail.then(|| format!("/mail/{}", claim.id));
     let tin = claim.tin().to_string();
     let test_tin = claim.tin().is_test();
     Ok(view! {
@@ -410,7 +411,7 @@ async fn tin_card(claim: ClaimRow, copy: Option<crate::filing::copy::State>, mai
                         }
                     }
                     <div class="tin-actions">
-                        if mail_on {
+                        if let Some(mail) = mail {
                             <a class="btn btn-ghost btn-small" href=(mail)>icon(name: "mail") "Mail"</a>
                         }
                         confirm_form(
@@ -423,7 +424,7 @@ async fn tin_card(claim: ClaimRow, copy: Option<crate::filing::copy::State>, mai
                     </div>
                 },
                 "paused" => {
-                    if mail_on {
+                    if let Some(mail) = mail {
                         <div class="tin-actions">
                             <a class="btn btn-ghost btn-small" href=(mail)>icon(name: "mail") "Mail"</a>
                         </div>

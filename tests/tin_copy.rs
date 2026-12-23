@@ -218,15 +218,19 @@ async fn an_account_has_five_copy_codes_an_hour_that_nobody_typed_in(db: PgPool)
     let site = site_on(&db);
     let (account, cookie) = site.person("ana@example.com").await;
     let claim = add_claim(&db, account, ROOT, "approved").await;
+    let second = add_claim(&db, account, "555666777", "approved").await;
     for number in 0..5 {
         let answer = ask_code(&site, &cookie, claim, &format!("copy{number}@example.com")).await;
         assert!(answer.contains("copy_code_sent"), "{number}: {answer}");
     }
-    // The answer is the same for an address with an account and without.
+    // The answer is the same for an address with an account and without, and
+    // on each of the account's TINs.
     site.person("known@example.com").await;
     for address in ["copy5@example.com", "known@example.com"] {
-        let answer = ask_code(&site, &cookie, claim, address).await;
-        assert!(answer.contains("copy_code_busy"), "{address}: {answer}");
+        for row in [claim, second] {
+            let answer = ask_code(&site, &cookie, row, address).await;
+            assert!(answer.contains("copy_code_busy"), "{address}: {answer}");
+        }
     }
     assert_eq!(site.state.mailer.sign_in_codes().len(), 5, "only five mailed");
     // A code that is typed in counts no more.
@@ -238,8 +242,48 @@ async fn an_account_has_five_copy_codes_an_hour_that_nobody_typed_in(db: PgPool)
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn typed_in_copy_codes_count_alike_for_every_address(db: PgPool) {
+    let site = site_on(&db);
+    let (account, cookie) = site.person("ana@example.com").await;
+    let claim = add_claim(&db, account, ROOT, "approved").await;
+    site.person("known@example.net").await;
+    for number in 0..20 {
+        let answer = ask_code(&site, &cookie, claim, &format!("copy{number}@example.net")).await;
+        assert!(answer.contains("copy_code_sent"), "{number}: {answer}");
+        let (_, code) = site.state.mailer.sign_in_codes().pop().unwrap();
+        let confirm = format!("/tins/claims/{claim}/copy/confirm");
+        let answer = location(&site.post(&confirm, &cookie, &format!("code={code}")).await);
+        assert!(answer.contains("copy_started"), "{number}: {answer}");
+    }
+    // 20 new addresses in the hour hold back neither of these.
+    for address in ["copy20@example.net", "known@example.net"] {
+        let answer = ask_code(&site, &cookie, claim, address).await;
+        assert!(answer.contains("copy_code_sent"), "{address}: {answer}");
+    }
+    // One account's 60 a day, typed in or not, hold back both.
+    sqlx::query(
+        "INSERT INTO email_codes (email, code_hash, expires_at, created_at, purpose, copy_claim_id, consumed_at)
+         SELECT 'copy@example.net', decode('aa', 'hex'), now(), now() - interval '2 hours', 'copy_address', $1, now()
+         FROM generate_series(1, 38)",
+    )
+    .bind(claim)
+    .execute(&db)
+    .await
+    .unwrap();
+    for address in ["copy21@example.net", "known@example.net"] {
+        let answer = ask_code(&site, &cookie, claim, address).await;
+        assert!(answer.contains("copy_code_busy"), "{address}: {answer}");
+    }
+    let (other, other_cookie) = site.person("bea@example.com").await;
+    let other_claim = add_claim(&db, other, "555666777", "approved").await;
+    let answer = ask_code(&site, &other_cookie, other_claim, "copy21@example.net").await;
+    assert!(answer.contains("copy_code_sent"), "another account: {answer}");
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn all_accounts_together_have_20_open_copy_codes_an_hour_and_60_a_day(db: PgPool) {
     let site = site_on(&db);
+    site.person("known@example.net").await;
     let mut people = Vec::new();
     for number in 0..5 {
         let (account, cookie) = site.person(&format!("person{number}@example.com")).await;
@@ -252,8 +296,10 @@ async fn all_accounts_together_have_20_open_copy_codes_an_hour_and_60_a_day(db: 
             assert!(answer.contains("copy_code_sent"), "{answer}");
         }
     }
-    let answer = ask_code(&site, &last_cookie, last_claim, "copy@example.net").await;
-    assert!(answer.contains("copy_code_busy"), "the 21st in the hour: {answer}");
+    for address in ["copy@example.net", "known@example.net"] {
+        let answer = ask_code(&site, &last_cookie, last_claim, address).await;
+        assert!(answer.contains("copy_code_busy"), "the 21st in the hour, {address}: {answer}");
+    }
     // Two hours later the hour is free, and 20 of the day's 60 are gone.
     sqlx::query("UPDATE email_codes SET created_at = created_at - interval '2 hours'").execute(&db).await.unwrap();
     let answer = ask_code(&site, &last_cookie, last_claim, "copy@example.net").await;
@@ -266,8 +312,10 @@ async fn all_accounts_together_have_20_open_copy_codes_an_hour_and_60_a_day(db: 
     .execute(&db)
     .await
     .unwrap();
-    let answer = ask_code(&site, &last_cookie, last_claim, "another@example.net").await;
-    assert!(answer.contains("copy_code_busy"), "the 61st of the day: {answer}");
+    for address in ["another@example.net", "known@example.net"] {
+        let answer = ask_code(&site, &last_cookie, last_claim, address).await;
+        assert!(answer.contains("copy_code_busy"), "the 61st of the day, {address}: {answer}");
+    }
 }
 
 #[sqlx::test(migrations = "./migrations")]

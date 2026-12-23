@@ -48,7 +48,14 @@
   text-align: center;
   font-variant-numeric: tabular-nums;
 }
-@media (max-width: 420px) { .top-nav a:not(.btn) { padding: 0 8px; } }
+/* A phone's header is one row, also with Mail and "99+" in it. */
+@media (max-width: 420px) {
+  .top-nav a:not(.btn) { padding: 0 8px; }
+  .top:has([href="/mail"]) .top-in { column-gap: 8px; padding-block: 8px; }
+  .top:has([href="/mail"]) .top-menu summary { padding-right: 4px; }
+  .top:has([href="/mail"]) .top-menu summary .icon { display: none; }
+  .top:has([href="/mail"]) .brand-wordmark { --mark-h: 24px !important; }
+}
 
 /* A card's color comes from its TIN: one of twelve. */
 .hue-0 { --hue: 0; }
@@ -146,6 +153,12 @@
 .mail-end { padding: 16px; color: var(--muted); font-size: 13px; text-align: center; }
 .mail-strip { display: flex; align-items: center; gap: 9px; min-height: 44px; padding: 8px 16px; background: var(--mail-amber); color: var(--mail-amber-ink) !important; font-size: 14px; font-weight: 600; line-height: 1.35; }
 .mail-strip:hover { text-decoration: underline; }
+/* What is gone, and what the letters were searched for. */
+.mail-lost { padding: 12px 16px; background: var(--mail-amber); color: var(--mail-amber-ink); font-size: 15px; font-weight: 600; line-height: 1.35; }
+.mail-searched { display: flex; flex-wrap: wrap; gap: 2px 12px; padding: 10px 16px; border-bottom: 1px solid var(--line); color: var(--muted); font-size: 14px; line-height: 1.5; }
+.mail-searched span { min-width: 0; overflow-wrap: anywhere; }
+.mail-searched a { color: var(--brand); font-weight: 700; }
+.mail-searched a:hover { text-decoration: underline; }
 
 .mail-row { color: var(--text); line-height: 1.35; }
 .mail-lines { display: flex; flex-direction: column; min-width: 0; }
@@ -163,8 +176,10 @@
 .mail-paper.original .mail-see { display: none; }
 
 @media (min-width: 640px) {
-  .mail .phone-only, .mail-top, .mail-deck, .mail-chips, .mail-paper-bar, .mail-seal, .mail-read, .mail-share, .mail-clock, .mail-date { display: none !important; }
+  .mail .phone-only, .mail-find, .mail-deck, .mail-chips, .mail-paper-bar, .mail-seal, .mail-read, .mail-share, .mail-clock, .mail-date { display: none !important; }
   .mail { display: flex; flex-direction: column; height: calc(100dvh - 65px); min-height: 520px; overflow: clip; }
+  /* The page's heading is for a screen reader here. */
+  .mail-top { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .mail.mail-bare { display: grid; place-content: center; height: auto; }
   .mail-columns {
     flex: 1;
@@ -301,7 +316,7 @@
   .mail-chips a[aria-current] { border-color: var(--brand); background: var(--brand); color: var(--brand-ink); }
 
   .mail-list:not(.waits) .mail-strip { display: none; }
-  .mail-strip { margin: 12px 14px 0; border-radius: 14px; }
+  .mail-strip, .mail-lost { margin: 12px 14px 0; border-radius: 14px; }
   .mail-day h3 { padding: 18px 20px 8px; color: var(--muted); font: 600 15px/1.3 var(--font-body); }
   .mail-day ul { margin: 0 14px; border: 1px solid var(--line); border-radius: 18px; background: var(--surface); overflow: hidden; }
   .mail-day li + li { border-top: 1px solid var(--line); }

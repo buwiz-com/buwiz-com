@@ -51,7 +51,8 @@ says who has Mail, the TIN's Buwiz address and copies
 
 The server reads both settings once, when it starts, and does not start on
 a value that is not allowed. Letters are received in every position, so
-moving back to `off` hides Mail and loses nothing.
+moving back to `off` hides Mail and loses no letter. No copies go out while
+it is `off`, and none later of the letters that came meanwhile.
 
 ## Releasing a build
 

@@ -761,7 +761,7 @@ Gatekeeper (`buwiz-cloud`):
 | `TRUST_LIST_JWS` | The offline-signed relay trust list served at `/.well-known/buwiz-trust.json` |
 | `BIR_UPTIME`, `BIR_UPTIME_UPLOAD_PORTS` | The BIR uptime record and sign: [bir-uptime.md](bir-uptime.md#13-server-settings) |
 | `TIN_PUSH_SECRET` | HMAC key of the mail server's pushes, 32+ characters ([section 11](#11-bir-confirmations-from-the-mail-server-s4)). Unset, the push answers `503 not_ready` |
-| `TIN_MAIL` | Who has Mail, the TIN's Buwiz address and copies (design D47, [section 14](#14-mail)): `off` (default), nobody; `test`, practice accounts have Mail with their test TIN's box, and nobody has an address or a copy; `staff`, also accounts with a staff role, `ADMIN_EMAILS` included, with their address and copies; `on`, everybody. A practice account has its test TIN's box alone, and no address, in all three. Another value stops the start. Receiving never depends on it |
+| `TIN_MAIL` | Who has Mail, the TIN's Buwiz address and copies (design D47, [section 14](#14-mail)): `off` (default), nobody; `test`, practice accounts have Mail with their test TIN's box, and nobody's TIN list has an address (`confirmation_email`) or a copy; `staff`, also accounts with a staff role, `ADMIN_EMAILS` included, with their address and copies; `on`, everybody. In all three a practice account has its test TIN's box alone, which names that TIN's address, and its TIN list has none. Another value stops the start. Receiving never depends on it |
 | `TIN_TEST_SENDER` | The one address whose mail to a test TIN is kept, as a test letter (design D53, [section 11.2](#112-the-answers)): one plain address, never one at `bir.gov.ph`; another value stops the start. Unset, a test TIN takes no mail. The mail server has the same value |
 
 Sender (`buwiz-sender`):
@@ -1611,8 +1611,9 @@ stored first:
   is null when the confirmation names no ticket — the app shows such a
   confirmation as one it could not match to a return — and when the
   ticket was issued to another account. `sent_through_share` is true only
-  when that account is not the TIN's owner either, so the app can say the
-  return was sent by someone this TIN is shared with.
+  on a letter to the account's own row whose ticket another account got,
+  so the app can say the return was sent by someone this TIN is shared
+  with. On a lent letter it is always false.
 - Only rows that are `approved` now (paused included) feed the list: the
   query joins the row with `account_id` of the caller and the approved
   state in the same statement (D9), and items that arrived more than
@@ -1748,17 +1749,18 @@ Every POST is same-origin. Then, in order:
    tells.
 4. A code is mailed to the new address: always random, of its own purpose,
    counted towards the address's five an hour with `CODE_TTL` and
-   `CODE_ATTEMPTS` as a sign-in code; codes to addresses without an
-   account draw on their own budget (`NewAddressBudget`), never the
-   sign-in form's. The form has limits of its own on top, for every
-   address alike: 5 codes an hour for one account, and 20 an hour and 60 a
-   day for all accounts together. Only codes nobody typed in count; over a
-   limit, no code goes and the page says so. While the code is open the
-   address sits in the code's row in clear, as a sign-in address does.
-   Code rows stay 30 days after they were made — the per-address limits
-   read them — so the address sits in clear for 30 days, as a sign-in
-   address does. The new purpose is one the sign-in and deletion paths
-   refuse, as `Purpose` keeps them apart.
+   `CODE_ATTEMPTS` as a sign-in code. The form has limits of its own, which
+   count every address alike, so that no answer tells which address has an
+   account. Of codes nobody typed in: 5 an hour for one account, and 20 an
+   hour and 60 a day for all accounts together. Of all its codes, typed in
+   or not: 60 a day for one account. Over a limit, no code goes and the
+   page says so. The sign-in form's mail to new addresses
+   (`NewAddressBudget`) does not count these codes, nor do they count its.
+   While the code is open the address sits in the code's row in clear, as a
+   sign-in address does. Code rows stay 30 days after they were made — the
+   per-address limits read them — so the address sits in clear for 30 days,
+   as a sign-in address does. The new purpose is one the sign-in and
+   deletion paths refuse, as `Purpose` keeps them apart.
 5. Confirming the code needs the same web session that asked for it.
    The code confirmed, the address is sealed into the settings and the
    24 hours start. Another change in that time starts them again, for
@@ -1974,8 +1976,10 @@ the account's own rows, and none of the three fields.
 - `new`: this account has not read it, by the rule of `unread` without its
   limit of 1,000.
 - A lent letter carries `ticket` when the reader sent the return, and then
-  confirms it as an own letter does. For a return the owner sent, `ticket`
-  is null and `sent_through_share` false.
+  confirms it as an own letter does. For a return the owner sent, or
+  another account the owner shares the TIN with, `ticket` is null.
+  `sent_through_share` is false on every lent letter: who else files for
+  the TIN is the owner's to know.
 
 ### 14.3 One letter
 

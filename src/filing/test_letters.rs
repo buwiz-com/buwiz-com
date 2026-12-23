@@ -90,9 +90,10 @@ fn write(tin: &Tin, today: Date) -> [Written; 3] {
 }
 
 /// Writes them where one of the three is missing, at start and in the hourly
-/// upkeep. They end after 400 days like any letter, and are not made anew
-/// before that: a device keeps its own copy as long, and would show the old
-/// ones beside the new. Nothing while `TIN_MAIL` is `off`.
+/// upkeep. They end after 400 days like any letter: when the first of them
+/// has, the other two go with it. A device keeps its own copies for the 400
+/// days, so it may show those two for up to 19 days beside the new ones.
+/// Nothing while `TIN_MAIL` is `off`.
 pub async fn upkeep(db: &PgPool, config: &Config, now: OffsetDateTime) -> anyhow::Result<()> {
     if config.tin_mail == TinMail::Off {
         return Ok(());

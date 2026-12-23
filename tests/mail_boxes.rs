@@ -181,13 +181,25 @@ fn off() -> Value {
     json!({ "on": false, "boxes": [], "unread": [], "newest_stored_at": null })
 }
 
-/// The sign-ins of an ordinary account, a staff account and a practice
-/// account, each with a TIN and a letter; the practice account with a test
-/// TIN too, whose letter is `test_letter`.
+/// An account with a TIN: its sign-in, and the one letter to that TIN.
+struct Reader {
+    app: String,
+    letter: Uuid,
+}
+
+impl Reader {
+    async fn new(site: &Site, account: Uuid, root: &str) -> Self {
+        let row = own(&site.db, account, root).await;
+        Self { app: app_token(&site.db, account).await, letter: letter(&site.db, row, Duration::hours(1)).await }
+    }
+}
+
+/// An ordinary account, a staff account and a practice account, which has a
+/// test TIN too, whose letter is `test_letter`.
 struct People {
-    ordinary: String,
-    staff: String,
-    practice: String,
+    ordinary: Reader,
+    staff: Reader,
+    practice: Reader,
     test_letter: Uuid,
 }
 
@@ -196,44 +208,50 @@ async fn people(site: &Site) -> People {
     let (dina, _) = site.staff_with_role("dina@example.test", "support").await;
     let (pia, _) = site.person("pia@example.test").await;
     make_practice(&site.db, pia).await;
-    for (account, root) in [(ana, ROOT), (dina, OTHER_ROOT), (pia, THIRD_ROOT)] {
-        let row = own(&site.db, account, root).await;
-        letter(&site.db, row, Duration::hours(1)).await;
-    }
     let test_row = add_test_tin(&site.db, pia, TEST_ROOT, "00000").await;
     People {
-        ordinary: app_token(&site.db, ana).await,
-        staff: app_token(&site.db, dina).await,
-        practice: app_token(&site.db, pia).await,
+        ordinary: Reader::new(site, ana, ROOT).await,
+        staff: Reader::new(site, dina, OTHER_ROOT).await,
+        practice: Reader::new(site, pia, THIRD_ROOT).await,
         test_letter: letter_of(&site.db, test_row, Duration::hours(2), None, true).await,
     }
 }
 
+/// Mail is off for the account: no box, and its own letter nowhere.
+async fn assert_no_mail(site: &Site, reader: &Reader, who: &str) {
+    assert_eq!(boxes(site, &reader.app).await, off(), "{who}");
+    assert_reads_nothing(site, &reader.app, reader.letter, who).await;
+}
+
 /// The practice account is shown its test TIN's box and letter alone.
 async fn assert_only_the_test_box(site: &Site, people: &People) {
-    let mail = boxes(site, &people.practice).await;
+    let Reader { app, letter } = &people.practice;
+    let mail = boxes(site, app).await;
     assert_eq!(mail["on"], true);
     assert_eq!(tins(&mail), ["000-000-000"], "{mail}");
     assert_eq!(mail["boxes"][0]["test"], true);
     assert_eq!(mail["unread"], json!([people.test_letter]));
-    assert_eq!(ids(&feed(site, &people.practice, "?mail=1").await), [people.test_letter]);
+    assert_eq!(ids(&feed(site, app, "?mail=1").await), [people.test_letter]);
+    assert_eq!(statuses(site, app, people.test_letter).await, [StatusCode::OK; 2]);
+    assert_eq!(statuses(site, app, *letter).await, [StatusCode::NOT_FOUND; 2]);
 }
 
 #[sqlx::test(migrations = "./migrations")]
 async fn off_is_off_for_everybody(db: PgPool) {
     let site = site_with(&db, TinMail::Off);
     let people = people(&site).await;
-    for token in [&people.ordinary, &people.staff, &people.practice] {
-        assert_eq!(boxes(&site, token).await, off());
-    }
+    assert_no_mail(&site, &people.ordinary, "an ordinary account").await;
+    assert_no_mail(&site, &people.staff, "a staff account").await;
+    assert_no_mail(&site, &people.practice, "a practice account").await;
+    assert_eq!(statuses(&site, &people.practice.app, people.test_letter).await, [StatusCode::NOT_FOUND; 2]);
 }
 
 #[sqlx::test(migrations = "./migrations")]
 async fn test_is_on_for_a_practice_accounts_test_tin_alone(db: PgPool) {
     let site = site_with(&db, TinMail::Test);
     let people = people(&site).await;
-    assert_eq!(boxes(&site, &people.ordinary).await, off());
-    assert_eq!(boxes(&site, &people.staff).await, off());
+    assert_no_mail(&site, &people.ordinary, "an ordinary account").await;
+    assert_no_mail(&site, &people.staff, "a staff account").await;
     assert_only_the_test_box(&site, &people).await;
 }
 
@@ -241,9 +259,11 @@ async fn test_is_on_for_a_practice_accounts_test_tin_alone(db: PgPool) {
 async fn staff_is_on_for_staff_too(db: PgPool) {
     let site = site_with(&db, TinMail::Staff);
     let people = people(&site).await;
-    assert_eq!(boxes(&site, &people.ordinary).await, off());
-    let mail = boxes(&site, &people.staff).await;
+    assert_no_mail(&site, &people.ordinary, "an ordinary account").await;
+    let Reader { app, letter } = &people.staff;
+    let mail = boxes(&site, app).await;
     assert_eq!((&mail["on"], tins(&mail)), (&json!(true), vec!["000-222-111"]), "{mail}");
+    assert_eq!(statuses(&site, app, *letter).await, [StatusCode::OK; 2]);
     assert_only_the_test_box(&site, &people).await;
     // An address in ADMIN_EMAILS is staff without a stored role.
     let (listed, _) = site.person(STAFF).await;
@@ -255,10 +275,10 @@ async fn staff_is_on_for_staff_too(db: PgPool) {
 async fn on_is_on_for_everybody_and_a_practice_account_still_reads_its_test_tin_alone(db: PgPool) {
     let site = site_with(&db, TinMail::On);
     let people = people(&site).await;
-    for (token, tin) in [(&people.ordinary, "000-123-453"), (&people.staff, "000-222-111")] {
-        let mail = boxes(&site, token).await;
+    for (Reader { app, letter }, tin) in [(&people.ordinary, "000-123-453"), (&people.staff, "000-222-111")] {
+        let mail = boxes(&site, app).await;
         assert_eq!((&mail["on"], tins(&mail)), (&json!(true), vec![tin]), "{mail}");
-        assert_eq!(mail["unread"].as_array().unwrap().len(), 1);
+        assert_eq!(mail["unread"], json!([letter]));
     }
     assert_only_the_test_box(&site, &people).await;
 }
@@ -357,6 +377,36 @@ async fn unread_is_newest_first_and_the_newest_time_counts_read_letters(db: PgPo
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn unread_names_the_newest_1000(db: PgPool) {
+    let site = site_with(&db, TinMail::On);
+    let (ana, _) = site.person("ana@example.test").await;
+    let row = own(&site.db, ana, ROOT).await;
+    // One a minute. No text of theirs is read here.
+    sqlx::query(
+        "INSERT INTO tin_confirmations
+           (id, claim_id, delivery_id, signature, raw_nonce, raw_ciphertext, file_name, received_at, signing_domain,
+            size_bytes, created_at)
+         SELECT gen_random_uuid(), $1, 'd-' || n, int4send(n), '', '', '', now() - make_interval(mins => n),
+                'bir.gov.ph', 1, now() - make_interval(mins => n)
+         FROM generate_series(1, 1001) n",
+    )
+    .bind(row)
+    .execute(&site.db)
+    .await
+    .unwrap();
+    let newest_first: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM tin_confirmations ORDER BY created_at DESC")
+        .fetch_all(&site.db)
+        .await
+        .unwrap();
+    let app = app_token(&site.db, ana).await;
+    let unread = boxes(&site, &app).await["unread"].clone();
+    assert_eq!(unread.as_array().unwrap().len(), 1000);
+    assert!(unread == json!(newest_first[..1000]), "not the newest, or in another order");
+    // The one past them says so itself.
+    assert_eq!(item(&site, &app, newest_first[1000]).await["new"], true);
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn a_letter_over_400_days_old_is_gone(db: PgPool) {
     let site = site_with(&db, TinMail::On);
     let (ana, _) = site.person("ana@example.test").await;
@@ -405,6 +455,11 @@ async fn lent(db: &PgPool, since: Option<Duration>) -> Lent {
     let owner_app = app_token(&site.db, bea).await;
     let app = app_token(&site.db, reader).await;
     Lent { site, owner_row, reader, reader_row, owner_app, app }
+}
+
+/// Whose row it is.
+async fn owner_of(db: &PgPool, row: Uuid) -> Uuid {
+    sqlx::query_scalar("SELECT account_id FROM tin_claims WHERE id = $1").bind(row).fetch_one(db).await.unwrap()
 }
 
 /// The app reads no box, and `id` nowhere.
@@ -474,6 +529,11 @@ async fn the_mail_ends_at_once_with_the_share(db: PgPool) {
              WHERE email = 'bea@example.test'",
             "UPDATE accounts SET banned_at = NULL, banned_by = NULL, ban_reason = NULL",
         ),
+        (
+            "the reader's own row is rejected",
+            "UPDATE tin_claims SET status = 'rejected', decided_at = now() WHERE verified_by IS NULL",
+            "UPDATE tin_claims SET status = 'unverified', decided_at = NULL WHERE verified_by IS NULL",
+        ),
     ] {
         assert_eq!(statuses(&site, &app, id).await, [StatusCode::OK; 2], "before {why}");
         exec(&site.db, end).await;
@@ -499,6 +559,24 @@ async fn a_banned_reader_reads_nothing(db: PgPool) {
     assert!(!mail.on && mail.boxes.is_empty() && mail.unread.is_empty(), "{mail:?}");
     assert!(mail_box::letter(&site.db, config, reader, id).await.unwrap().is_none());
     assert!(mail_box::original(&site.db, config, reader, id).await.unwrap().is_none());
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_practice_account_neither_reads_nor_lends_a_real_box(db: PgPool) {
+    let Lent { site, owner_row, reader, app, .. } = lent(&db, Some(Duration::hours(2))).await;
+    let id = letter(&site.db, owner_row, Duration::hours(1)).await;
+    let owner = owner_of(&site.db, owner_row).await;
+    for (who, account) in [("the reader", reader), ("the owner", owner)] {
+        assert_eq!(statuses(&site, &app, id).await, [StatusCode::OK; 2], "before {who}");
+        make_practice(&site.db, account).await;
+        assert_reads_nothing(&site, &app, id, who).await;
+        exec(
+            &site.db,
+            "UPDATE accounts SET test_account = false, fixed_code_hash = NULL, fixed_code_set_by = NULL,
+                 fixed_code_set_at = NULL",
+        )
+        .await;
+    }
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -707,25 +785,21 @@ async fn a_firms_return_gives_the_firm_its_ticket_and_the_owner_the_share(db: Pg
 #[sqlx::test(migrations = "./migrations")]
 async fn the_owners_return_gives_the_owner_the_ticket_and_the_firm_none(db: PgPool) {
     let Lent { site, owner_row, app, owner_app, .. } = lent(&db, Some(Duration::hours(2))).await;
-    let owner: Uuid = sqlx::query_scalar("SELECT account_id FROM tin_claims WHERE id = $1")
-        .bind(owner_row)
-        .fetch_one(&site.db)
-        .await
-        .unwrap();
-    let jti = ticket(&site.db, owner, owner_row).await;
+    let jti = ticket(&site.db, owner_of(&site.db, owner_row).await, owner_row).await;
     let id = letter_of(&site.db, owner_row, Duration::hours(1), Some(jti), false).await;
     assert_eq!(sender(&site, &owner_app, id).await, (json!(jti), json!(false)));
     assert_eq!(sender(&site, &app, id).await, (Value::Null, json!(false)));
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn another_firms_return_reads_as_sent_through_a_share(db: PgPool) {
-    let Lent { site, owner_row, app, .. } = lent(&db, Some(Duration::hours(2))).await;
+async fn another_firms_return_is_told_to_the_owner_alone(db: PgPool) {
+    let Lent { site, owner_row, app, owner_app, .. } = lent(&db, Some(Duration::hours(2))).await;
     let (cora, _) = site.person("cora@example.test").await;
     let cora_row = share(&site.db, owner_row, cora, None).await;
     let jti = ticket(&site.db, cora, cora_row).await;
     let id = letter_of(&site.db, owner_row, Duration::hours(1), Some(jti), false).await;
-    assert_eq!(sender(&site, &app, id).await, (Value::Null, json!(true)));
+    assert_eq!(sender(&site, &app, id).await, (Value::Null, json!(false)));
+    assert_eq!(sender(&site, &owner_app, id).await, (Value::Null, json!(true)));
 }
 
 // The test letters

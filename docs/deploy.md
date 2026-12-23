@@ -2085,7 +2085,7 @@ release. If it is 0:
    it does not read `TIN_TEST_SENDER`.
 2. `sudo systemctl stop buwiz.service`, then confirm it is stopped:
    `systemctl is-active buwiz.service` prints `inactive`. The mail server
-   keeps what comes meanwhile and tries again for 30 days.
+   keeps what comes meanwhile and tries again for 28 days.
 3. Run the down file of every newer migration first, then this one, in the
    root shell ([above](#running-psql-on-the-instance)):
    ```sh

@@ -1107,6 +1107,70 @@ async fn my_tins_shows_the_copy_box_on_approved_rows(db: PgPool) {
     assert!(!body.contains("from ."), "the time it takes effect is filled in");
 }
 
+async fn my_tins(site: &Site, cookie: &str) -> String {
+    text(site.get("/tins", cookie).await).await
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn my_tins_asks_for_the_code_only_while_it_can_be_typed_in(db: PgPool) {
+    let site = site_on(&db);
+    let (account, cookie) = site.person("ana@example.com").await;
+    let claim = add_claim(&db, account, ROOT, "approved").await;
+    let other_row = add_claim(&db, account, "555666777", "approved").await;
+    let field = |claim: Uuid| format!(r#"id="copy-{claim}-code""#);
+    let confirm = format!("/tins/claims/{claim}/copy/confirm");
+    assert!(!my_tins(&site, &cookie).await.contains(&field(claim)), "no code was asked for");
+
+    // The answer leads to the TIN's own box, which now asks for the code.
+    let answer = ask_code(&site, &cookie, claim, "copy@example.com").await;
+    assert!(answer.ends_with(&format!("#copy-{claim}")), "{answer}");
+    let body = my_tins(&site, &cookie).await;
+    assert!(body.contains(&field(claim)), "{body}");
+    assert!(body.contains("We mailed a 6-digit code to c***@example.com."), "{body}");
+    assert!(!body.contains("copy@example.com"), "the address itself never shows: {body}");
+    assert!(!body.contains(&field(other_row)), "only on the row it was asked for: {body}");
+    // The person's other session could not type it in.
+    let elsewhere = site.person_session(account).await;
+    assert!(!my_tins(&site, &elsewhere).await.contains(&field(claim)), "only in the session that asked");
+
+    // A wrong code leaves the field; the right one closes it.
+    let (_, code) = site.state.mailer.sign_in_codes().pop().unwrap();
+    let wrong = if code == "000000" { "111111" } else { "000000" };
+    site.post(&confirm, &cookie, &format!("code={wrong}")).await;
+    assert!(my_tins(&site, &cookie).await.contains(&field(claim)), "four tries are left");
+    site.post(&confirm, &cookie, &format!("code={code}")).await;
+    let body = my_tins(&site, &cookie).await;
+    assert!(!body.contains(&field(claim)), "typed in: {body}");
+    assert!(body.contains("To c***@example.com from "), "folded, the box says where copies go: {body}");
+
+    // Nor is there a field for a code past its time, or out of tries.
+    for spent in ["expires_at = now()", "attempts = 5"] {
+        ask_code(&site, &cookie, claim, "copy@example.com").await;
+        assert!(my_tins(&site, &cookie).await.contains(&field(claim)), "before {spent}");
+        sqlx::query(&format!("UPDATE email_codes SET {spent} WHERE copy_claim_id = $1 AND consumed_at IS NULL"))
+            .bind(claim)
+            .execute(&db)
+            .await
+            .unwrap();
+        assert!(!my_tins(&site, &cookie).await.contains(&field(claim)), "after {spent}");
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn my_tins_keeps_the_copy_box_on_a_paused_row(db: PgPool) {
+    let site = site_on(&db);
+    let (account, cookie) = site.person("ana@example.com").await;
+    let claim = add_claim(&db, account, ROOT, "approved").await;
+    sqlx::query("UPDATE tin_claims SET paused_at = now(), paused_by = account_id, pause_reason = 'test' WHERE id = $1")
+        .bind(claim)
+        .execute(&db)
+        .await
+        .unwrap();
+    assert!(my_tins(&site, &cookie).await.contains(&format!(r#"id="copy-{claim}""#)), "its copies still go out");
+    let answer = ask_code(&site, &cookie, claim, "copy@example.com").await;
+    assert!(answer.contains("copy_code_sent"), "{answer}");
+}
+
 // ---- review: the lease, the budget, the row binding, the TIN_MAIL gate ----
 
 #[sqlx::test(migrations = "./migrations")]

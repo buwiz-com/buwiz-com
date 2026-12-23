@@ -234,7 +234,7 @@
 /* Form fields */
 .field { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .field label { display: flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 700; }
-.page input[type="text"], .page input[type="search"], .page textarea {
+.page input[type="text"], .page input[type="email"], .page input[type="search"], .page textarea {
   width: 100%;
   height: 48px;
   padding: 0 14px;
@@ -298,6 +298,35 @@
 .tin-note p + p { margin-top: 6px; }
 .tin-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: auto; }
 .tin-actions form { margin: 0; }
+
+/* The copy of a TIN's BIR confirmations, folded to its state. Open, it makes
+   its own card taller, not the cards beside it. */
+.tin-grid:has(.tin-copy[open]) { align-items: start; }
+.tin-copy { border: 1px solid var(--line); border-radius: 10px; scroll-margin-top: 16px; }
+.tin-copy summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 52px;
+  padding: 6px 10px 6px 12px;
+  border-radius: inherit;
+  cursor: pointer;
+}
+.tin-copy summary::-webkit-details-marker { display: none; }
+.tin-copy summary:hover { background: var(--chip); }
+.tin-copy[open] summary { border-radius: 10px 10px 0 0; }
+.tin-copy summary .icon { flex: none; color: var(--muted); font-size: 22px; }
+.tin-copy[open] summary .icon { transform: rotate(180deg); }
+.tin-copy-now { flex: 1; min-width: 0; font-size: 13.5px; line-height: 1.4; }
+.tin-copy-now b, .tin-copy-now small { display: block; }
+.tin-copy-now small { color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+.tin-copy-panel { display: flex; flex-direction: column; gap: 16px; padding: 6px 12px 12px; font-size: 13.5px; line-height: 1.55; }
+.tin-copy-form { display: flex; flex-wrap: wrap; gap: 8px; margin: 0; }
+.tin-copy-form label { flex: 1 1 100%; font-size: 13px; font-weight: 700; overflow-wrap: anywhere; }
+/* The button stands beside the field, or fills the line under it. */
+.tin-copy-form input { flex: 100 1 150px; min-width: 0; }
+.tin-copy-form .btn { flex: 1 0 auto; height: 48px; }
 .tin-add {
   display: flex;
   flex-direction: column;

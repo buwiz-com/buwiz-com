@@ -162,31 +162,29 @@ async fn the_default_and_pending_lists_keep_their_meaning(db: PgPool) {
     }
 }
 
-/// Buwiz Books and AI agents get the same rows without the TIN, the links,
-/// filing permissions or the staff's note.
+/// Buwiz Books gets the same rows without the TIN, the links, filing
+/// permissions or the staff's note. (An AI agent's sign-in does not open
+/// the list: tests/agent_reach.rs.)
 #[sqlx::test(migrations = "./migrations")]
-async fn other_clients_get_no_tin_no_link_and_no_note(db: PgPool) {
+async fn buwiz_books_gets_no_tin_no_link_and_no_note(db: PgPool) {
     let site = Site::new(db);
     let juan = golden_account(&site).await;
     let app = answer(&site, &app_token(&site.db, juan).await, "/api/tax-profiles?include=all").await;
-    for (client, scope) in [("buwiz-books", "books"), ("an-agent", "mcp")] {
-        let token = token(&site.db, juan, client, scope).await;
-        let got = answer(&site, &token, "/api/tax-profiles?include=all").await;
-        assert_eq!(got["include"], "all");
-        let text = got.to_string();
-        assert!(!text.contains(NOTE) && !text.contains("000-123-") && !text.contains("/tins/"), "{scope}: {text}");
-        for (row, full) in got["profiles"].as_array().unwrap().iter().zip(app["profiles"].as_array().unwrap()) {
-            assert!(row.get("tin").is_none(), "{scope}");
-            assert_eq!(row["permissions"], json!(["profile.view"]), "{scope}");
-            assert!(row["action"].is_null(), "{scope}");
-            for key in ["id", "tin_masked", "registered_name", "activated_at", "status", "can_send", "next", "message"]
-            {
-                assert_eq!(row[key], full[key], "{scope} {key}");
-            }
-            if row["status"] == "needs_fix" {
-                assert_eq!(row["reasons"], full["reasons"]);
-                assert!(row["note"].is_null(), "{scope}");
-            }
+    let books = token(&site.db, juan, "buwiz-books", "books").await;
+    let got = answer(&site, &books, "/api/tax-profiles?include=all").await;
+    assert_eq!(got["include"], "all");
+    let text = got.to_string();
+    assert!(!text.contains(NOTE) && !text.contains("000-123-") && !text.contains("/tins/"), "{text}");
+    for (row, full) in got["profiles"].as_array().unwrap().iter().zip(app["profiles"].as_array().unwrap()) {
+        assert!(row.get("tin").is_none(), "{row}");
+        assert_eq!(row["permissions"], json!(["profile.view"]));
+        assert!(row["action"].is_null(), "{row}");
+        for key in ["id", "tin_masked", "registered_name", "activated_at", "status", "can_send", "next", "message"] {
+            assert_eq!(row[key], full[key], "{key}");
+        }
+        if row["status"] == "needs_fix" {
+            assert_eq!(row["reasons"], full["reasons"]);
+            assert!(row["note"].is_null(), "{row}");
         }
     }
 }

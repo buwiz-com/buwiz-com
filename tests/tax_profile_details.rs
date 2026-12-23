@@ -355,7 +355,7 @@ async fn include_all_details_syncs_rows_in_one_call(db: PgPool) {
     assert_eq!(second_json["details_updated_at"], Value::Null);
     assert_eq!(second_json["details"]["trade_name"], "Branch Shop");
 
-    // Books and agents read the list as before, without the 1.0.1 fields.
+    // Books reads the list as before, without the 1.0.1 fields.
     let limited = profiles(&site, &books, "/api/tax-profiles?include=all,details").await;
     assert!(limited.as_array().unwrap().iter().all(|row| row.get("details").is_none()));
     for path in ["/api/tax-profiles", "/api/tax-profiles?include=details", "/api/tax-profiles?include=pending,details"]
@@ -396,6 +396,13 @@ async fn one_corrupt_details_row_does_not_fail_the_whole_list(db: PgPool) {
     let good_json = rows.iter().find(|row| row["id"] == json!(good)).unwrap();
     assert_eq!(good_json["details_version"], 1);
     assert_eq!(good_json["details"]["zip_code"], "1600");
+
+    // Read by itself it is an error, and nothing of it is shown.
+    let response = get_details(&site, Some(&app), &details_path(corrupt)).await;
+    assert_eq!(response.status(), 500);
+    let refused = json_body(response).await;
+    assert_eq!(refused["error"]["code"], "internal", "{refused}");
+    assert!(refused.get("details").is_none(), "{refused}");
 
     // The damaged row is never overwritten as if it were empty: a write
     // still reads and decrypts it first, so it is refused and its version

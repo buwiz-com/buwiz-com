@@ -743,7 +743,6 @@ async fn authorize_page(cx: &Cx) -> Result<impl View> {
                         <div class="consent-can">
                             <p class="consent-head">icon(name: "visibility") "It can see"</p>
                             <ul>
-                                <li>"Your account's email address, and the list of your devices and sign-ins"</li>
                                 <li>"Your active TINs, with only the last three digits and the branch code shown"</li>
                                 <li>"Your TIN claims: the registered name, the review status and the reason one was sent back or rejected"</li>
                                 <li>"Returns you sent through Buwiz, without their receipts"</li>

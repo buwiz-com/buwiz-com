@@ -45,13 +45,12 @@ sees one.
   remove is marked as removed; its record stays until the account is deleted.
 - The install id tells the app on one device from the app on another. The app sends it from the first sign-in request
   on. Our server uses it to keep one record per device, to mail you when a new sign-in replaces an earlier one on the
-  same device or when a sign-in you approved in the browser comes from a new device, and to hold back repeated
-  requests for a code. A sign-in request is deleted after about 30 days; the records of your devices and of your
-  sign-ins keep the id for as long as those records stay. On Android it is a scrambled form (a salted hash) of the
-  Android device id; on a computer, of the system's id and your user name there, so it is normally the same again when
-  you delete the app and install it again; where Android or the computer gives no id, it is a random id. On iPhone and
-  iPad it is always a random id, which can stay when the app is deleted. The ids it is made from never leave the
-  device.
+  same device or when a sign-in comes from a device that is new to your account, and to hold back repeated requests
+  for a code. A sign-in request is deleted after about 30 days; the records of your devices and of your sign-ins keep
+  the id for as long as those records stay. On Android it is a scrambled form (a salted hash) of the Android device
+  id; on a computer, of the system's id and your user name there, so it is normally the same again when you delete the
+  app and install it again; where Android or the computer gives no id, it is a random id. On iPhone and iPad it is
+  always a random id, which can stay when the app is deleted. The ids it is made from never leave the device.
 - Each sign-in on the website, in the app, or of an AI agent you allowed (section 6): its times, its tokens (only in
   scrambled form) and, for the app, the operating system and the install id. These records stay after you sign out,
   until the account is deleted.
@@ -81,8 +80,10 @@ app is closed while the camera is open, that file can stay in the app's private 
 at least a day later, or until you delete the app. When you pick a file on an iPhone or iPad, the system gives the app
 a temporary copy in the app's own storage; the app does not delete that copy itself, the system clears it with its
 temporary files, or it goes with the app. A photo you take in the app is sent without the hidden details a camera
-writes (such as when and where it was taken). A file you choose, in the app or on the website, can still hold such
-details, and we store it as it was sent.
+writes (such as when and where it was taken). A photo you choose, in the app or on the website, can still hold them
+when you send it; our server takes them out as the photo arrives and stores only the picture, with the file's name. A
+PDF is stored as it was sent. A photo that arrived before our server did this can still hold such details until it is
+deleted.
 
 - **The selfie** is only for our staff to see, by eye, that the TIN ID belongs to the person sending it. No computer
   reads it or compares it with anything: we do not use face recognition or face matching, and we make no face
@@ -97,10 +98,9 @@ details, and we store it as it was sent.
   before that. A request that waits for our staff, or that they sent back to you for a correction, keeps its documents
   until then. After that, their file name, type, size and a check code calculated from the file (a hash) stay as a
   record that they were provided, until the request or the account is deleted. For a document you remove or replace,
-  that record is deleted too, except when our staff sent the request back to you and you replace the document on the
-  website as you send the request again. Documents on a TIN that you never send for review are drafts: they do not
-  reach the review queue, and they are deleted, record and file together, 30 days after they were uploaded. Text we
-  read from a document to check it is deleted with the document.
+  that record is deleted too. Documents on a TIN that you never send for review are drafts: they do not reach the
+  review queue, and they are deleted, record and file together, 30 days after they were uploaded. Text we read from a
+  document to check it is deleted with the document.
 
 **Profile details synced to your account.** A tax profile's registration details — taxpayer type, registered address,
 ZIP code, RDO code, phone, email, line of business and birth date — are sent to your account by the app itself: when a
@@ -125,9 +125,8 @@ returns stay on the device.
 owner invites another account, where the app or the website offers invitations. There is no public list of users, and
 users cannot send each other messages.
 
-- A **view** share lets the other account see the TIN, its registered name and the profile details synced for it
-  (trade name, taxpayer type, address, ZIP code, RDO code, phone, email, line of business and birth date), and prepare
-  or print returns for it, but not send them.
+- A **view** share lets the other account see the TIN, its registered name and whether it is personal or business, and
+  prepare or print returns for it, but not send them.
 - A **file** share lets the other account do the same and also send returns for the TIN while it is approved on the
   owner's account and not paused.
 - The owner sees the asking account's email address, the TIN and registered name, and can decline, allow viewing or
@@ -139,13 +138,13 @@ users cannot send each other messages.
 - While a share is live, the owner sees the receiving account's email address.
 - Each account's sign-in, devices, verification papers, locks and returns remain separate. The BIR's confirmation of a
   return that carries the TIN's Buwiz address goes to the owner's account, also when the other account sent the return
-  (section 4). A share never hands over the owner's passwordless sign-in, device keys, verification documents or local
-  database.
+  (section 4). A share never hands over the owner's synced profile details, passwordless sign-in, device keys,
+  verification documents or local database.
 
-Sharing can be ended by the owner or the receiving account. The other account can then no longer read the synced
-details or send for the TIN. Its own entry for the TIN, with the TIN and the registered name, stays on that account
-until it is removed there, and the profiles and returns already on its devices stay there. Our record that a share or
-a request existed stays as well; it names the accounts by an id, not by their email address.
+Sharing can be ended by the owner or the receiving account. The other account can then no longer send for the TIN. Its
+own entry for the TIN, with the TIN and the registered name, stays on that account until it is removed there, and the
+profiles and returns already on its devices stay there. Our record that a share or a request existed stays as well; it
+names the accounts by an id, not by their email address.
 
 **What the app keeps on your device:** the saved sign-in (tokens, your email address and account id) and the device's
 key and id. On iPhone, iPad and Android they are in files in the app's own storage. On a computer they are in the
@@ -175,8 +174,8 @@ you have signed in.
 **Practice accounts.** An administrator can mark an account as a practice account (the kind app-store reviewers use).
 Its profile details and TIN rows are stored in the same way so the app can be tried. Queue does not send for a
 practice account: our server says no when the app asks for permission to send (section 3), the return never leaves the
-device, and nothing from that account is ever sent to the BIR. In the app, a practice account cannot add papers, send
-a TIN for review or continue on a phone; sharing and the copy of confirmations are not available to it.
+device, and nothing from that account is ever sent to the BIR. A practice account cannot add papers, send a TIN for
+review or continue on a phone; sharing and the copy of confirmations are not available to it.
 
 ## 2. What is stored on your device
 
@@ -369,18 +368,17 @@ ask GitHub for updates (section 7).
 | Amazon Web Services | The servers that run our service (Singapore) | The same data and the TIN documents while they are being processed, the return itself while the sending service has it open in memory, and server logs |
 | Resend | Sends our account mails: the codes (sign-in, account deletion, PIN reset, confirmation copy), notices about your account (a new device, a repeated sign-in, a PIN reset, a changed copy address), and the optional confirmation copies | The email address and what the mail says: the code, or for a notice the device, the time or the hint of the new address; for a copy, the confirmed copy address and the BIR confirmation attached as an email message; in an alert to our own staff, only ids (of an account, a confirmation or a request). Resend keeps its own log of sent messages for its own retention period. |
 
-Some of our code mails ask your mail program to load a font from Google and our logo from our own site. A mail program
-that does so shows both of them your IP address. The logo has the same address for everyone.
+Some of our code mails ask your mail program to load our logo from our own site. A mail program that does so shows our
+site your IP address. The logo has the same address for everyone.
 
 If you turn on receipt tracking, your device connects directly to your own mail provider (section 5); our servers take
 no part in that.
 
-If you allow an AI agent to connect to your account on the account site, it can read your account's email address and
-id, the list of your devices and sign-ins, your TINs in masked form (only the last three digits and the branch code
-show), their registered names and review status, with the reason a request was sent back or rejected, and the records
-of the returns you sent, but not the full TIN, the email address the BIR confirms to, or the receipt. It cannot send a
-return or see your documents. What it reads goes to the company that runs the agent, under that company's own terms.
-You can end the connection on the account site.
+If you allow an AI agent to connect to your account on the account site, it can read your TINs in masked form (only
+the last three digits and the branch code show), their registered names and review status, with the reason a request
+was sent back or rejected, and the records of the returns you sent, but not the full TIN, the email address the BIR
+confirms to, or the receipt. It cannot send a return or see your documents. What it reads goes to the company that
+runs the agent, under that company's own terms. You can end the connection on the account site.
 
 The BIR receives the return you send, its file name (with the TIN and the confirmation email address), the short
 request before it that section 3 describes, and your IP address. We do not sell personal data, and we do not share it
@@ -399,8 +397,9 @@ requests carry no information about you beyond what any web request does, such a
 
 - No analytics, advertising, behavioural tracking, crash reporting or remote logging.
 - The app does not ask your device for your contacts, microphone or location. A photo file you choose yourself can
-  hold the place where it was taken (section 1). The camera and your photos are used only when you choose to
-  photograph or pick a document, or take the selfie, to verify a TIN (from version 1.0.2).
+  hold the place where it was taken; our server takes it out before it stores the photo (section 1). The camera and
+  your photos are used only when you choose to photograph or pick a document, or take the selfie, to verify a TIN
+  (from version 1.0.2).
 - No sale of personal data and no sharing for advertising. A tax profile is shared with another account only when its
   owner invites that account or approves its Ask to file request, as section 1 says.
 

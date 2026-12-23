@@ -83,14 +83,19 @@ pub const PRACTICE_SQL: &str = "a.fixed_code_hash IS NOT NULL";
 /// The refusal for a practice account, as the apps read it.
 pub const PRACTICE_CODE: &str = "account_practice";
 
-/// `Ok` if this account may send at all; the `403` for a practice account.
-/// Every way of sending asks this before the TIN ([`own`], [`of_claim`]).
-pub async fn account_sends(db: impl PgExecutor<'_>, account_id: Uuid) -> Result<(), ApiError> {
+/// Whether this account is a practice account ([`PRACTICE_SQL`]).
+pub async fn is_practice(db: impl PgExecutor<'_>, account_id: Uuid) -> sqlx::Result<bool> {
     let practice: Option<bool> = sqlx::query_scalar(&format!("SELECT {PRACTICE_SQL} FROM accounts a WHERE a.id = $1"))
         .bind(account_id)
         .fetch_optional(db)
         .await?;
-    if practice == Some(true) {
+    Ok(practice == Some(true))
+}
+
+/// `Ok` if this account may send at all; the `403` for a practice account.
+/// Every way of sending asks this before the TIN ([`own`], [`of_claim`]).
+pub async fn account_sends(db: impl PgExecutor<'_>, account_id: Uuid) -> Result<(), ApiError> {
+    if is_practice(db, account_id).await? {
         return Err(practice_refusal());
     }
     Ok(())

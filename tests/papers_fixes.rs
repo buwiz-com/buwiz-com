@@ -433,6 +433,51 @@ async fn a_purges_failed_delete_is_retried_by_the_upkeep(db: PgPool) {
     assert_eq!(recorded, 0);
 }
 
+/// The hourly upkeep deletes the entry of a replaced paper, whatever became
+/// of the one that replaced it. What a decided claim keeps of its own papers
+/// stays.
+#[sqlx::test(migrations = "./migrations")]
+async fn the_upkeep_deletes_a_replaced_papers_entry_and_keeps_a_decided_claims(db: PgPool) {
+    let site = Site::new(db);
+    let (ana, cookie) = site.person("ana@example.test").await;
+    let (_, staff) = site.person(STAFF).await;
+    let parts = [
+        ("kind", Text("personal")),
+        ("tin", Text("123456789")),
+        ("registered_name", Text("Ana Santos")),
+        ("tin_id", File("sharp.png", PNG)),
+        ("selfie", File("me.png", PNG)),
+    ];
+    site.upload("/tins/claims", &cookie, &parts).await;
+    let claim = site.newest_claim(ana).await;
+    // Purged an hour before sharp.png came, for a paper that is gone too.
+    sqlx::query(
+        "INSERT INTO claim_documents (claim_id, kind, filename, content_type, size_bytes, sha256, purged_at, created_at)
+         SELECT claim_id, kind, 'blurry.png', content_type, size_bytes, sha256, created_at - interval '1 hour',
+                created_at - interval '1 day'
+         FROM claim_documents WHERE claim_id = $1 AND kind = 'tin_id'",
+    )
+    .bind(claim)
+    .execute(&site.db)
+    .await
+    .unwrap();
+    site.post(&format!("/staff/claims/{claim}/decision"), &staff, "decision=approve").await;
+
+    let entries = async || {
+        sqlx::query_as::<_, (String, bool)>(
+            "SELECT filename, purged_at IS NOT NULL FROM claim_documents WHERE claim_id = $1 ORDER BY filename",
+        )
+        .bind(claim)
+        .fetch_all(&site.db)
+        .await
+        .unwrap()
+    };
+    let deleted = |name: &str| (name.to_owned(), true);
+    assert_eq!(entries().await, [deleted("blurry.png"), deleted("me.png"), deleted("sharp.png")]);
+    claims::upkeep(&site.db, &site.state.documents).await.unwrap();
+    assert_eq!(entries().await, [deleted("me.png"), deleted("sharp.png")]);
+}
+
 /// The rollback cleanups write their failures into the retry table by hand —
 /// they have no row for the trigger. Here a failing BEFORE INSERT trigger on
 /// claim_documents rolls the transaction back after both papers' objects are

@@ -159,9 +159,8 @@ struct DeviceRow {
 }
 
 /// The device-code grant. An app's sign-in that named its install is
-/// mailed as a new device as Sign in with Buwiz's is
-/// ([`crate::account::agents::mail_new_device`]): the same approval in a
-/// browser, so the same risk.
+/// mailed as a new device as every app sign-in is
+/// ([`crate::account::agents::mail_new_device`]).
 async fn redeem_device_code(
     state: &AppState,
     client_id: &str,
@@ -356,19 +355,8 @@ pub(crate) struct GrantFrom<'a> {
     pub platform: Option<&'a str>,
 }
 
-/// A new grant for `account_id` and its first tokens, keeping `from` on
-/// the grant.
-pub(crate) async fn issue_grant_from(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    account_id: Uuid,
-    client_id: &str,
-    scope: &str,
-    from: GrantFrom<'_>,
-) -> sqlx::Result<TokenResponse> {
-    Ok(issue_grant_with_id(tx, account_id, client_id, scope, from).await?.1)
-}
-
-/// [`issue_grant_from`], with the new grant's id.
+/// A new grant for `account_id`, keeping `from` on it: its id and its
+/// first tokens.
 pub(crate) async fn issue_grant_with_id(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     account_id: Uuid,
@@ -555,7 +543,9 @@ async fn revoke_grant(
     Ok(())
 }
 
-/// The account behind a valid `Authorization: Bearer` access token.
+/// The account behind a valid `Authorization: Bearer` access token. As a
+/// request's extractor it takes an app's token only: an AI agent's opens
+/// `POST /mcp` ([`AnyScope`]) and nothing else.
 pub struct Bearer {
     pub account: Account,
     pub grant_id: Uuid,
@@ -584,6 +574,25 @@ pub const BANNED_MESSAGE: &str = "This Buwiz account is banned: it can't send re
 impl FromRequestParts<AppState> for Bearer {
     type Rejection = ApiError;
 
+    /// An AI agent's token is refused with `403 insufficient_scope` here, in
+    /// one place, so a route that takes a `Bearer` never opens to agents.
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, ApiError> {
+        let AnyScope(bearer) = AnyScope::from_request_parts(parts, state).await?;
+        if bearer.scope == SCOPE_MCP {
+            return Err(ApiError::forbidden("insufficient_scope", "an AI agent's sign-in opens only /mcp"));
+        }
+        Ok(bearer)
+    }
+}
+
+/// The bearer of a valid token of any scope, an AI agent's included: only
+/// for `POST /mcp`, which checks the scope itself and answers with its own
+/// challenge.
+pub struct AnyScope(pub Bearer);
+
+impl FromRequestParts<AppState> for AnyScope {
+    type Rejection = ApiError;
+
     /// A banned account's token is valid but refused with `403
     /// account_banned`, so the app can say why. Its refresh keeps working
     /// (`/oauth/token` is not a bearer call), and so does signing out.
@@ -592,7 +601,7 @@ impl FromRequestParts<AppState> for Bearer {
         if banned {
             return Err(ApiError::forbidden("account_banned", BANNED_MESSAGE));
         }
-        Ok(bearer)
+        Ok(Self(bearer))
     }
 }
 

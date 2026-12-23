@@ -7,7 +7,10 @@
 //! to file (`claim_access_requests`, D28), answered by the owner; or the
 //! owner's invite of an email address (`claim_invites`, D27), accepted by
 //! the invitee in the app. A grant is per row, as ownership is; it ends
-//! when the owner revokes it, the grantee leaves, or either row ends.
+//! when the owner revokes it, the grantee leaves, or either row ends. An
+//! invite carries the TIN, its registered name and its kind to the other
+//! account; no share carries the owner's profile details
+//! ([`crate::account::profile_details`]).
 //!
 //! Sends go through the sender's own row (D31): the gate asks
 //! [`grant_standing`] when a claim of its own cannot send, so the ticket,
@@ -27,7 +30,6 @@ use uuid::Uuid;
 
 use crate::account::accounts::normalize_email;
 use crate::account::oauth::Bearer;
-use crate::account::profile_details;
 use crate::account::roles;
 use crate::account::tin::Tin;
 use crate::base::error::ApiError;
@@ -1680,58 +1682,6 @@ pub async fn accept_invite(
         Json(json!({ "grant": { "id": grant_id, "role": role, "tax_profile_id": grantee_claim_id } })),
     )
         .into_response())
-}
-
-// ---------------------------------------------------------------------
-// The owner-details read.
-
-/// The owner row facts needed to answer its details.
-#[derive(sqlx::FromRow)]
-struct OwnerProfile {
-    account_id: Uuid,
-    tin_root: String,
-    branch_code: String,
-    registered_name: String,
-    trade_name: Option<String>,
-}
-
-/// `GET /api/tax-profiles/{id}/owner-details`: the owner's details on the
-/// caller's own row while a live grant joins the rows. A grant whose owner
-/// is banned is not live for this read either, so nothing of the owner's is
-/// shown while the ban stands.
-pub async fn owner_details(
-    State(state): State<AppState>,
-    bearer: Bearer,
-    Path(claim_id): Path<Uuid>,
-) -> Result<Response, ApiError> {
-    bearer.require_app()?;
-    state.profile_limits.reads.check(bearer.grant_id, OffsetDateTime::now_utc()).map_err(ApiError::rate_limited)?;
-    let grants = grants_for_claim(&state.db, bearer.account.id, claim_id).await?;
-    let Some(grant) = grants.iter().find(|row| grant_live(row) && !row.owner_banned) else {
-        return Err(ApiError::not_found());
-    };
-    // `grant_live` has already required both rows to be live; this re-read loads the owner's details under the same live-row rule.
-    let Some(owner) = sqlx::query_as::<_, OwnerProfile>(&format!(
-        "SELECT account_id, tin_root, branch_code, registered_name, trade_name FROM tin_claims
-         WHERE id = $1 AND {}",
-        gate::LIVE_SQL
-    ))
-    .bind(grant.owner_claim_id)
-    .fetch_optional(&state.db)
-    .await?
-    else {
-        return Err(ApiError::not_found());
-    };
-    profile_details::details_response(
-        &state.db,
-        &state.config.document_key,
-        owner.account_id,
-        &owner.tin_root,
-        &owner.branch_code,
-        &owner.registered_name,
-        owner.trade_name.as_deref().unwrap_or(""),
-    )
-    .await
 }
 
 // ---------------------------------------------------------------------

@@ -155,7 +155,7 @@ Never resend a relay `unknown` by itself. A failure whose `class` is
 
 ### The TIN list
 
-`GET /api/tax-profiles?include=all` (Bearer, any scope; `all` may come in a
+`GET /api/tax-profiles?include=all` (an app's Bearer; `all` may come in a
 comma list, `include=all,pending`) answers
 `{"include":"all","profiles":[…]}`: every TIN on the account that has not
 ended, each with `status` (`approved`, `paused`, `unverified`,
@@ -906,6 +906,12 @@ Content-Type: image/png
               "sha256": "<hex>"}}
 ```
 
+- A photo is stored with only the picture in it. What the phone wrote into
+  the file beside it (the place, the time, the camera, notes) is taken out
+  as it arrives, all but which way up the photo is; a PDF is stored as it
+  came. `size_bytes` and `sha256` are the stored file's, so a photo's can
+  differ from those of the file sent.
+
 - The optional `?filename=id.png` names the file (the kind's name
   otherwise), through the same cleaning the website's names get. The
   stored type is always the sniffed one, never a header's. Writes are
@@ -1349,24 +1355,11 @@ most 20 live grants per row. A grant reads `{"id", "role", "since",
 share with `DELETE /api/tax-profiles/{id}/grant` on **its own** row.
 Every change writes the grant audit.
 
-```
-GET /api/tax-profiles/{id}/owner-details
-```
-
-On the grantee's own row, while a live `view` or `file` grant joins the
-rows: the owner's details, read-only, in the shape of `GET
-/api/tax-profiles/{id}/details` (section 9, S2), which the app needs to
-prepare the owner's returns. Any other row — no grant, a grant that
-ended, a row of another standing, or an owner whose account is banned — is
-`404 not_found`. Each try spends the shared reads limiter of the TIN list
-and `GET …/details`. The limiter is checked before the grant lookup on
-purpose, so probing whether a live grant exists spends the same budget;
-past the limit it answers `429 rate_limited`. An owner who never
-saved details answers `200` with empty details (`version` 0, `updated_at`
-null), exactly as `GET …/details` does on the owner's own row: `404`
-already means there is no live grant, and the app must tell an ended share
-apart from details not filled in yet. A stored row that cannot be read is
-`500 internal`; none of it is shown.
+An accepted invite makes the grantee a row with the TIN, its registered
+name and its kind; an answered ask joins the row the grantee has. No share
+carries the profile details the owner saved (section 9, S2): those are
+read and written by the owner's own account only. The grantee keeps its
+own on its own row.
 
 ### Sending through a grant
 

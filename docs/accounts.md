@@ -243,6 +243,15 @@ waiting is failed with those words. So nothing from a practice account
 reaches the BIR even from an app that does not read `practice`. Its TIN
 list is as anyone's. Clearing the code lets the account send again.
 
+**Buwiz takes no papers from it.** Nobody reviews a practice account's
+claims, so the site's forms (a new TIN, its papers, a fix, a replaced
+file), the phone link and the app's API refuse its papers and store
+nothing: `practice_papers` on the site, `account_practice` in the API. The
+four pages under My TINs that take papers say so before a file is chosen,
+the phone page when it refuses one. "Skip for now" still saves a TIN
+without papers, and papers from before the code go when their claim is
+withdrawn or deleted.
+
 **Stored as a hash.** Only `code_hash(email, code)` is kept
 (`accounts.fixed_code_hash`, the form `email_codes` uses), with who set it
 and when. The code is never shown again, on any page, and never logged: a
@@ -531,19 +540,30 @@ See [deploy.md](deploy.md#automatic-activation) before turning it on.
   being active, its sent returns stay, and it can be claimed again.
 
 Each of these actions writes a line, with the TIN masked, to the account's
-history on the staff pages.
+history on the staff pages. So does each file replaced when a claim staff
+sent back is sent again.
 
 ### Stored files
+
+A photo is stored with only the picture in it: what the phone wrote into
+the file beside it (the place, the time, the camera, notes) is taken out as
+it arrives, by whichever way (`src/account/photo.rs`). Which way up the
+photo is stays, as browsers and the OCR turn it by that, and so does its
+color profile, which can name the screen a screenshot was made on. The
+picture itself is not touched. The file's name stays as it was sent; phones
+often put the date in it. A PDF is stored as it came.
 
 Files are encrypted with AES-256-GCM under `DOCUMENT_KEY` before they are
 stored. In production they go to an S3-compatible store (Cloudflare R2, via
 `S3_*`); in development, to Postgres. A file is deleted when:
 - the claim is decided;
 - the claim is withdrawn;
-- or the file is replaced.
+- or the file is replaced or removed.
 
 For a TIN activated automatically, the files stay until staff confirm it
-(above). The file's hash stays.
+(above). Of a file deleted with a decided or withdrawn claim, its name, type,
+size and hash stay. Of one replaced or removed nothing stays but the audit
+line that says so.
 
 ### OCR
 
@@ -889,7 +909,8 @@ answer:
 ```
 
 The tokens refresh on `/oauth/token` and work on `/me` as the device
-flow's do.
+flow's do. When the request named an `install_id` that is new to the
+account, the account is [mailed](#the-new-device-mail).
 
 | Status | `error` | When |
 |---|---|---|
@@ -981,30 +1002,38 @@ why a new device is mailed.
 
 ### The new-device mail
 
-After the exchange (on its own task, so the token answer never waits for
-it), when the account had no live `devices` row for the install at the
-exchange, the account is mailed "New device signed in: Buwiz Forms on
-<platform>": when it happened (Philippine time), and "If this wasn't
-you, log it out at https://account.buwiz.com/tins#devices-h" (My
-devices). Fixed words only: nothing from the request but the platform's
-word.
-- New means no row, or a row the owner (My devices, or the app's own
-  remove call) or staff removed (`devices.removed_by`, set with
-  `revoked_at`): a removed device that signs in again is mailed again.
-  A row that ended with its sign-in (signed out, replaced, or any grant
-  ended by 0018's trigger) has no `removed_by`: the same device signing
-  in again is not mailed. Registering again clears `removed_by`. My
-  devices (and the staff page) says "Signed out" for such a row and
+After an app's sign-in (on its own task, so the token answer never waits
+for it), when its install is new to the account, the account is mailed
+"New device signed in: Buwiz Forms on <platform>": when it happened
+(Philippine time), and "If this wasn't you, log it out at
+https://account.buwiz.com/tins#devices-h" (My devices). Fixed words only:
+nothing from the request but the platform's word. Sign in with Buwiz, the
+device flow and in-app sign-in all send it, by one rule
+(`agents::new_device_to`):
+- An install with a `devices` row is known, unless the owner (My devices,
+  or the app's own remove call) or staff removed it (`devices.removed_by`,
+  set with `revoked_at`): a removed device that signs in again is mailed
+  again. A row that ended with its sign-in (signed out, replaced, or any
+  grant ended by 0018's trigger) has no `removed_by`: the same device
+  signing in again is not mailed. Registering again clears `removed_by`.
+  My devices (and the staff page) says "Signed out" for such a row and
   "Removed" for a removed one; the owner may still remove a signed-out
   row, which marks it `owner`.
-- It is decided in the exchange's transaction, so an app that registers
-  its device at once is still mailed.
+- An install without a row, as an app may register its device only with its
+  first send, is known by its last sign-in to an app on the account, unless
+  the owner (My devices, "not added as a device yet", or the app's
+  `POST /api/sign-ins/{id}/sign-out`) or staff logged out that one by
+  itself. After staff's "Sign out everywhere" it stays known, as a row does.
+- It is decided in the sign-in's transaction, so an app that registers its
+  device at once is still mailed.
+- The sign-in that makes the account is not mailed: there is nobody else to
+  tell.
 - A known device signing in again, and an account signing in with a
   fixed code (a store reviewer's), are mailed nothing.
 - A mail that fails is logged with the account and grant ids, and the
   sign-in stands.
 - At most 3 in any 24 hours per account (`new_device_mails`, counted in
-  the exchange's transaction over the last 24 hours, not the calendar
+  the sign-in's transaction over the last 24 hours, not the calendar
   day). A person adds a phone, a computer, maybe reinstalls one; more is
   a script with the web session, whose mails would bury a real alert. The
   third says "We send at most three new-device notices in 24 hours, and
@@ -1014,15 +1043,15 @@ word.
   has the account and grant ids.
 - Counting fails the sign-in only when the count itself cannot be made:
   its lock not had within 3 seconds is `503 temporarily_unavailable`
-  (the device flow's poll too), any other database error is `500`. Either
-  way the sign-in is rolled back, nothing is mailed, and the code or
-  device code stays unspent, so the app may try again.
-- The device flow sends it the same way, when its sign-in named an
-  install (`/oauth/device/code` with `install_id`): it is approved in a
-  browser too. Its device word is "Buwiz Forms", as the device flow names
-  no platform. Apps from before install ids are not mailed.
-- In-app sign-in does not send it: the code mailed to the address is
-  already the notice.
+  (the device flow's poll too; in-app sign-in's verify answers `503
+  busy`), any other database error is `500`. Either way the sign-in is
+  rolled back, nothing is mailed, and the code or device code stays
+  unspent, so the app may try again.
+- The sign-in must have named its install (`install_id`): one from an app
+  of before install ids is not mailed. The device flow's device word is
+  "Buwiz Forms", as it names no platform.
+- In-app sign-in's code mail says that someone asks to sign in; this one
+  says that they did, on what kind of device, and where to log it out.
 - Its subject is not the replaced-sign-in mail's ("New sign-in to …",
   [Devices](#devices)), which comes at registration when the install's
   row already had a live sign-in.
@@ -1318,11 +1347,11 @@ request, answer and codes are in
 - sent returns;
 - one return.
 
-Agents and Buwiz Books see TINs masked (`***-***-789-00000`), on `/mcp`
-and on `/api/submissions`. A return's file name comes with the TIN masked
-and without the email, and without its remote path or signed receipt, which
-carry the full TIN (`SubmissionView::for_bearer`). Only the BIR apps (`app`)
-see full TINs.
+Agents (on `/mcp`) and Buwiz Books (on `/api/tax-profiles` and
+`/api/submissions`) see TINs masked (`***-***-789-00000`). A return's file
+name comes with the TIN masked and without the email, and without its
+remote path or signed receipt, which carry the full TIN
+(`SubmissionView::for_bearer`). Only the BIR apps (`app`) see full TINs.
 
 How an agent signs in (`src/account/agents.rs`):
 1. It finds the sign-in through the 401's `WWW-Authenticate` metadata (RFC 9728 and RFC 8414).
@@ -1332,11 +1361,13 @@ How an agent signs in (`src/account/agents.rs`):
 Agent tokens carry the `mcp` scope and can never file a return. `/mcp`
 accepts only those: an app's token (`app`, `books`) gets 403
 `insufficient_scope`. So every agent that reads an account shows on the
-account page, where the person can remove it. The same token also opens
-`GET /me` (the account's id and email), `GET /api/devices`,
-`GET /api/tax-profiles` and `GET /api/submissions` (and `/{id}`), with TINs
-masked. The consent page and the privacy policy (section 6) name what an
-agent can read: change them together.
+account page, where the person can remove it. An agent's token opens
+nothing else but its own sign-out (`POST /api/auth/logout`): every other
+signed-in address answers it 403 `insufficient_scope`. `oauth::Bearer`
+refuses it for all of them but two, which work for a banned account too
+(removing a device, ending a sign-in) and check it themselves. The consent
+page and the privacy policy (section 6) name what an agent can read: change
+them together.
 
 ## Fonts and icons
 

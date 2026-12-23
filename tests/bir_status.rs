@@ -210,9 +210,9 @@ fn observed(landed: bool) -> buwiz_cloud::uptime::observe::Observed {
     }
 }
 
-/// The signed-in read: a Bearer token of any scope or the website session;
-/// the live sign for everyone signed in, the counts for staff only; a
-/// banned account refused; never kept by any cache, never 304.
+/// The signed-in read: an app's Bearer token or the website session, never
+/// an AI agent's token; the live sign for everyone signed in, the counts for
+/// staff only; a banned account refused; never kept by any cache, never 304.
 #[sqlx::test]
 async fn the_signed_in_detail_is_for_staff_and_never_shared(db: PgPool) {
     let site = site(&db, Level::Public);
@@ -256,7 +256,7 @@ async fn the_signed_in_detail_is_for_staff_and_never_shared(db: PgPool) {
     // Anyone signed in: the live sign (Online now, after the landings),
     // times on 5-minute marks, no counts.
     let mut auth = vec![("cookie".to_owned(), cookie.clone())];
-    for (client, scope) in [("buwiz-desktop", "app"), ("buwiz-books", "books"), ("made-up-agent", "mcp")] {
+    for (client, scope) in [("buwiz-desktop", "app"), ("buwiz-books", "books")] {
         auth.push(("authorization".to_owned(), format!("Bearer {}", token(&db, account, client, scope).await)));
     }
     for (name, value) in &auth {
@@ -270,6 +270,12 @@ async fn the_signed_in_detail_is_for_staff_and_never_shared(db: PgPool) {
         assert_eq!(at, round_down(at), "{name}: public times");
         assert!(!body.contains(&account.to_string()) && !body.contains(FILER));
     }
+    // An AI agent's sign-in opens /mcp alone.
+    let agent = format!("Bearer {}", token(&db, account, "made-up-agent", "mcp").await);
+    let refused = get(&site, "/api/bir/status/mine", &[("authorization", agent.as_str())]).await;
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    assert_eq!(header(&refused, "cache-control"), Some("no-store"));
+    assert_eq!(json(refused).await["error"]["code"], "insufficient_scope");
     // Staff, Support or Admin: times to the minute and the counts, real.
     for staff in [&staff_cookie, &admin_cookie] {
         let read: Value = serde_json::from_str(&mine(vec![("cookie".into(), staff.clone())]).await).unwrap();

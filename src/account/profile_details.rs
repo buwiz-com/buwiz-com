@@ -140,24 +140,6 @@ fn answer(registered_name: &str, trade_name: &str, details: &Details) -> Respons
     Json(answer_json(registered_name, trade_name, details)).into_response()
 }
 
-/// Read `account_id`'s stored details for one TIN and answer them in the
-/// shape of `GET /api/tax-profiles/{id}/details`. No stored row is an empty
-/// answer (`version` 0, `updated_at` null), never a 404; a row that cannot
-/// be decrypted is an internal error rather than a partial answer. Sharing
-/// uses this for the owner's row.
-pub(crate) async fn details_response(
-    db: impl sqlx::PgExecutor<'_>,
-    key: &[u8; 32],
-    account_id: Uuid,
-    tin_root: &str,
-    branch_code: &str,
-    registered_name: &str,
-    trade_name: &str,
-) -> Result<Response, ApiError> {
-    let details = read_details(db, key, account_id, tin_root, branch_code).await?;
-    Ok(([(CACHE_CONTROL, "no-store")], Json(answer_json(registered_name, trade_name, &details))).into_response())
-}
-
 fn with_fields(
     status: StatusCode,
     code: &'static str,
@@ -223,6 +205,8 @@ async fn own_live_row_for_update(
 
 /// `GET /api/tax-profiles/{id}/details`: the details as they were last
 /// written, or version 0 with only the row's names before the first write.
+/// A stored row that cannot be decrypted is an internal error rather than a
+/// partial answer.
 pub async fn get_details(
     State(state): State<AppState>,
     Path(raw): Path<String>,
@@ -234,16 +218,10 @@ pub async fn get_details(
     let Some(row) = own_live_row(&state.db, bearer.account.id, row_id).await? else {
         return Err(ApiError::not_found());
     };
-    details_response(
-        &state.db,
-        &state.config.document_key,
-        bearer.account.id,
-        &row.tin_root,
-        &row.branch_code,
-        &row.registered_name,
-        row.trade_name.as_deref().unwrap_or(""),
-    )
-    .await
+    let key = &state.config.document_key;
+    let details = read_details(&state.db, key, bearer.account.id, &row.tin_root, &row.branch_code).await?;
+    let answer = answer_json(&row.registered_name, row.trade_name.as_deref().unwrap_or(""), &details);
+    Ok(([(CACHE_CONTROL, "no-store")], Json(answer)).into_response())
 }
 
 fn parse_put_body(body: &[u8]) -> Result<(i64, Map<String, Value>), ApiError> {

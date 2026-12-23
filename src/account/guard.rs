@@ -5,7 +5,7 @@
 //! limit per address ([`crate::account::accounts::issue_code`]), so two
 //! more checks come before a code is made: Cloudflare Turnstile on the form
 //! (when `TURNSTILE_SITE_KEY` and `TURNSTILE_SECRET_KEY` are set) and a
-//! limit per network. The limit on codes nobody used, past which an address
+//! limit per network. The limit on unused codes, past which an address
 //! without an account gets none, is the last one, in `issue_code`.
 //!
 //! The apps' requests ([`crate::account::app_sign_in`]) have a budget of
@@ -95,12 +95,13 @@ pub const TOKEN_FAILURES_PER_NETWORK: u32 = 300;
 pub const TOKEN_FAILURES_PAST_FULL: u32 = 30_000;
 
 /// Refusals by those limits in an hour (start/resend's and verify's, by a
-/// network's own limit or by the shared budget) at which staff are mailed:
-/// [`SignInGuard::take_refusal_alert`]. Any refusal already means one
-/// network used 200 starts or 300 tries at a code in the hour, more than a
-/// few people do; a person who is refused tries again a few times at most,
-/// so 100 is some tens of people turned away, not one network at the edge
-/// of its limit.
+/// network's own limit or by the shared budget), and by a network's share
+/// of the codes, at which staff are mailed:
+/// [`SignInGuard::take_refusal_alert`]. A refusal by a network's tries
+/// means it used 200 starts or 300 tries at a code in the hour, more than a
+/// few people do; one by its share ([`SignInLimits::of_a_network`]) can
+/// come after 5 unused codes. A person who is refused tries again a few
+/// times at most, so 100 is some tens of people turned away.
 pub const REFUSALS_ALERT_AT: u32 = 100;
 
 /// Codes mailed to the apps in an hour and in a day, every address
@@ -112,9 +113,9 @@ pub const REFUSALS_ALERT_AT: u32 = 100;
 pub const APP_CODES_PER_HOUR: u32 = 20;
 pub const APP_CODES_PER_DAY: u32 = 50;
 
-/// Of those, the codes nobody used: a few when people sign in, every one in
-/// a flood of made-up addresses, which this stops before it has used up the
-/// day.
+/// Of those, the unused codes ([`crate::account::accounts::UNUSED`]): a few
+/// when people sign in, every one in a flood of made-up addresses, which
+/// this stops before it has used up the day.
 pub const APP_UNUSED_CODES_PER_HOUR: u32 = 10;
 pub const APP_UNUSED_CODES_PER_DAY: u32 = 30;
 
@@ -289,9 +290,9 @@ pub struct SignInGuard {
     verify_tries: RateLimiter<Network>,
     /// Failed tries at a token per network ([`TOKEN_FAILURES_PER_NETWORK`]).
     token_failures: RateLimiter<Network>,
-    /// The codes the apps asked for in the last day, by network: in memory
-    /// only, each network as a hash with a key made at start
-    /// (`network_key`). Neither an address nor a network is written
+    /// The codes the apps asked for lately ([`ASKED_KEPT`]), by network: in
+    /// memory only, each network as a hash with a key made at start
+    /// (`network_key`). Neither an IP address nor a network is written
     /// anywhere.
     asked: Mutex<HashMap<u64, Vec<AskedCode>>>,
     network_key: RandomState,
@@ -300,7 +301,7 @@ pub struct SignInGuard {
     /// An in-app request that could be neither taken back nor ended after
     /// its mail failed, for the staff alert.
     stuck: StaffAlert,
-    /// The hour's refusals by the two limiters above, for the hourly log
+    /// The hour's refusals, by limit ([`RefusalCounts`]), for the hourly log
     /// line and the staff alert.
     refusals: Mutex<RefusalHour>,
     refused_many: StaffAlert,
@@ -318,8 +319,10 @@ struct AskedCode {
     at: OffsetDateTime,
 }
 
-/// How long a network's codes are kept: as long as they count.
-const ASKED_KEPT: Duration = Duration::days(1);
+/// How long a network's codes are kept: an hour longer than the day they
+/// count, so that one somebody signed in with is there as long as those it
+/// frees. They are dropped with the next code asked for after that.
+const ASKED_KEPT: Duration = Duration::hours(25);
 
 /// A staff alert raised at most once in a while, and taken once per raise.
 #[derive(Default)]
@@ -531,8 +534,9 @@ impl SignInGuard {
         asked.entry(self.network_key.hash_one(Network::of(address))).or_default().push(AskedCode { id, at: now });
     }
 
-    /// The codes the apps asked for from the network of `headers` in the
-    /// last day, or none without `CF-Connecting-IP`.
+    /// The codes the apps asked for from the network of `headers`, all of
+    /// the last day's and maybe older ones ([`ASKED_KEPT`]), or none without
+    /// `CF-Connecting-IP`.
     pub fn codes_asked_from(&self, headers: &HeaderMap) -> Vec<Uuid> {
         self.codes_asked_from_address(client_ip(headers))
     }
@@ -1082,10 +1086,10 @@ mod tests {
         assert_eq!(guard.refusals_this_hour(), RefusalCounts::default());
     }
 
-    /// Codes are kept by the network that asked for them, for a day, and
-    /// without an address there is no network.
+    /// Codes are kept by the network that asked for them, an hour longer than
+    /// the day they count, and without an address there is no network.
     #[test]
-    fn a_networks_codes_are_kept_for_a_day() {
+    fn a_networks_codes_are_kept_for_a_day_and_an_hour() {
         let guard = SignInGuard::new(None, "account.example.test");
         let now = OffsetDateTime::now_utc();
         let ids: Vec<Uuid> = (0..5).map(|_| Uuid::new_v4()).collect();
@@ -1100,11 +1104,13 @@ mod tests {
         for nobody in [at("192.0.2.1"), at("2001:db8:2::1"), None] {
             assert!(guard.codes_asked_from_address(nobody).is_empty(), "{nobody:?}");
         }
-        // A day after the first was asked for, it is dropped with the next
-        // one that is noted.
+        // A day after the first was asked for it is still there; an hour
+        // later it is dropped with the next one that is noted.
         guard.note_code_at(at("192.0.2.1"), ids[4], now + Duration::days(1));
-        assert_eq!(guard.codes_asked_from_address(at("203.0.113.9")), ids[1..2]);
+        assert_eq!(guard.codes_asked_from_address(at("203.0.113.9")), ids[..2]);
         guard.note_code_at(at("192.0.2.1"), ids[4], now + Duration::hours(25));
+        assert_eq!(guard.codes_asked_from_address(at("203.0.113.9")), ids[1..2]);
+        guard.note_code_at(at("192.0.2.1"), ids[4], now + Duration::hours(26));
         assert_eq!(guard.asked.lock().unwrap().len(), 1, "a network without codes is dropped");
     }
 

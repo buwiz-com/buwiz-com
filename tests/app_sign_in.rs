@@ -1075,7 +1075,56 @@ async fn the_share_holds_with_an_app_check_and_not_for_a_fixed_code(db: PgPool) 
     }
     let (status, _, started) = start_at(&site, home, REVIEWER, json!({})).await;
     assert_eq!(status, 200);
+    expire(&site, &started).await;
+    assert_eq!(resend_at(&site, home, &started).await.0, 200);
     assert_eq!(verify(&site, &started, "481516").await.0, 200);
+}
+
+/// With a cap and the network's share both reached, the answer is the one
+/// that holds longer.
+#[sqlx::test(migrations = "./migrations")]
+async fn of_a_cap_and_a_networks_share_the_longer_wait_is_told(db: PgPool) {
+    let home = "203.0.113.5";
+    let site = Site::with_config(db, |config| {
+        config.sign_in_limits.app_unused_codes_per_hour = 4;
+        config.sign_in_limits.app_unused_codes_per_day = 12;
+    });
+    // The network's six codes of the day, half of twelve: two an hour, the
+    // first two six hours ago.
+    for n in 0..6 {
+        let (status, answer, _) = start_at(&site, home, &format!("new{n}@example.test"), json!({})).await;
+        assert_eq!(status, 200, "{n}: {answer}");
+        if n % 2 == 1 {
+            sqlx::query("UPDATE email_codes SET created_at = created_at - interval '2 hours'")
+                .execute(&site.db)
+                .await
+                .unwrap();
+        }
+    }
+    // The four codes of the hour for everybody, from two other networks.
+    for (n, address) in ["198.51.100.7", "198.51.100.7", "192.0.2.7", "192.0.2.7"].into_iter().enumerate() {
+        let (status, answer, _) = start_at(&site, address, &format!("other{n}@example.test"), json!({})).await;
+        assert_eq!(status, 200, "{n}: {answer}");
+    }
+    let (status, answer, _) = start_at(&site, home, "next@example.test", json!({})).await;
+    network_full(status, answer, "in 18 hours");
+    let (status, answer, _) = start_at(&site, "203.0.114.5", "next@example.test", json!({})).await;
+    cannot_send(status, answer, "in an hour");
+
+    // The other way round: the network's one code of the hour, and the four
+    // of the day for everybody.
+    sqlx::query("DELETE FROM app_sign_ins").execute(&site.db).await.unwrap();
+    sqlx::query("DELETE FROM email_codes").execute(&site.db).await.unwrap();
+    let site = Site::with_config(site.db.clone(), |config| {
+        config.sign_in_limits.app_unused_codes_per_network = 1;
+        config.sign_in_limits.app_unused_codes_per_day = 4;
+    });
+    for (n, address) in [home, "198.51.100.7", "192.0.2.7", "203.0.114.5"].into_iter().enumerate() {
+        let (status, answer, _) = start_at(&site, address, &format!("new{n}@example.test"), json!({})).await;
+        assert_eq!(status, 200, "{n}: {answer}");
+    }
+    let (status, answer, _) = start_at(&site, home, "next@example.test", json!({})).await;
+    cannot_send(status, answer, "in 24 hours");
 }
 
 /// Several starts at once from one network with one place left in its

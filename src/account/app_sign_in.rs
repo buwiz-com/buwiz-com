@@ -474,7 +474,8 @@ fn count_attempt(state: &AppState, headers: &HeaderMap) -> Result<(), Refusal> {
 /// Mails staff, at most once an hour, when the hour's refusals by the
 /// per-network limits and the shared budgets reached the threshold
 /// ([`crate::account::guard::SignInGuard::take_refusal_alert`]). Called
-/// after every count, start's and verify's.
+/// after every count, start's and verify's, and after a refusal by a
+/// network's share of the codes ([`share_used`]).
 pub(crate) fn alert_if_refused_many(state: &AppState) {
     if let Some(counts) = state.sign_in_guard.take_refusal_alert() {
         tokio::spawn(refusal_alert(state.clone(), counts));
@@ -802,8 +803,10 @@ async fn code_in(
 }
 
 /// Refuses a code while a limit on the codes of many addresses together is
-/// reached: the caps on every address ([`caps_wait`]), then the share of
-/// the caller's network ([`network_wait`]).
+/// reached: a cap on every address ([`caps_wait`]) or the share of the
+/// caller's network ([`network_wait`]). When both are, the one that holds
+/// longer answers, so that nobody is told to come back while the other still
+/// holds.
 async fn check_room(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     state: &AppState,
@@ -811,13 +814,14 @@ async fn check_room(
     checked: bool,
 ) -> Result<(), Refusal> {
     let limits = &state.config.sign_in_limits;
-    if let Some(wait) = caps_wait(tx, limits, checked).await? {
-        return Err(capped(state, checked, wait));
+    let caps = caps_wait(tx, limits, checked).await?;
+    let share = network_wait(tx, limits, &state.sign_in_guard.codes_asked_from(headers)).await?;
+    match (caps, share) {
+        // `None` is less than any wait.
+        (_, Some(wait)) if share > caps => Err(share_used(state, wait)),
+        (Some(wait), _) => Err(capped(state, checked, wait)),
+        _ => Ok(()),
     }
-    if let Some(wait) = network_wait(tx, limits, &state.sign_in_guard.codes_asked_from(headers)).await? {
-        return Err(share_used(state, wait));
-    }
-    Ok(())
 }
 
 /// How long the caps on codes to every address together hold a request, or
@@ -849,12 +853,10 @@ async fn caps_wait(
 
 /// How long the caller's network has its share of the apps' codes
 /// ([`SignInLimits::of_a_network`]), or `None` while it may have more;
-/// with an app check or without, the same. (Those two take their places
-/// under locks of their own, so one of each at the same moment can both
-/// take a network's last one.) `asked` are the codes it asked
-/// for ([`crate::account::guard::SignInGuard::codes_asked_from`]). Only a
-/// sign-in with one of them frees its places, so the answer tells nothing
-/// about who signs in from elsewhere.
+/// with an app check or without, the same. `asked` are the codes it asked
+/// for ([`crate::account::guard::SignInGuard::codes_asked_from`]). Among the
+/// unused ones only a sign-in with one of them frees places, so the answer
+/// tells nothing about who signs in from elsewhere.
 async fn network_wait(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     limits: &SignInLimits,
@@ -949,8 +951,9 @@ fn capped_alert_words(by: Capped, limits: &SignInLimits) -> (&'static str, Strin
                 "The codes mailed to the apps are at a limit for all people together, so nobody is mailed one until \
                  there is room. The app says so, and when to try again. Test accounts with a fixed code still sign \
                  in.\n\n\
-                 The limits are {} codes an hour and {} a day; of those, {} an hour and {} a day that nobody used. A \
-                 code somebody signed in with is not counted among the second any more.\n\n\
+                 The limits are {} codes an hour and {} a day; of those, {} an hour and {} a day that nobody used. Once \
+                 somebody signs in, the codes their address was sent before are not counted among the second any \
+                 more.\n\n\
                  If these are people signing up, raise APP_SIGN_IN_CODES_PER_HOUR, APP_SIGN_IN_CODES_PER_DAY, \
                  APP_SIGN_IN_UNUSED_CODES_PER_HOUR and APP_SIGN_IN_UNUSED_CODES_PER_DAY, as far as the mail \
                  service's plan goes, and restart (docs/deploy.md). If nobody finishes, it is a flood: leave them.",

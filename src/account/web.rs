@@ -1126,7 +1126,7 @@ async fn email_start(State(state): State<AppState>, headers: HeaderMap, Form(for
     }
     // While that limit is reached everybody reads the same page, and it
     // promises a mail only to someone who has an account, with no expiry to
-    // count down to. So nobody waits for a mail that was never sent, and the
+    // count down to. So a new address is not told to wait for a mail, and the
     // page tells nothing about which addresses have an account.
     see_other(if full {
         link("/login/verify", Some(Notice::CodeForAccounts), &[("email", &email), ("next", &next)])

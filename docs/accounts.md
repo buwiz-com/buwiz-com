@@ -21,7 +21,7 @@ to mail strangers. Four checks come before a code is mailed
 | Cloudflare Turnstile on the three forms that ask for a code (sign in, sign up, "send a new one") | The form post must carry a token Turnstile accepts. On when `TURNSTILE_SITE_KEY` and `TURNSTILE_SECRET_KEY` are both set | "We could not confirm that you are not a robot." |
 | Per network (an IPv4 /24 or IPv6 /48, from `CF-Connecting-IP`) | 10 codes an hour. Kept in memory, so a restart clears it | "Too many codes were asked for from your network." |
 | Per address | 5 codes an hour | "Too many codes were sent to this address." |
-| The codes nobody used, to every address together | 20 in an hour and 60 in a day; past it an address without an account gets none | The code page, which then says that no codes go to new addresses right now |
+| The unused codes, to every address together | 20 in an hour and 60 in a day; past it an address without an account gets none | The code page, which then says that no codes go to new addresses right now |
 
 A code counts towards the last limit until somebody signs in at its
 address, whether that has an account or not; a code that a newer one
@@ -33,9 +33,10 @@ the website. While it is reached, everybody reads the same code page, with
 an account or without: "If ana@example.test has a Buwiz account, we sent it
 a 6-digit code." and "New here? We can't send codes to new addresses right
 now. Please try again later.", with no countdown for the code, after a try
-at a code too. So nobody waits for a mail that was not sent, and neither
-that page nor what the next person reads tells who has an account. The
-server logs a warning each time, counts it for the hour's line
+at a code too. So a new address is not told to wait for a mail, and neither
+that page nor what the next person reads tells who has an account. A mail
+that fails then is only logged, and the page stays the same. The server
+logs a warning each time nothing is mailed, counts it for the hour's line
 ([deploy.md](deploy.md#migration-17-in-app-sign-in)) and mails Admins and
 Support at most once a day (remembered in memory, so a restart starts it
 again).
@@ -630,9 +631,9 @@ together ([below](#the-caps)) counts and refuses every address alike. There is n
 "unknown email" error; an address without an account gets one when its
 code is verified. A test account with a fixed code is answered the same
 (nothing is mailed, and `email_codes.mailed` is false; the fixed code
-works) but is never held, as above, nor refused by a cap: accepted, since
-only staff make such accounts. `intent` (`sign_in` or `create`) only
-picks the mail's words.
+works) but is never held, as above, nor refused by a cap or a network's
+share: accepted, since only staff make such accounts. `intent` (`sign_in`
+or `create`) only picks the mail's words.
 
 **The mail.** Its own message, not the web's (which is unchanged): the
 subject is "Your Buwiz sign-in code for Buwiz Forms on iPhone", and the text
@@ -672,7 +673,7 @@ by every server:
 | Cap | Settings | When unset |
 |---|---|---|
 | Every code | `APP_SIGN_IN_CODES_PER_HOUR`, `APP_SIGN_IN_CODES_PER_DAY` | 20 an hour, 50 a day |
-| Of those, the codes nobody used | `APP_SIGN_IN_UNUSED_CODES_PER_HOUR`, `APP_SIGN_IN_UNUSED_CODES_PER_DAY` | 10 an hour, 30 a day |
+| Of those, the unused codes | `APP_SIGN_IN_UNUSED_CODES_PER_HOUR`, `APP_SIGN_IN_UNUSED_CODES_PER_DAY` | 10 an hour, 30 a day |
 
 What the mail service's plan sends in a day sets them
 ([deploy.md](deploy.md#how-many-codes-the-apps-may-have)). A code leaves
@@ -688,37 +689,42 @@ While a cap is reached nobody is mailed a code, and every address gets the
 same answer, with an account or without: `503 mail_failed` with
 `retry_after` and the message "We can't send a code right now. Please try
 again in an hour." (or "in 5 hours": the time until both caps have room,
-rounded up; sooner when somebody uses a code that counts). Nothing is
-stored, and no install is held. It is `mail_failed` because every version of
+rounded up; there can be room sooner, when somebody signs in at an address
+whose unused codes count). Nothing is stored, and no install is held. It is `mail_failed` because every version of
 the apps shows the message that comes with it; for `too_many_requests` they
 show one of their own, as if the person had asked too often. A test account
 with a fixed code still signs in, whoever is signed in stays signed in, and
 the website's own sign-in goes on for everyone who has an account.
 
+Each refusal by a cap is logged and counted for the hour's line, and Admins
+and Support are mailed at most once a day (remembered in memory, so a
+restart starts it again), as BIR uptime's alerts are (`Mailer::send_notice`
+to `roles::staff_emails`). They are also mailed once a (Manila) day when
+half of the day's codes are used.
+
 **A network's share.** One network (an IPv4 /24 or IPv6 /48) gets at most
-half of each of these four numbers, and at most
+half of each of these four numbers (at least one), and at most
 `APP_SIGN_IN_UNUSED_CODES_PER_NETWORK` unused codes an hour (10 when
 unset). With the numbers above that is 10 codes an hour and 25 a day, 5 and
 15 of them unused. Codes given for a Turnstile token count and are held the
-same way. A place is free again when somebody signs in with a code asked for
-from the same network. Past its share the network gets `503 mail_failed`
-with `retry_after` and "Too many codes were asked for from your network.
-Please try again in an hour, or use another internet connection.", the same
-for every address. Which network asked for which code is kept in memory for
-a day, the network only as a hash with a key made at start: a restart clears
-it, and no address or network is written anywhere. These refusals are in
-the hour's log line (`codes_by_network`) and count towards the staff mail
-about many refusals.
+same way. A place among the unused is free again when somebody signs in
+with a code an app asked for from the same network. Past its share the
+network gets `503 mail_failed` with `retry_after` and "Too many codes were
+asked for from your network. Please try again in an hour, or use another
+internet connection.", the same for every address. When a cap is reached
+too, the answer is the one that holds longer. These refusals are in the
+hour's log line (`codes_by_network`) and count towards the staff mail about
+many refusals.
 
-Each refusal is logged and counted for the hour's line, and Admins and
-Support are mailed at most once a day (remembered in memory, so a restart
-starts it again), as BIR uptime's alerts are (`Mailer::send_notice` to
-`roles::staff_emails`). They are also mailed once a (Manila) day when half
-of the day's codes are used.
+Which network asked for which code is kept in memory for about a day
+(dropped with the next code asked for after that), the network only as a
+hash with a key made at start. A restart clears it, and no IP address or
+network is written anywhere.
 
-Nothing is mailed to a test account with a fixed code, so no cap holds it
-and it takes no place in one: it can always sign in. Its five codes an
-hour, five tries a code and its network's tries hold as for everyone.
+Nothing is mailed to a test account with a fixed code, so no cap and no
+network's share holds it, and it takes no place in one: it can always sign
+in. Its five codes an hour, five tries a code and its network's tries hold
+as for everyone.
 
 A request with a good token is held to the web's limit instead of both
 caps, and its code counts there, as the form's do. While that limit is
@@ -936,7 +942,7 @@ flow's do.
 | 403 | `turnstile_required` | Reserved: not used yet ([above](#the-caps)) |
 | 429 | `code_already_sent` | A start from the same install for an address whose code from it still works; `retry_after` |
 | 429 | `too_many_requests` | Start and resend: the network's 200 tries an hour, a resend before the request's code expired, or the address's five codes an hour. Verify: the network's 300 tries at a code an hour. `retry_after` |
-| 503 | `mail_failed` | No code was sent, and the message says so: the mail provider failed (the request cannot be used: start again), or a cap on codes to every address together is reached (with `retry_after`; [above](#the-caps)). Never 502, which Cloudflare answers with a page of its own |
+| 503 | `mail_failed` | No code was sent, and the message says so: the mail provider failed (the request cannot be used: start again), or a cap on codes to every address together, or the network's share of them, is reached (with `retry_after`; [above](#the-caps)). Never 502, which Cloudflare answers with a page of its own |
 | 503 | `busy` | Start, resend and verify: too many requests at once, no place for the database work within 2 seconds, or a lock not had within 3. Nothing was done; `Retry-After: 5` (try again in a few seconds) |
 | 503 | `restarting` | The server is stopping (deploy.md, "What a deploy does at stop"); `Retry-After: 30` |
 
@@ -1292,9 +1298,9 @@ Reviewed and accepted for now (PR 81's review):
 - **L6.** `code_already_sent` tells someone who knows an install id that it has a live request for that address.
 - **L7.** Response times may differ for accounts with a fixed code, and on the web form while its limit on unused codes is reached (a mailed code's mail is awaited before the answer, and then only an address with an account is mailed one); to be measured.
 - **Device replacement.** Someone who knows a device's install id and can complete a sign-in on the account replaces that device's sign-in ([Devices](#devices)); the account is mailed when the sign-in replaced was live.
-- **Fixed-code test accounts** are never held by `code_already_sent` nor refused by a cap, so a second start from one install, or a start while a cap is reached, tells them apart; only staff make them.
+- **Fixed-code test accounts** are never held by `code_already_sent` nor refused by a cap or a network's share, so a second start from one install, or a start while one of those is reached, tells them apart; only staff make them.
 - **The web form's limit on unused codes**, while it is reached, still mails and stores a code for an address with an account, and nothing for one without. So only the first is refused at its sixth start in the hour, and its codes make the limit last longer. To see either, someone must first spend the web's 20 unused codes an hour, through Turnstile.
-- **The network's 200 tries** at start and resend, its 300 at verify and its share of the codes are for everyone on one /24 or /48 together (an office, a carrier): a flood from it holds the others there for the hour. A `503 busy` counts too, by design.
+- **The network's 200 tries** at start and resend, its 300 at verify and its share of the codes are for everyone on one /24 or /48 together (an office, a carrier). The tries are counted by the hour, the share of the codes by the hour and by the day. A `503 busy` counts as a try too, by design.
 - **The per-network limits are a guess** (200 and 300 an hour): a large carrier range at a filing deadline may carry more. Refusals are counted, logged once an hour, and mailed to staff past 100 in an hour; the limits are settings, raised with a restart ([deploy.md](deploy.md#migration-17-in-app-sign-in)).
 - **A full map of networks** (100,000 in an hour) gives the networks new that hour one shared budget (20,000 tries at start and resend, 30,000 at verify), with no limit per network inside it. So one new network can spend the whole budget, and a burst can spend it in minutes (about 100 seconds when the start places are saturated); then every new network is refused until the hour ends, real people among them. An attacker needs 100,000 distinct networks in one hour first. What still holds: mail and guessing stay bounded (five codes an hour and five tries a code per address, the caps on codes to every address together), and networks already counted keep their own limits. At that scale Cloudflare's rules in front are the control; there is no second map.
 - **NEW-5.** The stuck-request alert goes over the mail service whose failure caused the stuck state, so it may not arrive; and the hour's alert is taken before the send, so a failed send is not tried again that hour (the log line stays).

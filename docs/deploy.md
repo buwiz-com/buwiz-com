@@ -1057,7 +1057,7 @@ restart (`sudo systemctl restart buwiz.service`) and no release:
 | `APP_SIGN_IN_CODES_PER_DAY` | 50 | 1 to 1,000,000 | The same in 24 hours |
 | `APP_SIGN_IN_UNUSED_CODES_PER_HOUR` | 10 | 1 to 1,000,000 | Of those, the codes of an hour that are unused: nobody has signed in at their address since |
 | `APP_SIGN_IN_UNUSED_CODES_PER_DAY` | 30 | 1 to 1,000,000 | The same in 24 hours |
-| `APP_SIGN_IN_UNUSED_CODES_PER_NETWORK` | 10 | 1 to 1,000,000 | The unused codes one network may have asked for through the apps in an hour. It never gets more than half of the four numbers above either ([accounts.md](accounts.md#the-caps)) |
+| `APP_SIGN_IN_UNUSED_CODES_PER_NETWORK` | 10 | 1 to 1,000,000 | The unused codes one network may have asked for through the apps in an hour. It never gets more than half (at least one) of each of the four numbers above either ([accounts.md](accounts.md#the-caps)) |
 
 Every hour with refusals, the log has one line (`tries refused in the
 last hour`) with how many starts and tries at a code were refused by a
@@ -1067,8 +1067,10 @@ a token came past the counts (served, never refused), and how many codes the
 caps on every address together stopped (`starts_by_cap` by the apps' caps,
 `web_by_cap` by the web's). Many refusals by a
 network's limit near a filing deadline can be a carrier's range being
-squeezed: raise the per-network settings and restart. The line is
-written at the first try after the hour ends.
+squeezed: raise the per-network settings and restart. For
+`codes_by_network` raise the four numbers for every address together too,
+because a network gets at most half of each. The line is written at the
+first try after the hour ends.
 
 The rest are constants in the code: 4 places for start's and resend's
 database work and 3 for verify's (`DATABASE_SLOTS`, `VERIFY_SLOTS`,
@@ -1079,9 +1081,9 @@ a connection. An account gets at most 3 new-device mails in any 24
 hours (`NEW_DEVICE_MAILS_PER_DAY`).
 
 <a id="how-many-codes-the-apps-may-have"></a>
-**How many codes the apps may have.** The four `…CODES_PER…` settings
-bound every code the apps ask for without a Turnstile token
-([accounts.md](accounts.md#the-caps)). While one is reached, the apps say
+**How many codes the apps may have.** The four `…CODES_PER_HOUR` and
+`…CODES_PER_DAY` settings bound every code the apps ask for without a
+Turnstile token ([accounts.md](accounts.md#the-caps)). While one is reached, the apps say
 that no code can be sent right now, and when to try again. What the mail
 service's plan sends sets them. Every code is a mail, the website's too,
 and a sign-in on a further device mails a notice as well, so give the apps

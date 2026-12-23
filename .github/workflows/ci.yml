@@ -2,7 +2,7 @@ name: CI
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, "spike/**"]
   # Weekly, so main's caches (the OCR models above all) don't expire in a
   # quiet week: GitHub evicts a cache after 7 days without use.
   schedule:
@@ -144,3 +144,43 @@ jobs:
           workspaces: bot-site
       - run: cargo fmt --check
       - run: cargo clippy --target wasm32-unknown-unknown --locked -- -D warnings
+
+  # Pictures of Mail with made-up people, on this throw-away branch only.
+  pictures:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: buwiz_cloud
+          POSTGRES_PASSWORD: buwiz_cloud
+          POSTGRES_DB: buwiz_cloud
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 5s --health-retries 10
+    env:
+      DATABASE_URL: postgres://buwiz_cloud:buwiz_cloud@localhost:5432/buwiz_cloud
+      SHOTS: ${{ github.workspace }}/shots-out
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.99"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: v0-rust-check
+      - run: cargo test --locked --test shots --no-run
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm install --no-save --prefix "$RUNNER_TEMP/browser" playwright-core@1.57.0 && cp tests/shots.mjs "$RUNNER_TEMP/browser/"
+      - run: |
+          cargo test --locked --test shots &
+          node "$RUNNER_TEMP/browser/shots.mjs"
+          wait
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mail-pictures
+          path: shots-out
+          retention-days: 7

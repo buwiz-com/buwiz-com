@@ -125,8 +125,8 @@ for review or delete its row, start a phone hand-off or check how a review stand
 an ask, invite or share, or look at the account's shares, when you open a confirmation to read its email, and when you
 send a return. A send also renews the sign-in if it has expired, registers the device the first time (its name,
 operating system, install id and public key), and downloads two public documents: our signed list of trusted keys and
-servers, and the sending service's public key. Preparing, checking and printing a return works without a connection to our server once you have
-signed in.
+servers, and the sending service's public key. Preparing, checking and printing a return works without a connection to
+our server once you have signed in.
 
 **Practice accounts.** An administrator can mark an account as a practice account (the kind app-store reviewers use).
 Its profile details and TIN rows are stored in the same way so the app can be tried. Queue does not send for a
@@ -172,8 +172,8 @@ To remove everything the app has stored on a device, sign out first (that clears
 from the credential store), then delete the folder above.
 
 On an iPhone, iPad or Android device there is no folder to delete: deleting the app removes what it stored, except the
-install id on an iPhone or iPad (section 1). Deleting the app does not remove the device from your Buwiz account: sign out first, or remove the device on the
-account site.
+install id on an iPhone or iPad (section 1). Deleting the app does not remove the device from your Buwiz account: sign
+out first, or remove the device on the account site.
 
 ## 3. Sending a return to the BIR
 

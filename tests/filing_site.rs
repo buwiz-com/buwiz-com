@@ -263,7 +263,7 @@ async fn platform_redirects_follow_each_live_store_and_count_store_clicks(db: Pg
     let file = |name: &str| format!("{url}/releases/v1.2.0/{name}");
     let apple = "https://apps.apple.com/ph/app/ebirforms/id6767850225";
     let microsoft = "https://apps.microsoft.com/detail/9N1V7GD74NBG";
-    let play = "https://play.google.com/store/apps/details?id=com.buwiz.ebirforms";
+    let play = "https://play.google.com/store/apps/details?id=com.buwiz.forms";
     let site = Site::with_downloads(db.clone(), &url);
     assert_redirects(
         &site,
@@ -452,7 +452,7 @@ async fn the_android_apk_is_a_direct_file_with_its_own_version_label(db: PgPool)
     // While Google Play is not live the bare route hands the file out, and
     // an explicit ask does so on a live store too.
     assert_redirects(&site, &[("/download/android", apk.clone()), ("/download/android?kind=apk", apk.clone())]).await;
-    let play = "https://play.google.com/store/apps/details?id=com.buwiz.ebirforms";
+    let play = "https://play.google.com/store/apps/details?id=com.buwiz.forms";
     let play_on = Site::with_downloads_config(db.clone(), &url, |config| config.stores.google_play.live = true);
     assert_redirects(
         &play_on,

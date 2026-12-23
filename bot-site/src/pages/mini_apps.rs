@@ -2,7 +2,7 @@ use crate::app::meta_content;
 use crate::components::layout::Layout;
 use crate::pages::home::scroll_hash_into_view;
 use crate::sections::agent_templates::TAG;
-use crate::sections::mini_apps::{APPS, app_icon, point};
+use crate::sections::mini_apps::{APPS, FORMS, app_icon, point};
 use gloo_timers::callback::Timeout;
 use leptos::prelude::*;
 use leptos_meta::*;
@@ -20,10 +20,10 @@ pub fn MiniAppsPage() -> impl IntoView {
 
     view! {
         <Layout>
-            <Title text="Mini apps: eBIRForms, Books, Word and Spreadsheet | Buwiz Bot" />
+            <Title text="Mini apps: Buwiz Forms, Books, Word and Spreadsheet | Buwiz Bot" />
             <Meta
                 name="description"
-                content="Buwiz mini apps run inside Buwiz Bot, in the chat and full screen: eBIRForms, Books, Word and Spreadsheet."
+                content="Buwiz mini apps run inside Buwiz Bot, in the chat and full screen: Buwiz Forms, Books, Word and Spreadsheet."
             />
 
             <div class="relative min-h-screen">
@@ -40,15 +40,15 @@ pub fn MiniAppsPage() -> impl IntoView {
                         </div>
 
                         <ul class="grid grid-cols-1 gap-5 md:grid-cols-2 md:gap-6">
-                            {APPS.iter().map(|a| {
-                                let site = (a.id == "app.buwiz.ebirforms").then(|| forms.clone());
+                            {APPS.iter().enumerate().map(|(index, a)| {
+                                let site = (index == FORMS).then(|| forms.clone());
                                 view! {
                                     <li class="flex flex-col gap-4 rounded-2xl border border-gc-border bg-gc-bg-card p-6 md:p-8">
                                         <div class="flex items-center gap-4">
                                             {app_icon(a, "h-12 w-12", "text-[26px]")}
                                             <div class="min-w-0">
                                                 <h2 class="text-xl md:text-2xl font-bold tracking-tight text-gc-text">{a.name}</h2>
-                                                <div class="truncate font-mono text-[12px] text-gc-text-faint">{a.id}</div>
+                                                <div class="truncate text-[12px] text-gc-text-faint">"by Buwiz"</div>
                                             </div>
                                         </div>
                                         <p class="text-base text-gc-text-muted">{a.line}</p>
@@ -56,7 +56,7 @@ pub fn MiniAppsPage() -> impl IntoView {
                                             <span class="text-[11px] font-semibold uppercase tracking-wide text-gc-text-faint">"Runs inside Buwiz Bot"</span>
                                             {site.map(|href| view! {
                                                 <a href=href class="inline-flex items-center gap-1.5 text-sm font-semibold text-gc-text hover:text-gc-brand transition-colors">
-                                                    "Open eBIRForms site"
+                                                    "Open Buwiz Forms site"
                                                     <span class="material-symbols-outlined text-[16px]">"arrow_outward"</span>
                                                 </a>
                                             })}

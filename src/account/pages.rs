@@ -743,9 +743,10 @@ async fn authorize_page(cx: &Cx) -> Result<impl View> {
                         <div class="consent-can">
                             <p class="consent-head">icon(name: "visibility") "It can see"</p>
                             <ul>
-                                <li>"Your active TINs, with the middle digits hidden"</li>
-                                <li>"Your TIN claims and their review status"</li>
-                                <li>"Returns you sent through Buwiz, and their receipts"</li>
+                                <li>"Your account's email address, and the list of your devices and sign-ins"</li>
+                                <li>"Your active TINs, with only the last three digits and the branch code shown"</li>
+                                <li>"Your TIN claims: the registered name, the review status and the reason one was sent back or rejected"</li>
+                                <li>"Returns you sent through Buwiz, without their receipts"</li>
                             </ul>
                         </div>
                         <div class="consent-cannot">
@@ -757,7 +758,7 @@ async fn authorize_page(cx: &Cx) -> Result<impl View> {
                             </ul>
                         </div>
                     </div>
-                    <p class="auth-hint">icon(name: "desktop_windows") "Returns are filed only from the Buwiz app on your computer, after you confirm them there."</p>
+                    <p class="auth-hint">icon(name: "desktop_windows") "Returns are filed only from the Buwiz app, after you confirm them there."</p>
                     <form class="auth-form" method="post" action="/oauth/authorize/decision">
                         for (name, value) in fields {
                             <input type="hidden" name=(name) value=(value)>

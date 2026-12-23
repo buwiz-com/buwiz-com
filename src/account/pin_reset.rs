@@ -651,7 +651,7 @@ async fn notified(state: &AppState, request_id: Uuid) -> sqlx::Result<()> {
 /// address. A failure is logged (it goes over the same mail service).
 async fn alert_staff(state: AppState, account_id: Uuid, request_id: Uuid) {
     let text = format!(
-        "A PIN reset code was verified in the eBIRForms app, but the mail service did not take the notice to the \
+        "A PIN reset code was verified in the Buwiz Forms app, but the mail service did not take the notice to the \
          account. The app was told not to change the PIN, and to ask for a new code. The audit line is written.\n\n\
          Account {account_id}, request {request_id}. Look at the mail service.\n\n\
          See docs/accounts.md, \"Resetting a forgotten app PIN\"."

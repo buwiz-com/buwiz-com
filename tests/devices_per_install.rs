@@ -573,6 +573,9 @@ async fn a_device_flow_sign_in_naming_a_live_devices_install_replaces_it_and_mai
     assert_eq!(mails[0].subject, "New sign-in to Buwiz Forms on Mac");
     assert!(mails[0].text.contains("The earlier sign-in on that device was ended."), "{}", mails[0].text);
     assert!(mails[0].text.contains(&format!("{ORIGIN}/tins#devices-h")), "{}", mails[0].text);
+    // The page it links to names the app as the mail does.
+    let page = text(site.get("/tins", &cookie).await).await;
+    assert!(page.contains("<span>Buwiz Forms · "), "{page}");
 }
 
 #[sqlx::test(migrations = "./migrations")]

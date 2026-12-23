@@ -51,7 +51,7 @@ pub async fn support_page(cx: &Cx) -> Result<impl View> {
                     <h2>"What to put in your message"</h2>
                     <ul>
                         <li>"Write from the email address of your Buwiz account, so we can find it."</li>
-                        <li>"Your computer's system (macOS, Windows or Linux) and the app's version, if you know it."</li>
+                        <li>"Your device's system (macOS, Windows, Linux, Android, iPhone or iPad) and the app's version, if you know it."</li>
                         <li>"What you did, what you expected, and what happened instead. A screenshot helps."</li>
                         <li>"Never send a password, a sign-in code or a recovery key. We never ask for one."</li>
                     </ul>
@@ -88,7 +88,7 @@ pub async fn support_page(cx: &Cx) -> Result<impl View> {
                     <h2>"Who we are"</h2>
                     <p>
                         "Buwiz Forms is published by Goldcoders Corp. The app's website is "
-                        <a href="https://ebirforms.buwiz.com">"https://ebirforms.buwiz.com"</a>
+                        <a href="https://forms.buwiz.com">"https://forms.buwiz.com"</a>
                         "."
                     </p>
                 </article>
@@ -119,32 +119,36 @@ pub async fn delete_account_page(cx: &Cx) -> Result<impl View> {
                         </li>
                         <li>"Sign in with your email address, if you are not signed in already."</li>
                         <li>"Read what will be removed, then ask for a confirmation code. We email a six-digit code to your address."</li>
-                        <li>"Type the code and confirm. The account is deleted at once, and the app is signed out on every computer."</li>
+                        <li>"Type the code and confirm. The account is deleted at once, and the app is signed out on every device."</li>
                     </ol>
 
                     <h2>"What is removed"</h2>
                     <ul>
                         <li>"Your account and its email address."</li>
-                        <li>"Every computer and sign-in connected to it."</li>
-                        <li>"Every TIN on the account, with the documents you sent to verify it and what we read from them."</li>
+                        <li>"Every device and sign-in connected to it."</li>
+                        <li>"Every TIN on the account, with the documents you sent to verify it and what we read from them. If a document cannot be deleted at that moment, our server tries again every hour until it is gone."</li>
                         <li>"The details kept for each TIN, such as its address and RDO code."</li>
                         <li>"The records of the returns you sent through Buwiz, with their receipts."</li>
-                        <li>"Every share of a TIN: invites, asks to file, and access given or received."</li>
-                        <li>"Our records of the sign-in codes we emailed you."</li>
+                        <li>"Every share of a TIN: the invites you made, the requests to file you made or got, and the access you gave or were given."</li>
+                        <li>"The BIR confirmations received at your TINs' Buwiz addresses, and the settings for copies of them."</li>
+                        <li>"Our records of the codes we emailed you."</li>
                     </ul>
 
                     <h2>"What is kept, and why"</h2>
                     <ul>
-                        <li>"Our staff's audit log keeps its lines about your account and TINs, naming the account by an id only and a TIN only masked (for example ***-***-789-00000), so we can answer for what our staff did."</li>
-                        <li>"A record of each sharing step, naming accounts by id only, never by email."</li>
-                        <li>"Records of the BIR's uptime keep, for 90 days, a code that cannot be traced back to your account."</li>
+                        <li>"The history of your account and its TINs, so we can show who did what: what was done and when, the reasons our staff wrote, the device of a PIN reset, and a line that the account was deleted. It names the account by an id only and a TIN only masked (for example ***-***-789-00000). If our staff made or changed your login, or added or moved a TIN on it, with their setup tool, the records of that keep your address."</li>
+                        <li>"A record of each sharing step, returns sent under a share included, and of each change of a confirmation copy, naming accounts by id only, never by email. This record and the history have no end date."</li>
+                        <li>"What other accounts hold: an invitation someone made to you, with your address in scrambled form and a hint of it; your address, encrypted, where someone has copies of BIR confirmations sent to it: in that setting, and with each confirmation already copied, until that confirmation is deleted; for a TIN you shared, the other account's own entry for it, with the TIN and its registered name, and its records of the returns it sent; and the BIR's confirmations of returns you sent for a TIN someone shared with you."</li>
+                        <li>"The record of a code we emailed to another address for confirmation copies, with that address, for up to about 30 days."</li>
+                        <li>"Records of whether the BIR's servers could be reached, most of them kept for 90 days. They hold the time, the result, the app's name and version, and scrambled codes that change every day, never your account or TIN."</li>
+                        <li>"The mails you wrote to support, and our answers."</li>
                         <li>"Our server's logs, which name accounts by id only, are kept for 30 days."</li>
-                        <li>"Our database provider's backups hold a copy for their limited time, then it is gone."</li>
+                        <li>"Our database provider's backups and our email provider's log of the mails we sent you hold a copy for their limited time, then it is gone."</li>
                     </ul>
                     <p>
-                        "Deleting your account does not withdraw returns the BIR has already received, and it does not touch what the app stores on your computer. To remove that, delete the app's folder, as the "
+                        "Deleting your account does not withdraw returns the BIR has already received, and it does not touch what the app stores on your device. On a computer, open the app once afterwards so that it signs out, then delete its folder, as the "
                         <a href="/privacy">"privacy policy"</a>
-                        " explains."
+                        " explains. On a phone or tablet, deleting the app removes the profiles and returns stored there. Files you exported stay."
                     </p>
 
                     <h2>"When it cannot be done right away"</h2>
@@ -154,7 +158,7 @@ pub async fn delete_account_page(cx: &Cx) -> Result<impl View> {
                         <li>
                             "If the page says to write to us, or you cannot sign in, write to "
                             <a href="mailto:support@buwiz.com">"support@buwiz.com"</a>
-                            " from the account's email address and we will delete it for you."
+                            " from the account's email address. We then delete its data by hand, and tell you if a record has to stay."
                         </li>
                     </ul>
                 </article>

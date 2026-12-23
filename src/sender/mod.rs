@@ -363,7 +363,7 @@ impl Sender {
                 match parse_filename(&filename) {
                     Ok(name) if name.tin == tin => {}
                     Ok(_) => return mismatch("job", "the file name's TIN is not the job's TIN"),
-                    Err(_) => return mismatch("job", "the file name is not an eBIRForms file name"),
+                    Err(_) => return mismatch("job", "the file name is not a BIR return's file name"),
                 }
                 let named = fourteen_digits(&tin);
                 let expected = identity::Expected { tin: &named, form: &form_type, period: &period, named_by: "job" };
@@ -899,7 +899,7 @@ mod tests {
         if let Job::V1 { filename, .. } = &mut job {
             *filename = "return.xml".into();
         }
-        let answer = refused("the file name is not an eBIRForms file name");
+        let answer = refused("the file name is not a BIR return's file name");
         assert_eq!(asked(Mode::Live, job).await, (answer, vec![]));
         // The same TIN, the old 3-digit branch: sent as the job's TIN says.
         for (tin, plan) in

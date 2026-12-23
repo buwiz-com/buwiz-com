@@ -107,8 +107,8 @@ fn initialize(params: &Value) -> Value {
         "protocolVersion": version,
         "capabilities": { "tools": { "listChanged": false } },
         "serverInfo": { "name": "buwiz", "title": "Buwiz", "version": env!("CARGO_PKG_VERSION") },
-        "instructions": "Read the signed-in person's Buwiz account: active TINs (tax profiles), TIN claims \
-            waiting for review, and returns sent to BIR. These tools only read. Filing happens in the Buwiz app.",
+        "instructions": "Read the signed-in person's Buwiz account: active TINs (tax profiles), every TIN on \
+            the account with its review status, and returns handed to Buwiz. These tools only read. Filing happens in the Buwiz app.",
     })
 }
 
@@ -133,14 +133,14 @@ fn tools() -> Value {
         {
             "name": "list_submissions",
             "title": "Returns sent",
-            "description": "The 50 newest returns sent to BIR through Buwiz: form, period, status and when it was sent.",
+            "description": "The 50 newest returns handed to Buwiz, sent or not: form, period, status, times, the file name with the TIN masked, and any error.",
             "inputSchema": no_input,
             "annotations": read_only,
         },
         {
             "name": "get_submission",
             "title": "One return",
-            "description": "One return sent through Buwiz, by id, including any error and its signed receipt.",
+            "description": "One return sent through Buwiz, by id, including any error.",
             "inputSchema": {
                 "type": "object",
                 "properties": { "id": { "type": "string", "format": "uuid", "description": "Submission id" } },

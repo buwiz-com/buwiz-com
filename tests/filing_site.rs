@@ -1228,7 +1228,7 @@ async fn the_privacy_page_is_the_apps_policy(db: PgPool) {
         "are in the app from version 1.0.2, and not in versions 1.0.0 and 1.0.1:",
         "You need a Buwiz account to use the app.",
         "that request contains the first nine digits of the TIN and the form number",
-        "and uses HTTPS, falling back to plain HTTP if the BIR",
+        "and goes over HTTPS only",
         "contains the TIN and the confirmation email address, as the BIR requires",
         "It writes the return to no disk, no database and no log, and its memory is never swapped to disk.",
         "are kept for 30 days",

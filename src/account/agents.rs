@@ -722,9 +722,9 @@ async fn redeem_code_inner(
 /// An install is known by its device row, unless the owner or staff removed
 /// it (`removed_by`): a row that ended with its sign-in (signed out, say) is
 /// the same device. One without a row, as an app registers its device only
-/// when it first needs to, is known by its last sign-in to an app here,
-/// unless the owner or staff logged out that one by itself; signed out
-/// everywhere it stays known, as a row does. No mail to an account this very
+/// when it first needs to, is known by its last sign-in to Buwiz Forms (the
+/// scope `app`), unless the owner or staff logged out that one by itself;
+/// signed out everywhere it stays known, as a row does. No mail to an account this very
 /// sign-in made, nor to one that signs in with a fixed code (a store
 /// reviewer's).
 ///

@@ -942,9 +942,8 @@ async fn the_website_shows_asks_and_people_and_answers(db: PgPool) {
     assert!(revoked);
 }
 
-/// A share carries the TIN and its registered name. Nothing the owner saved
-/// for the TIN reaches the other account, to view or to file, and no
-/// address answers it.
+/// Nothing the owner saved for the TIN reaches the other account through a
+/// share, to view or to file, and no address answers it.
 #[sqlx::test(migrations = "./migrations")]
 async fn a_share_carries_none_of_the_owners_details(db: PgPool) {
     let site = Site::new(db);

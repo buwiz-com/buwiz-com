@@ -81,9 +81,9 @@ at least a day later, or until you delete the app. When you pick a file on an iP
 a temporary copy in the app's own storage; the app does not delete that copy itself, the system clears it with its
 temporary files, or it goes with the app. A photo you take in the app is sent without the hidden details a camera
 writes (such as when and where it was taken). A photo you choose, in the app or on the website, can still hold them
-when you send it; our server takes them out as the photo arrives and stores only the picture, with the file's name. A
-PDF is stored as it was sent. A photo that arrived before our server did this can still hold such details until it is
-deleted.
+when you send it; our server takes them out as the photo arrives and stores only the picture and the file's name,
+which can hold the date. A PDF is stored as it was sent. A photo that arrived before our server did this can still
+hold such details until it is deleted.
 
 - **The selfie** is only for our staff to see, by eye, that the TIN ID belongs to the person sending it. No computer
   reads it or compares it with anything: we do not use face recognition or face matching, and we make no face

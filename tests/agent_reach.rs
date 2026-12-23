@@ -1,7 +1,7 @@
-//! An AI agent's sign-in (scope `mcp`) opens `POST /mcp` and nothing else:
-//! every other address that takes a token answers it `403
-//! insufficient_scope`. The addresses are read from the router itself, so a
-//! new one is held to it from its first day.
+//! An AI agent's sign-in (scope `mcp`) opens `POST /mcp` and its own
+//! sign-out (`POST /api/auth/logout`): every other address that takes a token
+//! answers it `403 insufficient_scope`. The addresses are read from the
+//! router itself, so a new one is held to it from its first day.
 
 mod common;
 
@@ -34,7 +34,7 @@ async fn call(site: &Site, method: &Method, path: &str, token: Option<&str>, bod
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn an_agents_sign_in_opens_mcp_and_nothing_else(db: PgPool) {
+async fn an_agents_sign_in_opens_mcp_and_its_own_sign_out(db: PgPool) {
     let site = Site::new(db);
     let (ana, _) = site.person("ana@example.test").await;
     let agent = token(&site.db, ana, "an-agent", "mcp").await;

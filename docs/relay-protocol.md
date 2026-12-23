@@ -908,10 +908,9 @@ Content-Type: image/png
 
 - A photo is stored with only the picture in it. What the phone wrote into
   the file beside it (the place, the time, the camera, notes) is taken out
-  as it arrives, all but which way up the photo is; a PDF is stored as it
-  came. `size_bytes` and `sha256` are the stored file's, so a photo's can
-  differ from those of the file sent.
-
+  as it arrives; which way up the photo is and its color profile stay. A PDF
+  is stored as it came. `size_bytes` and `sha256` are the stored file's, so
+  a photo's can differ from those of the file sent.
 - The optional `?filename=id.png` names the file (the kind's name
   otherwise), through the same cleaning the website's names get. The
   stored type is always the sniffed one, never a header's. Writes are
@@ -1355,11 +1354,11 @@ most 20 live grants per row. A grant reads `{"id", "role", "since",
 share with `DELETE /api/tax-profiles/{id}/grant` on **its own** row.
 Every change writes the grant audit.
 
-An accepted invite makes the grantee a row with the TIN, its registered
-name and its kind; an answered ask joins the row the grantee has. No share
-carries the profile details the owner saved (section 9, S2): those are
-read and written by the owner's own account only. The grantee keeps its
-own on its own row.
+An accepted invite joins the account's own row for the TIN or, when it has
+none, makes one with the TIN, its registered name and its kind; an answered
+ask joins the row the grantee has. No share carries the profile details the
+owner saved (section 9, S2): those are read and written by the owner's own
+account only. The grantee keeps its own on its own row.
 
 ### Sending through a grant
 

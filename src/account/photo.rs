@@ -309,23 +309,15 @@ fn heic(mut bytes: Vec<u8>) -> Vec<u8> {
     if let Some(properties) = within(meta.clone(), b"iprp").and_then(|found| within(found.content, b"ipco")) {
         empty.extend(heic_boxes(&bytes, properties.content).filter(|found| HEIC_NOTES.contains(&&found.name)));
     }
-    let mut notes = heic_notes(&bytes, meta).unwrap_or_default();
+    let (mut notes, picture_end) = heic_parts(&bytes, meta).unwrap_or((Vec::new(), usize::MAX));
 
-    // What follows the last box that shows the picture is cut off, be it
-    // boxes or not. Only a part of the picture that is cut short stays.
-    let mut end = 0;
-    let mut kept_end = 0;
-    let mut drawn = false;
-    for found in heic_boxes(&bytes, whole) {
-        end = found.content.end;
-        if HEIC_PICTURE.contains(&&found.name) {
-            kept_end = end;
-            drawn |= matches!(&found.name, b"mdat" | b"imda");
-        }
-    }
-    let rest = bytes.get(end + 4..end + 8);
-    let cut_short = rest.is_some_and(|name| HEIC_PICTURE.iter().any(|picture| picture[..] == *name));
-    let cut = (end == bytes.len() || (drawn && !cut_short)).then_some(kept_end);
+    // What follows the last box that shows the picture is cut off, unless a
+    // part of the picture is there: in a box that was cut short.
+    let cut = heic_boxes(&bytes, whole)
+        .filter(|found| HEIC_PICTURE.contains(&&found.name))
+        .map(|found| found.content.end)
+        .last()
+        .filter(|end| picture_end <= *end);
 
     for found in empty {
         bytes[found.name_at..found.name_at + 4].copy_from_slice(b"free");
@@ -348,9 +340,10 @@ fn heic(mut bytes: Vec<u8>) -> Vec<u8> {
     bytes
 }
 
-/// Where a HEIC file's EXIF, XMP and other notes are: the parts named in
-/// `iinf` that are no pictures, at the places `iloc` gives them.
-fn heic_notes(bytes: &[u8], meta: Range<usize>) -> Option<Vec<Range<usize>>> {
+/// Where the parts of a HEIC file are, at the places `iloc` gives them: its
+/// EXIF, XMP and other notes, which `iinf` names as no pictures, and the end
+/// of the last of the others.
+fn heic_parts(bytes: &[u8], meta: Range<usize>) -> Option<(Vec<Range<usize>>, usize)> {
     let within = |name: &[u8; 4]| heic_boxes(bytes, meta.clone()).find(|found| &found.name == name);
 
     let names = within(b"iinf")?.content;
@@ -379,6 +372,7 @@ fn heic_notes(bytes: &[u8], meta: Range<usize>) -> Option<Vec<Range<usize>>> {
     }
     let id_size = if version < 2 { 2 } else { 4 };
     let mut notes = Vec::new();
+    let mut picture_end = 0;
     for _ in 0..numbers.next(id_size)? {
         let id = numbers.next(id_size)?;
         let method = if matches!(version, 1 | 2) { numbers.next(2)? & 15 } else { 0 };
@@ -395,13 +389,20 @@ fn heic_notes(bytes: &[u8], meta: Range<usize>) -> Option<Vec<Range<usize>>> {
         for _ in 0..pieces {
             numbers.next(index_size)?;
             let (offset, length) = (numbers.next(offset_size)?, numbers.next(length_size)?);
-            if let Some(source) = source.as_ref().filter(|_| length > 0 && ids.contains(&id)) {
-                let start = source.start.checked_add(base)?.checked_add(offset)?;
-                notes.push(start..start.checked_add(length)?.min(source.end));
+            let Some(source) = &source else {
+                continue;
+            };
+            let start = source.start.checked_add(base)?.checked_add(offset)?;
+            // A part of no length is all there is.
+            let end = if length == 0 { source.end } else { start.checked_add(length)? };
+            if !ids.contains(&id) {
+                picture_end = picture_end.max(end);
+            } else if length > 0 {
+                notes.push(start..end.min(source.end));
             }
         }
     }
-    Some(notes)
+    Some((notes, picture_end))
 }
 
 #[cfg(test)]
@@ -659,6 +660,15 @@ mod tests {
         assert_eq!(picture_only("image/heic", phone[..in_the_video].to_vec()), stored);
         let in_the_picture = stored.len() - 10;
         assert_eq!(picture_only("image/heic", phone[..in_the_picture].to_vec()), stored[..in_the_picture]);
+
+        // A small one, with its picture in `meta` itself.
+        let boxes = [
+            iso(b"iinf", &[&[0, 0, 0, 0, 0, 1], &iso(b"infe", b"\x02\0\0\0\0\x01\0\0hvc1\0")[..]].concat()),
+            iso(b"iloc", b"\x01\0\0\0\x44\0\0\x01\0\x01\0\x01\0\0\0\x01\0\0\0\0\0\0\0\x0B"),
+            iso(b"idat", b"the picture"),
+        ];
+        let small = [iso(b"ftyp", b"heic"), iso(b"meta", &[vec![0; 4], boxes.concat()].concat())].concat();
+        assert_eq!(picture_only("image/heic", [&small[..], b"GPS after the end"].concat()), small);
     }
 
     #[test]

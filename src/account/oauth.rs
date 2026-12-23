@@ -545,7 +545,7 @@ async fn revoke_grant(
 
 /// The account behind a valid `Authorization: Bearer` access token. As a
 /// request's extractor it takes an app's token only: an AI agent's opens
-/// `POST /mcp` ([`AnyScope`]) and nothing else.
+/// `POST /mcp` ([`AnyScope`]) and its own sign-out, nothing else.
 pub struct Bearer {
     pub account: Account,
     pub grant_id: Uuid,
@@ -605,8 +605,9 @@ impl FromRequestParts<AppState> for AnyScope {
     }
 }
 
-/// The bearer of a valid token, banned or not: only for `POST
-/// /api/auth/logout`.
+/// The bearer of a valid token of any scope, banned or not: for `POST
+/// /api/auth/logout`, and for removing a device and ending a sign-in, which
+/// check the scope themselves.
 pub struct SigningOut {
     pub bearer: Bearer,
     pub banned: bool,

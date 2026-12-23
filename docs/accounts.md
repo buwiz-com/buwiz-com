@@ -550,8 +550,8 @@ the file beside it (the place, the time, the camera, notes) is taken out as
 it arrives, by whichever way (`src/account/photo.rs`). Which way up the
 photo is stays, as browsers and the OCR turn it by that, and so does its
 color profile, which can name the screen a screenshot was made on. The
-picture itself is not touched. The file's name stays as it was sent; phones
-often put the date in it. A PDF is stored as it came.
+picture itself is not touched. The file's name stays, without odd
+characters; phones often put the date in it. A PDF is stored as it came.
 
 Files are encrypted with AES-256-GCM under `DOCUMENT_KEY` before they are
 stored. In production they go to an S3-compatible store (Cloudflare R2, via
@@ -1020,8 +1020,8 @@ device flow and in-app sign-in all send it, by one rule
   "Removed" for a removed one; the owner may still remove a signed-out
   row, which marks it `owner`.
 - An install without a row, as an app may register its device only with its
-  first send, is known by its last sign-in to an app on the account, unless
-  the owner (My devices, "not added as a device yet", or the app's
+  first send, is known by its last sign-in to Buwiz Forms on the account,
+  unless the owner (My devices, "not added as a device yet", or the app's
   `POST /api/sign-ins/{id}/sign-out`) or staff logged out that one by
   itself. After staff's "Sign out everywhere" it stays known, as a row does.
 - It is decided in the sign-in's transaction, so an app that registers its

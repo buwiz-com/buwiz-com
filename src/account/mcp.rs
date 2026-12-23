@@ -6,8 +6,8 @@
 //! is how MCP clients find where to sign in. Only an agent's token (scope
 //! `mcp`) is accepted: an app's token answers 403 `insufficient_scope`, so
 //! every agent shows on the account page and can be removed there. An
-//! agent's token opens nothing else ([`AnyScope`]). All tools only read;
-//! filing stays in the Buwiz app.
+//! agent's token opens nothing else but its own sign-out ([`AnyScope`]). All
+//! tools only read; filing stays in the Buwiz app.
 
 use axum::Json;
 use axum::extract::State;

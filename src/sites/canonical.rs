@@ -116,7 +116,7 @@ fn moved_to(path: &str) -> Option<Site> {
         || path.starts_with("/assets/screens/")
     {
         Some(Site::Forms)
-    } else if path == "/login" || path == "/signup" || path == "/login/verify" || under("/tins") {
+    } else if path == "/login" || path == "/signup" || path == "/login/verify" || under("/tins") || under("/mail") {
         Some(Site::Account)
     } else {
         None
@@ -218,7 +218,8 @@ mod tests {
         ] {
             assert_eq!(moved_to(path), Some(Site::Forms), "{path}");
         }
-        for path in ["/login", "/signup", "/login/verify", "/tins", "/tins/new", "/tins/claims"] {
+        for path in ["/login", "/signup", "/login/verify", "/tins", "/tins/new", "/tins/claims", "/mail", "/mail/7f3a"]
+        {
             assert_eq!(moved_to(path), Some(Site::Account), "{path}");
         }
         for path in [

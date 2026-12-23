@@ -96,21 +96,27 @@ pub struct Config {
     /// The BIR-confirmation push's shared secret (`TIN_PUSH_SECRET`).
     /// Unset keeps the push dark (relay-protocol.md §11).
     pub tin_push_secret: Option<Zeroizing<String>>,
-    /// Who the TIN's Buwiz address and the confirmations feed show for
-    /// (`TIN_MAIL`, D47): `off` the default, `staff` or `on`.
+    /// Who the TIN's Buwiz address, its letters and Mail show for
+    /// (`TIN_MAIL`, D47): `off` the default, `test`, `staff` or `on`.
     pub tin_mail: TinMail,
+    /// `TIN_TEST_SENDER`: the one address whose mail to a test TIN is kept
+    /// as a test letter (D53). Unset, a test TIN takes no mail at all.
+    pub tin_test_sender: Option<String>,
 }
 
-/// `TIN_MAIL` (D47): who the TIN's Buwiz address and the confirmations
-/// feed show for. Receiving never depends on it.
+/// `TIN_MAIL` (D47): who the TIN's Buwiz address, its letters and Mail
+/// show for. Receiving never depends on it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum TinMail {
-    /// No account is shown the address or its confirmations, and no copy
-    /// goes out.
+    /// No account is shown the address or its letters, and no copy goes
+    /// out.
     #[default]
     Off,
-    /// Only accounts with a staff role (`ADMIN_EMAILS` included, as
-    /// [`crate::account::roles`] decides).
+    /// Only the test TINs of practice accounts, whose letters are test
+    /// letters. Nobody is shown an address, and no copy goes out.
+    Test,
+    /// As `test`, and accounts with a staff role (`ADMIN_EMAILS` included,
+    /// as [`crate::account::roles`] decides) with all of theirs.
     Staff,
     /// Every account.
     On,
@@ -148,8 +154,8 @@ impl std::fmt::Debug for Redacted {
 
 impl std::fmt::Debug for Config {
     /// Every field by name; the database URL (it holds a password), the
-    /// document key and the push secret read `[redacted]`. A field added
-    /// later prints only once it is named here.
+    /// document key, the push secret and the tester's own address read
+    /// `[redacted]`. A field added later prints only once it is named here.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Config")
             .field("host", &self.host)
@@ -171,6 +177,7 @@ impl std::fmt::Debug for Config {
             .field("stores", &self.stores)
             .field("tin_push_secret", &self.tin_push_secret.as_ref().map(|_| Redacted))
             .field("tin_mail", &self.tin_mail)
+            .field("tin_test_sender", &self.tin_test_sender.as_ref().map(|_| Redacted))
             .finish()
     }
 }
@@ -268,6 +275,7 @@ impl Config {
             stores: store_links(optional)?,
             tin_push_secret: tin_push_secret()?,
             tin_mail: tin_mail()?,
+            tin_test_sender: tin_test_sender(optional("TIN_TEST_SENDER"))?,
         })
     }
 
@@ -623,14 +631,27 @@ pub fn tin_push_secret() -> anyhow::Result<Option<Zeroizing<String>>> {
     }
 }
 
-/// `TIN_MAIL`: `off` (default), `staff` or `on`.
+/// `TIN_MAIL`: `off` (default), `test`, `staff` or `on`.
 pub fn tin_mail() -> anyhow::Result<TinMail> {
     Ok(match var_or("TIN_MAIL", "off").as_str() {
         "off" => TinMail::Off,
+        "test" => TinMail::Test,
         "staff" => TinMail::Staff,
         "on" => TinMail::On,
-        other => bail!("TIN_MAIL must be off, staff or on, not `{other}`"),
+        other => bail!("TIN_MAIL must be off, test, staff or on, not `{other}`"),
     })
+}
+
+/// `TIN_TEST_SENDER`, empty as unset: one plain address. The BIR's own is
+/// refused, so a test TIN never takes a real letter.
+pub fn tin_test_sender(raw: Option<String>) -> anyhow::Result<Option<String>> {
+    match raw {
+        Some(address) if crate::filing::bir_mail::Sender::tester(&address).is_none() => {
+            // The value is a person's address: the message never shows it.
+            bail!("TIN_TEST_SENDER must be one plain email address, and not the BIR's")
+        }
+        address => Ok(address),
+    }
 }
 
 #[cfg(test)]
@@ -665,6 +686,7 @@ mod tests {
             stores: Default::default(),
             tin_push_secret: Some(Zeroizing::new("SECRET-push-secret-of-32-characters!".into())),
             tin_mail: TinMail::On,
+            tin_test_sender: Some("SECRET-tester@example.test".into()),
         };
         let printed = format!("{config:?}");
         assert!(!printed.contains("SECRET-"), "a secret printed: {printed}");
@@ -676,6 +698,7 @@ mod tests {
             "api_key: [redacted]",
             "secret_key: [redacted]",
             "tin_push_secret: Some([redacted])",
+            "tin_test_sender: Some([redacted])",
         ] {
             assert!(printed.contains(redacted), "{redacted} missing: {printed}");
         }
@@ -695,6 +718,19 @@ mod tests {
         assert_eq!(app_sign_in_minutes(Some("30")).unwrap(), 30);
         for bad in ["0", "31", "-5", "ten", "2.5"] {
             assert!(app_sign_in_minutes(Some(bad)).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_test_sender_is_one_plain_address_and_never_the_birs() {
+        assert_eq!(tin_test_sender(None).unwrap(), None);
+        let address = "ana.b+buwiz@mail.example.test";
+        assert_eq!(tin_test_sender(Some(address.into())).unwrap().as_deref(), Some(address));
+        for bad in
+            ["ana", "Ana <ana@example.test>", "ana@example.test,ben@example.test", "ebirforms-noreply@bir.gov.ph"]
+        {
+            let error = tin_test_sender(Some(bad.into())).unwrap_err().to_string();
+            assert!(error.starts_with("TIN_TEST_SENDER") && !error.contains(bad), "{error}");
         }
     }
 

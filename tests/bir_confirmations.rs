@@ -2,7 +2,8 @@
 //! checks in order, the DKIM-verified mail, the lines, the routing, the
 //! ticket matching, the repeats, the cap and the retention. Every mail is
 //! synthetic, built and signed at run time; no key is committed and no
-//! test reaches a DNS server.
+//! test reaches a DNS server. A tester's mail to a test TIN goes the same
+//! way (D53).
 //! Each test gets its own database from `#[sqlx::test]`, so DATABASE_URL
 //! must point at a Postgres the tests may create databases in
 //! (`docker compose up -d`, then the URL from `.env.example`).
@@ -25,6 +26,7 @@ use sqlx::PgPool;
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
+use buwiz_cloud::base::config::TinMail;
 use buwiz_cloud::base::crypto;
 use buwiz_cloud::filing::bir_mail::KeyAnswer;
 use buwiz_cloud::filing::confirmations;
@@ -660,36 +662,222 @@ async fn routing_answers(db: PgPool) {
     let (status, code) = error_code(push(&site, &body).await).await;
     assert_eq!((status, code.as_str()), (StatusCode::NOT_FOUND, "no_address"));
 
-    // A branch nobody holds: no_owner. The claim is the head office, the
-    // file name names branch 00001.
+    // A branch nobody holds, and no head office either: no_owner. The one
+    // row is branch 00002, the file name names branch 00001.
     age(&site.db).await;
+    sqlx::query("UPDATE tin_claims SET branch_code = '00002'").execute(&site.db).await.unwrap();
     let body = push_body(&delivery("branch"), TO, now(), &mail);
     let (status, code) = error_code(push(&site, &body).await).await;
     assert_eq!((status, code.as_str()), (StatusCode::NOT_FOUND, "no_owner"));
 
-    // A test root's address: no_address even with a row.
-    let test_root = "000000000";
-    sqlx::query(
-        "INSERT INTO tin_claims (account_id, kind, tin_root, branch_code, registered_name, status, decided_at, verified_by)
-         VALUES ($1, 'business', $2, '00000', 'Juan', 'approved', now() - interval '1 hour', 'admin')",
+    // A test root's address takes no mail of the BIR's, with a row too.
+    add_test_tin(&site.db, ana, TEST_ROOT, "00000").await;
+    let (status, code) = error_code(push_to(&site, TEST_ROOT, &bir_mail_to_a_test_tin()).await).await;
+    assert_eq!((status, code.as_str()), (StatusCode::UNPROCESSABLE_ENTITY, "not_bir"));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_letter_for_a_branch_on_no_account_goes_to_the_head_office_without_a_ticket(db: PgPool) {
+    let site = Site::with_bir_mail_config(db.clone(), key_source(), |config| config.tin_mail = TinMail::On);
+    let (ana, _) = site.person("ana@example.test").await;
+    add_branch(&site.db, ana, ROOT, "00002").await;
+    let head_office = add_branch(&site.db, ana, ROOT, "00000").await;
+    // The head office sent the same form for the same month in that minute.
+    let device = TestDevice::new(&site.db, ana).await;
+    add_send(
+        &site.db,
+        ana,
+        device.device_id,
+        head_office,
+        "1601Cv2018",
+        "102026",
+        "sent",
+        receipt() - Duration::minutes(1),
+        Some(receipt() + Duration::minutes(1)),
     )
-    .bind(ana)
-    .bind(test_root)
-    .execute(&site.db)
-    .await
-    .unwrap();
-    let test_headers: Vec<(&'static str, String)> = base_headers(OffsetDateTime::now_utc())
+    .await;
+    // The file name names branch 00001.
+    let response = push_mail(&site, "head-office", &good_mail()).await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let id = confirmation_id(response).await;
+    let answer = text(app_get(&site, &device.token, &format!("/api/bir-confirmations/{id}")).await).await;
+    let item = serde_json::from_str::<serde_json::Value>(&answer).unwrap()["confirmation"].clone();
+    assert_eq!(item["profile_id"], head_office.to_string());
+    assert_eq!(item["tin"], "123-456-789-00001");
+    assert!(item["ticket"].is_null(), "{item}");
+    assert_eq!(item["sent_through_share"], false);
+}
+
+// The test TINs' letters
+
+const TEST_ROOT: &str = "000000000";
+const TESTER: &str = "tester@example.test";
+
+/// The keys of the BIR and of the tester's domain.
+fn both_keys() -> HashMap<String, KeyAnswer> {
+    let mut source = key_source();
+    source.insert(key_name("example.test"), KeyAnswer::Found(vec![txt(&keys().rsa2048, "rsa")]));
+    source
+}
+
+/// A site that takes [`TESTER`]'s mail.
+fn site_with_tester(db: &PgPool) -> Site {
+    Site::with_bir_mail_config(db.clone(), both_keys(), |config| {
+        config.tin_mail = TinMail::Test;
+        config.tin_test_sender = Some(TESTER.into());
+    })
+}
+
+/// A mail from `from` to the address of `root`, signed for example.test as
+/// everyday mail services sign: the content headers are not covered.
+fn typed_mail(from: &str, root: &str) -> Vec<u8> {
+    typed_words(from, root, "Hello box", "Does this letter arrive?\n")
+}
+
+/// [`typed_mail`] with its own subject and text.
+fn typed_words(from: &str, root: &str, subject: &str, body: &str) -> Vec<u8> {
+    let headers = [
+        ("From", format!("Tess Santos <{from}>")),
+        ("To", format!("{root}@buwiz.com")),
+        ("Date", rfc2822(OffsetDateTime::now_utc())),
+        ("Message-ID", format!("<{}@example.test>", Uuid::new_v4().simple())),
+        ("Subject", subject.to_owned()),
+        ("X-Mailer", "Pocket Mail".to_owned()),
+        ("MIME-Version", "1.0".to_owned()),
+        ("Content-Type", "text/plain; charset=utf-8".to_owned()),
+    ];
+    let signed = ["To", "Subject", "Message-ID", "Date", "From", "MIME-Version"];
+    sign_rsa(&mail_of(&headers, body), "example.test", &signed, false)
+}
+
+/// A mail of the BIR's, all in order but for its address: a test TIN's.
+fn bir_mail_to_a_test_tin() -> Vec<u8> {
+    let headers: Vec<(&'static str, String)> = base_headers(OffsetDateTime::now_utc())
         .into_iter()
-        .map(|(name, value)| if name == "To" { (name, format!("{test_root}@buwiz.com")) } else { (name, value) })
+        .map(|(name, value)| if name == "To" { (name, format!("{TEST_ROOT}@buwiz.com")) } else { (name, value) })
         .collect();
-    let test_mail = sign_rsa(
-        &mail_of(&test_headers, &bir_lines("000000000001-1601Cv2018-102026.xml", "3 November 2026", "10:43 AM")),
-        "bir.gov.ph",
-        &SIGNED,
-        false,
+    let body_text = bir_lines("000000000001-1601Cv2018-102026.xml", "3 November 2026", "10:43 AM");
+    sign_rsa(&mail_of(&headers, &body_text), "bir.gov.ph", &SIGNED, false)
+}
+
+/// `mail`, pushed for the address of `root`.
+async fn push_to(site: &Site, root: &str, mail: &[u8]) -> axum::response::Response {
+    push(site, &push_body(&delivery("to"), &format!("{root}@buwiz.com"), now(), mail)).await
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_testers_mail_is_a_test_letter_in_the_practice_accounts_box(db: PgPool) {
+    let site = site_with_tester(&db);
+    // Another account holds the head office of the same test TIN.
+    let (ana, _) = site.person("ana@example.test").await;
+    add_test_tin(&site.db, ana, TEST_ROOT, "00000").await;
+    let (pia, _) = site.person("pia@example.test").await;
+    make_practice(&site.db, pia).await;
+    let row = add_test_tin(&site.db, pia, TEST_ROOT, "00001").await;
+    let response = push_to(&site, TEST_ROOT, &typed_mail(TESTER, TEST_ROOT)).await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let id = confirmation_id(response).await;
+    let stored: (Uuid, bool, String, Option<String>, Option<Uuid>) =
+        sqlx::query_as("SELECT claim_id, test, file_name, form_type, ticket_jti FROM tin_confirmations WHERE id = $1")
+            .bind(id)
+            .fetch_one(&site.db)
+            .await
+            .unwrap();
+    assert_eq!(stored, (row, true, String::new(), None, None));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_testers_mail_keeps_their_words_and_nothing_else_of_theirs(db: PgPool) {
+    let site = site_with_tester(&db);
+    let (pia, _) = site.person("pia@example.test").await;
+    make_practice(&site.db, pia).await;
+    add_test_tin(&site.db, pia, TEST_ROOT, "00000").await;
+    let response = push_to(&site, TEST_ROOT, &typed_mail(TESTER, TEST_ROOT)).await;
+    let id = confirmation_id(response).await;
+    let app = app_token(&site.db, pia).await;
+    let raw = text(app_get(&site, &app, &format!("/api/bir-confirmations/{id}/raw")).await).await;
+    let mail = mail_parser::MessageParser::default().parse(raw.as_bytes()).unwrap();
+    let words = mail.body_text(0).unwrap();
+    assert_eq!(words.lines().next(), Some("Hello box"), "the subject is the first line");
+    assert!(words.contains("Does this letter arrive?"), "{words}");
+    for theirs in ["example.test", "Tess Santos", "Pocket Mail", "From:", "X-Mailer", "Message-ID", "DKIM"] {
+        assert!(!raw.contains(theirs) && !words.contains(theirs), "{theirs}: {raw}");
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_testers_own_address_is_in_none_of_the_words_that_are_kept(db: PgPool) {
+    let site = site_with_tester(&db);
+    let (pia, _) = site.person("pia@example.test").await;
+    make_practice(&site.db, pia).await;
+    add_test_tin(&site.db, pia, TEST_ROOT, "00000").await;
+    let mail = typed_words(
+        TESTER,
+        TEST_ROOT,
+        "Re: Tester@Example.test",
+        "Yes, it did.\n\nOn Monday <TESTER@EXAMPLE.TEST> wrote:\n> Does this letter arrive?\n--\ntester@example.test\n",
     );
-    let body = push_body(&delivery("testroot"), &format!("{test_root}@buwiz.com"), now(), &test_mail);
-    let (status, code) = error_code(push(&site, &body).await).await;
+    let response = push_to(&site, TEST_ROOT, &mail).await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let id = confirmation_id(response).await;
+    let app = app_token(&site.db, pia).await;
+    let raw = text(app_get(&site, &app, &format!("/api/bir-confirmations/{id}/raw")).await).await;
+    let mail = mail_parser::MessageParser::default().parse(raw.as_bytes()).unwrap();
+    let words = mail.body_text(0).unwrap().replace("\r\n", "\n");
+    assert_eq!(
+        words.trim_end(),
+        "Re: your own address\n\nYes, it did.\n\nOn Monday <your own address> wrote:\n\
+         > Does this letter arrive?\n--\nyour own address"
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_testers_mail_pushed_again_is_200(db: PgPool) {
+    let site = site_with_tester(&db);
+    let (pia, _) = site.person("pia@example.test").await;
+    make_practice(&site.db, pia).await;
+    add_test_tin(&site.db, pia, TEST_ROOT, "00000").await;
+    let mail = typed_mail(TESTER, TEST_ROOT);
+    let first = push_to(&site, TEST_ROOT, &mail).await;
+    assert_eq!(first.status(), StatusCode::CREATED);
+    let id = confirmation_id(first).await;
+    let again = push_to(&site, TEST_ROOT, &mail).await;
+    assert_eq!(again.status(), StatusCode::OK);
+    assert_eq!(confirmation_id(again).await, id);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn without_a_tester_a_test_tin_takes_no_mail(db: PgPool) {
+    let site = Site::with_bir_mail(db.clone(), both_keys());
+    let (pia, _) = site.person("pia@example.test").await;
+    make_practice(&site.db, pia).await;
+    add_test_tin(&site.db, pia, TEST_ROOT, "00000").await;
+    let (status, code) = error_code(push_to(&site, TEST_ROOT, &typed_mail(TESTER, TEST_ROOT)).await).await;
+    assert_eq!((status, code.as_str()), (StatusCode::UNPROCESSABLE_ENTITY, "not_bir"));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_test_tin_takes_only_the_testers_mail_and_only_a_test_tin_does(db: PgPool) {
+    let site = site_with_tester(&db);
+    let (pia, _) = site.person("pia@example.test").await;
+    make_practice(&site.db, pia).await;
+    add_test_tin(&site.db, pia, TEST_ROOT, "00000").await;
+    let (ana, _) = site.person("ana@example.test").await;
+    add_branch(&site.db, ana, ROOT, "00000").await;
+    for (what, root, mail) in [
+        ("another address at the tester's domain", TEST_ROOT, typed_mail("other@example.test", TEST_ROOT)),
+        ("the BIR's own mail to a test TIN", TEST_ROOT, bir_mail_to_a_test_tin()),
+        ("the tester's mail to an ordinary TIN", ROOT, typed_mail(TESTER, ROOT)),
+    ] {
+        let (status, code) = error_code(push_to(&site, root, &mail).await).await;
+        assert_eq!((status, code.as_str()), (StatusCode::UNPROCESSABLE_ENTITY, "not_bir"), "{what}");
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_testers_mail_to_a_test_tin_on_no_account_is_no_address(db: PgPool) {
+    let site = site_with_tester(&db);
+    let (status, code) = error_code(push_to(&site, TEST_ROOT, &typed_mail(TESTER, TEST_ROOT)).await).await;
     assert_eq!((status, code.as_str()), (StatusCode::NOT_FOUND, "no_address"));
 }
 

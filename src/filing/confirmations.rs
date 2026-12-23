@@ -1,6 +1,7 @@
 //! The BIR-confirmation push (`POST /hooks/bir-confirmations`,
-//! relay-protocol.md §11), D45's routing, ticket matching and storing, and
-//! D46's retention in the hourly upkeep. The push stays dark while
+//! relay-protocol.md §11), D45's routing, ticket matching and storing, the
+//! test letters of the test TINs (D53), and D46's retention in the hourly
+//! upkeep. The push stays dark while
 //! `TIN_PUSH_SECRET` is unset. Log lines and staff alerts name ids only
 //! (D50, §11.4): never the root, the address, the file name, a header or
 //! the mail.
@@ -15,12 +16,13 @@ use sqlx::PgPool;
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
+use crate::account::tin::is_test_root;
 use crate::base::crypto;
 use crate::base::error::ApiError;
 use crate::base::state::AppState;
-use crate::filing::bir_mail::{self, Answer};
-use crate::filing::submissions;
-use crate::uptime::keys::hmac_sha256;
+use crate::filing::bir_mail::{self, Answer, Sender};
+use crate::filing::{gate, submissions};
+use crate::uptime::keys::{MANILA, hmac_sha256};
 
 /// The push's body limit (§11).
 pub const MAX_BODY: usize = 262_144;
@@ -30,6 +32,13 @@ const MATCH_WINDOW: Duration = Duration::minutes(10);
 
 /// The cap past which a row's confirmations raise a staff alert (D45).
 const CAP: i64 = 1_000;
+
+/// How much of a tester's own words is kept, in bytes: as base64 they stay
+/// under the largest mail there is (§12.2).
+const TEST_TEXT_MAX: usize = 65_536;
+
+/// A letter's file name when it has none: a tester's own words.
+const NO_FILE_NAME: &str = "";
 
 /// The seal's context: bound to the confirmation's id and its row (D26).
 pub fn context(id: Uuid, claim_id: Uuid) -> Vec<u8> {
@@ -42,6 +51,14 @@ fn client(status: StatusCode, code: &'static str, message: &'static str) -> ApiE
 
 fn try_later() -> ApiError {
     client(StatusCode::SERVICE_UNAVAILABLE, "try_later", "try again later")
+}
+
+fn not_bir() -> ApiError {
+    client(StatusCode::UNPROCESSABLE_ENTITY, "not_bir", "this is not the BIR's mail")
+}
+
+fn no_address() -> ApiError {
+    client(StatusCode::NOT_FOUND, "no_address", "this address receives no confirmations")
 }
 
 fn stored_response(status: StatusCode, id: Uuid) -> Response {
@@ -146,8 +163,15 @@ async fn checked(state: &AppState, request: Request) -> Result<Response, ApiErro
     let envelope_to = envelope_to.to_owned();
     let root = root.to_owned();
 
-    // 6. D44, keys included. A refusal waits for the repeat check.
-    let accepted = match bir_mail::check(&checker, &raw, &envelope_to, received_at).await {
+    // 6. D44, keys included. A refusal waits for the repeat check. A test
+    // TIN takes the tester's mail and never the BIR's (D53).
+    let test = is_test_root(&root);
+    let sender = match test {
+        true => state.config.tin_test_sender.as_deref().and_then(Sender::tester),
+        false => Some(Sender::BIR),
+    };
+    let Some(sender) = sender else { return Err(not_bir()) };
+    let accepted = match bir_mail::check(&checker, &raw, &sender, &envelope_to, received_at).await {
         Answer::Accepted(accepted) => Some(*accepted),
         Answer::NotBir => None,
         Answer::TryLater => return Err(try_later()),
@@ -168,7 +192,7 @@ async fn checked(state: &AppState, request: Request) -> Result<Response, ApiErro
     if let Some((id,)) = by_delivery {
         // A refused mail can still be the same mail: the key record gone or
         // the signature's own x= passed, the b= no longer verifies, but a
-        // stored signature is one of its decoded d=bir.gov.ph b= values.
+        // stored signature is one of its decoded b= values for the domain.
         if accepted.is_none() {
             let known: bool = sqlx::query_scalar(
                 "SELECT EXISTS (SELECT 1 FROM tin_confirmation_signatures
@@ -176,7 +200,7 @@ async fn checked(state: &AppState, request: Request) -> Result<Response, ApiErro
                      OR EXISTS (SELECT 1 FROM tin_confirmations WHERE id = $1 AND signature = ANY($2))",
             )
             .bind(id)
-            .bind(bir_mail::bir_signatures(&raw))
+            .bind(bir_mail::signatures(&raw, &sender))
             .fetch_one(&state.db)
             .await?;
             if known {
@@ -185,9 +209,10 @@ async fn checked(state: &AppState, request: Request) -> Result<Response, ApiErro
         }
         return Err(client(StatusCode::UNPROCESSABLE_ENTITY, "delivery_conflict", "another mail has this delivery id"));
     }
-    let Some(accepted) = accepted else {
-        return Err(client(StatusCode::UNPROCESSABLE_ENTITY, "not_bir", "this is not the BIR's mail"));
-    };
+    let Some(accepted) = accepted else { return Err(not_bir()) };
+    if test {
+        return store_test(state, &delivery_id, received_at, &root, &raw, &accepted, sender.address).await;
+    }
 
     // 8. The BIR's lines.
     let Some(file_name) = accepted.lines.file_name.clone() else {
@@ -220,6 +245,210 @@ async fn stored_under(db: &PgPool, signatures: &[Vec<u8>]) -> sqlx::Result<Optio
     .bind(signatures)
     .fetch_optional(db)
     .await
+}
+
+/// A push that found its mail stored by another one meanwhile: the answer
+/// of a repeat (§11.2).
+async fn raced(state: &AppState, delivery_id: &str, signatures: &[Vec<u8>]) -> Result<Response, ApiError> {
+    if let Some(id) = stored_under(&state.db, signatures).await? {
+        return Ok(stored_response(StatusCode::OK, id));
+    }
+    let taken: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM tin_confirmations WHERE delivery_id = $1)")
+        .bind(delivery_id)
+        .fetch_one(&state.db)
+        .await?;
+    Err(match taken {
+        true => client(StatusCode::UNPROCESSABLE_ENTITY, "delivery_conflict", "another mail has this delivery id"),
+        false => try_later(),
+    })
+}
+
+/// Holds the letters of one row for this transaction: who adds to them
+/// after looking at them takes it first.
+pub(crate) async fn lock_row(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, claim_id: Uuid) -> sqlx::Result<()> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('tin-confirmations ' || $1, 0))")
+        .bind(claim_id)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
+/// A letter to store.
+pub(crate) struct NewLetter<'a> {
+    pub claim_id: Uuid,
+    pub delivery_id: &'a str,
+    pub signature: &'a [u8],
+    /// Every signature the letter is known again by, `signature` too.
+    pub signatures: &'a [Vec<u8>],
+    pub raw: &'a [u8],
+    pub file_name: &'a str,
+    /// The form and the period of a file name that reads.
+    pub form: Option<(&'a str, &'a str)>,
+    pub bir_received_at: Option<OffsetDateTime>,
+    pub received_at: OffsetDateTime,
+    pub signing_domain: &'a str,
+    pub ticket_jti: Option<Uuid>,
+    pub test: bool,
+}
+
+/// Seals a letter with the document key, bound to its id and its row (D26),
+/// and stores it with its signatures. `None` when one of them, or its
+/// delivery id, is stored already: the transaction is over then.
+pub(crate) async fn insert(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    key: &[u8; 32],
+    letter: &NewLetter<'_>,
+) -> anyhow::Result<Option<Uuid>> {
+    let id = Uuid::new_v4();
+    let (nonce, ciphertext) = crypto::seal(key, &context(id, letter.claim_id), letter.raw)?;
+    let mut stored = sqlx::query(
+        "INSERT INTO tin_confirmations
+           (id, claim_id, delivery_id, signature, raw_nonce, raw_ciphertext,
+            file_name, form_type, period, bir_received_at, received_at,
+            signing_domain, size_bytes, ticket_jti, test)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)",
+    )
+    .bind(id)
+    .bind(letter.claim_id)
+    .bind(letter.delivery_id)
+    .bind(letter.signature)
+    .bind(&nonce)
+    .bind(&ciphertext)
+    .bind(letter.file_name)
+    .bind(letter.form.map(|(form, _)| form))
+    .bind(letter.form.map(|(_, period)| period))
+    .bind(letter.bir_received_at)
+    .bind(letter.received_at)
+    .bind(letter.signing_domain)
+    .bind(letter.raw.len() as i32)
+    .bind(letter.ticket_jti)
+    .bind(letter.test)
+    .execute(&mut **tx)
+    .await;
+    if stored.is_ok() {
+        stored = sqlx::query(
+            "INSERT INTO tin_confirmation_signatures (signature, confirmation_id)
+             SELECT signature, $2 FROM unnest($1::bytea[]) AS signature",
+        )
+        .bind(letter.signatures)
+        .bind(id)
+        .execute(&mut **tx)
+        .await;
+    }
+    match stored {
+        Ok(_) => Ok(Some(id)),
+        Err(sqlx::Error::Database(error)) if error.is_unique_violation() => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// A tester's mail to a test TIN (D53). Its words alone are kept: no
+/// sender, no other header, and the tester's address in none of them, for
+/// everybody who opens the practice account reads them. It names no return,
+/// sends no copy and tells no staff.
+async fn store_test(
+    state: &AppState,
+    delivery_id: &str,
+    received_at: OffsetDateTime,
+    root: &str,
+    raw: &[u8],
+    accepted: &bir_mail::Accepted,
+    tester: &str,
+) -> Result<Response, ApiError> {
+    let mut tx = state.db.begin().await?;
+    // A test root is on one account a branch: the practice account's row
+    // when it has one, for that is the box people are shown.
+    let claim_id: Option<Uuid> = sqlx::query_scalar(&format!(
+        "SELECT c.id FROM tin_claims c JOIN accounts a ON a.id = c.account_id
+         WHERE c.tin_root = $1 AND c.status = 'approved' AND a.banned_at IS NULL
+         ORDER BY ({}) DESC, c.branch_code, c.id
+         LIMIT 1 FOR SHARE OF c",
+        gate::PRACTICE_SQL
+    ))
+    .bind(root)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(claim_id) = claim_id else { return Err(no_address()) };
+    let words = test_words(raw, tester);
+    let letter = NewLetter {
+        claim_id,
+        delivery_id,
+        signature: &accepted.signature,
+        signatures: &accepted.signatures,
+        raw: &plain_mail(root, received_at, "Test letter", &words),
+        file_name: NO_FILE_NAME,
+        form: None,
+        bir_received_at: None,
+        received_at,
+        signing_domain: "test",
+        ticket_jti: None,
+        test: true,
+    };
+    let Some(id) = insert(&mut tx, &state.config.document_key, &letter).await.map_err(ApiError::Internal)? else {
+        let _ = tx.rollback().await;
+        return raced(state, delivery_id, &accepted.signatures).await;
+    };
+    tx.commit().await?;
+    tracing::info!(%id, %delivery_id, "bir-confirmations: a test letter stored");
+    Ok(stored_response(StatusCode::CREATED, id))
+}
+
+/// What a tester wrote: the subject as the first line, then the text,
+/// without their own address, cut at [`TEST_TEXT_MAX`].
+fn test_words(raw: &[u8], tester: &str) -> String {
+    let parsed = mail_parser::MessageParser::default().parse(raw);
+    let subject = parsed.as_ref().and_then(|mail| mail.subject()).unwrap_or_default().trim().to_owned();
+    let text = parsed.as_ref().and_then(bir_mail::body_text).unwrap_or_default();
+    let mut words = match (subject.is_empty(), text.trim().is_empty()) {
+        (false, false) => format!("{subject}\n\n{}", text.trim()),
+        (false, true) => subject,
+        _ => text.trim().to_owned(),
+    };
+    words = without(&words, tester);
+    words.truncate(words.floor_char_boundary(TEST_TEXT_MAX));
+    words
+}
+
+/// `text` with "your own address" wherever `address` stands in it, in
+/// capitals or not. A quoted reply or a signature often names it.
+fn without(text: &str, address: &str) -> String {
+    let mut words = String::with_capacity(text.len());
+    let mut from = 0;
+    for (at, _) in text.to_ascii_lowercase().match_indices(&address.to_ascii_lowercase()) {
+        words.push_str(&text[from..at]);
+        words.push_str("your own address");
+        from = at + address.len();
+    }
+    words.push_str(&text[from..]);
+    words
+}
+
+/// A mail made here of plain text, to a TIN's address and from nobody.
+pub(crate) fn plain_mail(root: &str, at: OffsetDateTime, subject: &str, text: &str) -> Vec<u8> {
+    let at = at.to_offset(MANILA);
+    let (weekday, month) = (at.weekday().to_string(), at.month().to_string());
+    let encoded = base64::engine::general_purpose::STANDARD.encode(text);
+    let mut mail = format!(
+        "To: {root}@buwiz.com\r\n\
+         Date: {}, {} {} {} {:02}:{:02}:{:02} +0800\r\n\
+         Subject: {subject}\r\n\
+         MIME-Version: 1.0\r\n\
+         Content-Type: text/plain; charset=utf-8\r\n\
+         Content-Transfer-Encoding: base64\r\n\r\n",
+        &weekday[..3],
+        at.day(),
+        &month[..3],
+        at.year(),
+        at.hour(),
+        at.minute(),
+        at.second(),
+    );
+    // Lines of 76, the most a mail's base64 may have; the text is ASCII.
+    for line in encoded.as_bytes().chunks(76) {
+        mail.extend(line.iter().map(|byte| char::from(*byte)));
+        mail.push_str("\r\n");
+    }
+    mail.into_bytes()
 }
 
 /// One approved row of the root, read `FOR SHARE` (D45).
@@ -270,14 +499,17 @@ async fn store(
     .map(|(id, account_id, branch_code)| ClaimRow { id, account_id, branch_code })
     .collect();
     if rows.is_empty() {
-        return Err(client(StatusCode::NOT_FOUND, "no_address", "this address receives no confirmations"));
+        return Err(no_address());
     }
 
     // 2. The row: the file name's branch when it gives one, else the head
-    // office, else the one account's lowest branch.
+    // office, else the one account's lowest branch. A branch that is on no
+    // account goes to the head office (D54), which files for it.
+    let head_office = || rows.iter().find(|row| row.branch_code == "00000");
+    let own_branch = |name: &bir_mail::FileName| rows.iter().find(|row| row.branch_code == name.tin.branch());
     let row = match &accepted.lines.name {
-        Some(name) => rows.iter().find(|row| row.branch_code == name.tin.branch()),
-        None => rows.iter().find(|row| row.branch_code == "00000").or_else(|| {
+        Some(name) => own_branch(name).or_else(head_office),
+        None => head_office().or_else(|| {
             let one_account = rows.iter().all(|row| row.account_id == rows[0].account_id);
             one_account.then(|| rows.iter().min_by(|a, b| a.branch_code.cmp(&b.branch_code))).flatten()
         }),
@@ -287,17 +519,17 @@ async fn store(
     };
     let claim_id = row.id;
 
-    // 3. The row's advisory lock: matching, counting and the insert happen
-    // one at a time per row.
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('tin-confirmations ' || $1, 0))")
-        .bind(claim_id)
-        .execute(&mut *tx)
-        .await?;
+    // 3. The row's lock: matching, counting and the insert happen one at a
+    // time per row.
+    lock_row(&mut tx, claim_id).await?;
 
-    // 4. The ticket match: only with a form, a period and a receipt minute.
+    // 4. The ticket match: only with a form, a period and a receipt minute,
+    // and among the row's own returns, so never for another branch's letter.
     let mut stale_sending: Vec<Uuid> = Vec::new();
     let mut ticket_jti = None;
-    if let (Some(name), Some(minute)) = (&accepted.lines.name, accepted.lines.bir_received_at) {
+    if let (Some(name), Some(minute)) = (&accepted.lines.name, accepted.lines.bir_received_at)
+        && name.tin.branch() == row.branch_code
+    {
         let candidates: Vec<Candidate> = sqlx::query_as::<_, (Uuid, String, OffsetDateTime, Option<OffsetDateTime>)>(
             "SELECT t.jti, s.status, s.sending_since, s.sent_at
              FROM tickets t JOIN submissions s ON s.id = t.submission_id
@@ -377,72 +609,26 @@ async fn store(
             within.iter().filter(|candidate| candidate.status == "sending").map(|candidate| candidate.jti).collect();
     }
 
-    // 5. The insert: the raw mail sealed with the document key, bound to
-    // the confirmation's id and its row (D26), then each signature that
-    // verified, so the mail is known again by any of them.
-    let id = Uuid::new_v4();
-    let (nonce, ciphertext) =
-        crypto::seal(&state.config.document_key, &context(id, claim_id), &raw).map_err(ApiError::Internal)?;
-    let inserted = sqlx::query(
-        "INSERT INTO tin_confirmations
-           (id, claim_id, delivery_id, signature, raw_nonce, raw_ciphertext,
-            file_name, form_type, period, bir_received_at, received_at,
-            signing_domain, size_bytes, ticket_jti)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
-    )
-    .bind(id)
-    .bind(claim_id)
-    .bind(&delivery_id)
-    .bind(&accepted.signature)
-    .bind(&nonce)
-    .bind(&ciphertext)
-    .bind(&file_name)
-    .bind(accepted.lines.name.as_ref().map(|name| name.form_type.as_str()))
-    .bind(accepted.lines.name.as_ref().map(|name| name.period.as_str()))
-    .bind(accepted.lines.bir_received_at)
-    .bind(received_at)
-    .bind(&accepted.signing_domain)
-    .bind(raw.len() as i32)
-    .bind(ticket_jti)
-    .execute(&mut *tx)
-    .await;
-    let inserted = match inserted {
-        Ok(_) => {
-            sqlx::query(
-                "INSERT INTO tin_confirmation_signatures (signature, confirmation_id)
-                 SELECT signature, $2 FROM unnest($1::bytea[]) AS signature",
-            )
-            .bind(&accepted.signatures)
-            .bind(id)
-            .execute(&mut *tx)
-            .await
-        }
-        Err(error) => Err(error),
+    // 5. The insert: the raw mail, sealed, and each signature that verified,
+    // so the mail is known again by any of them.
+    let letter = NewLetter {
+        claim_id,
+        delivery_id: &delivery_id,
+        signature: &accepted.signature,
+        signatures: &accepted.signatures,
+        raw: &raw,
+        file_name: &file_name,
+        form: accepted.lines.name.as_ref().map(|name| (name.form_type.as_str(), name.period.as_str())),
+        bir_received_at: accepted.lines.bir_received_at,
+        received_at,
+        signing_domain: &accepted.signing_domain,
+        ticket_jti,
+        test: false,
     };
-    if let Err(error) = inserted {
-        let unique = matches!(&error, sqlx::Error::Database(db) if db.is_unique_violation());
-        if !unique {
-            return Err(error.into());
-        }
-        // Another push stored the mail meanwhile: answer as a repeat.
-        drop(error);
+    let Some(id) = insert(&mut tx, &state.config.document_key, &letter).await.map_err(ApiError::Internal)? else {
         let _ = tx.rollback().await;
-        if let Some(id) = stored_under(&state.db, &accepted.signatures).await? {
-            return Ok(stored_response(StatusCode::OK, id));
-        }
-        let conflicting: Option<(Uuid,)> = sqlx::query_as("SELECT id FROM tin_confirmations WHERE delivery_id = $1")
-            .bind(&delivery_id)
-            .fetch_optional(&state.db)
-            .await?;
-        if conflicting.is_some() {
-            return Err(client(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "delivery_conflict",
-                "another mail has this delivery id",
-            ));
-        }
-        return Err(try_later());
-    }
+        return raced(state, &delivery_id, &accepted.signatures).await;
+    };
 
     // A stale send is marked `unknown` in this transaction, by the same
     // statement as the hourly upkeep's, so it alerts once: a later

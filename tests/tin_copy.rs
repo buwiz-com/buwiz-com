@@ -206,21 +206,68 @@ async fn copy_start_refuses_test_tins(db: PgPool) {
     assert!(location.contains("claim_missing"), "as a row that does not exist: {location}");
 }
 
+/// Asks for a code to `address` on the row `claim`: where the answer sends
+/// the browser.
+async fn ask_code(site: &Site, cookie: &str, claim: Uuid, address: &str) -> String {
+    let form = format!("email={}", address.replace('@', "%40"));
+    location(&site.post(&format!("/tins/claims/{claim}/copy"), cookie, &form).await)
+}
+
 #[sqlx::test(migrations = "./migrations")]
-async fn copy_codes_budgets_and_same_answer(db: PgPool) {
+async fn an_account_has_five_copy_codes_an_hour_that_nobody_typed_in(db: PgPool) {
     let site = site_on(&db);
     let (account, cookie) = site.person("ana@example.com").await;
     let claim = add_claim(&db, account, ROOT, "approved").await;
-    // Five codes in the hour go, the sixth is too many.
-    for _ in 0..5 {
-        let response = site.post(&format!("/tins/claims/{claim}/copy"), &cookie, "email=copy%40example.com").await;
-        let location = response.headers().get("location").unwrap().to_str().unwrap().to_owned();
-        assert!(location.contains("copy_code_sent"), "within budget: {location}");
+    for number in 0..5 {
+        let answer = ask_code(&site, &cookie, claim, &format!("copy{number}@example.com")).await;
+        assert!(answer.contains("copy_code_sent"), "{number}: {answer}");
     }
-    let response = site.post(&format!("/tins/claims/{claim}/copy"), &cookie, "email=copy%40example.com").await;
-    let location = response.headers().get("location").unwrap().to_str().unwrap().to_owned();
-    assert!(location.contains("code_too_many"), "the sixth is too many: {location}");
+    // The answer is the same for an address with an account and without.
+    site.person("known@example.com").await;
+    for address in ["copy5@example.com", "known@example.com"] {
+        let answer = ask_code(&site, &cookie, claim, address).await;
+        assert!(answer.contains("copy_code_busy"), "{address}: {answer}");
+    }
     assert_eq!(site.state.mailer.sign_in_codes().len(), 5, "only five mailed");
+    // A code that is typed in counts no more.
+    let (_, code) = site.state.mailer.sign_in_codes().pop().unwrap();
+    let response = site.post(&format!("/tins/claims/{claim}/copy/confirm"), &cookie, &format!("code={code}")).await;
+    assert!(location(&response).contains("copy_started"), "{}", location(&response));
+    let answer = ask_code(&site, &cookie, claim, "copy5@example.com").await;
+    assert!(answer.contains("copy_code_sent"), "{answer}");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn all_accounts_together_have_20_open_copy_codes_an_hour_and_60_a_day(db: PgPool) {
+    let site = site_on(&db);
+    let mut people = Vec::new();
+    for number in 0..5 {
+        let (account, cookie) = site.person(&format!("person{number}@example.com")).await;
+        people.push((cookie, add_claim(&db, account, &format!("12345678{number}"), "approved").await));
+    }
+    let (last_cookie, last_claim) = people.pop().unwrap();
+    for (cookie, claim) in &people {
+        for number in 0..5 {
+            let answer = ask_code(&site, cookie, *claim, &format!("{number}-{claim}@example.net")).await;
+            assert!(answer.contains("copy_code_sent"), "{answer}");
+        }
+    }
+    let answer = ask_code(&site, &last_cookie, last_claim, "copy@example.net").await;
+    assert!(answer.contains("copy_code_busy"), "the 21st in the hour: {answer}");
+    // Two hours later the hour is free, and 20 of the day's 60 are gone.
+    sqlx::query("UPDATE email_codes SET created_at = created_at - interval '2 hours'").execute(&db).await.unwrap();
+    let answer = ask_code(&site, &last_cookie, last_claim, "copy@example.net").await;
+    assert!(answer.contains("copy_code_sent"), "the 21st of the day: {answer}");
+    sqlx::query(
+        "INSERT INTO email_codes (email, code_hash, expires_at, created_at, purpose)
+         SELECT 'copy@example.net', decode('aa', 'hex'), now(), now() - interval '2 hours', 'copy_address'
+         FROM generate_series(1, 39)",
+    )
+    .execute(&db)
+    .await
+    .unwrap();
+    let answer = ask_code(&site, &last_cookie, last_claim, "another@example.net").await;
+    assert!(answer.contains("copy_code_busy"), "the 61st of the day: {answer}");
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -904,17 +951,10 @@ async fn queueing_one_copy_per_confirmation_never_twice(db: PgPool) {
 async fn tin_list_copy_state(db: &PgPool, account: Uuid, claim: Uuid) -> Option<serde_json::Value> {
     let site = site_on(db);
     let token = app_token(db, account).await;
-    use axum::body::Body;
-    use axum::http::{Request, header};
-    let request = Request::get("/api/tax-profiles?include=all")
-        .header(header::AUTHORIZATION, format!("Bearer {token}"))
-        .body(Body::empty())
-        .unwrap();
-    let response = site.send(request).await;
-    let body = text(response).await;
-    let json: serde_json::Value = serde_json::from_str(&body).unwrap();
-    let rows = json["profiles"].as_array().unwrap();
-    rows.iter()
+    let rows = profiles(&site, &token, "/api/tax-profiles?include=all").await;
+    rows.as_array()
+        .unwrap()
+        .iter()
         .find(|row| row["id"] == claim.to_string())
         .map(|row| row.get("copy").cloned().unwrap_or(serde_json::Value::Null))
 }
@@ -1075,44 +1115,25 @@ async fn worker_two_give_ups_alert_once(db: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn copy_codes_have_their_own_new_address_budget(db: PgPool) {
+async fn the_copy_form_and_the_sign_in_form_count_only_their_own_codes(db: PgPool) {
+    use buwiz_cloud::account::accounts::{IssuedCode, issue_code};
     let site = site_on(&db);
     let (account, cookie) = site.person("ana@example.com").await;
     let claim = add_claim(&db, account, ROOT, "approved").await;
-    // Twenty copy codes for addresses without an account spend the
-    // copy's budget; the sign-in form still mails a new address.
-    for index in 0..20 {
-        let address = format!("copy{index}@example.net").replace('@', "%40");
-        site.post(&format!("/tins/claims/{claim}/copy"), &cookie, &format!("email={address}")).await;
+    for number in 0..5 {
+        ask_code(&site, &cookie, claim, &format!("copy{number}@example.net")).await;
     }
-    let address = "copy20@example.net".replace('@', "%40");
-    let response = site.post(&format!("/tins/claims/{claim}/copy"), &cookie, &format!("email={address}")).await;
-    let location = response.headers().get("location").unwrap().to_str().unwrap().to_owned();
-    assert!(location.contains("copy_code_sent"), "the copy's own budget answers as ever: {location}");
-    let issued = buwiz_cloud::account::accounts::issue_code(&db, "fresh@example.net", &[]).await.unwrap().code;
-    assert!(
-        matches!(issued, buwiz_cloud::account::accounts::IssuedCode::Mail(_)),
-        "the sign-in form still mails a new address: the budgets do not share"
-    );
-    // And the other way round: the web's twenty — fresh@example.net is
-    // the first of them — leave the copy able to mail.
-    for index in 0..19 {
-        buwiz_cloud::account::accounts::issue_code(&db, &format!("signin{index}@example.net"), &[]).await.unwrap();
+    // The sign-in form mails twenty new addresses in the hour.
+    for number in 0..20 {
+        let issued = issue_code(&db, &format!("signin{number}@example.net"), &[]).await.unwrap().code;
+        assert!(matches!(issued, IssuedCode::Mail(_)), "{number}");
     }
-    assert!(
-        buwiz_cloud::account::accounts::issue_code(&db, "signin-full@example.net", &[]).await.is_err(),
-        "the web's budget is spent"
-    );
-    let address = "copyx@example.net".replace('@', "%40");
-    let response = site.post(&format!("/tins/claims/{claim}/copy"), &cookie, &format!("email={address}")).await;
-    let location = response.headers().get("location").unwrap().to_str().unwrap().to_owned();
-    assert!(location.contains("copy_code_sent"), "the copy still mails after the sign-in form's twenty: {location}");
-    // The copy's own twenty are spent by now, so a new copy address is
-    // answered as ever but mails nothing — the budgets really are apart.
-    let before = site.state.mailer.sign_in_codes().len();
-    let address = "copy-full@example.net".replace('@', "%40");
-    site.post(&format!("/tins/claims/{claim}/copy"), &cookie, &format!("email={address}")).await;
-    assert_eq!(site.state.mailer.sign_in_codes().len(), before, "the copy's spent budget mails nothing");
+    assert!(issue_code(&db, "one-more@example.net", &[]).await.is_err(), "the sign-in form's twenty are spent");
+    // Which leaves another account's copy form as it was.
+    let (other, other_cookie) = site.person("bea@example.com").await;
+    let other_claim = add_claim(&db, other, "555666777", "approved").await;
+    let answer = ask_code(&site, &other_cookie, other_claim, "copyx@example.net").await;
+    assert!(answer.contains("copy_code_sent"), "{answer}");
 }
 
 #[sqlx::test(migrations = "./migrations")]

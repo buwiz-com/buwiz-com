@@ -84,6 +84,47 @@ jobs:
       - run: scripts/ocr-models.sh
       - run: cargo test --locked --features ocr --test ocr
 
+  # Mail as the app reads it (e2e-mail/): the client of Buwiz Forms, at the
+  # commit named below, against this server.
+  app-client:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: buwiz_cloud
+          POSTGRES_PASSWORD: buwiz_cloud
+          POSTGRES_DB: buwiz_cloud
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 5s --health-retries 10
+    env:
+      DATABASE_URL: postgres://buwiz_cloud:buwiz_cloud@localhost:5432/buwiz_cloud
+    defaults:
+      run:
+        working-directory: e2e-mail
+    steps:
+      - uses: actions/checkout@v4
+      # The client alone: the app's whole repository is over 1 GB.
+      - uses: actions/checkout@v4
+        with:
+          repository: eBIRForms/eBIRForms
+          ref: 06c56cb7f04e6bf0ab1cd0abe3fa053d8f5db33a
+          sparse-checkout: crates/bir-submit
+          path: e2e-mail/client
+          persist-credentials: false
+      # For the client's crate of the desktop's keyring.
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libdbus-1-dev pkg-config
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.99"
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: e2e-mail
+      - run: cargo clippy --tests --locked -- -D warnings
+      - run: cargo test --locked
+
   # The Buwiz Bot site (bot-site/), a crate of its own built for wasm. Its
   # dist/ is committed (bot-site/build.sh) and checked by the server's tests.
   bot-site:

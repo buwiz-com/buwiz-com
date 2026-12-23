@@ -33,6 +33,7 @@ use crate::account::roles;
 use crate::account::tin::Tin;
 use crate::base::error::ApiError;
 use crate::base::state::AppState;
+use crate::filing::gate::PRACTICE_CODE;
 use crate::ocr;
 use crate::uptime::keys::RateLimiter;
 
@@ -243,15 +244,18 @@ fn notice_refusal(notice: Notice) -> Refusal {
         | Notice::NeedSelfie
         | Notice::Need2303
         | Notice::NeedId => StatusCode::CONFLICT,
+        Notice::PracticePapers => StatusCode::FORBIDDEN,
         // A PDF selfie is a type refusal of the `file_type` family: the
         // closed list of section 8.7 knows no photos-only code.
         _ => StatusCode::BAD_REQUEST,
     };
-    // Photos-only reads as file_type in the API's closed list, and a fix
-    // that needs a new file as fix_needs_change, with its own sentence.
+    // Photos-only reads as file_type in the API's closed list, a fix that
+    // needs a new file as fix_needs_change, and a practice account's papers
+    // as every refusal of such an account, each with its own sentence.
     let code = match notice {
         Notice::PhotosOnly => "file_type",
         Notice::FixNeedsNewFile => "fix_needs_change",
+        Notice::PracticePapers => PRACTICE_CODE,
         _ => notice.code(),
     };
     Refusal::Api(ApiError::Refused { status, code, message: notice.message().to_owned() })

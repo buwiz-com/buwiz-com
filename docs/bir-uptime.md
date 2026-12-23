@@ -307,11 +307,11 @@ Support) get its times to the minute, `last_news_at` and `detail`:
 `last_10` (the mailbox's last 10, as the rules last read them) and `today`
 (counted tries of the Manila day, Buwiz-wide; `accounts` the larger of the
 day's set in memory and the distinct keys within one key period); `yours`
-is planned. A Bearer token of any scope (the BIR apps, Books, AI agents) or
-the website session; none answers `401`, a banned account `403
-account_banned`, by its token or its session alike. Every answer is
-`Cache-Control: no-store`; no `ETag`, and never a `304`, whatever
-`If-None-Match` says.
+is planned. An app's Bearer token (the BIR apps, Books) or the website
+session; none answers `401`, an AI agent's token `403 insufficient_scope`,
+a banned account `403 account_banned`, by its token or its session alike.
+Every answer is `Cache-Control: no-store`; no `ETag`, and never a `304`,
+whatever `If-None-Match` says.
 
 **The small cached read** (for screens): each client keeps one in memory:
 one request shared by concurrent callers; answered from memory when younger

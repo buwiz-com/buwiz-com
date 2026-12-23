@@ -585,14 +585,13 @@ pub struct Redeemed {
     pub app: Option<SignedInApp>,
 }
 
-/// An app's sign-in made by a code.
+/// An app's sign-in from an install it named.
 pub struct SignedInApp {
     pub account_id: Uuid,
     pub grant_id: Uuid,
     pub platform: Option<Platform>,
-    /// The address to mail about a new device, decided in the exchange's
-    /// transaction: the account had no device row for the install then,
-    /// and does not sign in with a fixed code. `None`: no mail.
+    /// The address to mail about a new device, decided in the sign-in's
+    /// transaction ([`new_device_to`]). `None`: no mail.
     pub new_device_to: Option<NewDeviceNotice>,
 }
 
@@ -715,13 +714,19 @@ async fn redeem_code_inner(
     Ok(Redeemed { tokens, app })
 }
 
-/// Whom to mail about a sign-in from `install_id`, in the exchange's
-/// transaction: the account's address when it has no device row for the
-/// install at this moment, or only one the owner or staff removed
-/// (`removed_by`), and does not sign in with a fixed code (a store
-/// reviewer's). A row that ended with its sign-in (signed out, say) is the
-/// same device: no mail. Decided here, not on the mail's task, so an app that
-/// registers its device at once still has its new device mailed.
+/// Whom to mail about a sign-in from `install_id`, in the transaction that
+/// makes the sign-in: the account's address when the install is new to it.
+/// Decided here, not on the mail's task, so an app that registers its device
+/// at once still has its new device mailed.
+///
+/// An install is known by its device row, unless the owner or staff removed
+/// it (`removed_by`): a row that ended with its sign-in (signed out, say) is
+/// the same device. One without a row, as an app registers its device only
+/// when it first needs to, is known by its last sign-in to Buwiz Forms (the
+/// scope `app`), unless the owner or staff logged out that one by itself;
+/// signed out everywhere it stays known, as a row does. No mail to an account this very
+/// sign-in made, nor to one that signs in with a fixed code (a store
+/// reviewer's).
 ///
 /// At most [`NEW_DEVICE_MAILS_PER_DAY`] an account in a day
 /// (`new_device_mails`, counted under a lock of the account's own, as the
@@ -735,17 +740,25 @@ pub(crate) async fn new_device_to(
     install_id: &str,
     admin_emails: &[String],
 ) -> sqlx::Result<Option<NewDeviceNotice>> {
+    // An account made in this transaction has its start as `created_at`.
     let to: Option<String> = sqlx::query_scalar(&format!(
         "SELECT a.email FROM accounts a
-         WHERE a.id = $1 AND NOT {}
-           AND NOT EXISTS (SELECT 1 FROM devices d
-                           WHERE d.account_id = a.id AND d.install_id = $2
-                             AND (d.revoked_at IS NULL OR d.removed_by IS NULL))",
+         WHERE a.id = $1 AND a.created_at < now() AND NOT {}
+           AND NOT coalesce(
+               (SELECT d.revoked_at IS NULL OR d.removed_by IS NULL FROM devices d
+                WHERE d.account_id = a.id AND d.install_id = $2),
+               (SELECT coalesce(g.revoke_reason, '') NOT IN ('device_revoked', 'signed_out_by_staff')
+                FROM oauth_grants g
+                WHERE g.account_id = a.id AND g.install_id = $2 AND g.scope = $5 AND g.id <> $4
+                ORDER BY g.created_at DESC LIMIT 1),
+               false)",
         crate::account::roles::fixed_code_sql("a", "$3")
     ))
     .bind(account_id)
     .bind(install_id)
     .bind(admin_emails)
+    .bind(grant_id)
+    .bind(SCOPE_APP)
     .fetch_optional(&mut **tx)
     .await?;
     let Some(to) = to else {
@@ -776,7 +789,7 @@ pub(crate) async fn new_device_to(
     Ok(Some(NewDeviceNotice { to, third_in_24_hours: sent + 1 == NEW_DEVICE_MAILS_PER_DAY }))
 }
 
-/// A new-device mail the exchange decided on ([`new_device_to`]).
+/// A new-device mail the sign-in decided on ([`new_device_to`]).
 pub struct NewDeviceNotice {
     pub to: String,
     /// The third in 24 hours, the most there are
@@ -785,9 +798,9 @@ pub struct NewDeviceNotice {
     pub third_in_24_hours: bool,
 }
 
-/// Mails "New sign-in to Buwiz Forms on …", with when, and where to log it
-/// out, to the address the exchange decided on ([`new_device_to`]); none,
-/// no mail. Runs on its own task after the exchange committed, so the
+/// Mails "New device signed in: Buwiz Forms on …", with when, and where to
+/// log it out, to the address the sign-in decided on ([`new_device_to`]);
+/// none, no mail. Runs on its own task after the sign-in committed, so the
 /// token answer never waits for it, and reads nothing from the database.
 /// A mail that fails is logged, with ids only, and the sign-in stands.
 pub fn mail_new_device(state: &AppState, app: SignedInApp) {

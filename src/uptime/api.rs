@@ -19,7 +19,7 @@
 //!
 //! Signed-in reads carry the live sign:
 //!
-//! - `GET /api/bir/status/mine`: a Bearer token of any scope, or the website
+//! - `GET /api/bir/status/mine`: an app's Bearer token, or the website
 //!   session (a banned account `403`). The live sign with public times; for
 //!   staff (Admin or Support) times to the minute, `last_news_at`, and
 //!   `detail` (the last 10's tally and today's counts). 60 a minute per
@@ -103,8 +103,8 @@ pub async fn status(State(state): State<AppState>, headers: HeaderMap) -> Respon
     response
 }
 
-/// The signed-in reader: a Bearer token of any scope when the request has
-/// one, else the website session. A banned account is refused `403
+/// The signed-in reader: an app's Bearer token when the request has one,
+/// else the website session. A banned account is refused `403
 /// account_banned` either way (a ban ends its sessions, so a session it
 /// ended still says why).
 async fn reader(state: &AppState, parts: &mut Parts) -> Result<Account, ApiError> {

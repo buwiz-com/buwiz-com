@@ -190,7 +190,6 @@ pub fn router(state: AppState, pages: topcoat::router::Router) -> Router {
         .route("/api/invites", get(sharing::my_invites))
         .route("/api/invites/{invite_id}/accept", post(sharing::accept_invite))
         .route("/api/invites/{invite_id}/decline", post(sharing::decline_invite))
-        .route("/api/tax-profiles/{id}/owner-details", get(sharing::owner_details))
         // Submission relay.
         .route(
             "/api/submissions",
@@ -1391,7 +1390,7 @@ async fn resend_claim(
         Err(notice) => return back(notice),
     };
     let fix = Resend { registered_name: form.registered_name, trade_name: form.trade_name, uploads: form.uploads };
-    match claims::resend(&state.db, &state.documents, &state.config.document_key, account.id, claim_id, fix).await {
+    match claims::resend(&state.db, &state.documents, &state.config.document_key, &account, claim_id, fix).await {
         Ok(()) => {
             ocr::queue_claim(&state, claim_id).await;
             see_other(link("/tins", Some(Notice::ClaimResent), &[]))

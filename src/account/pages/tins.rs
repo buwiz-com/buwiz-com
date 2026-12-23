@@ -502,6 +502,16 @@ async fn file_slot(
     })
 }
 
+/// The notice at the top of a page that takes papers: the one in its
+/// address or, for a practice account, that Buwiz takes none from it.
+async fn papers_notice(cx: &Cx, account_id: Uuid) -> Result<Option<Notice>> {
+    if let Some(notice) = notice(cx) {
+        return Ok(Some(notice));
+    }
+    let practice = crate::filing::gate::is_practice(&state(cx).db, account_id).await?;
+    Ok(practice.then_some(Notice::PracticePapers))
+}
+
 /// Add a TIN. `?tin=<9 digits>&branch=<3 or 5 digits>` (the apps' "Add
 /// it" link) fills in the TIN; for a TIN already on the account it goes to
 /// that TIN's own page instead. Only the person's own rows are looked at,
@@ -541,11 +551,12 @@ pub async fn new_tin_page(cx: &Cx) -> Result<impl View> {
         }
         None => (String::new(), "00000".to_owned()),
     };
+    let top_notice = papers_notice(cx, account.id).await?;
     Ok(view! {
         <main class="home page">
             <div class="page-in narrow">
                 <a class="back" href="/tins">icon(name: "arrow_back") "My TINs"</a>
-                page_notice(notice: notice(cx))
+                page_notice(notice: top_notice)
                 <form class="addtin" method="post" action="/tins/claims" enctype="multipart/form-data" data-addtin="">
                     <section class="addtin-step" data-step="1">
                         progress(step: 1, label: "Type", rest: "Details · Documents")
@@ -929,11 +940,12 @@ pub mod claim_id {
             })
             .collect();
         let fix = format!("/tins/claims/{claim_id}/fix");
+        let top_notice = papers_notice(cx, account.id).await?;
         Ok(view! {
             <main class="home page">
                 <div class="page-in narrow">
                     <a class="back" href="/tins">icon(name: "arrow_back") "My TINs"</a>
-                    page_notice(notice: notice(cx))
+                    page_notice(notice: top_notice)
                     <div class="step-head">
                         kind_pill(kind: claim.kind.clone())
                         <h1>"Your files"</h1>
@@ -974,11 +986,12 @@ pub mod claim_id {
         }
         let personal = claim.kind == "personal";
         let action = format!("/tins/claims/{claim_id}/papers");
+        let top_notice = papers_notice(cx, account.id).await?;
         Ok(view! {
             <main class="home page">
                 <div class="page-in narrow">
                     <a class="back" href="/tins">icon(name: "arrow_back") "My TINs"</a>
-                    page_notice(notice: notice(cx))
+                    page_notice(notice: top_notice)
                     <div class="step-head">
                         kind_pill(kind: claim.kind.clone())
                         <h1>"Verify this TIN"</h1>
@@ -1061,11 +1074,12 @@ pub mod claim_id {
         let (need_tin_id, need_selfie) = (missing("tin_id"), missing("selfie"));
         let (need_2303, need_government_id) = (missing("form_2303"), missing("government_id"));
         let action = format!("/tins/claims/{claim_id}/resend");
+        let top_notice = papers_notice(cx, account.id).await?;
         Ok(view! {
             <main class="home page">
                 <div class="page-in narrow">
                     <a class="back" href="/tins">icon(name: "arrow_back") "My TINs"</a>
-                    page_notice(notice: notice(cx))
+                    page_notice(notice: top_notice)
                     <div class="step-head">
                         kind_pill(kind: claim.kind.clone())
                         <h1>"Fix and send again"</h1>

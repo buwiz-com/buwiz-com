@@ -16,6 +16,7 @@ pub mod mcp;
 pub mod notice;
 pub mod oauth;
 pub mod pages;
+pub mod photo;
 pub mod pin_reset;
 pub mod profile_details;
 pub mod roles;

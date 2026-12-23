@@ -5,7 +5,8 @@
 //! 401 with a `WWW-Authenticate` header naming the RFC 9728 metadata, which
 //! is how MCP clients find where to sign in. Only an agent's token (scope
 //! `mcp`) is accepted: an app's token answers 403 `insufficient_scope`, so
-//! every agent shows on the account page and can be removed there. All
+//! every agent shows on the account page and can be removed there. An
+//! agent's token opens nothing else but its own sign-out ([`AnyScope`]). All
 //! tools only read; filing stays in the Buwiz app.
 
 use axum::Json;
@@ -18,7 +19,7 @@ use uuid::Uuid;
 
 use crate::account::agents::request_origin;
 use crate::account::claims;
-use crate::account::oauth::{Bearer, SCOPE_MCP};
+use crate::account::oauth::{AnyScope, Bearer, SCOPE_MCP};
 use crate::base::error::ApiError;
 use crate::base::state::AppState;
 use crate::filing::submissions;
@@ -35,7 +36,7 @@ const INTERNAL_ERROR: i64 = -32603;
 pub async fn handle(
     State(state): State<AppState>,
     headers: HeaderMap,
-    bearer: Result<Bearer, ApiError>,
+    bearer: Result<AnyScope, ApiError>,
     body: String,
 ) -> Response {
     // Browsers must not drive this endpoint from other sites (DNS rebinding).
@@ -45,7 +46,7 @@ pub async fn handle(
         return (StatusCode::FORBIDDEN, "origin not allowed").into_response();
     }
     let bearer = match bearer {
-        Ok(bearer) => bearer,
+        Ok(AnyScope(bearer)) => bearer,
         Err(ApiError::InvalidToken) => return challenge(&state, &headers, StatusCode::UNAUTHORIZED, "invalid_token"),
         Err(error) => return error.into_response(),
     };

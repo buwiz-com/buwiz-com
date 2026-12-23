@@ -1127,6 +1127,26 @@ mod tests {
         assert_eq!(minutes_in_words(30), "thirty minutes");
     }
 
+    /// Opening a code mail loads our own logo and nothing else: no font, no
+    /// style sheet and no other picture, from us or from anyone.
+    #[test]
+    fn a_code_mail_loads_nothing_but_our_logo() {
+        let logo = "https://account.buwiz.com/assets/brand/buwiz_wordmark_email.png";
+        let words = AppCodeWords { device: "Buwiz Forms on iPhone", create: false, minutes: 5 };
+        for message in [
+            CodeMessage::new("042917", logo),
+            CodeMessage::app("042917", words, logo),
+            CodeMessage::pin_reset("042917", 5, logo),
+        ] {
+            let html = &message.html;
+            assert_eq!(html.matches("src=").count(), 1, "{html}");
+            assert!(html.contains(&format!("src=\"{logo}\"")), "{html}");
+            for loads in ["<link", "<script", "@import", "@font-face", "url(", "srcset", "background="] {
+                assert!(!html.contains(loads), "{loads}: {html}");
+            }
+        }
+    }
+
     #[test]
     fn the_template_is_fully_filled_in() {
         let message = CodeMessage::new("042917", "https://account.buwiz.com/assets/brand/buwiz_wordmark_email.png");

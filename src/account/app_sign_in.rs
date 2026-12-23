@@ -5,7 +5,8 @@
 //! - `POST /auth/email/start` makes a request (`app_sign_ins`) and mails a
 //!   code;
 //! - `POST /auth/email/resend` mails a new one for the same request;
-//! - `POST /auth/email/verify` checks it and answers the tokens.
+//! - `POST /auth/email/verify` checks it and answers the tokens. A sign-in
+//!   from a new device is mailed ([`crate::account::agents::new_device_to`]).
 //!
 //! All three take JSON; the web's form posts to the first two paths stay
 //! the web's ([`crate::account::web`] tells them apart by content type).
@@ -1054,8 +1055,28 @@ async fn verify_inner(state: &AppState, request: Request) -> Result<Response, Re
     }
     // The grant keeps the install and platform the request named.
     let from = oauth::GrantFrom { install_id: stored.install_id.as_deref(), platform: stored.platform.as_deref() };
-    let tokens = oauth::issue_grant_from(&mut tx, account.id, &stored.client_id, SCOPE_APP, from).await?;
+    let (grant_id, tokens) =
+        oauth::issue_grant_with_id(&mut tx, account.id, &stored.client_id, SCOPE_APP, from).await?;
+    let app = match stored.install_id.as_deref() {
+        Some(install_id) => Some(crate::account::agents::SignedInApp {
+            account_id: account.id,
+            grant_id,
+            platform: stored.platform.as_deref().and_then(Platform::from_stored),
+            new_device_to: crate::account::agents::new_device_to(
+                &mut tx,
+                account.id,
+                grant_id,
+                install_id,
+                &state.config.admin_emails,
+            )
+            .await?,
+        }),
+        None => None,
+    };
     tx.commit().await?;
+    if let Some(app) = app {
+        crate::account::agents::mail_new_device(state, app);
+    }
     Ok(answer(tokens))
 }
 

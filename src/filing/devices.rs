@@ -563,12 +563,16 @@ pub async fn revoke(db: &PgPool, account_id: Uuid, device_id: Uuid) -> sqlx::Res
 
 /// Ends one of the account's live BIR app sign-ins (and its device, if
 /// it has one), by the person themselves. `false` when it is not this
-/// account's, not a BIR app's, or already ended.
+/// account's, not a BIR app's, or already ended. One without a device ends
+/// as a removed device's does ([`revoke`]), so an install the account has no
+/// device of is mailed as a new device when it signs in again.
 pub async fn sign_out_grant(db: &PgPool, account_id: Uuid, grant_id: Uuid) -> sqlx::Result<bool> {
     let mut tx = db.begin().await?;
     let ended = sqlx::query(
-        "UPDATE oauth_grants SET revoked_at = now(), revoke_reason = 'signed_out'
-         WHERE id = $1 AND account_id = $2 AND scope = $3 AND revoked_at IS NULL",
+        "UPDATE oauth_grants g SET revoked_at = now(), revoke_reason = CASE
+             WHEN EXISTS (SELECT 1 FROM devices d WHERE d.grant_id = g.id AND d.revoked_at IS NULL) THEN 'signed_out'
+             ELSE 'device_revoked' END
+         WHERE g.id = $1 AND g.account_id = $2 AND g.scope = $3 AND g.revoked_at IS NULL",
     )
     .bind(grant_id)
     .bind(account_id)

@@ -106,6 +106,9 @@ mod tests {
         rotated.extend_from_slice(&jpeg[2..]);
         let bitmap = photo(&rotated).unwrap();
         assert_eq!((bitmap.width, bitmap.height), (20, 40));
+        // As it is stored, with nothing but the picture and this in it.
+        let stored = photo(&crate::account::photo::picture_only("image/jpeg", rotated)).unwrap();
+        assert_eq!((stored.width, stored.height, stored.rgb), (bitmap.width, bitmap.height, bitmap.rgb));
     }
 
     /// A one-page PDF with `lines` in Helvetica, as a digital 2303 is.

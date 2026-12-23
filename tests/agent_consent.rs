@@ -36,4 +36,9 @@ async fn a_self_registered_app_is_shown_as_unverified_with_its_redirect_origin(d
     assert!(page.contains("An app calling itself <q>Claude</q>"), "{page}");
     assert!(!page.contains("<h1>Claude wants"), "{page}");
     assert!(page.contains("https://mallory.example:8443"), "{page}");
+    // What it can see is what the tools of `/mcp` answer, and no more.
+    for seen in ["Your active TINs", "Your TIN claims", "Returns you sent through Buwiz"] {
+        assert!(page.contains(seen), "{seen}: {page}");
+    }
+    assert!(!page.contains("email address") && !page.contains("your devices"), "{page}");
 }

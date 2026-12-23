@@ -1266,7 +1266,7 @@ async fn document_viewer(files: Vec<ViewerFile>, empty: String) -> Result<impl V
                     </div>
                     <div class="sx-viewer-stage">
                         if document.purged_at.is_some() {
-                            <p class="sx-viewer-gone">"Deleted when the claim was decided or the file replaced."</p>
+                            <p class="sx-viewer-gone">"Deleted when the claim was decided or withdrawn."</p>
                         } else if image {
                             <img src=(href.clone()) alt=(file.label.clone()) data-zoomable="" loading="lazy">
                         } else {

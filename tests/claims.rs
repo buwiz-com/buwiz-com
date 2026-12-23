@@ -147,7 +147,7 @@ async fn a_claim_sent_back_is_fixed_and_resent(db: PgPool) {
             .unwrap();
     assert_eq!(name, "SANTOS, ANA");
     assert!(resent.is_some());
-    // The replaced file is deleted; its row and hash stay.
+    // The replaced file is gone, entry and all; its audit line stays.
     let files: Vec<(String, bool)> = sqlx::query_as(
         "SELECT filename, purged_at IS NULL AND ciphertext IS NOT NULL FROM claim_documents
          WHERE claim_id = $1 ORDER BY created_at",
@@ -156,7 +156,14 @@ async fn a_claim_sent_back_is_fixed_and_resent(db: PgPool) {
     .fetch_all(&site.db)
     .await
     .unwrap();
-    assert_eq!(files, [("blurry.png".to_owned(), false), ("me.png".to_owned(), true), ("sharp.png".to_owned(), true)]);
+    assert_eq!(files, [("me.png".to_owned(), true), ("sharp.png".to_owned(), true)]);
+    let replaced: Vec<_> =
+        audit_lines(&site.db, ana).await.into_iter().filter(|line| line.0 == "file_replaced").collect();
+    let line = |text: &str| text.to_owned();
+    assert_eq!(
+        replaced,
+        [(line("file_replaced"), Some(line("tin_id")), line("***-***-789-00000"), line("ana@example.test"), None)]
+    );
     assert_eq!(location(&site.upload(&resend, &cookie, &fixed).await), "/tins?notice=not_sent_back");
 
     // Only the new TIN ID is read; the replaced file's reading went with it.

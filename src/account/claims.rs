@@ -17,8 +17,9 @@
 //! accounts may hold an unverified row for one TIN; one TIN has at most
 //! one approved owner. Document bytes are dropped when a claim ends (after
 //! an automatic activation, when staff confirm it); the hash and metadata
-//! stay. An unverified row's papers are deleted, rows and all, 30 days
-//! after upload.
+//! stay. A replaced or removed file goes with its row, and an unverified
+//! row's papers are deleted, rows and all, 30 days after upload. A practice
+//! account sends no papers at all ([`takes_papers`]).
 //!
 //! Ending: a claim that never became active can be deleted, rows, files
 //! and all (by the claimant, or by staff with a reason). An approved claim
@@ -28,7 +29,7 @@
 //! replaces or removes on an open claim, leaves a line in `claim_audit`;
 //! so does a TIN the BIR app adds ([`add_tax_profile`], source `app`).
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use axum::Json;
 use axum::body::Bytes;
@@ -44,6 +45,7 @@ use uuid::Uuid;
 use crate::account::accounts::Account;
 use crate::account::notice::Notice;
 use crate::account::oauth::Bearer;
+use crate::account::photo;
 use crate::account::profile_details;
 use crate::account::roles::{self, Power, Role};
 use crate::account::tin::Tin;
@@ -320,6 +322,8 @@ pub(crate) fn check_names(registered_name: &str, trade_name: &str) -> Result<(St
 }
 
 /// Checks each file against the claim's kind, its size and its real type.
+/// What comes back is what is stored: of a photo only the picture, without
+/// the place, the time and the camera ([`photo::picture_only`]).
 fn check_uploads(kind: ClaimKind, uploads: Vec<Upload>) -> Result<Vec<(Upload, &'static str)>, Notice> {
     if uploads.iter().any(|upload| !kind.accepts(upload.kind)) {
         return Err(Notice::WrongDocuments);
@@ -338,7 +342,8 @@ fn check_uploads(kind: ClaimKind, uploads: Vec<Upload>) -> Result<Vec<(Upload, &
         if upload.kind.photos_only() && content_type == "application/pdf" {
             return Err(Notice::PhotosOnly);
         }
-        checked.push((upload, content_type));
+        let bytes = photo::picture_only(content_type, upload.bytes);
+        checked.push((Upload { bytes, ..upload }, content_type));
     }
     Ok(checked)
 }
@@ -358,6 +363,15 @@ fn check_required(kind: ClaimKind, kinds: &[DocumentKind]) -> Result<(), Notice>
         Some(missing) => Err(missing_notice(*missing)),
         None => Ok(()),
     }
+}
+
+/// Refuses a practice account's papers ([`gate::is_practice`]): Buwiz never
+/// reviews a claim for one, so it keeps none of them. Every way of sending a
+/// paper asks this before it stores one: the site's forms, the app's API and
+/// the phone hand-off. Withdrawing and deleting a claim, and removing an
+/// optional paper on the site, stay open.
+async fn takes_papers(db: impl sqlx::PgExecutor<'_>, account_id: Uuid) -> Result<(), SubmitError> {
+    if gate::is_practice(db, account_id).await? { Err(SubmitError::Invalid(Notice::PracticePapers)) } else { Ok(()) }
 }
 
 /// Opens a claim with its files, or saves the TIN as not verified without
@@ -404,6 +418,9 @@ async fn save(
     from_app: Option<&Account>,
 ) -> Result<Uuid, SubmitError> {
     let NewClaim { kind, tin, registered_name, trade_name, uploads, papers_later } = claim;
+    if !papers_later {
+        takes_papers(db, account_id).await?;
+    }
     let (registered_name, trade_name) = check_names(&registered_name, &trade_name).map_err(SubmitError::Invalid)?;
     let uploads = if papers_later { Vec::new() } else { uploads };
     let checked = check_uploads(kind, uploads).map_err(SubmitError::Invalid)?;
@@ -546,6 +563,7 @@ pub async fn send_papers(
     if status != "unverified" {
         return Err(SubmitError::Invalid(Notice::NotUnverified));
     }
+    takes_papers(&mut *tx, account_id).await?;
     let kind = ClaimKind::parse(&kind).expect("stored kinds are valid");
     let (registered_name, trade_name) =
         check_names(&papers.registered_name, &papers.trade_name).map_err(SubmitError::Invalid)?;
@@ -593,15 +611,17 @@ pub struct Resend {
 }
 
 /// The claimant fixes a claim staff sent back, and it waits for review
-/// again. Replaced files are deleted like those of a decided claim.
+/// again. A replaced file is deleted at once, row and object, as on the
+/// files page ([`replace_document`]), and leaves the same audit line.
 pub async fn resend(
     db: &PgPool,
     store: &DocumentStore,
     key: &[u8; 32],
-    account_id: Uuid,
+    actor: &Account,
     claim_id: Uuid,
     fix: Resend,
 ) -> Result<(), SubmitError> {
+    let account_id = actor.id;
     let mut tx = db.begin().await?;
     // Files replaced on the claim's files page since it was sent back count
     // as a change.
@@ -621,6 +641,7 @@ pub async fn resend(
     if status != "needs_fix" {
         return Err(SubmitError::Invalid(Notice::NotSentBack));
     }
+    takes_papers(&mut *tx, account_id).await?;
     let kind = ClaimKind::parse(&kind).expect("stored kinds are valid");
     let (registered_name, trade_name) =
         check_names(&fix.registered_name, &fix.trade_name).map_err(SubmitError::Invalid)?;
@@ -660,15 +681,30 @@ pub async fn resend(
     if no_new_files && !new_file_since && needs_a_new_file(&reasons) {
         return Err(SubmitError::Invalid(Notice::FixNeedsNewFile));
     }
-    let purged: Vec<Option<String>> = sqlx::query_scalar(
-        "UPDATE claim_documents SET ciphertext = NULL, nonce = NULL, purged_at = now()
-         WHERE claim_id = $1 AND kind = ANY($2) AND purged_at IS NULL
-         RETURNING object_key",
+    // The rows go whole, purged ones of the kind too. Only a live one is a
+    // paper replaced now, with an object to delete.
+    let old: Vec<(String, Option<String>, bool)> = sqlx::query_as(
+        "DELETE FROM claim_documents WHERE claim_id = $1 AND kind = ANY($2)
+         RETURNING kind, object_key, purged_at IS NULL",
     )
     .bind(claim_id)
     .bind(&replaced)
     .fetch_all(&mut *tx)
     .await?;
+    let mut old_kinds = BTreeSet::new();
+    let mut old_objects = Vec::new();
+    for (kind, object_key, live) in old {
+        if live {
+            old_kinds.insert(kind);
+            old_objects.extend(object_key);
+        }
+    }
+    if !old_kinds.is_empty() {
+        let claim = lock_claim(&mut tx, claim_id).await?.ok_or(SubmitError::Invalid(Notice::ClaimMissing))?;
+        for kind in &old_kinds {
+            audit(&mut tx, &claim, actor, "file_replaced", Some(kind), None, "web").await?;
+        }
+    }
     sqlx::query(
         "UPDATE tin_claims SET status = 'pending', resent_at = now(), registered_name = $2, trade_name = $3
          WHERE id = $1",
@@ -696,7 +732,7 @@ pub async fn resend(
         delete_leftover_objects(db, store, &uploaded).await;
         return Err(error);
     }
-    delete_objects(db, store, &purged.into_iter().flatten().collect::<Vec<_>>()).await;
+    delete_objects(db, store, &old_objects).await;
     tracing::info!(%claim_id, %account_id, "tin claim resent");
     Ok(())
 }
@@ -1684,6 +1720,7 @@ pub async fn replace_document(
 ) -> Result<Uuid, SubmitError> {
     let mut tx = db.begin().await?;
     let file = lock_open_file(&mut tx, actor, claim_id, document_id).await?;
+    takes_papers(&mut *tx, actor.id).await?;
     if upload.kind.as_str() != file.kind {
         return Err(SubmitError::Invalid(Notice::WrongDocuments));
     }
@@ -1776,6 +1813,7 @@ pub async fn put_document(
 ) -> Result<(Uuid, bool), SubmitError> {
     let mut tx = db.begin().await?;
     let claim = lock_api_open(&mut tx, actor.id, claim_id).await?;
+    takes_papers(&mut *tx, actor.id).await?;
     let kind = ClaimKind::parse(&claim.kind).expect("stored kinds are valid");
     let checked = check_uploads(kind, vec![upload]).map_err(SubmitError::Invalid)?;
     let document_kind = checked[0].0.kind.as_str().to_owned();
@@ -1966,6 +2004,17 @@ pub const HANDOFF_TTL: Duration = Duration::minutes(10);
 pub async fn upkeep(db: &PgPool, store: &DocumentStore) -> sqlx::Result<()> {
     // Hand-off links died long before their rows prune: a week past expiry.
     sqlx::query("DELETE FROM claim_handoffs WHERE expires_at < now() - make_interval(days => 7)").execute(db).await?;
+    // A replaced paper keeps no entry. When a claim ends, all its papers are
+    // purged at once; one purged before another of its claim was replaced.
+    sqlx::query(
+        "DELETE FROM claim_documents replaced
+         WHERE replaced.purged_at IS NOT NULL
+           AND EXISTS (SELECT 1 FROM claim_documents other
+                       WHERE other.claim_id = replaced.claim_id
+                         AND (other.purged_at IS NULL OR other.purged_at > replaced.purged_at))",
+    )
+    .execute(db)
+    .await?;
     // The backstop: any reading whose paper is purged goes with the file,
     // whatever wrote it.
     sqlx::query(

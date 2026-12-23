@@ -124,17 +124,16 @@ impl Person {
 }
 
 /// An approved row of the account: branch `code` of [`ROOT`].
-async fn add_branch(db: &PgPool, account: Uuid, code: &str, trade_name: Option<&str>) -> Uuid {
+async fn add_branch(db: &PgPool, account: Uuid, code: &str) -> Uuid {
     sqlx::query_scalar(
-        "INSERT INTO tin_claims (account_id, kind, tin_root, branch_code, registered_name, trade_name, status,
-             decided_at, verified_by)
-         VALUES ($1, 'business', $2, $3, 'Santos Bakery', $4, 'approved', now() - interval '1 day', 'staff')
+        "INSERT INTO tin_claims (account_id, kind, tin_root, branch_code, registered_name, status, decided_at,
+             verified_by)
+         VALUES ($1, 'business', $2, $3, 'Santos Bakery', 'approved', now() - interval '1 day', 'staff')
          RETURNING id",
     )
     .bind(account)
     .bind(ROOT)
     .bind(code)
-    .bind(trade_name)
     .fetch_one(db)
     .await
     .unwrap()
@@ -202,7 +201,7 @@ fn not_found<T>(answer: Result<T, ClientError>) -> bool {
 async fn while_mail_is_off_the_app_has_none(db: PgPool) {
     let server = Server::start(&db, TinMail::Off).await;
     let ana = server.person("ana@example.test").await;
-    let row = add_branch(&db, ana.id, "00000", None).await;
+    let row = add_branch(&db, ana.id, "00000").await;
     let id = letter(&db, row, 1).await;
     assert_eq!(ana.app.mail_boxes().await.unwrap(), None);
     // An answer, and not a page that is missing.
@@ -220,8 +219,8 @@ async fn while_mail_is_off_the_app_has_none(db: PgPool) {
 async fn a_box_with_an_own_and_a_lent_branch_until_the_permission_is_taken_back(db: PgPool) {
     let server = Server::start(&db, TinMail::On).await;
     let (ana, bea) = (server.person("ana@example.test").await, server.person("bea@example.test").await);
-    let head_office = add_branch(&db, ana.id, "00000", None).await;
-    let beas_row = add_branch(&db, bea.id, "00003", Some("Santos Bakery Cebu")).await;
+    let head_office = add_branch(&db, ana.id, "00000").await;
+    let beas_row = add_branch(&db, bea.id, "00003").await;
     let (cebu, grant) = share(&db, beas_row, ana.id).await;
 
     // One letter from before Bea lends the mail, 60 of Ana's own, one after.
@@ -247,7 +246,7 @@ async fn a_box_with_an_own_and_a_lent_branch_until_the_permission_is_taken_back(
         .collect();
     let (own_id, lent_id) = (head_office.to_string(), cebu.to_string());
     let own_branch = (own_id.as_str(), "00000", "Head office", MailAccess::Own);
-    assert_eq!(branches, [own_branch, (lent_id.as_str(), "00003", "Santos Bakery Cebu", MailAccess::Lent)]);
+    assert_eq!(branches, [own_branch, (lent_id.as_str(), "00003", "Branch 00003", MailAccess::Lent)]);
     assert_eq!(mail.unread.as_deref(), Some(&all[..61]));
 
     // The letters: all of them over two pages, then of one row.
@@ -297,7 +296,7 @@ async fn a_box_with_an_own_and_a_lent_branch_until_the_permission_is_taken_back(
 async fn the_address_comes_to_an_app_that_has_mail(db: PgPool) {
     let server = Server::start(&db, TinMail::On).await;
     let ana = server.person("ana@example.test").await;
-    add_branch(&db, ana.id, "00000", None).await;
+    add_branch(&db, ana.id, "00000").await;
     let tin = ana.only_tin().await;
     assert_eq!((tin.confirmation_email.as_deref(), tin.copy), (Some("000123453@buwiz.com"), Some(TinCopy::Off)));
     // The same list, asked for by an app from before Mail and by others.
@@ -313,7 +312,7 @@ async fn the_address_comes_to_an_app_that_has_mail(db: PgPool) {
 async fn a_practice_account_reads_its_test_letters_and_nobody_else_has_mail_yet(db: PgPool) {
     let server = Server::start(&db, TinMail::Test).await;
     let (ana, pia) = (server.person("ana@example.test").await, server.person("pia@example.test").await);
-    add_branch(&db, ana.id, "00000", None).await;
+    add_branch(&db, ana.id, "00000").await;
     make_practice(&db, pia.id).await;
     let row = add_test_tin(&db, pia.id, TEST_ROOT, "00000").await;
     test_letters::upkeep(&db, &server.site.state.config, OffsetDateTime::now_utc()).await.unwrap();
@@ -328,7 +327,7 @@ async fn a_practice_account_reads_its_test_letters_and_nobody_else_has_mail_yet(
         assert_eq!((letter.test, letter.is_new, letter.ticket.as_deref()), (true, true, None));
         assert_eq!(letter.profile_id, row.to_string());
         let original = String::from_utf8(pia.app.bir_confirmation_raw(&letter.id).await.unwrap()).unwrap();
-        assert!(original.contains("This is a test letter that Buwiz made."), "{original}");
+        assert!(original.contains("\r\nSubject: Test letter: "), "{original}");
     }
     assert_eq!(pia.only_tin().await.confirmation_email, None);
 }

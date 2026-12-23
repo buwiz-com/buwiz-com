@@ -73,6 +73,7 @@ async fn a_public_deployment_refuses_a_v1_send_with_the_code(db: PgPool) {
     let body: Value = serde_json::from_str(&text(response).await).unwrap();
     assert_eq!(body["error"]["code"], "v1_retired");
     assert_eq!(body["error"]["message"].as_str().unwrap(), V1_RETIRED_MESSAGE, "{body}");
+    assert!(V1_RETIRED_MESSAGE.contains("Send it again from Buwiz Forms"));
     let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM submissions").fetch_one(&site.db).await.unwrap();
     assert_eq!(rows, 0);
 }

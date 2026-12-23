@@ -19,11 +19,11 @@ use crate::base::state::AppState;
 
 /// Public clients allowed to sign in with the device flow, with the scope
 /// each gets. They hold no secret. Only the BIR apps (`app`) may file and
-/// see full TINs: the Buwiz Forms app and the eBIRForms mini app in Buwiz
-/// Bot.
+/// see full TINs: the Buwiz Forms app and its mini app in Buwiz Bot. A
+/// person tells two sign-ins apart by the name, so no two are the same.
 pub const CLIENTS: &[(&str, &str, &str)] = &[
     ("buwiz-desktop", "Buwiz Forms", SCOPE_APP),
-    ("buwiz-ebirforms", "eBIRForms", SCOPE_APP),
+    ("buwiz-ebirforms", "Buwiz Forms in Buwiz Bot", SCOPE_APP),
     ("buwiz-books", "Buwiz Books", SCOPE_BOOKS),
 ];
 
@@ -672,7 +672,7 @@ mod tests {
 
     #[test]
     fn the_ebirforms_mini_app_signs_in_as_a_bir_app() {
-        assert_eq!(client_name("buwiz-ebirforms"), Some("eBIRForms"));
+        assert_eq!(client_name("buwiz-ebirforms"), Some("Buwiz Forms in Buwiz Bot"));
         assert_eq!(client_scope("buwiz-ebirforms"), SCOPE_APP);
         assert_eq!(client_scope("buwiz-books"), SCOPE_BOOKS);
         assert_eq!(client_scope("an-unknown-agent"), SCOPE_MCP);

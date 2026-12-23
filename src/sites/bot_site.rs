@@ -44,8 +44,8 @@ pub const PAGES: &[Page] = &[
     },
     Page {
         path: "/mini-apps",
-        title: "Mini apps: eBIRForms, Books, Word and Spreadsheet | Buwiz Bot",
-        description: "Buwiz mini apps run inside Buwiz Bot, in the chat and full screen: eBIRForms, Books, Word and Spreadsheet.",
+        title: "Mini apps: Buwiz Forms, Books, Word and Spreadsheet | Buwiz Bot",
+        description: "Buwiz mini apps run inside Buwiz Bot, in the chat and full screen: Buwiz Forms, Books, Word and Spreadsheet.",
         prerender: "prerender/mini-apps.html",
     },
 ];
@@ -56,7 +56,7 @@ pub fn is_page(path: &str) -> bool {
 }
 
 /// The page at `path`, one of [`PAGES`]: index.html with its forms-origin
-/// meta filled in from `config`, so its eBIRForms links go to this server's
+/// meta filled in from `config`, so its Buwiz Forms links go to this server's
 /// host; its download meta from Buwiz Bot's `release` (see
 /// [`download_meta`]) and its stars meta from `stars`, each empty while
 /// unknown; its title, description and canonical address set for the page;

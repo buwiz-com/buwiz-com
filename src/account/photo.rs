@@ -160,7 +160,7 @@ fn png(bytes: &[u8]) -> Vec<u8> {
             && let Some(turn) = turn(content)
         {
             let tiff = only_turn(turn);
-            let checked = [&name[..], &tiff].concat();
+            let checked = [name, &tiff].concat();
             out.extend_from_slice(&26u32.to_be_bytes());
             out.extend_from_slice(&checked);
             out.extend_from_slice(&crc32(&checked).to_be_bytes());

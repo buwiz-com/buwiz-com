@@ -52,7 +52,7 @@ pub async fn privacy_page(cx: &Cx) -> Result<impl View> {
                     <ul>
                         <li>"The email address and an account id, and any staff action on the account (a ban, for example), with the staff member who took it."</li>
                         <li>"A record of each sign-in code you asked for: the email address, the times, the number of attempts, and the code only in scrambled form. These records are deleted after 30 days."</li>
-                        <li>"Each device you have signed in on: the name the app gives it (such as \"Buwiz Forms on macos\", or \"eBIRForms on macos\" from versions 1.0.0 and 1.0.1), a public key the app created on that device, and when it was registered and last used. A device you remove is marked as removed; its record stays."</li>
+                        <li>"Each device you have signed in on: the name the app gives it (such as \"Buwiz Forms on macos\", or a similar name from an earlier version), a public key the app created on that device, and when it was registered and last used. A device you remove is marked as removed; its record stays."</li>
                         <li>"The sign-in sessions and tokens needed to keep you signed in."</li>
                     </ul>
                     <p>"We do not store your IP address. To measure whether the BIR's servers are reachable, we keep for 90 days a scrambled code of the network a request came from and one of the account (not the address or the account itself, and both made with a key that changes daily and is never stored), together with the app's name and version. They cannot be traced back to your account once the day's key is gone."</p>
@@ -313,7 +313,7 @@ pub async fn privacy_page(cx: &Cx) -> Result<impl View> {
                         "Use Settings > Account > Delete account in the app, which opens "
                         <code>"account.buwiz.com/delete"</code>
                         ", or open that page yourself. You sign in, ask for a code by email, and type it; that code is separate from the one you sign in with. The page "
-                        <code>"https://ebirforms.buwiz.com/delete-account"</code>
+                        <code>"https://forms.buwiz.com/delete-account"</code>
                         " explains the steps and needs no sign-in."
                     </p>
                     <p>
@@ -345,7 +345,7 @@ pub async fn privacy_page(cx: &Cx) -> Result<impl View> {
                         "Write to "
                         <a href="mailto:support@buwiz.com">"support@buwiz.com"</a>
                         ". The app's website is "
-                        <a href="https://ebirforms.buwiz.com">"https://ebirforms.buwiz.com"</a>
+                        <a href="https://forms.buwiz.com">"https://forms.buwiz.com"</a>
                         "."
                     </p>
                 </article>

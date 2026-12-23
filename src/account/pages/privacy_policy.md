@@ -35,8 +35,8 @@ pages such as My TINs open on `account.buwiz.com` in your browser. The app never
   member who took it.
 - A record of each sign-in code you asked for: the email address, the times, the number of attempts, and the code
   only in scrambled form. These records are deleted after 30 days.
-- Each device you have signed in on: the name the app gives it (such as "Buwiz Forms on macos", or
-  "eBIRForms on macos" from versions 1.0.0 and 1.0.1), a public key the app
+- Each device you have signed in on: the name the app gives it (such as "Buwiz Forms on macos", or a
+  similar name from an earlier version), a public key the app
   created on that device, and when it was registered and last used. A device you remove is marked as removed; its
   record stays.
 - The sign-in sessions and tokens needed to keep you signed in.
@@ -320,7 +320,7 @@ your IP address.
 
 Use Settings > Account > Delete account in the app, which opens `account.buwiz.com/delete`, or open that page
 yourself. You sign in, ask for a code by email, and type it; that code is separate from the one you sign in with.
-The page `https://ebirforms.buwiz.com/delete-account` explains the steps and needs no sign-in.
+The page `https://forms.buwiz.com/delete-account` explains the steps and needs no sign-in.
 
 **What is deleted:** the account and its email address; your devices, sign-ins and tokens (the app is signed out);
 the TINs on the account with their documents; synced profile details; sharing invitations, requests and grants
@@ -352,4 +352,4 @@ repository.
 
 ## 12. Contact
 
-Write to support@buwiz.com. The app's website is https://ebirforms.buwiz.com.
+Write to support@buwiz.com. The app's website is https://forms.buwiz.com.

@@ -70,7 +70,7 @@ Build one release at a time: the Docker build needs most of a 16 GB Mac.
 
 Smoke-test after each deploy (`deploy.sh` does the first four):
 - `buwiz.com/` and `/mini-apps`;
-- `ebirforms.buwiz.com/download`;
+- `forms.buwiz.com/download`;
 - `account.buwiz.com/login`;
 - `/healthz` on each host.
 
@@ -2054,7 +2054,7 @@ log shipping is set up. `install.sh` keeps them 30 days:
 The lines carry ids (account, submission, device, ticket, claim), never a
 TIN, a name or an email address; request lines name the path, never the
 query. A log line with any of those in it is a bug. The privacy policy at
-`ebirforms.buwiz.com/privacy` and the `/delete-account` page state the 30
+`forms.buwiz.com/privacy` and the `/delete-account` page state the 30
 days once the relay is switched on: a change to the 30 days must change
 them too.
 
@@ -2376,7 +2376,8 @@ names, and platforms or kinds the server doesn't know, are left out.
 
 ## Domains
 
-`buwiz.com`, `www.`, `account.`, `api.` and `ebirforms.buwiz.com` are
+`buwiz.com`, `www.`, `account.`, `api.`, `forms.` and `ebirforms.buwiz.com`
+(the filing site's earlier address, which serves the same pages) are
 proxied CNAMEs in Cloudflare that point to the tunnel. Cloudflare issues the
 certificates, and Always Use HTTPS is on. The app redirects any `www.` host
 to the bare domain with a permanent redirect. The MX, SPF, DKIM, DMARC and

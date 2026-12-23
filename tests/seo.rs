@@ -17,7 +17,7 @@ async fn robots_and_the_sitemap_follow_the_host(db: PgPool) {
     let public = text(site.on_host(FORMS_HOST, "/robots.txt").await).await;
     assert!(public.contains("User-agent: *\nAllow: /\nDisallow: /tins\n"), "{public}");
     assert!(public.contains("User-agent: Claude-SearchBot\n"), "{public}");
-    assert!(public.contains("Sitemap: https://ebirforms.buwiz.com/sitemap.xml"), "{public}");
+    assert!(public.contains("Sitemap: https://forms.buwiz.com/sitemap.xml"), "{public}");
     for host in ["account.buwiz.com", "api.buwiz.com"] {
         assert_eq!(text(site.on_host(host, "/robots.txt").await).await, "User-agent: *\nDisallow: /\n", "{host}");
         assert_eq!(site.on_host(host, "/sitemap.xml").await.status(), StatusCode::NOT_FOUND, "{host}");
@@ -25,9 +25,9 @@ async fn robots_and_the_sitemap_follow_the_host(db: PgPool) {
     let sitemap = site.on_host(FORMS_HOST, "/sitemap.xml").await;
     assert_eq!(content_type(&sitemap), "application/xml; charset=utf-8");
     let sitemap = text(sitemap).await;
-    assert!(sitemap.contains("<loc>https://ebirforms.buwiz.com/</loc>") && sitemap.contains("<lastmod>"), "{sitemap}");
+    assert!(sitemap.contains("<loc>https://forms.buwiz.com/</loc>") && sitemap.contains("<lastmod>"), "{sitemap}");
     for path in ["/privacy", "/support", "/delete-account"] {
-        assert!(sitemap.contains(&format!("<loc>https://ebirforms.buwiz.com{path}</loc>")), "{sitemap}");
+        assert!(sitemap.contains(&format!("<loc>https://forms.buwiz.com{path}</loc>")), "{sitemap}");
     }
 }
 
@@ -53,9 +53,9 @@ async fn the_home_page_alone_is_described_for_search_and_sharing(db: PgPool) {
     let home = text(site.on_host(FORMS_HOST, "/").await).await;
     for tag in [
         "<title>Buwiz: Philippine tax filing, made modern</title>",
-        r#"<link rel="canonical" href="https://ebirforms.buwiz.com/">"#,
-        r#"<meta property="og:url" content="https://ebirforms.buwiz.com/">"#,
-        r#"<meta property="og:image" content="https://ebirforms.buwiz.com/assets/brand/og-image.png">"#,
+        r#"<link rel="canonical" href="https://forms.buwiz.com/">"#,
+        r#"<meta property="og:url" content="https://forms.buwiz.com/">"#,
+        r#"<meta property="og:image" content="https://forms.buwiz.com/assets/brand/og-image.png">"#,
         r#"<meta property="og:type" content="website">"#,
         r#"<meta property="og:site_name" content="Buwiz">"#,
         r#"<meta property="og:locale" content="en_PH">"#,
@@ -71,7 +71,7 @@ async fn the_home_page_alone_is_described_for_search_and_sharing(db: PgPool) {
         home.split(r#"<script type="application/ld+json">"#).nth(1).unwrap().split("</script>").next().unwrap();
     let json_ld: Value = serde_json::from_str(json_ld).unwrap();
     assert_eq!(json_ld[0]["@type"], "Organization");
-    assert_eq!(json_ld[0]["logo"], "https://ebirforms.buwiz.com/assets/brand/icon-512.png");
+    assert_eq!(json_ld[0]["logo"], "https://forms.buwiz.com/assets/brand/icon-512.png");
     assert_eq!(json_ld[1]["@type"], "WebSite");
 
     let login = text(site.get("/login", "").await).await;

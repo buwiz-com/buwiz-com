@@ -34,7 +34,7 @@ async fn the_bot_site_is_the_bare_domain(db: PgPool) {
         "Build your own",
         "Build a mini app",
         r#"<link rel="canonical" href="https://buwiz.com/" />"#,
-        r#"<meta name="buwiz-forms-origin" content="https://ebirforms.buwiz.com" />"#,
+        r#"<meta name="buwiz-forms-origin" content="https://forms.buwiz.com" />"#,
     ] {
         assert!(page.contains(part), "{part}: {page}");
     }
@@ -62,7 +62,7 @@ async fn the_bot_site_is_the_bare_domain(db: PgPool) {
         assert_eq!(site.on_host("buwiz.com", missing).await.status(), StatusCode::NOT_FOUND, "{missing}");
     }
     // Only the Bot host has it.
-    assert_eq!(site.on_host("ebirforms.buwiz.com", wasm).await.status(), StatusCode::NOT_FOUND);
+    assert_eq!(site.on_host("forms.buwiz.com", wasm).await.status(), StatusCode::NOT_FOUND);
 
     let robots = text(site.on_host("buwiz.com", "/robots.txt").await).await;
     assert!(robots.starts_with("User-agent: *\nAllow: /\n"), "{robots}");
@@ -94,7 +94,7 @@ async fn the_bot_site_serves_its_mini_apps_page(db: PgPool) {
         "Coming soon",
         "submit your mini app to Buwiz",
         r#"<link rel="canonical" href="https://buwiz.com/mini-apps" />"#,
-        r#"<meta name="buwiz-forms-origin" content="https://ebirforms.buwiz.com" />"#,
+        r#"<meta name="buwiz-forms-origin" content="https://forms.buwiz.com" />"#,
     ] {
         assert!(page.contains(part), "{part}: {page}");
     }

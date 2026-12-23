@@ -1,4 +1,4 @@
-# ebirforms.buwiz.com: the filing site
+# forms.buwiz.com: the filing site
 
 The public site of the eBIRForms desktop app
 ([eBIRForms/eBIRForms](https://github.com/eBIRForms/eBIRForms)). It is served

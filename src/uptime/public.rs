@@ -417,7 +417,7 @@ mod tests {
             starts_at: datetime!(2026-11-11 07:13:20 UTC),
             until,
         });
-        let public = document(&offline, "https://ebirforms.buwiz.com", Times::Public);
+        let public = document(&offline, "https://forms.buwiz.com", Times::Public);
         assert_eq!(public.since, datetime!(2026-11-11 07:10 UTC));
         assert_eq!(public.evaluated_at, datetime!(2026-11-11 09:00 UTC));
         assert_eq!(public.last_success_at, Some(datetime!(2026-11-11 07:00 UTC)));
@@ -426,7 +426,7 @@ mod tests {
         assert_eq!(public.windows.dispatcher.since, datetime!(2026-11-11 01:00 UTC));
         let note = public.note.unwrap();
         assert_eq!((note.set_at, note.until), (datetime!(2026-11-11 07:10 UTC), datetime!(2026-11-11 10:15 UTC)));
-        let exact = document(&offline, "https://ebirforms.buwiz.com", Times::Exact);
+        let exact = document(&offline, "https://forms.buwiz.com", Times::Exact);
         assert_eq!(exact.since, datetime!(2026-11-11 07:13 UTC));
         assert_eq!(exact.last_success_at, Some(datetime!(2026-11-11 07:04 UTC)));
         assert_eq!(exact.last_news_at, Some(datetime!(2026-11-11 08:58 UTC)));
@@ -474,7 +474,7 @@ mod tests {
         assert!(compact(&offline).ends_with("note=?1"));
         // The tag is a hash of the bytes: no revision, no time in it.
         let published =
-            Published::of(round_down(offline.evaluated_at), Arc::new(offline.clone()), "https://ebirforms.buwiz.com");
+            Published::of(round_down(offline.evaluated_at), Arc::new(offline.clone()), "https://forms.buwiz.com");
         assert_eq!(published.etag, etag(&published.body));
         assert_eq!(published.etag.len(), 26);
         assert!(!published.etag.contains(&offline.revision.to_string()));
@@ -483,7 +483,7 @@ mod tests {
         later.revision += 1;
         later.evaluated_at += Duration::seconds(40);
         assert_eq!(
-            Published::of(published.mark, Arc::new(later), "https://ebirforms.buwiz.com").etag,
+            Published::of(published.mark, Arc::new(later), "https://forms.buwiz.com").etag,
             published.etag,
             "the same bytes, the same tag"
         );

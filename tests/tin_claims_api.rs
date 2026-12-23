@@ -431,7 +431,7 @@ async fn the_phone_handoff(db: PgPool) {
         ),
         "the selfie's note: {page}"
     );
-    assert!(page.contains(r#"href="https://ebirforms.buwiz.com/privacy""#), "{page}");
+    assert!(page.contains(r#"href="https://forms.buwiz.com/privacy""#), "{page}");
     assert!(page.contains("789"), "{page}");
     assert!(!page.contains("SANTOS"), "never a name: {page}");
 

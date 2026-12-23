@@ -447,7 +447,7 @@ pub(super) const SELFIE_NOTE: &str =
     "We ask for a selfie only so our staff can see that the TIN ID is yours. No face recognition is used.";
 
 /// The policy's address: it is the filing site's page, not the account site's.
-pub(super) const POLICY_URL: &str = "https://ebirforms.buwiz.com/privacy";
+pub(super) const POLICY_URL: &str = "https://forms.buwiz.com/privacy";
 
 /// A file field drawn as a drop zone. With JavaScript the native input
 /// covers the zone invisibly (so dropping a file works) and the chosen

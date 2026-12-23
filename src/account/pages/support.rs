@@ -88,7 +88,7 @@ pub async fn support_page(cx: &Cx) -> Result<impl View> {
                     <h2>"Who we are"</h2>
                     <p>
                         "Buwiz Forms is published by Goldcoders Corp. The app's website is "
-                        <a href="https://ebirforms.buwiz.com">"https://ebirforms.buwiz.com"</a>
+                        <a href="https://forms.buwiz.com">"https://forms.buwiz.com"</a>
                         "."
                     </p>
                 </article>

@@ -538,7 +538,7 @@ fn platform_row(home: &str) -> &str {
 
 /// The Linux install command's row: selectable text, and a Copy button the
 /// script shows where it can copy.
-const INSTALL_LINE: &str = r#"<div class="install-line" data-copy-group=""><code>curl -fsSL https://ebirforms.buwiz.com/install-linux.sh | sh</code><button type="button" data-copy="curl -fsSL https://ebirforms.buwiz.com/install-linux.sh | sh" hidden="">Copy</button><span class="copy-status" role="status"></span></div>"#;
+const INSTALL_LINE: &str = r#"<div class="install-line" data-copy-group=""><code>curl -fsSL https://forms.buwiz.com/install-linux.sh | sh</code><button type="button" data-copy="curl -fsSL https://forms.buwiz.com/install-linux.sh | sh" hidden="">Copy</button><span class="copy-status" role="status"></span></div>"#;
 
 const MAC: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Safari/605.1.15";
 const WINDOWS: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/130.0 Safari/537.36";
@@ -554,7 +554,7 @@ async fn the_download_page_lists_the_release_and_highlights_the_visitors_platfor
     let site = Site::with_downloads(db.clone(), &url);
     let page = text(browse(&site, "/download", MAC).await).await;
     assert!(page.contains("<title>Download Buwiz</title>"), "{page}");
-    assert!(page.contains(r#"<link rel="canonical" href="https://ebirforms.buwiz.com/download">"#));
+    assert!(page.contains(r#"<link rel="canonical" href="https://forms.buwiz.com/download">"#));
     assert!(!page.contains("noindex"));
     assert!(page.contains("Version 1.2.0, released November 2, 2026."));
     // One card per platform, the Mac one marked as the visitor's. Desktop
@@ -615,7 +615,7 @@ async fn the_download_page_lists_the_release_and_highlights_the_visitors_platfor
 
     let sitemap = text(site.on_host(FORMS_HOST, "/sitemap.xml").await).await;
     assert!(
-        sitemap.contains("<loc>https://ebirforms.buwiz.com/download</loc>\n    <lastmod>2026-11-02</lastmod>"),
+        sitemap.contains("<loc>https://forms.buwiz.com/download</loc>\n    <lastmod>2026-11-02</lastmod>"),
         "{sitemap}"
     );
 }
@@ -1010,18 +1010,16 @@ async fn the_filing_site_answers_on_its_own_host(db: PgPool) {
         let home = text(site.on_host(host, "/").await).await;
         assert!(home.contains("<title>Buwiz: Philippine tax filing, made modern</title>"), "{host}");
         assert!(!home.contains("Buwiz Bot"), "{host}");
-        assert!(home.contains(r#"<link rel="canonical" href="https://ebirforms.buwiz.com/">"#), "{host}");
+        assert!(home.contains(r#"<link rel="canonical" href="https://forms.buwiz.com/">"#), "{host}");
         assert!(
-            home.contains(
-                r#"<meta property="og:image" content="https://ebirforms.buwiz.com/assets/brand/og-image.png">"#
-            ),
+            home.contains(r#"<meta property="og:image" content="https://forms.buwiz.com/assets/brand/og-image.png">"#),
             "{host}"
         );
     }
-    let robots = text(site.on_host("ebirforms.buwiz.com", "/robots.txt").await).await;
-    assert!(robots.ends_with("Sitemap: https://ebirforms.buwiz.com/sitemap.xml\n"), "{robots}");
-    let sitemap = text(site.on_host("ebirforms.buwiz.com", "/sitemap.xml").await).await;
-    assert!(sitemap.contains("<loc>https://ebirforms.buwiz.com/</loc>"), "{sitemap}");
+    let robots = text(site.on_host("forms.buwiz.com", "/robots.txt").await).await;
+    assert!(robots.ends_with("Sitemap: https://forms.buwiz.com/sitemap.xml\n"), "{robots}");
+    let sitemap = text(site.on_host("forms.buwiz.com", "/sitemap.xml").await).await;
+    assert!(sitemap.contains("<loc>https://forms.buwiz.com/</loc>"), "{sitemap}");
     // The account and API hosts are as they were.
     assert_eq!(location(&site.on_host("account.buwiz.com", "/").await), "/account");
     assert_eq!(site.on_host("account.buwiz.com", "/login").await.status(), StatusCode::OK);
@@ -1172,10 +1170,7 @@ async fn the_support_and_delete_account_pages_are_public(db: PgPool) {
         assert_eq!(response.status(), StatusCode::OK, "{path}");
         let page = text(response).await;
         assert!(page.contains(&format!("<title>{title}</title>")), "{path}");
-        assert!(
-            page.contains(&format!(r#"<link rel="canonical" href="https://ebirforms.buwiz.com{path}">"#)),
-            "{path}"
-        );
+        assert!(page.contains(&format!(r#"<link rel="canonical" href="https://forms.buwiz.com{path}">"#)), "{path}");
         assert!(!page.contains("noindex"), "{path} is a public page");
         for said in said {
             assert!(page.contains(said), "{path}: {said}");
@@ -1193,8 +1188,7 @@ async fn the_support_and_delete_account_pages_are_public(db: PgPool) {
 }
 
 /// The privacy, support and account deletion pages call the app Buwiz Forms,
-/// in their titles and descriptions too. The one other name is the quoted
-/// one that versions 1.0.0 and 1.0.1 give a device.
+/// in their titles and descriptions too, and by no other name.
 #[sqlx::test(migrations = "./migrations")]
 async fn the_store_pages_name_the_app_buwiz_forms(db: PgPool) {
     let site = Site::new(db);
@@ -1205,9 +1199,8 @@ async fn the_store_pages_name_the_app_buwiz_forms(db: PgPool) {
     ] {
         let page = text(site.on_host(FORMS_HOST, path).await).await;
         assert!(page.contains(said), "{path}: {said}");
-        let quoted = page.matches("eBIRForms on macos").count();
-        assert_eq!(quoted, usize::from(path == "/privacy"), "{path}");
-        assert_eq!(page.matches("eBIRForms").count(), quoted, "{path}");
+        assert!(!page.contains("eBIRForms"), "{path}");
+        assert!(!page.contains("ebirforms.buwiz.com"), "{path}");
     }
 }
 
@@ -1240,7 +1233,7 @@ async fn the_privacy_page_is_the_apps_policy(db: PgPool) {
         assert!(page.contains(said), "{said}");
     }
     assert!(page.contains("<title>Privacy Policy for Buwiz Forms · Buwiz</title>"));
-    assert!(page.contains(r#"<link rel="canonical" href="https://ebirforms.buwiz.com/privacy">"#));
+    assert!(page.contains(r#"<link rel="canonical" href="https://forms.buwiz.com/privacy">"#));
     assert!(!page.contains("noindex"), "a public page");
     // Linked from the footer of the filing site's pages.
     for path in ["/", "/download", "/privacy"] {

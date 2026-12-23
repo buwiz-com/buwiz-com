@@ -289,7 +289,7 @@ async fn sign_in_and_add_tin_pages_render(db: PgPool) {
         ),
         "{add}"
     );
-    assert!(add.contains(r#"href="https://ebirforms.buwiz.com/privacy""#), "{add}");
+    assert!(add.contains(r#"href="https://forms.buwiz.com/privacy""#), "{add}");
     for field in [
         "name=\"kind\"",
         "name=\"tin\"",

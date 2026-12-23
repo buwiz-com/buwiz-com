@@ -1037,7 +1037,7 @@ deployment as not public, and that lets a loopback host (`localhost`,
 https `ACCOUNT_ORIGIN`, any other value stops the server at start-up
 (`src/base/config.rs`, `secure_cookies`).
 
-Eleven optional settings for the sign-in limits
+Twelve optional settings for the sign-in limits
 (`src/account/guard.rs`). Each is a whole number in its range; unset, it
 is the default; any other value stops the server at start-up. Each is a
 parameter `/buwiz/<NAME>`, which `buwiz-env` writes to the Gatekeeper's
@@ -1052,17 +1052,19 @@ restart (`sudo systemctl restart buwiz.service`) and no release:
 | `SIGN_IN_VERIFIES_PAST_FULL` | 30,000 | 0 to 10,000,000 | The same for tries at a code |
 | `TOKEN_FAILURES_PER_NETWORK` | 300 | 1 to 1,000,000 | Failed tries at a token an hour per network (an unknown or wrong code, refresh token or device code on `/oauth/token` and `/auth/device/poll`) past which its tries are reported. Tries that do not fail are not counted. It sets an alert threshold only: nothing is ever refused by it |
 | `TOKEN_FAILURES_PAST_FULL` | 30,000 | 0 to 10,000,000 | The same for every new network together once 100,000 are counted |
-| `SIGN_IN_REFUSALS_ALERT_AT` | 100 | 1 to 10,000,000 | Refusals by the four sign-in limits above, plus tries at a token past the two counts above, in an hour at which staff are mailed (at most once an hour) |
+| `SIGN_IN_REFUSALS_ALERT_AT` | 100 | 1 to 10,000,000 | Refusals by the four sign-in limits above and by a network's share of the codes, plus tries at a token past the two counts above, in an hour at which staff are mailed (at most once an hour) |
 | `APP_SIGN_IN_CODES_PER_HOUR` | 20 | 1 to 1,000,000 | Codes mailed to the apps in an hour, every address together ([below](#how-many-codes-the-apps-may-have)) |
 | `APP_SIGN_IN_CODES_PER_DAY` | 50 | 1 to 1,000,000 | The same in 24 hours |
-| `APP_SIGN_IN_UNUSED_CODES_PER_HOUR` | 10 | 1 to 1,000,000 | Of those, the codes of an hour that nobody signed in with |
+| `APP_SIGN_IN_UNUSED_CODES_PER_HOUR` | 10 | 1 to 1,000,000 | Of those, the codes of an hour that are unused: nobody has signed in at their address since |
 | `APP_SIGN_IN_UNUSED_CODES_PER_DAY` | 30 | 1 to 1,000,000 | The same in 24 hours |
+| `APP_SIGN_IN_UNUSED_CODES_PER_NETWORK` | 10 | 1 to 1,000,000 | The unused codes one network may have asked for through the apps in an hour. It never gets more than half of the four numbers above either ([accounts.md](accounts.md#the-caps)) |
 
 Every hour with refusals, the log has one line (`tries refused in the
 last hour`) with how many starts and tries at a code were refused by a
-network's limit and by the shared budget, how many tries at a token came
-past the counts (served, never refused), and how many codes the caps on
-every address together stopped (`starts_by_cap` by the apps' caps,
+network's limit and by the shared budget, how many starts because their
+network had its share of the codes (`codes_by_network`), how many tries at
+a token came past the counts (served, never refused), and how many codes the
+caps on every address together stopped (`starts_by_cap` by the apps' caps,
 `web_by_cap` by the web's). Many refusals by a
 network's limit near a filing deadline can be a carrier's range being
 squeezed: raise the per-network settings and restart. The line is

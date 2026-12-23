@@ -72,6 +72,9 @@ pub struct Mailer {
     /// Tests only: new-device tasks wait at their start while this is set
     /// ([`Mailer::hold_new_device_mails`]).
     holding_new_devices: AtomicBool,
+    /// Tests only: a recording mailer that fails every code of the web's
+    /// sign-in form.
+    failing_sign_in_codes: AtomicBool,
     /// Tests only: a recording mailer that fails every app's code.
     failing_app_codes: AtomicBool,
     /// Tests only: a recording mailer that fails every PIN reset code.
@@ -194,6 +197,7 @@ impl Mailer {
             failing_copies: AtomicBool::new(false),
             copy_delay_ms: std::sync::atomic::AtomicU64::new(0),
             failing: AtomicBool::new(false),
+            failing_sign_in_codes: AtomicBool::new(false),
             failing_app_codes: AtomicBool::new(false),
             failing_pin_reset_codes: AtomicBool::new(false),
             failing_pin_reset_notices: AtomicBool::new(false),
@@ -243,6 +247,12 @@ impl Mailer {
         self.app_codes
             .as_ref()
             .map_or_else(Vec::new, |codes| codes.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone())
+    }
+
+    /// Tests only: a [`Mailer::recording`] fails every code of the web's
+    /// sign-in form while `fail`.
+    pub fn fail_sign_in_codes(&self, fail: bool) {
+        self.failing_sign_in_codes.store(fail, Ordering::SeqCst);
     }
 
     /// Tests only: a [`Mailer::recording`] fails every app's code while
@@ -504,6 +514,9 @@ impl Mailer {
 
     pub async fn send_sign_in_code(&self, to: &str, code: &str) -> anyhow::Result<()> {
         if let Some(codes) = &self.codes {
+            if self.failing_sign_in_codes.load(Ordering::SeqCst) {
+                anyhow::bail!("made-up mail failure");
+            }
             codes.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push((to.into(), code.into()));
             return Ok(());
         }

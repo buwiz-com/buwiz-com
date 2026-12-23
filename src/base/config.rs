@@ -423,6 +423,12 @@ pub fn sign_in_limits(var: impl Fn(&str) -> Option<String>) -> anyhow::Result<Si
             1,
             1_000_000,
         )?,
+        app_unused_codes_per_network: read(
+            "APP_SIGN_IN_UNUSED_CODES_PER_NETWORK",
+            today.app_unused_codes_per_network,
+            1,
+            1_000_000,
+        )?,
     })
 }
 
@@ -726,6 +732,7 @@ mod tests {
                 app_codes_per_day: 50,
                 app_unused_codes_per_hour: 10,
                 app_unused_codes_per_day: 30,
+                app_unused_codes_per_network: 10,
             }
         );
         let set = from(&[
@@ -740,6 +747,7 @@ mod tests {
             ("APP_SIGN_IN_CODES_PER_DAY", "800"),
             ("APP_SIGN_IN_UNUSED_CODES_PER_HOUR", "100"),
             ("APP_SIGN_IN_UNUSED_CODES_PER_DAY", "300"),
+            ("APP_SIGN_IN_UNUSED_CODES_PER_NETWORK", "20"),
         ])
         .unwrap();
         assert_eq!(
@@ -756,6 +764,7 @@ mod tests {
                 app_codes_per_day: 800,
                 app_unused_codes_per_hour: 100,
                 app_unused_codes_per_day: 300,
+                app_unused_codes_per_network: 20,
             }
         );
         for (name, bad) in [
@@ -774,6 +783,7 @@ mod tests {
             ("APP_SIGN_IN_CODES_PER_DAY", "1000001"),
             ("APP_SIGN_IN_UNUSED_CODES_PER_HOUR", "0"),
             ("APP_SIGN_IN_UNUSED_CODES_PER_DAY", "none"),
+            ("APP_SIGN_IN_UNUSED_CODES_PER_NETWORK", "0"),
         ] {
             let error = from(&[(name, bad)]).unwrap_err().to_string();
             assert!(error.starts_with(name) && error.contains(bad), "{name}={bad}: {error}");

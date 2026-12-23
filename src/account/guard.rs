@@ -18,7 +18,13 @@
 //! ([`RateLimiter::with_overflow_budget`]), so a flood of networks does not
 //! lock the others out at once; when that is spent too, new networks are
 //! refused until the hour ends.
+//!
+//! Of the codes the apps ask for, each network has a share
+//! ([`SignInLimits::of_a_network`]), counted from the codes it asked for
+//! ([`SignInGuard::codes_asked_from`]).
 
+use std::collections::HashMap;
+use std::hash::{BuildHasher, RandomState};
 use std::net::IpAddr;
 use std::sync::Mutex;
 
@@ -26,6 +32,7 @@ use axum::http::HeaderMap;
 use serde::Deserialize;
 use serde_json::json;
 use time::{Duration, OffsetDateTime};
+use uuid::Uuid;
 
 use crate::base::config::TurnstileConfig;
 use crate::uptime::keys::{Bucket, Network, RateLimiter, client_ip};
@@ -111,6 +118,12 @@ pub const APP_CODES_PER_DAY: u32 = 50;
 pub const APP_UNUSED_CODES_PER_HOUR: u32 = 10;
 pub const APP_UNUSED_CODES_PER_DAY: u32 = 30;
 
+/// The unused codes one network may have asked for in an hour, however large
+/// the numbers above are ([`SignInLimits::of_a_network`]). Room for the
+/// people of an office or behind one carrier's network who ask at the same
+/// time: a code leaves the count when somebody signs in.
+pub const APP_UNUSED_CODES_PER_NETWORK: u32 = 10;
+
 /// The limits a deployment may set (`APP_SIGN_IN_STARTS_PER_NETWORK` and
 /// the others, docs/deploy.md), today's values when unset.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -137,6 +150,24 @@ pub struct SignInLimits {
     pub app_unused_codes_per_hour: u32,
     /// [`APP_UNUSED_CODES_PER_DAY`].
     pub app_unused_codes_per_day: u32,
+    /// [`APP_UNUSED_CODES_PER_NETWORK`].
+    pub app_unused_codes_per_network: u32,
+}
+
+impl SignInLimits {
+    /// One network's share of the apps' codes: half of each of the four
+    /// numbers for every address together, and of the unused in an hour at
+    /// most [`Self::app_unused_codes_per_network`]. At least one of each.
+    pub fn of_a_network(self) -> Self {
+        let half = |number: u32| (number / 2).max(1);
+        Self {
+            app_codes_per_hour: half(self.app_codes_per_hour),
+            app_codes_per_day: half(self.app_codes_per_day),
+            app_unused_codes_per_hour: half(self.app_unused_codes_per_hour).min(self.app_unused_codes_per_network),
+            app_unused_codes_per_day: half(self.app_unused_codes_per_day),
+            ..self
+        }
+    }
 }
 
 impl Default for SignInLimits {
@@ -153,6 +184,7 @@ impl Default for SignInLimits {
             app_codes_per_day: APP_CODES_PER_DAY,
             app_unused_codes_per_hour: APP_UNUSED_CODES_PER_HOUR,
             app_unused_codes_per_day: APP_UNUSED_CODES_PER_DAY,
+            app_unused_codes_per_network: APP_UNUSED_CODES_PER_NETWORK,
         }
     }
 }
@@ -174,6 +206,9 @@ pub struct RefusalCounts {
     pub starts_by_network: u64,
     /// Starts and resends of new networks refused by the shared budget.
     pub starts_by_budget: u64,
+    /// Starts and resends refused because their network had its share of the
+    /// codes ([`SignInLimits::of_a_network`]).
+    pub codes_by_network: u64,
     /// Tries at a code refused by their network's own limit.
     pub verifies_by_network: u64,
     /// Tries at a code of new networks refused by the shared budget.
@@ -198,6 +233,7 @@ impl RefusalCounts {
     pub fn total(&self) -> u64 {
         self.starts_by_network
             + self.starts_by_budget
+            + self.codes_by_network
             + self.verifies_by_network
             + self.verifies_by_budget
             + self.tokens_by_network
@@ -253,6 +289,12 @@ pub struct SignInGuard {
     verify_tries: RateLimiter<Network>,
     /// Failed tries at a token per network ([`TOKEN_FAILURES_PER_NETWORK`]).
     token_failures: RateLimiter<Network>,
+    /// The codes the apps asked for in the last day, by network: in memory
+    /// only, each network as a hash with a key made at start
+    /// (`network_key`). Neither an address nor a network is written
+    /// anywhere.
+    asked: Mutex<HashMap<u64, Vec<AskedCode>>>,
+    network_key: RandomState,
     /// Turnstile's answers without a hostname or action, for the staff alert.
     unbound: StaffAlert,
     /// An in-app request that could be neither taken back nor ended after
@@ -268,6 +310,16 @@ pub struct SignInGuard {
     capped_app: StaffAlert,
     capped_web: StaffAlert,
 }
+
+/// A code an app asked for: its row in `email_codes`, which says whether it
+/// was mailed and used, and when it was asked for.
+struct AskedCode {
+    id: Uuid,
+    at: OffsetDateTime,
+}
+
+/// How long a network's codes are kept: as long as they count.
+const ASKED_KEPT: Duration = Duration::days(1);
 
 /// A staff alert raised at most once in a while, and taken once per raise.
 #[derive(Default)]
@@ -404,6 +456,8 @@ impl SignInGuard {
                 NETWORK_WINDOW,
                 limits.token_failures_past_full,
             ),
+            asked: Mutex::default(),
+            network_key: RandomState::new(),
             unbound: StaffAlert::default(),
             stuck: StaffAlert::default(),
             refusals: Mutex::new(RefusalHour::default()),
@@ -457,6 +511,51 @@ impl SignInGuard {
         self.count_try(Tries::Starts, address, now)
     }
 
+    /// Notes that an app asked for the code `id` from the network of
+    /// `headers`, for its share ([`Self::codes_asked_from`]). A code that
+    /// is not in `email_codes` after all takes no place. Without
+    /// `CF-Connecting-IP` there is no network to note.
+    pub fn note_code(&self, headers: &HeaderMap, id: Uuid) {
+        self.note_code_at(client_ip(headers), id, OffsetDateTime::now_utc());
+    }
+
+    fn note_code_at(&self, address: Option<IpAddr>, id: Uuid, now: OffsetDateTime) {
+        let Some(address) = address else {
+            return;
+        };
+        let mut asked = self.asked.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        asked.retain(|_, codes| {
+            codes.retain(|code| now - code.at < ASKED_KEPT);
+            !codes.is_empty()
+        });
+        asked.entry(self.network_key.hash_one(Network::of(address))).or_default().push(AskedCode { id, at: now });
+    }
+
+    /// The codes the apps asked for from the network of `headers` in the
+    /// last day, or none without `CF-Connecting-IP`.
+    pub fn codes_asked_from(&self, headers: &HeaderMap) -> Vec<Uuid> {
+        self.codes_asked_from_address(client_ip(headers))
+    }
+
+    fn codes_asked_from_address(&self, address: Option<IpAddr>) -> Vec<Uuid> {
+        let Some(address) = address else {
+            return Vec::new();
+        };
+        let asked = self.asked.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        asked
+            .get(&self.network_key.hash_one(Network::of(address)))
+            .map_or_else(Vec::new, |codes| codes.iter().map(|code| code.id).collect())
+    }
+
+    /// Notes a code refused because its network had its share, among the
+    /// hour's other refusals by a network's limit: the staff alert is raised
+    /// for them all.
+    pub fn note_share_used(&self) {
+        let now = OffsetDateTime::now_utc();
+        let (_, total) = self.add_to_hour(now, |counts| counts.codes_by_network += 1);
+        self.raise_if_many(total, now);
+    }
+
     /// Counts a try at a code (`POST /auth/email/verify`, an app's or the
     /// web form's) against its network's hour ([`VERIFY_TRIES_PER_NETWORK`]):
     /// `Err` with the seconds to wait when the hour's tries are used. Every
@@ -504,7 +603,15 @@ impl SignInGuard {
             (Tries::Tokens, Some(Bucket::Key)) => counts.tokens_by_network += 1,
             (Tries::Tokens, Some(Bucket::Overflow)) => counts.tokens_by_budget += 1,
         });
-        if refused.is_some() && total >= self.refusals_alert_at {
+        if refused.is_some() {
+            self.raise_if_many(total, now);
+        }
+    }
+
+    /// Raises the staff alert when the hour's refusals reached
+    /// `refusals_alert_at`.
+    fn raise_if_many(&self, total: u64, now: OffsetDateTime) {
+        if total >= self.refusals_alert_at {
             self.refused_many.raise(now);
         }
     }
@@ -558,6 +665,7 @@ impl SignInGuard {
             tracing::warn!(
                 starts_by_network = counts.starts_by_network,
                 starts_by_budget = counts.starts_by_budget,
+                codes_by_network = counts.codes_by_network,
                 verifies_by_network = counts.verifies_by_network,
                 verifies_by_budget = counts.verifies_by_budget,
                 tokens_by_network = counts.tokens_by_network,
@@ -972,6 +1080,57 @@ mod tests {
         let next = now + NETWORK_WINDOW + Duration::minutes(1);
         guard.count_app_attempt_at(home, next).unwrap();
         assert_eq!(guard.refusals_this_hour(), RefusalCounts::default());
+    }
+
+    /// Codes are kept by the network that asked for them, for a day, and
+    /// without an address there is no network.
+    #[test]
+    fn a_networks_codes_are_kept_for_a_day() {
+        let guard = SignInGuard::new(None, "account.example.test");
+        let now = OffsetDateTime::now_utc();
+        let ids: Vec<Uuid> = (0..5).map(|_| Uuid::new_v4()).collect();
+        guard.note_code_at(at("203.0.113.1"), ids[0], now);
+        for (address, id) in [("203.0.113.200", ids[1]), ("198.51.100.7", ids[2]), ("2001:db8:1::1", ids[3])] {
+            guard.note_code_at(at(address), id, now + Duration::hours(1));
+        }
+        guard.note_code_at(None, ids[4], now);
+        assert_eq!(guard.codes_asked_from_address(at("203.0.113.9")), ids[..2]);
+        assert_eq!(guard.codes_asked_from_address(at("198.51.100.9")), ids[2..3]);
+        assert_eq!(guard.codes_asked_from_address(at("2001:db8:1:ffff::2")), ids[3..4]);
+        for nobody in [at("192.0.2.1"), at("2001:db8:2::1"), None] {
+            assert!(guard.codes_asked_from_address(nobody).is_empty(), "{nobody:?}");
+        }
+        // A day after the first was asked for, it is dropped with the next
+        // one that is noted.
+        guard.note_code_at(at("192.0.2.1"), ids[4], now + Duration::days(1));
+        assert_eq!(guard.codes_asked_from_address(at("203.0.113.9")), ids[1..2]);
+        guard.note_code_at(at("192.0.2.1"), ids[4], now + Duration::hours(25));
+        assert_eq!(guard.asked.lock().unwrap().len(), 1, "a network without codes is dropped");
+    }
+
+    #[test]
+    fn a_networks_share_is_half_and_the_setting_bounds_its_unused_codes() {
+        let share = SignInLimits::default().of_a_network();
+        assert_eq!((share.app_codes_per_hour, share.app_codes_per_day), (10, 25));
+        assert_eq!((share.app_unused_codes_per_hour, share.app_unused_codes_per_day), (5, 15));
+        let more = SignInLimits { app_unused_codes_per_hour: 100, app_unused_codes_per_day: 300, ..share };
+        let share = more.of_a_network();
+        assert_eq!((share.app_unused_codes_per_hour, share.app_unused_codes_per_day), (10, 150));
+        let least = SignInLimits { app_unused_codes_per_hour: 1, app_codes_per_day: 1, ..more }.of_a_network();
+        assert_eq!((least.app_unused_codes_per_hour, least.app_codes_per_day), (1, 1));
+    }
+
+    /// A code refused by its network's share counts towards the staff alert,
+    /// as the other refusals by a network's limit do.
+    #[test]
+    fn refusals_by_a_networks_share_alert_staff_with_the_others() {
+        let limits = SignInLimits { refusals_alert_at: 2, ..SignInLimits::default() };
+        let guard = SignInGuard::with_limits(None, "account.example.test", limits);
+        guard.note_share_used();
+        assert_eq!(guard.take_refusal_alert(), None);
+        guard.note_share_used();
+        let two = RefusalCounts { codes_by_network: 2, ..RefusalCounts::default() };
+        assert_eq!(guard.take_refusal_alert(), Some(two));
     }
 
     /// What a cap on codes stopped is counted by who asked, apart from the

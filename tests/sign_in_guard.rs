@@ -134,6 +134,12 @@ fn code_page(response: &Response) -> String {
     to.split('&').filter(|part| !part.starts_with("expires=")).collect::<Vec<_>>().join("&")
 }
 
+/// The value of the hidden field `name` in `page`'s first form that has it.
+fn hidden<'a>(page: &'a str, name: &str) -> &'a str {
+    let field = format!(r#"<input type="hidden" name="{name}" value=""#);
+    page.split(&field).nth(1).unwrap_or_else(|| panic!("{name}: {page}")).split('"').next().unwrap()
+}
+
 /// `count` codes nobody used, made `age` ago, each for an address of its
 /// own.
 async fn strangers_codes(site: &Site, count: i32, age: &str) {
@@ -175,7 +181,7 @@ async fn new_addresses_share_an_hourly_limit_that_never_holds_back_an_account(db
     // Both read the same page, which tells nothing about who has an account
     // and promises a mail only to someone who has one.
     assert!(code_page(&held).ends_with("notice=code_for_accounts"), "{}", location(&held));
-    assert_eq!(code_page(&held), code_page(&known).replace("ana%40", "newer%40"));
+    assert_eq!(location(&held), location(&known).replace("ana%40", "newer%40"));
     let page = text(site.get(&location(&held), "").await).await;
     for part in [
         " has a Buwiz account, we sent it a 6-digit code.",
@@ -189,11 +195,21 @@ async fn new_addresses_share_an_hourly_limit_that_never_holds_back_an_account(db
     for part in ["We sent", "Code expires in", "data-expires-at"] {
         assert!(!page.contains(part), "{part}: {page}");
     }
-    // Nor does the page say so after a try at a code.
-    let tried = site.post("/auth/email/verify", "", "email=newer%40example.test&code=123456").await;
+    // Nor does the page say so, or count down, after a try at a code as its
+    // form posts it.
+    let expires = hidden(&page, "expires");
+    let form = format!("email=newer%40example.test&code=123456&expires={expires}");
+    let tried = site.post("/auth/email/verify", "", &form).await;
     assert!(code_page(&tried).ends_with("notice=code_invalid"), "{}", location(&tried));
     let page = text(site.get(&location(&tried), "").await).await;
-    assert!(page.contains("Enter the 6-digit code for ") && !page.to_lowercase().contains("we sent"), "{page}");
+    for part in
+        ["Enter the 6-digit code for ", "A code works for 10 minutes.", "Have an account and no code? Check spam, or"]
+    {
+        assert!(page.contains(part), "{part}: {page}");
+    }
+    for part in ["We sent", "we sent", "Code expire", "data-expires-at"] {
+        assert!(!page.contains(part), "{part}: {page}");
+    }
     // The one who was mailed nothing is counted, and staff are told.
     assert_eq!(site.state.sign_in_guard.refusals_this_hour().web_by_cap, 1);
     let mut notices = site.state.mailer.notices();
@@ -206,7 +222,7 @@ async fn new_addresses_share_an_hourly_limit_that_never_holds_back_an_account(db
     }
     assert_eq!(notices.len(), 1, "{notices:?}");
     assert_eq!(notices[0].to, STAFF);
-    assert_eq!(notices[0].subject, "Web sign-in: the codes to new addresses are at their limit");
+    assert_eq!(notices[0].subject, "Web sign-in: the unused codes are at their limit, new addresses get none");
     assert!(notices[0].text.contains("(20 an hour, 60 a day)"), "{}", notices[0].text);
 }
 
@@ -232,6 +248,60 @@ async fn the_last_place_goes_the_same_with_an_account_and_without(db: PgPool) {
         let sent = ask(&site, "email=next%40example.test", None).await;
         assert!(code_page(&sent).ends_with("notice=code_sent"), "{email}: {}", location(&sent));
     }
+}
+
+/// Once somebody signed in, none of the codes their address asked for before
+/// takes a place any more, the one a newer one replaced included.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_sign_in_frees_every_code_its_address_asked_for(db: PgPool) {
+    let site = Site::with_mailbox(db);
+    strangers_codes(&site, 18, "5 minutes").await;
+    for _ in 0..2 {
+        let sent = ask(&site, "email=new%40example.test", None).await;
+        assert!(code_page(&sent).ends_with("notice=code_sent"), "{}", location(&sent));
+    }
+    let held = ask(&site, "email=next0%40example.test", None).await;
+    assert!(code_page(&held).ends_with("notice=code_for_accounts"), "{}", location(&held));
+    let (_, code) = site.state.mailer.sign_in_codes().pop().unwrap();
+    let signed_in = site.post("/auth/email/verify", "", &format!("email=new%40example.test&code={code}")).await;
+    assert!(signed_in.headers().contains_key(header::SET_COOKIE), "{}", location(&signed_in));
+    for (email, notice) in [("next0", "code_sent"), ("next1", "code_sent"), ("next2", "code_for_accounts")] {
+        let sent = ask(&site, &format!("email={email}%40example.test"), None).await;
+        assert!(code_page(&sent).ends_with(&format!("notice={notice}")), "{email}: {}", location(&sent));
+    }
+}
+
+/// A code that could not be mailed is taken back, so it takes no place. The
+/// page says that it went wrong, the same for every address.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_code_that_could_not_be_mailed_takes_no_place(db: PgPool) {
+    let site = Site::with_mailbox(db);
+    site.person("ana@example.test").await;
+    strangers_codes(&site, 19, "5 minutes").await;
+    site.state.mailer.fail_sign_in_codes(true);
+    for email in ["ana", "new"] {
+        let failed = ask(&site, &format!("email={email}%40example.test"), None).await;
+        assert_eq!(failed.status(), StatusCode::INTERNAL_SERVER_ERROR, "{email}");
+        assert_eq!(codes(&site).await, 19, "{email}");
+    }
+    site.state.mailer.fail_sign_in_codes(false);
+    let sent = ask(&site, "email=new%40example.test", None).await;
+    assert!(code_page(&sent).ends_with("notice=code_sent"), "{}", location(&sent));
+}
+
+/// At the limit a mail that could not be sent does not show: no mail is
+/// tried for an address without an account, and both read the same page.
+#[sqlx::test(migrations = "./migrations")]
+async fn at_the_limit_a_failing_mail_does_not_show(db: PgPool) {
+    let site = Site::with_mailbox(db);
+    site.person("ana@example.test").await;
+    strangers_codes(&site, 20, "5 minutes").await;
+    site.state.mailer.fail_sign_in_codes(true);
+    let known = ask(&site, "email=ana%40example.test", None).await;
+    let held = ask(&site, "email=new%40example.test", None).await;
+    assert!(code_page(&known).ends_with("notice=code_for_accounts"), "{}", location(&known));
+    assert_eq!(location(&held), location(&known).replace("ana%40", "new%40"));
+    assert_eq!(codes(&site).await, 20, "the code that was not mailed is gone");
 }
 
 /// Codes for a PIN reset or for deleting an account are asked for by

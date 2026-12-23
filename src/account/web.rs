@@ -1089,40 +1089,50 @@ async fn email_start(State(state): State<AppState>, headers: HeaderMap, Form(for
     // so it never outlasts the code.
     let expires =
         ((time::OffsetDateTime::now_utc() + accounts::CODE_TTL).unix_timestamp_nanos() / 1_000_000).to_string();
-    let (issued, full) = match accounts::issue_code(&state.db, &email, &state.config.admin_emails).await {
-        Ok(issued) => (Some(issued.code), issued.full),
+    let issued = match accounts::issue_code(&state.db, &email, &state.config.admin_emails).await {
+        Ok(issued) => Some(issued),
         Err(CodeError::TooMany) => {
             state.sign_in_guard.forgive(&counted);
             return see_other(link("/login", Some(Notice::CodeTooMany), &[("next", &next), ("email", &email)]));
         }
-        // An address without an account, while the codes to those are at
+        // An address without an account, while the unused codes are at
         // their limit: nothing is mailed. The post counts against its
         // network all the same, as one for an address with an account does.
         Err(CodeError::Busy) => {
             app_sign_in::note_capped(&state, Capped::Web);
-            (None, true)
+            None
         }
         Err(error) => return internal(anyhow::anyhow!(error)),
     };
-    // While that limit is reached everybody reads the same page, and it
-    // promises a mail only to someone who has an account. So nobody waits
-    // for a mail that was never sent, and the page tells nothing about which
-    // addresses have an account.
-    let notice = if full { Notice::CodeForAccounts } else { Notice::CodeSent };
-    match issued {
+    let full = issued.as_ref().is_none_or(|issued| issued.full);
+    match issued.map(|issued| (issued.id, issued.code)) {
         // A test account with a fixed code: its holder has the code
         // already. Logs carry no address (docs/deploy.md#logs).
-        Some(IssuedCode::Fixed) => {
+        Some((_, IssuedCode::Fixed)) => {
             tracing::info!("a code was asked for a test account with a fixed code: nothing is mailed");
         }
-        Some(IssuedCode::Mail(code)) => {
+        Some((id, IssuedCode::Mail(code))) => {
             if let Err(error) = state.mailer.send_sign_in_code(&email, &code).await {
-                return internal(error);
+                accounts::take_back(&state.db, id).await;
+                // At the limit no mail is tried for an address without an
+                // account, so an error would tell that this one has one.
+                if !full {
+                    return internal(error);
+                }
+                tracing::error!(error = ?error, "web sign-in: a code could not be mailed, at the limit on unused codes");
             }
         }
         None => {}
     }
-    see_other(link("/login/verify", Some(notice), &[("email", &email), ("next", &next), ("expires", &expires)]))
+    // While that limit is reached everybody reads the same page, and it
+    // promises a mail only to someone who has an account, with no expiry to
+    // count down to. So nobody waits for a mail that was never sent, and the
+    // page tells nothing about which addresses have an account.
+    see_other(if full {
+        link("/login/verify", Some(Notice::CodeForAccounts), &[("email", &email), ("next", &next)])
+    } else {
+        link("/login/verify", Some(Notice::CodeSent), &[("email", &email), ("next", &next), ("expires", &expires)])
+    })
 }
 
 #[derive(Deserialize)]

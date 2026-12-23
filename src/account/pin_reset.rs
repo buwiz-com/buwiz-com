@@ -447,7 +447,6 @@ async fn add_request(
         let seconds = wait.map_or(HOUR_S, |seconds| seconds.ceil() as i64);
         return Err(ApiError::rate_limited(Duration::seconds(seconds)).into());
     }
-    // The account exists, so no budget for new addresses applies.
     let (hash, code) = match accounts::plan_code(tx, &account.email, &state.config.admin_emails).await {
         Ok(planned) => planned,
         Err(CodeError::TooMany) => return Err(ApiError::rate_limited(Duration::seconds(HOUR_S)).into()),

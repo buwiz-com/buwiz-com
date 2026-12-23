@@ -23,17 +23,19 @@ to mail strangers. Four checks come before a code is mailed
 | Per address | 5 codes an hour | "Too many codes were sent to this address." |
 | The codes nobody used, to every address together | 20 in an hour and 60 in a day; past it an address without an account gets none | The code page, which then says that no codes go to new addresses right now |
 
-A code counts towards the last limit until somebody signs in with it,
-whether its address has an account or not: a few while people sign in,
-every one in a flood of made-up addresses. An address that has an account
+A code counts towards the last limit until somebody signs in at its
+address, whether that has an account or not; a code that a newer one
+replaced leaves the count then too. So a few count while people sign in,
+and every one in a flood of made-up addresses. A code that could not be
+mailed is taken back and takes no place. An address that has an account
 is never held back by it, so a flood cannot stop people from signing in on
 the website. While it is reached, everybody reads the same code page, with
 an account or without: "If ana@example.test has a Buwiz account, we sent it
 a 6-digit code." and "New here? We can't send codes to new addresses right
-now. Please try again later.", with no countdown for the code. So nobody
-waits for a mail that was not sent, and neither that page nor what the next
-person reads tells who has an account. The server logs a warning each time,
-counts it for the hour's line
+now. Please try again later.", with no countdown for the code, after a try
+at a code too. So nobody waits for a mail that was not sent, and neither
+that page nor what the next person reads tells who has an account. The
+server logs a warning each time, counts it for the hour's line
 ([deploy.md](deploy.md#migration-17-in-app-sign-in)) and mails Admins and
 Support at most once a day (remembered in memory, so a restart starts it
 again).
@@ -582,11 +584,11 @@ its hash). The same six digits typed into another device's request are a
 wrong try on that request's code; a web code typed in the app is wrong
 there, and an app code typed on the web's form is wrong there. The limits
 of [Who can be mailed a code](#who-can-be-mailed-a-code) count both
-together: five codes an hour per address. The totals are apart
-([the caps](#the-caps)), and so is the count per network: the apps have
-their own, of tries rather than codes (below). Test accounts with a fixed code get a
-copy of its hash on each request, and nothing is mailed. A banned account
-gets no sign-in. The browser device flow above stays: it is what an app
+together: five codes an hour per address. The totals are apart for requests
+without a Turnstile token ([the caps](#the-caps)), and so is the count per
+network: the apps have their own, of tries, and a share of the codes
+(below). Test accounts with a fixed code get a copy of its hash on each
+request, and nothing is mailed. A banned account gets no sign-in. The browser device flow above stays: it is what an app
 falls back to where its in-app check cannot run.
 
 **One wait for everything.** An in-app code works for
@@ -673,13 +675,14 @@ by every server:
 | Of those, the codes nobody used | `APP_SIGN_IN_UNUSED_CODES_PER_HOUR`, `APP_SIGN_IN_UNUSED_CODES_PER_DAY` | 10 an hour, 30 a day |
 
 What the mail service's plan sends in a day sets them
-([deploy.md](deploy.md#how-many-codes-the-apps-may-have)). A code somebody
-signed in with leaves the second count, so what stays in it is a few while
-people sign in, and every one in a flood of made-up addresses, which it
-stops before the day's mail is used up. A code counts whether its address
-has an account or not, so what the next request is answered tells nothing
-about the last one's address. Both caps are apart from the web's 20 and 60,
-so the apps' requests never use up the web's.
+([deploy.md](deploy.md#how-many-codes-the-apps-may-have)). A code leaves
+the second count when somebody signs in at its address, and so does every
+code that address was sent before. What stays in it is a few while people
+sign in, and every one in a flood of made-up addresses, which it stops
+before the day's mail is used up. A code counts whether its address has an
+account or not, so what the next request is answered tells nothing about
+the last one's address. Both caps are apart from the web's 20 and 60, so
+the apps' requests without a token never use up the web's.
 
 While a cap is reached nobody is mailed a code, and every address gets the
 same answer, with an account or without: `503 mail_failed` with
@@ -688,10 +691,24 @@ again in an hour." (or "in 5 hours": the time until both caps have room,
 rounded up; sooner when somebody uses a code that counts). Nothing is
 stored, and no install is held. It is `mail_failed` because every version of
 the apps shows the message that comes with it; for `too_many_requests` they
-show one of their own, as if the person had asked too often. The apps'
-screens offer no other way in, so until there is room only a test account
-with a fixed code signs in there. Whoever is signed in stays signed in, and
+show one of their own, as if the person had asked too often. A test account
+with a fixed code still signs in, whoever is signed in stays signed in, and
 the website's own sign-in goes on for everyone who has an account.
+
+**A network's share.** One network (an IPv4 /24 or IPv6 /48) gets at most
+half of each of these four numbers, and at most
+`APP_SIGN_IN_UNUSED_CODES_PER_NETWORK` unused codes an hour (10 when
+unset). With the numbers above that is 10 codes an hour and 25 a day, 5 and
+15 of them unused. Codes given for a Turnstile token count and are held the
+same way. A place is free again when somebody signs in with a code asked for
+from the same network. Past its share the network gets `503 mail_failed`
+with `retry_after` and "Too many codes were asked for from your network.
+Please try again in an hour, or use another internet connection.", the same
+for every address. Which network asked for which code is kept in memory for
+a day, the network only as a hash with a key made at start: a restart clears
+it, and no address or network is written anywhere. These refusals are in
+the hour's log line (`codes_by_network`) and count towards the staff mail
+about many refusals.
 
 Each refusal is logged and counted for the hour's line, and Admins and
 Support are mailed at most once a day (remembered in memory, so a restart
@@ -770,14 +787,13 @@ networks leave and make room.
 Then, in one transaction under the address's lock (`lock_address`, which
 every code of any purpose, web or app, is counted under, so requests at
 once cannot pass the five together): whether the account has a fixed
-code, `code_already_sent`, the caps (read without their locks, so a cap
-that is reached refuses at once; a lock is taken only to add a code that
-counts), the address's five an hour. The request is written with its code
-in that transaction, or not at all; a refusal writes nothing and spends no
-place in any count, and a
-code that could not be mailed is taken back with its request, in one
-transaction. If that fails, the request is ended (`used_at`), so it holds
-the install no more. Both run in one of start's places, each waiting at
+code, `code_already_sent`, the caps and the network's share (read without
+their locks, so one that is reached refuses at once; a lock is taken only
+to add a code that counts), the address's five an hour. The request is
+written with its code in that transaction, or not at all; a refusal writes
+nothing and spends no place in any count, and a code that could not be
+mailed is taken back with its request, in one transaction. If that fails,
+the request is ended (`used_at`), so it holds the install no more. Both run in one of start's places, each waiting at
 most 3 seconds for a lock and for a pool connection, so a mail outage in
 a flood cannot leave them waiting without end. If no place comes ("no
 place to take it back in") or both fail ("could be neither taken back
@@ -1278,14 +1294,14 @@ Reviewed and accepted for now (PR 81's review):
 - **Device replacement.** Someone who knows a device's install id and can complete a sign-in on the account replaces that device's sign-in ([Devices](#devices)); the account is mailed when the sign-in replaced was live.
 - **Fixed-code test accounts** are never held by `code_already_sent` nor refused by a cap, so a second start from one install, or a start while a cap is reached, tells them apart; only staff make them.
 - **The web form's limit on unused codes**, while it is reached, still mails and stores a code for an address with an account, and nothing for one without. So only the first is refused at its sixth start in the hour, and its codes make the limit last longer. To see either, someone must first spend the web's 20 unused codes an hour, through Turnstile.
-- **The network's 200 tries** at start and resend, and its 300 at verify, are shared by everyone on one /24 or /48 (an office, a carrier): a flood from it holds the others there for the hour. A `503 busy` counts too, by design.
+- **The network's 200 tries** at start and resend, its 300 at verify and its share of the codes are for everyone on one /24 or /48 together (an office, a carrier): a flood from it holds the others there for the hour. A `503 busy` counts too, by design.
 - **The per-network limits are a guess** (200 and 300 an hour): a large carrier range at a filing deadline may carry more. Refusals are counted, logged once an hour, and mailed to staff past 100 in an hour; the limits are settings, raised with a restart ([deploy.md](deploy.md#migration-17-in-app-sign-in)).
 - **A full map of networks** (100,000 in an hour) gives the networks new that hour one shared budget (20,000 tries at start and resend, 30,000 at verify), with no limit per network inside it. So one new network can spend the whole budget, and a burst can spend it in minutes (about 100 seconds when the start places are saturated); then every new network is refused until the hour ends, real people among them. An attacker needs 100,000 distinct networks in one hour first. What still holds: mail and guessing stay bounded (five codes an hour and five tries a code per address, the caps on codes to every address together), and networks already counted keep their own limits. At that scale Cloudflare's rules in front are the control; there is no second map.
 - **NEW-5.** The stuck-request alert goes over the mail service whose failure caused the stuck state, so it may not arrive; and the hour's alert is taken before the send, so a failed send is not tried again that hour (the log line stays).
 - **NEW-7.** In a mail outage during a flood, take-back may find no place, so more unmailed codes hold their installs until they expire (5 minutes).
 - **NEW-9.** "Public" is still only the https scheme of `ACCOUNT_ORIGIN` (with `SECURE_COOKIES`), not the ingress.
 - **L9, NL9.** Without `CF-Connecting-IP` there is no per-network count, at start, resend or verify. Production always sets it (the tunnel), and a missing header raises an hourly staff alert (BIR uptime's `NetworkReader`).
-- **NC1.** A cap that is reached refuses everybody in the apps, people with an account among them, so that the answer is true and tells nothing about who has one. So a flood that reaches one keeps everyone who is signed out of the apps from signing in there until there is room; who is signed in is not touched. Staff are mailed, and the caps are settings: raise them before many people come.
+- **NC1.** A cap that is reached holds for everybody in the apps, people with an account among them, so that the answer is true and tells nothing about who has one. Who is signed in is not touched. Staff are mailed, and the caps are settings: raise them before many people come.
 - **NW1.** The web form lets through a Turnstile answer that lacks the hostname or action (the app's check refuses it), with a staff alert at most once an hour.
 - **NI1.** The replacement mail goes to the owner even when they replaced their own live sign-in (a reinstall that lost its tokens): rare and harmless.
 - **NU1.** The loopback-host allowance (both kinds of sign-in on `localhost`) holds only when the deployment is not public (`secure_cookies` off); on a public one a loopback host is any other unknown host. An https `ACCOUNT_ORIGIN` with `SECURE_COOKIES` not `true` stops the server at start-up.

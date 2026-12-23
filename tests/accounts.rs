@@ -244,16 +244,18 @@ async fn the_code_page_counts_down_to_the_codes_real_expiry(db: PgPool) {
     let page = text(site.get(&format!("/login/verify?email=ana%40example.test&expires={soon}"), "").await).await;
     assert!(["Code expires in 0:18", "Code expires in 0:17"].contains(&code_timer(&page).0.as_str()));
 
-    // The page tells nothing from the database: a code for someone's email
-    // without the link's expiry, a run-out one, or nonsense all say expired
-    // and point at a new code. An expiry past ten minutes is cut to ten.
+    // The page tells nothing from the database. An expiry that ran out says
+    // expired and points at a new code. Without one, or with nonsense, the
+    // page does not know whether a code was sent: nothing counts down. An
+    // expiry past ten minutes is cut to ten.
     let past = (OffsetDateTime::now_utc() - time::Duration::minutes(1)).unix_timestamp_nanos() / 1_000_000;
-    for query in
-        ["email=ana%40example.test", &format!("email=ana%40example.test&expires={past}"), "email=x&expires=soon"]
-    {
+    let page = text(site.get(&format!("/login/verify?email=ana%40example.test&expires={past}"), "").await).await;
+    assert_eq!(code_timer(&page).0, "Code expired");
+    assert!(page.contains("code-timer expired") && page.contains(r#"<form class="auth-resend due" "#), "{page}");
+    for query in ["email=ana%40example.test", "email=ana%40example.test&expires=", "email=x&expires=soon"] {
         let page = text(site.get(&format!("/login/verify?{query}"), "").await).await;
-        assert_eq!(code_timer(&page).0, "Code expired", "{query}");
-        assert!(page.contains("code-timer expired") && page.contains(r#"<form class="auth-resend due" "#), "{page}");
+        assert!(page.contains("A code works for 10 minutes.") && !page.contains("code-timer"), "{query}: {page}");
+        assert!(page.contains(r#"<form class="auth-resend" "#), "{query}: {page}");
     }
     let page = text(site.get("/login/verify?email=ana%40example.test&expires=99999999999999", "").await).await;
     assert!(["Code expires in 10:00", "Code expires in 9:59"].contains(&code_timer(&page).0.as_str()));

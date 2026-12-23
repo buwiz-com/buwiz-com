@@ -1,8 +1,8 @@
 //! In-app email sign-in (`/auth/email/start`, `/resend`, `/verify` in
 //! JSON; [`buwiz_cloud::account::app_sign_in`]): the code is the web's,
 //! under the web's limits, and only the device holding the request's
-//! secret can use it. Also the testing cap on requests without an app
-//! check. Each test gets its own database from `#[sqlx::test]`.
+//! secret can use it. Also the caps on codes to every address together.
+//! Each test gets its own database from `#[sqlx::test]`.
 
 mod common;
 
@@ -205,6 +205,27 @@ async fn a_code_typed_in_the_app_gives_the_device_flows_tokens(db: PgPool) {
     assert_eq!(verify(&site, &started, &code).await, (400, refused("invalid_request")));
 }
 
+/// Checks that `answer` is the refusal of a cap on codes to every address
+/// together: that no code can be sent, and when to try again. The seconds
+/// it asks to wait.
+fn cannot_send(status: u16, answer: Value, when: &str) -> i64 {
+    not_mailed(status, answer, &format!("We can't send a code right now. Please try again {when}."))
+}
+
+/// The same for the refusal of a network that had its share of the codes.
+fn network_full(status: u16, answer: Value, when: &str) -> i64 {
+    let message = format!(
+        "Too many codes were asked for from your network. Please try again {when}, or use another internet connection."
+    );
+    not_mailed(status, answer, &message)
+}
+
+fn not_mailed(status: u16, mut answer: Value, message: &str) -> i64 {
+    let wait = answer.as_object_mut().unwrap().remove("retry_after").and_then(|wait| wait.as_i64());
+    assert_eq!((status, answer), (503, json!({ "error": "mail_failed", "message": message })));
+    wait.unwrap()
+}
+
 /// `{"error": code}` with the message of that code, for comparing whole
 /// answers.
 fn refused(code: &str) -> Value {
@@ -373,7 +394,7 @@ async fn another_install_gets_its_own_code_and_both_work(db: PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn without_an_install_id_only_the_address_limit_holds(db: PgPool) {
-    let site = Site::with_mailbox(db);
+    let site = Site::with_config(db, |config| config.sign_in_limits.app_unused_codes_per_hour = 20);
     for n in 0..5 {
         let (status, answer, _) = start_with(&site, ANA, json!({})).await;
         assert_eq!(status, 200, "{n}: {answer}");
@@ -452,28 +473,64 @@ async fn app_sign_in_minutes_sets_both_waits_and_the_mails_words(db: PgPool) {
     assert!(left > 590, "{left}");
 }
 
-#[sqlx::test(migrations = "./migrations")]
-async fn a_test_account_is_mailed_nothing_and_its_fixed_code_works(db: PgPool) {
-    let site = Site::with_mailbox(db);
+const REVIEWER: &str = "reviewer@example.test";
+
+/// Makes [`REVIEWER`] a test account whose fixed code is 481516.
+async fn reviewer(site: &Site) {
     let (boss, _) = site.staff_with_role("boss@example.test", "admin").await;
-    let (reviewer, _) = site.person("reviewer@example.test").await;
+    let (reviewer, _) = site.person(REVIEWER).await;
     sqlx::query(
         "UPDATE accounts SET test_account = true, fixed_code_hash = $2, fixed_code_set_by = $3, fixed_code_set_at = now()
          WHERE id = $1",
     )
     .bind(reviewer)
-    .bind(crypto::hash("reviewer@example.test:481516"))
+    .bind(crypto::hash(&format!("{REVIEWER}:481516")))
     .bind(boss)
     .execute(&site.db)
     .await
     .unwrap();
-    let (_, _, earlier) = start_from(&site, "reviewer@example.test", PHONE).await;
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_test_account_is_mailed_nothing_and_its_fixed_code_works(db: PgPool) {
+    let site = Site::with_mailbox(db);
+    reviewer(&site).await;
+    let (_, _, earlier) = start_from(&site, REVIEWER, PHONE).await;
     // Never held: a new request each time, the earlier one ended.
-    let (status, _, started) = start_from(&site, "reviewer@example.test", PHONE).await;
+    let (status, _, started) = start_from(&site, REVIEWER, PHONE).await;
     assert_eq!(status, 200);
     assert!(site.state.mailer.app_sign_in_mails().is_empty());
     assert_eq!(verify(&site, &earlier, "481516").await, (400, refused("invalid_request")));
     assert_eq!(verify(&site, &started, "481516").await.0, 200);
+}
+
+/// Nothing is mailed to a test account with a fixed code, so it signs in
+/// while the codes to every address together are at their caps, and takes no
+/// place in one. Its own limit, five an hour, holds as ever.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_test_account_with_a_fixed_code_signs_in_while_the_caps_are_reached(db: PgPool) {
+    let site = Site::with_mailbox(db);
+    reviewer(&site).await;
+    unchecked(&site.db, 50, "1 minute").await;
+    unchecked_unused(&site.db, 10, "1 minute").await;
+    let (status, answer, _) = start_with(&site, ANA, json!({})).await;
+    cannot_send(status, answer, "in 24 hours");
+
+    let started = start(&site, REVIEWER).await;
+    assert_eq!(verify(&site, &started, "481516").await.0, 200);
+    // Resend too.
+    let started = start(&site, REVIEWER).await;
+    expire(&site, &started).await;
+    assert_eq!(resend(&site, &started).await.0, 200);
+    assert_eq!(verify(&site, &started, "481516").await.0, 200);
+
+    start(&site, REVIEWER).await;
+    start(&site, REVIEWER).await;
+    let (status, answer, _) = start_with(&site, REVIEWER, json!({})).await;
+    assert_eq!((status, answer["error"].as_str()), (429, Some("too_many_requests")));
+    assert_eq!(count(&site.db, "SELECT count(*) FROM email_codes WHERE NOT mailed").await, 5);
+    assert_eq!(count(&site.db, "SELECT count(*) FROM email_codes WHERE mailed").await, 60, "no place taken");
+    assert!(site.state.mailer.app_sign_in_mails().is_empty());
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -587,14 +644,14 @@ async fn a_code_that_could_not_be_mailed_leaves_nothing_usable(db: PgPool) {
     let site = Site::with_mailbox(db);
     site.state.mailer.fail_app_codes(true);
     let (status, answer, _) = start_with(&site, ANA, json!({})).await;
-    assert_eq!((status, answer["error"].as_str()), (502, Some("mail_failed")));
+    assert_eq!((status, answer["error"].as_str()), (503, Some("mail_failed")));
     assert_eq!(count(&site.db, "SELECT count(*) FROM app_sign_ins WHERE used_at IS NULL").await, 0);
 
     site.state.mailer.fail_app_codes(false);
     let started = start(&site, ANA).await;
     expire(&site, &started).await;
     site.state.mailer.fail_app_codes(true);
-    assert_eq!(resend(&site, &started).await.0, 502);
+    assert_eq!(resend(&site, &started).await.0, 503);
     site.state.mailer.fail_app_codes(false);
     assert_eq!(verify(&site, &started, &last_code(&site, ANA)).await, (400, refused("invalid_request")));
 }
@@ -616,19 +673,34 @@ async fn while_stopping_nothing_starts(db: PgPool) {
     }
 }
 
-/// Codes given without an app check this long ago, to an address with an
-/// account (so they spend the testing cap and nothing else).
+/// Codes given without an app check this long ago that somebody signed in
+/// with: they count towards the cap on every code, and not towards the one
+/// on the codes nobody used.
 async fn unchecked(db: &PgPool, n: i64, ago: &str) {
-    sqlx::query("INSERT INTO accounts (email) VALUES ('filler@example.test') ON CONFLICT DO NOTHING")
-        .execute(db)
-        .await
-        .unwrap();
+    filler(db, n, ago, "filler-used", true, "now()").await;
+}
+
+/// The same, unused: they count towards both.
+async fn unchecked_unused(db: &PgPool, n: i64, ago: &str) {
+    filler(db, n, ago, "filler-unused", true, "NULL").await;
+}
+
+/// Codes nobody used that came with an app check: they count as the web's.
+async fn checked_unused(db: &PgPool, n: i64, ago: &str) {
+    filler(db, n, ago, "filler-checked", false, "NULL").await;
+}
+
+/// `n` codes an app asked for `ago`, each to an address of its own that
+/// starts with `to`.
+async fn filler(db: &PgPool, n: i64, ago: &str, to: &str, unchecked: bool, used: &str) {
     sqlx::query(&format!(
-        "INSERT INTO email_codes (email, code_hash, expires_at, created_at, purpose, unchecked)
-         SELECT 'filler@example.test', decode('00', 'hex'), now(), now() - interval '{ago}', 'app_sign_in', true
-         FROM generate_series(1, $1)"
+        "INSERT INTO email_codes (email, code_hash, expires_at, created_at, purpose, unchecked, consumed_at)
+         SELECT '{to}-' || n || '@example.test', decode('00', 'hex'), now(), now() - interval '{ago}', 'app_sign_in',
+                $2, {used}
+         FROM generate_series(1, $1) n"
     ))
     .bind(n)
+    .bind(unchecked)
     .execute(db)
     .await
     .unwrap();
@@ -641,25 +713,185 @@ async fn unchecked_codes(db: &PgPool) -> i64 {
 #[sqlx::test(migrations = "./migrations")]
 async fn requests_without_an_app_check_are_capped_at_twenty_an_hour(db: PgPool) {
     let site = Site::with_mailbox(db);
-    for n in 0..21 {
-        site.person(&format!("person{n}@example.test")).await;
-    }
+    site.person(ANA).await;
+    // Twenty people sign in, so no code stays unused.
     for n in 0..20 {
-        let (status, answer, _) = start_with(&site, &format!("person{n}@example.test"), json!({})).await;
-        assert_eq!(status, 200, "{n}: {answer}");
+        let email = format!("person{n}@example.test");
+        let started = start(&site, &email).await;
+        assert_eq!(verify(&site, &started, &last_code(&site, &email)).await.0, 200, "{n}");
     }
-    let (status, answer, _) = start_with(&site, "person20@example.test", json!({})).await;
-    assert_eq!((status, answer["error"].as_str()), (429, Some("too_many_requests")));
-    let wait = answer["retry_after"].as_i64().unwrap();
-    assert!((3500..=3600).contains(&wait), "{wait}");
-    // Kept in the database, and the refused one wrote nothing.
+    // Then nobody is sent one, and everybody reads so: with an account and
+    // without, the same.
+    for email in [ANA, "new@example.test"] {
+        let (status, answer, _) = start_with(&site, email, json!({})).await;
+        let wait = cannot_send(status, answer, "in an hour");
+        assert!((3500..=3600).contains(&wait), "{wait}");
+    }
+    // Kept in the database, and the refused ones wrote and mailed nothing.
     assert_eq!(unchecked_codes(&site.db).await, 20);
     assert_eq!(count(&site.db, "SELECT count(*) FROM app_sign_ins").await, 20);
+    assert_eq!(site.state.mailer.app_sign_in_mails().len(), 20);
+    // Counted for the hourly log line.
+    assert_eq!(site.state.sign_in_guard.refusals_this_hour().starts_by_cap, 2);
+}
+
+/// Each of the four numbers is a setting: reached, it refuses, and says for
+/// how long. A code counts the same whether its address has an account or
+/// not, and both are refused.
+#[sqlx::test(migrations = "./migrations")]
+async fn each_cap_is_a_setting_of_its_own(db: PgPool) {
+    let people = Site::with_mailbox(db.clone());
+    for n in 0..4 {
+        people.person(&format!("known{n}@example.test")).await;
+    }
+    for (caps, served, when) in [
+        ((3, 100, 100, 100), 3, "in an hour"),
+        ((100, 3, 100, 100), 3, "in 24 hours"),
+        ((100, 100, 2, 100), 2, "in an hour"),
+        ((100, 100, 100, 2), 2, "in 24 hours"),
+    ] {
+        for who in ["known", "new"] {
+            for table in ["app_sign_ins", "email_codes"] {
+                sqlx::query(&format!("DELETE FROM {table}")).execute(&db).await.unwrap();
+            }
+            let site = Site::with_config(db.clone(), |config| {
+                let limits = &mut config.sign_in_limits;
+                (limits.app_codes_per_hour, limits.app_codes_per_day) = (caps.0, caps.1);
+                (limits.app_unused_codes_per_hour, limits.app_unused_codes_per_day) = (caps.2, caps.3);
+            });
+            for n in 0..served {
+                let (status, answer, _) = start_with(&site, &format!("{who}{n}@example.test"), json!({})).await;
+                assert_eq!(status, 200, "{caps:?} {who}: {answer}");
+            }
+            for next in ["known", "new"] {
+                let (status, answer, _) = start_with(&site, &format!("{next}3@example.test"), json!({})).await;
+                cannot_send(status, answer, when);
+            }
+            assert_eq!(site.state.mailer.app_sign_in_mails().len(), served, "{caps:?} {who}");
+        }
+    }
+}
+
+/// Once somebody signed in, no code their address asked for before counts as
+/// unused, the one that ran out before the second was sent included. So
+/// people who finish do not fill that cap. A code asked for after that
+/// counts again.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_finished_sign_in_gives_its_places_to_the_next(db: PgPool) {
+    let site = Site::with_mailbox(db);
+    let first = start(&site, "new0@example.test").await;
+    expire(&site, &first).await;
+    assert_eq!(resend(&site, &first).await.0, 200);
+    for n in 1..9 {
+        start(&site, &format!("new{n}@example.test")).await;
+    }
+    let (status, answer, _) = start_with(&site, "next0@example.test", json!({})).await;
+    cannot_send(status, answer, "in an hour");
+    assert_eq!(verify(&site, &first, &last_code(&site, "new0@example.test")).await.0, 200);
+    // Two places are free: one goes to a new address, the other to the same
+    // person once more.
+    start(&site, "next0@example.test").await;
+    start(&site, "new0@example.test").await;
+    let (status, answer, _) = start_with(&site, "next1@example.test", json!({})).await;
+    cannot_send(status, answer, "in an hour");
+}
+
+/// With both caps reached the longer wait is told, so nobody comes back to
+/// the other one.
+#[sqlx::test(migrations = "./migrations")]
+async fn with_both_caps_reached_the_longer_wait_is_told(db: PgPool) {
+    // Every code at its hour's cap, and the unused at their day's.
+    let site = Site::with_config(db.clone(), |config| {
+        config.sign_in_limits.app_codes_per_hour = 3;
+        config.sign_in_limits.app_unused_codes_per_day = 2;
+    });
+    unchecked(&db, 3, "1 minute").await;
+    unchecked_unused(&db, 2, "2 hours").await;
+    let (status, answer, _) = start_with(&site, ANA, json!({})).await;
+    let wait = cannot_send(status, answer, "in 22 hours");
+    assert!((22 * 3600 - 100..=22 * 3600).contains(&wait), "{wait}");
+
+    // The other way round.
+    sqlx::query("DELETE FROM email_codes").execute(&db).await.unwrap();
+    let site = Site::with_config(db.clone(), |config| {
+        config.sign_in_limits.app_codes_per_day = 5;
+        config.sign_in_limits.app_unused_codes_per_hour = 2;
+    });
+    unchecked(&db, 3, "5 hours").await;
+    unchecked_unused(&db, 2, "1 minute").await;
+    let (status, answer, _) = start_with(&site, ANA, json!({})).await;
+    let wait = cannot_send(status, answer, "in 19 hours");
+    assert!((19 * 3600 - 100..=19 * 3600).contains(&wait), "{wait}");
+}
+
+/// The wait ends when there is a place again: with more codes in the hour
+/// than the cap, when the twentieth newest is an hour old.
+#[sqlx::test(migrations = "./migrations")]
+async fn the_wait_ends_when_there_is_room_again(db: PgPool) {
+    let site = Site::with_mailbox(db);
+    unchecked(&site.db, 5, "55 minutes").await;
+    unchecked(&site.db, 5, "30 minutes").await;
+    unchecked(&site.db, 15, "1 minute").await;
+    let (status, answer, _) = start_with(&site, ANA, json!({})).await;
+    let wait = cannot_send(status, answer, "in an hour");
+    assert!((1700..=1800).contains(&wait), "{wait}");
+}
+
+/// What the next request is answered tells nothing about the last one's
+/// address: a code takes its place whether the address has an account or
+/// not, here the last one of the unused, without an app check and with one.
+#[sqlx::test(migrations = "./migrations")]
+async fn the_last_place_goes_the_same_with_an_account_and_without(db: PgPool) {
+    let site = Site::with_turnstile_mailbox(db, &turnstile().await);
+    site.person(ANA).await;
+    for extra in [json!({}), json!({ "turnstile": GOOD_TOKEN })] {
+        for email in [ANA, "new@example.test"] {
+            for table in ["app_sign_ins", "email_codes"] {
+                sqlx::query(&format!("DELETE FROM {table}")).execute(&site.db).await.unwrap();
+            }
+            unchecked_unused(&site.db, 9, "1 minute").await;
+            checked_unused(&site.db, 19, "1 minute").await;
+            let (status, answer, _) = start_with(&site, email, extra.clone()).await;
+            assert_eq!(status, 200, "{email} {extra}: {answer}");
+            let (status, answer, _) = start_with(&site, "next@example.test", extra.clone()).await;
+            cannot_send(status, answer, "in an hour");
+        }
+    }
+}
+
+/// Several starts at once with one place left: one is served, the others
+/// read that no code can be sent. For either cap, and for the web's budget.
+#[sqlx::test(migrations = "./migrations")]
+async fn starts_at_once_for_the_last_place_mail_one(db: PgPool) {
+    let site = Site::with_turnstile_mailbox(db, &turnstile().await);
+    for (n, (used, unused, web, extra)) in
+        [(19, 0, 0, json!({})), (0, 9, 0, json!({})), (0, 0, 19, json!({ "turnstile": GOOD_TOKEN }))]
+            .into_iter()
+            .enumerate()
+    {
+        for table in ["app_sign_ins", "email_codes"] {
+            sqlx::query(&format!("DELETE FROM {table}")).execute(&site.db).await.unwrap();
+        }
+        unchecked(&site.db, used, "1 minute").await;
+        unchecked_unused(&site.db, unused, "1 minute").await;
+        checked_unused(&site.db, web, "1 minute").await;
+        let answers = futures_util::future::join_all(
+            ["a@example.test", "b@example.test", "c@example.test", "d@example.test"]
+                .map(|email| start_with(&site, email, extra.clone())),
+        )
+        .await;
+        let (served, refused): (Vec<_>, Vec<_>) = answers.into_iter().partition(|(status, _, _)| *status == 200);
+        assert_eq!((served.len(), refused.len()), (1, 3), "{n}");
+        for (status, answer, _) in refused {
+            cannot_send(status, answer, "in an hour");
+        }
+        assert_eq!(site.state.mailer.app_sign_in_mails().len(), n + 1);
+    }
 }
 
 #[sqlx::test(migrations = "./migrations")]
 async fn refused_requests_leave_the_cap_and_write_nothing(db: PgPool) {
-    let site = Site::with_mailbox(db);
+    let site = Site::with_config(db, |config| config.sign_in_limits.app_unused_codes_per_hour = 20);
     site.person(ANA).await;
     // Twenty starts for one address: five codes, fifteen refusals.
     for n in 0..20 {
@@ -675,47 +907,282 @@ async fn refused_requests_leave_the_cap_and_write_nothing(db: PgPool) {
     // A network over its hour of tries: refused before anything is
     // written.
     let rows = count(&site.db, "SELECT count(*) FROM app_sign_ins").await;
-    for n in 0..10 {
+    for n in 0..9 {
         let (status, answer) = start_from_network(&site, &format!("net{n}@example.test"), n, json!({})).await;
         assert_eq!(status, 200, "{n}: {answer}");
     }
-    for n in 10..200 {
+    for n in 9..200 {
         let (status, answer) = start_from_network(&site, "not an address", n, json!({})).await;
         assert_eq!(status, 400, "{n}: {answer}");
     }
     let (status, _) = start_from_network(&site, "net77@example.test", 77, json!({})).await;
     assert_eq!(status, 429);
-    assert_eq!(count(&site.db, "SELECT count(*) FROM app_sign_ins").await, rows + 10);
+    assert_eq!(count(&site.db, "SELECT count(*) FROM app_sign_ins").await, rows + 9);
 }
 
 /// A start for `email` from `203.0.113.<n>`, with `extra` in the body.
 async fn start_from_network(site: &Site, email: &str, n: u32, extra: Value) -> (u16, Value) {
-    let (_, hash) = secret();
-    let mut body = json!({ "client_id": CLIENT, "email": email, "secret_hash": hash });
-    for (key, value) in extra.as_object().unwrap() {
-        body[key] = value.clone();
-    }
-    let request = Request::post("/auth/email/start")
+    let (status, answer, _) = start_at(site, &format!("203.0.113.{n}"), email, extra).await;
+    (status, answer)
+}
+
+/// `body` posted from `address` (`CF-Connecting-IP`).
+async fn post_json_at(site: &Site, address: &str, path: &str, body: &Value) -> (u16, Value) {
+    let request = Request::post(path)
         .header(header::HOST, API_HOST)
         .header(header::CONTENT_TYPE, "application/json")
-        .header("cf-connecting-ip", format!("203.0.113.{n}"))
+        .header("cf-connecting-ip", address)
         .body(Body::from(body.to_string()))
         .unwrap();
     read(site.send(request).await).await
 }
 
+/// A start for `email` from `address`, with `extra` in the body. The
+/// request's id is empty when it was refused.
+async fn start_at(site: &Site, address: &str, email: &str, extra: Value) -> (u16, Value, Started) {
+    let (secret, hash) = secret();
+    let mut body = json!({ "client_id": CLIENT, "email": email, "secret_hash": hash });
+    for (key, value) in extra.as_object().unwrap() {
+        body[key] = value.clone();
+    }
+    let (status, answer) = post_json_at(site, address, "/auth/email/start", &body).await;
+    let id = answer["request_id"].as_str().unwrap_or_default().to_owned();
+    (status, answer, Started { id, secret })
+}
+
+async fn resend_at(site: &Site, address: &str, started: &Started) -> (u16, Value) {
+    let body = json!({ "request_id": started.id, "secret": started.secret });
+    post_json_at(site, address, "/auth/email/resend", &body).await
+}
+
+/// One network gets a share of the codes. Past it every address reads the
+/// same, with an account or without, at start and at resend; another
+/// network goes on.
 #[sqlx::test(migrations = "./migrations")]
-async fn token_less_mail_to_new_addresses_has_its_own_budget(db: PgPool) {
+async fn a_network_gets_its_share_of_the_codes(db: PgPool) {
+    let site = Site::with_mailbox(db);
+    site.person(ANA).await;
+    let mut asked = Vec::new();
+    for n in 0..5 {
+        let email = format!("new{n}@example.test");
+        let (status, answer, started) = start_at(&site, &format!("203.0.113.{n}"), &email, json!({})).await;
+        assert_eq!(status, 200, "{n}: {answer}");
+        asked.push(started);
+    }
+    for email in [ANA, "new5@example.test"] {
+        let (status, answer, _) = start_at(&site, "203.0.113.77", email, json!({})).await;
+        let wait = network_full(status, answer, "in an hour");
+        assert!((3500..=3600).contains(&wait), "{wait}");
+    }
+    expire(&site, &asked[0]).await;
+    let (status, answer) = resend_at(&site, "203.0.113.77", &asked[0]).await;
+    network_full(status, answer, "in an hour");
+    // Those three wrote and mailed nothing, and are counted for the hour's
+    // line.
+    assert_eq!(unchecked_codes(&site.db).await, 5);
+    assert_eq!(site.state.mailer.app_sign_in_mails().len(), 5);
+    assert_eq!(site.state.sign_in_guard.refusals_this_hour().codes_by_network, 3);
+    assert_eq!(start_at(&site, "198.51.100.7", ANA, json!({})).await.0, 200);
+    // A sign-in gives the network the place back.
+    assert_eq!(verify(&site, &asked[1], &last_code(&site, "new1@example.test")).await.0, 200);
+    assert_eq!(start_at(&site, "203.0.113.77", "new5@example.test", json!({})).await.0, 200);
+    let (status, answer, _) = start_at(&site, "203.0.113.77", "new6@example.test", json!({})).await;
+    network_full(status, answer, "in an hour");
+}
+
+/// The share is half of each of the four numbers, and of the unused in an
+/// hour at most `APP_SIGN_IN_UNUSED_CODES_PER_NETWORK`.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_networks_share_follows_the_settings(db: PgPool) {
+    // The caps (every code in an hour and in a day, the unused in an hour
+    // and in a day), the setting, whether each code is used, how many the
+    // network gets, and when it is told to come back.
+    for (caps, per_network, used, served, when) in [
+        ((100, 100, 100, 100), 3, false, 3, "in an hour"),
+        ((100, 100, 4, 100), 10, false, 2, "in an hour"),
+        ((100, 100, 100, 6), 10, false, 3, "in 24 hours"),
+        ((8, 100, 100, 100), 10, true, 4, "in an hour"),
+        ((100, 8, 100, 100), 10, true, 4, "in 24 hours"),
+    ] {
+        for table in ["app_sign_ins", "email_codes"] {
+            sqlx::query(&format!("DELETE FROM {table}")).execute(&db).await.unwrap();
+        }
+        let site = Site::with_config(db.clone(), |config| {
+            let limits = &mut config.sign_in_limits;
+            (limits.app_codes_per_hour, limits.app_codes_per_day) = (caps.0, caps.1);
+            (limits.app_unused_codes_per_hour, limits.app_unused_codes_per_day) = (caps.2, caps.3);
+            limits.app_unused_codes_per_network = per_network;
+        });
+        for n in 0..served {
+            let email = format!("new{n}@example.test");
+            let (status, answer, started) = start_at(&site, "203.0.113.5", &email, json!({})).await;
+            assert_eq!(status, 200, "{caps:?} {n}: {answer}");
+            if used {
+                assert_eq!(verify(&site, &started, &last_code(&site, &email)).await.0, 200, "{caps:?} {n}");
+            }
+        }
+        let (status, answer, _) = start_at(&site, "203.0.113.6", "next@example.test", json!({})).await;
+        network_full(status, answer, when);
+        assert_eq!(start_at(&site, "198.51.100.7", "next@example.test", json!({})).await.0, 200, "{caps:?}");
+    }
+}
+
+/// A sign-in frees every code its network asked for to that address before,
+/// the one that ran out too. A sign-in at the same address from another
+/// network frees nothing here.
+#[sqlx::test(migrations = "./migrations")]
+async fn only_a_networks_own_sign_ins_free_its_places(db: PgPool) {
+    let site = Site::with_mailbox(db);
+    site.person(ANA).await;
+    let (home, away) = ("203.0.113.5", "198.51.100.7");
+    let (_, _, first) = start_at(&site, home, "new0@example.test", json!({})).await;
+    expire(&site, &first).await;
+    assert_eq!(resend_at(&site, home, &first).await.0, 200);
+    for email in ["new1@example.test", "new2@example.test", ANA] {
+        assert_eq!(start_at(&site, home, email, json!({})).await.0, 200, "{email}");
+    }
+    let (status, answer, _) = start_at(&site, home, "next@example.test", json!({})).await;
+    network_full(status, answer, "in an hour");
+    let (_, _, elsewhere) = start_at(&site, away, ANA, json!({})).await;
+    assert_eq!(verify(&site, &elsewhere, &last_code(&site, ANA)).await.0, 200);
+    let (status, answer, _) = start_at(&site, home, "next@example.test", json!({})).await;
+    network_full(status, answer, "in an hour");
+
+    assert_eq!(verify(&site, &first, &last_code(&site, "new0@example.test")).await.0, 200);
+    for email in ["next@example.test", "next1@example.test"] {
+        assert_eq!(start_at(&site, home, email, json!({})).await.0, 200, "{email}");
+    }
+    let (status, answer, _) = start_at(&site, home, "next2@example.test", json!({})).await;
+    network_full(status, answer, "in an hour");
+}
+
+/// The share holds with an app check too, and never a test account with a
+/// fixed code, which takes no place in it.
+#[sqlx::test(migrations = "./migrations")]
+async fn the_share_holds_with_an_app_check_and_not_for_a_fixed_code(db: PgPool) {
+    let site = Site::with_turnstile_mailbox(db, &turnstile().await);
+    reviewer(&site).await;
+    let home = "203.0.113.5";
+    let token = json!({ "turnstile": GOOD_TOKEN });
+    assert_eq!(start_at(&site, home, REVIEWER, json!({})).await.0, 200);
+    for (n, extra) in [json!({}), token.clone(), json!({}), token.clone(), json!({})].into_iter().enumerate() {
+        let (status, answer, _) = start_at(&site, home, &format!("new{n}@example.test"), extra).await;
+        assert_eq!(status, 200, "{n}: {answer}");
+    }
+    for extra in [json!({}), token] {
+        let (status, answer, _) = start_at(&site, home, "next@example.test", extra).await;
+        network_full(status, answer, "in an hour");
+    }
+    let (status, _, started) = start_at(&site, home, REVIEWER, json!({})).await;
+    assert_eq!(status, 200);
+    expire(&site, &started).await;
+    assert_eq!(resend_at(&site, home, &started).await.0, 200);
+    assert_eq!(verify(&site, &started, "481516").await.0, 200);
+}
+
+/// With a cap and the network's share both reached, the answer is the one
+/// that holds longer.
+#[sqlx::test(migrations = "./migrations")]
+async fn of_a_cap_and_a_networks_share_the_longer_wait_is_told(db: PgPool) {
+    let home = "203.0.113.5";
+    let site = Site::with_config(db, |config| {
+        config.sign_in_limits.app_unused_codes_per_hour = 4;
+        config.sign_in_limits.app_unused_codes_per_day = 12;
+    });
+    // The network's six codes of the day, half of twelve: two an hour, the
+    // first two six hours ago.
+    for n in 0..6 {
+        let (status, answer, _) = start_at(&site, home, &format!("new{n}@example.test"), json!({})).await;
+        assert_eq!(status, 200, "{n}: {answer}");
+        if n % 2 == 1 {
+            sqlx::query("UPDATE email_codes SET created_at = created_at - interval '2 hours'")
+                .execute(&site.db)
+                .await
+                .unwrap();
+        }
+    }
+    // The four codes of the hour for everybody, from two other networks.
+    for (n, address) in ["198.51.100.7", "198.51.100.7", "192.0.2.7", "192.0.2.7"].into_iter().enumerate() {
+        let (status, answer, _) = start_at(&site, address, &format!("other{n}@example.test"), json!({})).await;
+        assert_eq!(status, 200, "{n}: {answer}");
+    }
+    let (status, answer, _) = start_at(&site, home, "next@example.test", json!({})).await;
+    network_full(status, answer, "in 18 hours");
+    let (status, answer, _) = start_at(&site, "203.0.114.5", "next@example.test", json!({})).await;
+    cannot_send(status, answer, "in an hour");
+
+    // The other way round: the network's one code of the hour, and the four
+    // of the day for everybody.
+    sqlx::query("DELETE FROM app_sign_ins").execute(&site.db).await.unwrap();
+    sqlx::query("DELETE FROM email_codes").execute(&site.db).await.unwrap();
+    let site = Site::with_config(site.db.clone(), |config| {
+        config.sign_in_limits.app_unused_codes_per_network = 1;
+        config.sign_in_limits.app_unused_codes_per_day = 4;
+    });
+    for (n, address) in [home, "198.51.100.7", "192.0.2.7", "203.0.114.5"].into_iter().enumerate() {
+        let (status, answer, _) = start_at(&site, address, &format!("new{n}@example.test"), json!({})).await;
+        assert_eq!(status, 200, "{n}: {answer}");
+    }
+    let (status, answer, _) = start_at(&site, home, "next@example.test", json!({})).await;
+    cannot_send(status, answer, "in 24 hours");
+}
+
+/// Several starts at once from one network with one place left in its
+/// share: one is served.
+#[sqlx::test(migrations = "./migrations")]
+async fn starts_at_once_for_a_networks_last_place_mail_one(db: PgPool) {
+    let site = Site::with_mailbox(db);
+    for n in 0..4 {
+        let (status, answer, _) = start_at(&site, "203.0.113.5", &format!("new{n}@example.test"), json!({})).await;
+        assert_eq!(status, 200, "{n}: {answer}");
+    }
+    let answers = futures_util::future::join_all(
+        ["a@example.test", "b@example.test", "c@example.test", "d@example.test"]
+            .map(|email| start_at(&site, "203.0.113.5", email, json!({}))),
+    )
+    .await;
+    let (served, refused): (Vec<_>, Vec<_>) = answers.into_iter().partition(|(status, _, _)| *status == 200);
+    assert_eq!((served.len(), refused.len()), (1, 3));
+    for (status, answer, _) in refused {
+        network_full(status, answer, "in an hour");
+    }
+    assert_eq!(site.state.mailer.app_sign_in_mails().len(), 5);
+}
+
+/// Refusals by a network's share count with the network limits' others:
+/// once there are many, staff are mailed how many.
+#[sqlx::test(migrations = "./migrations")]
+async fn many_refusals_by_a_networks_share_mail_staff(db: PgPool) {
+    let site = Site::with_config(db, |config| {
+        config.sign_in_limits.app_unused_codes_per_network = 1;
+        config.sign_in_limits.refusals_alert_at = 2;
+    });
+    assert_eq!(start_at(&site, "203.0.113.5", "new0@example.test", json!({})).await.0, 200);
+    for n in 1..3 {
+        let (status, answer, _) = start_at(&site, "203.0.113.5", &format!("new{n}@example.test"), json!({})).await;
+        network_full(status, answer, "in an hour");
+    }
+    let notices = notices_settle(&site, 1).await;
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert_eq!((notices[0].to.as_str(), notices[0].subject.as_str()), (STAFF, MANY_REFUSED));
+    let text = &notices[0].text;
+    assert!(text.contains("2 because their network had its share of the codes"), "{text}");
+    assert!(text.contains("at most 1 unused an hour"), "{text}");
+    assert!(!text.contains("203.0.113") && !text.contains("example.test"), "{text}");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn unused_codes_without_an_app_check_have_a_budget_of_their_own(db: PgPool) {
     let site = Site::with_turnstile_mailbox(db, &turnstile().await);
     for n in 0..10 {
         let (status, answer, _) = start_with(&site, &format!("new{n}@example.test"), json!({})).await;
         assert_eq!(status, 200, "{n}: {answer}");
     }
     assert_eq!(site.state.mailer.app_sign_in_mails().len(), 10);
-    // Over it: answered the same, nothing mailed.
+    // Over it: nothing is mailed, and the answer says so.
     let (status, answer, _) = start_with(&site, "new10@example.test", json!({})).await;
-    assert_eq!(status, 200);
-    assert!(answer["request_id"].is_string());
+    let wait = cannot_send(status, answer, "in an hour");
+    assert!((3500..=3600).contains(&wait), "{wait}");
     assert_eq!(site.state.mailer.app_sign_in_mails().len(), 10);
     // The web's own budget is untouched: the sign-in form mails a new
     // address, and so does the app with a good token.
@@ -772,22 +1239,14 @@ async fn an_install_is_held_only_while_its_code_can_be_used(db: PgPool) {
     let (status, answer, _) = start_from(&site, ANA, PHONE).await;
     assert_eq!(status, 200, "{answer}");
 
-    // No code was mailed (the new-address budget is used up): held all the
-    // same, as for an address whose code was mailed.
-    for n in 0..10 {
-        sqlx::query(
-            "INSERT INTO email_codes (email, code_hash, expires_at, purpose, unchecked)
-             VALUES ($1, decode('00', 'hex'), now() + interval '5 minutes', 'app_sign_in', true)",
-        )
-        .bind(format!("used{n}@example.test"))
-        .execute(&site.db)
-        .await
-        .unwrap();
-    }
+    // Refused at a cap, there is no code, so nothing holds the install:
+    // the next start reads the same, not that a code was sent already.
+    unchecked(&site.db, 20, "1 minute").await;
     let mails = site.state.mailer.app_sign_in_mails().len();
-    assert_eq!(start_from(&site, "bea@example.test", PHONE).await.0, 200);
-    let (status, answer, _) = start_from(&site, "bea@example.test", PHONE).await;
-    assert_eq!((status, answer["error"].as_str()), (429, Some("code_already_sent")), "{answer}");
+    for _ in 0..2 {
+        let (status, answer, _) = start_from(&site, "bea@example.test", PHONE).await;
+        cannot_send(status, answer, "in an hour");
+    }
     assert_eq!(site.state.mailer.app_sign_in_mails().len(), mails);
 }
 
@@ -801,15 +1260,51 @@ async fn and_fifty_a_day_with_one_alert_to_staff_at_twenty_five(db: PgPool) {
     let notices = site.state.mailer.notices();
     assert_eq!(notices.len(), 1);
     assert_eq!(notices[0].to, STAFF);
-    assert!(notices[0].text.contains("25 in-app sign-in requests"), "{}", notices[0].text);
+    assert!(notices[0].text.contains("25 codes were mailed to the apps"), "{}", notices[0].text);
     start(&site, "c@example.test").await;
     assert_eq!(site.state.mailer.notices().len(), 1, "once a day");
 
+    // At the cap, everybody waits until the oldest of the fifty is a day
+    // old, and staff are told once more.
     unchecked(&site.db, 24, "3 hours").await;
-    let (status, answer, _) = start_with(&site, "d@example.test", json!({})).await;
-    assert_eq!((status, answer["error"].as_str()), (429, Some("too_many_requests")));
-    let wait = answer["retry_after"].as_i64().unwrap();
-    assert!(wait > 20 * 3600, "{wait}");
+    for _ in 0..2 {
+        let (status, answer, _) = start_with(&site, "d@example.test", json!({})).await;
+        let wait = cannot_send(status, answer, "in 21 hours");
+        assert!((21 * 3600 - 100..=21 * 3600).contains(&wait), "{wait}");
+    }
+    let notices = notices_settle(&site, 2).await;
+    assert_eq!(notices.len(), 2, "once a day: {notices:?}");
+    assert_eq!(notices[1].to, STAFF);
+    assert!(notices[1].subject.contains("the codes are at a limit"), "{}", notices[1].subject);
+    for part in [
+        "20 codes an hour and 50 a day",
+        "10 an hour and 30 a day that nobody used",
+        "APP_SIGN_IN_CODES_PER_DAY",
+        "APP_SIGN_IN_UNUSED_CODES_PER_DAY",
+    ] {
+        assert!(notices[1].text.contains(part), "{part}: {}", notices[1].text);
+    }
+}
+
+/// With more codes a day, staff are told at half of those, with the
+/// deployment's own numbers.
+#[sqlx::test(migrations = "./migrations")]
+async fn staff_are_told_at_half_of_the_days_codes_whatever_they_are(db: PgPool) {
+    let site = Site::with_config(db, |config| config.sign_in_limits.app_codes_per_day = 800);
+    unchecked(&site.db, 398, "2 hours").await;
+    start(&site, "a@example.test").await;
+    assert!(site.state.mailer.notices().is_empty());
+    start(&site, "b@example.test").await;
+    let notices = site.state.mailer.notices();
+    assert_eq!(notices.len(), 1);
+    for part in [
+        "400 codes were mailed to the apps",
+        "20 codes an hour and 800 a day",
+        "10 an hour and 30 a day that nobody used",
+        "APP_SIGN_IN_UNUSED_CODES_PER_DAY",
+    ] {
+        assert!(notices[0].text.contains(part), "{part}: {}", notices[0].text);
+    }
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -817,7 +1312,7 @@ async fn a_good_token_skips_the_cap_and_a_bad_one_is_refused(db: PgPool) {
     let site = Site::with_turnstile_mailbox(db, &turnstile().await);
     unchecked(&site.db, 20, "1 minute").await;
     let (status, answer, _) = start_with(&site, ANA, json!({})).await;
-    assert_eq!((status, answer["error"].as_str()), (429, Some("too_many_requests")));
+    cannot_send(status, answer, "in an hour");
     let (status, answer, _) = start_with(&site, ANA, json!({ "turnstile": "a-script" })).await;
     assert_eq!((status, answer["error"].as_str()), (403, Some("turnstile_failed")));
     // A token from the sign-in form's widget, or from another host, is not
@@ -837,12 +1332,35 @@ async fn a_good_token_skips_the_cap_and_a_bad_one_is_refused(db: PgPool) {
     let (status, answer) = read(post_json(&site, "/auth/email/resend", &body).await).await;
     assert_eq!((status, answer["error"].as_str()), (403, Some("turnstile_failed")));
     let (status, answer) = resend(&site, &started).await;
-    assert_eq!((status, answer["error"].as_str()), (429, Some("too_many_requests")));
-    expire(&site, &started).await;
+    cannot_send(status, answer, "in an hour");
+    // The refusal left the request as it was.
     let body = json!({ "request_id": started.id, "secret": started.secret, "turnstile": GOOD_TOKEN });
     let (status, _) = read(post_json(&site, "/auth/email/resend", &body).await).await;
     assert_eq!(status, 200);
     assert_eq!(verify(&site, &started, &last_code(&site, ANA)).await.0, 200);
+}
+
+/// With an app check a request is held to the web's limit. While that is
+/// reached nobody is mailed a code, with an account or without; it is
+/// counted as the web's, and staff read which limit it is.
+#[sqlx::test(migrations = "./migrations")]
+async fn with_an_app_check_the_webs_limit_refuses_alike_and_is_counted_as_the_webs(db: PgPool) {
+    let site = Site::with_turnstile_mailbox(db, &turnstile().await);
+    site.person(ANA).await;
+    checked_unused(&site.db, 20, "1 minute").await;
+    for email in [ANA, "new@example.test"] {
+        let (status, answer, _) = start_with(&site, email, json!({ "turnstile": GOOD_TOKEN })).await;
+        cannot_send(status, answer, "in an hour");
+    }
+    assert!(site.state.mailer.app_sign_in_mails().is_empty());
+    let counts = site.state.sign_in_guard.refusals_this_hour();
+    assert_eq!((counts.starts_by_cap, counts.web_by_cap), (0, 2));
+    let notices = notices_settle(&site, 1).await;
+    assert_eq!(notices.len(), 1, "once a day: {notices:?}");
+    assert_eq!(notices[0].subject, "Web sign-in: the unused codes are at their limit, new addresses get none");
+    assert!(notices[0].text.contains("An app that sends an app check"), "{}", notices[0].text);
+    // Without one the apps' own caps count, which have room.
+    assert_eq!(start_with(&site, ANA, json!({})).await.0, 200);
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -850,7 +1368,7 @@ async fn without_turnstile_keys_a_token_is_ignored_and_the_cap_holds(db: PgPool)
     let site = Site::with_mailbox(db);
     unchecked(&site.db, 20, "1 minute").await;
     let (status, answer, _) = start_with(&site, ANA, json!({ "turnstile": GOOD_TOKEN })).await;
-    assert_eq!((status, answer["error"].as_str()), (429, Some("too_many_requests")));
+    cannot_send(status, answer, "in an hour");
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -999,7 +1517,7 @@ async fn the_grant_keeps_the_install_and_platform_the_request_named(db: PgPool) 
 }
 
 /// A code that is surely not the request's: one whose hash differs from
-/// the stored one (an unmailed code's digits are known to nobody).
+/// the stored one.
 async fn wrong_code(site: &Site, started: &Started) -> String {
     let (email, hash): (String, Vec<u8>) = sqlx::query_as(
         "SELECT c.email, c.code_hash FROM app_sign_ins r JOIN email_codes c ON c.id = r.code_id WHERE r.id = $1::uuid",
@@ -1023,27 +1541,58 @@ fn without_ids(mut answer: Value) -> Value {
     answer
 }
 
-/// An address with an account and one without, whose budget of mail is
-/// full so its code is not mailed, are answered the same at every step:
-/// the hold on the install, the wrong codes, a start again, the sixth start
-/// in the hour.
+/// While either cap is reached, an address with an account and one without
+/// are answered the same at a start and at a resend, the wait included, and
+/// nothing is written or mailed for either.
 #[sqlx::test(migrations = "./migrations")]
-async fn a_start_that_could_not_mail_answers_and_behaves_as_one_that_did(db: PgPool) {
+async fn a_reached_cap_answers_an_address_with_an_account_and_one_without_alike(db: PgPool) {
     let site = Site::with_mailbox(db);
+    let both = ["known@example.test", "unknown@example.test"];
+    site.person(both[0]).await;
+    let mut asked = Vec::new();
+    for email in both {
+        let started = start(&site, email).await;
+        expire(&site, &started).await;
+        asked.push(started);
+    }
+    let written =
+        "SELECT (SELECT count(*) FROM email_codes) + (SELECT count(*) FROM app_sign_ins WHERE used_at IS NULL)";
+    for unused in [false, true] {
+        // The two codes above and these are as many as the cap allows.
+        if unused {
+            unchecked_unused(&site.db, 8, "1 minute").await;
+        } else {
+            unchecked(&site.db, 18, "1 minute").await;
+        }
+        let before = count(&site.db, written).await;
+        let mut waits = Vec::new();
+        for (email, started) in both.into_iter().zip(&asked) {
+            let (status, answer, _) = start_with(&site, email, json!({})).await;
+            waits.push(cannot_send(status, answer, "in an hour"));
+            let (status, answer) = resend(&site, started).await;
+            waits.push(cannot_send(status, answer, "in an hour"));
+        }
+        let (shortest, longest) = (waits.iter().min().unwrap(), waits.iter().max().unwrap());
+        assert!(longest - shortest <= 5, "{waits:?}");
+        assert_eq!(count(&site.db, written).await, before);
+        assert_eq!(site.state.mailer.app_sign_in_mails().len(), 2);
+        sqlx::query("DELETE FROM email_codes WHERE email LIKE 'filler%'").execute(&site.db).await.unwrap();
+    }
+    // With room again, both go on where they were.
+    for started in &asked {
+        assert_eq!(resend(&site, started).await.0, 200);
+    }
+}
+
+/// An address with an account and one without are answered the same at
+/// every step: the hold on the install, the wrong codes, a start again, the
+/// sixth start in the hour.
+#[sqlx::test(migrations = "./migrations")]
+async fn an_address_without_an_account_is_answered_as_one_with_at_every_step(db: PgPool) {
+    let site = Site::with_config(db, |config| config.sign_in_limits.app_unused_codes_per_hour = 20);
     let known = "known@example.test";
     let unknown = "unknown@example.test";
     site.person(known).await;
-    // The apps' budget for new addresses without an app check is full.
-    for n in 0..10 {
-        sqlx::query(
-            "INSERT INTO email_codes (email, code_hash, expires_at, purpose, unchecked)
-             VALUES ($1, decode('00', 'hex'), now() + interval '5 minutes', 'app_sign_in', true)",
-        )
-        .bind(format!("used{n}@example.test"))
-        .execute(&site.db)
-        .await
-        .unwrap();
-    }
     let both = [(known, "install-known-00001"), (unknown, "install-unknown-0001")];
 
     // The start, and a second one from the same install.
@@ -1092,26 +1641,11 @@ async fn a_start_that_could_not_mail_answers_and_behaves_as_one_that_did(db: PgP
         assert_eq!(answers[0].0, expected, "start {n}: {:?}", answers[0]);
     }
 
-    // The unknown address was mailed nothing; its five codes are real ones,
-    // never mailed, and took no place in any budget of mail.
+    // Each was mailed its five codes.
     let mails = site.state.mailer.app_sign_in_mails();
-    assert_eq!(mails.iter().filter(|mail| mail.to == unknown).count(), 0);
-    assert_eq!(mails.iter().filter(|mail| mail.to == known).count(), 5);
-    let unmailed = count(&site.db, "SELECT count(*) FROM email_codes WHERE NOT mailed").await;
-    assert_eq!(unmailed, 5);
-    let held: Vec<(i32, bool)> =
-        sqlx::query_as("SELECT length(code_hash), link_token_hash IS NULL FROM app_sign_ins r JOIN email_codes c ON c.id = r.code_id WHERE r.email = $1")
-            .bind(unknown)
-            .fetch_all(&site.db)
-            .await
-            .unwrap();
-    assert_eq!(held.len(), 5);
-    assert!(held.iter().all(|row| *row == (32, true)), "{held:?}");
-    // The testing cap counts the known address's five mails only.
-    assert_eq!(
-        count(&site.db, "SELECT count(*) FROM email_codes WHERE unchecked AND mailed AND email NOT LIKE 'used%'").await,
-        5
-    );
+    for email in [known, unknown] {
+        assert_eq!(mails.iter().filter(|mail| mail.to == email).count(), 5, "{email}");
+    }
 }
 
 /// The 201st try at start or resend from one network in an hour is refused,
@@ -1203,14 +1737,15 @@ async fn with_every_place_taken_a_start_is_busy_and_holds_no_connection(db: PgPo
     assert_eq!(resend(&site, &started).await.0, 200);
 }
 
-/// The advisory lock of the testing cap ([`UNCHECKED_LOCK`] in the code).
+/// The advisory lock of the cap on codes without an app check
+/// ([`UNCHECKED_LOCK`] in the code).
 const UNCHECKED_LOCK: i64 = 0x6275_7769_7a02;
 
-/// A full testing cap refuses at once, without its lock: here another
+/// A cap that is reached refuses at once, without its lock: here another
 /// connection holds it. A start that must take the lock waits at most
 /// three seconds for it, then is `503 busy`.
 #[sqlx::test(migrations = "./migrations")]
-async fn a_full_testing_cap_refuses_without_waiting_for_its_lock(db: PgPool) {
+async fn a_reached_cap_refuses_without_waiting_for_its_lock(db: PgPool) {
     let site = Site::with_mailbox(db);
     site.person(ANA).await;
     let mut holder = site.db.begin().await.unwrap();
@@ -1219,12 +1754,12 @@ async fn a_full_testing_cap_refuses_without_waiting_for_its_lock(db: PgPool) {
     unchecked(&site.db, 20, "1 minute").await;
     let began = Instant::now();
     let (status, answer, _) = start_with(&site, ANA, json!({})).await;
-    assert_eq!((status, answer["error"].as_str()), (429, Some("too_many_requests")), "{answer}");
+    cannot_send(status, answer, "in an hour");
     assert!(began.elapsed() < Duration::from_secs(1), "{:?}", began.elapsed());
 
     // Room in the cap: the code must be added under the lock, which is not
     // had in time.
-    sqlx::query("DELETE FROM email_codes WHERE email = 'filler@example.test'").execute(&site.db).await.unwrap();
+    sqlx::query("DELETE FROM email_codes WHERE email LIKE 'filler%'").execute(&site.db).await.unwrap();
     let began = Instant::now();
     let (status, answer, _) = start_with(&site, ANA, json!({})).await;
     assert_eq!((status, answer["error"].as_str()), (503, Some("busy")), "{answer}");
@@ -1557,7 +2092,7 @@ async fn after_a_mail_failure_nothing_is_left_and_the_install_starts_again(db: P
     let site = Site::with_mailbox(db);
     site.state.mailer.fail_app_codes(true);
     let (status, answer, _) = start_from(&site, ANA, PHONE).await;
-    assert_eq!((status, answer["error"].as_str()), (502, Some("mail_failed")));
+    assert_eq!((status, answer["error"].as_str()), (503, Some("mail_failed")));
     assert_eq!(count(&site.db, "SELECT count(*) FROM app_sign_ins").await, 0);
     assert_eq!(count(&site.db, "SELECT count(*) FROM email_codes").await, 0);
     site.state.mailer.fail_app_codes(false);
@@ -1567,7 +2102,7 @@ async fn after_a_mail_failure_nothing_is_left_and_the_install_starts_again(db: P
     expire(&site, &started).await;
     site.state.mailer.fail_app_codes(true);
     let (status, answer) = resend(&site, &started).await;
-    assert_eq!((status, answer["error"].as_str()), (502, Some("mail_failed")));
+    assert_eq!((status, answer["error"].as_str()), (503, Some("mail_failed")));
     assert_eq!(count(&site.db, "SELECT count(*) FROM app_sign_ins").await, 0);
     assert_eq!(count(&site.db, "SELECT count(*) FROM email_codes").await, 1, "the first, expired code only");
     site.state.mailer.fail_app_codes(false);
@@ -1600,7 +2135,7 @@ async fn when_taking_back_fails_the_request_is_ended_and_mail_failed_answered(db
     refuse_on_app_sign_ins(&site.db, "DELETE").await;
     site.state.mailer.fail_app_codes(true);
     let (status, answer, _) = start_from(&site, ANA, PHONE).await;
-    assert_eq!((status, answer["error"].as_str()), (502, Some("mail_failed")), "{answer}");
+    assert_eq!((status, answer["error"].as_str()), (503, Some("mail_failed")), "{answer}");
     assert_eq!(count(&site.db, "SELECT count(*) FROM app_sign_ins WHERE used_at IS NOT NULL").await, 1);
     assert_eq!(count(&site.db, "SELECT count(*) FROM app_sign_ins WHERE used_at IS NULL").await, 0);
     site.state.mailer.fail_app_codes(false);
@@ -1610,7 +2145,7 @@ async fn when_taking_back_fails_the_request_is_ended_and_mail_failed_answered(db
     refuse_on_app_sign_ins(&site.db, "UPDATE").await;
     site.state.mailer.fail_app_codes(true);
     let (status, answer, _) = start_from(&site, ANA, LAPTOP).await;
-    assert_eq!((status, answer["error"].as_str()), (502, Some("mail_failed")), "{answer}");
+    assert_eq!((status, answer["error"].as_str()), (503, Some("mail_failed")), "{answer}");
 }
 
 /// Makes every `op` (`DELETE`, `UPDATE`) on `app_sign_ins` wait for the
@@ -1654,7 +2189,7 @@ async fn taking_back_waits_for_a_lock_at_most_three_seconds_in_a_place(db: PgPoo
     };
     let ((status, answer, _), free) = tokio::join!(starting, meanwhile);
     let took = began.elapsed();
-    assert_eq!((status, answer["error"].as_str()), (502, Some("mail_failed")), "{answer}");
+    assert_eq!((status, answer["error"].as_str()), (503, Some("mail_failed")), "{answer}");
     assert_eq!(free, 3, "the take-back runs in a place");
     assert!(took >= Duration::from_millis(5800) && took < Duration::from_secs(10), "{took:?}");
     assert_eq!(site.state.app_sign_in_slots.available_permits(), 4);
@@ -1672,7 +2207,7 @@ async fn taking_back_waits_for_a_lock_at_most_three_seconds_in_a_place(db: PgPoo
     let mut holder = site.db.begin().await.unwrap();
     sqlx::query("SELECT pg_advisory_xact_lock($1)").bind(HELD).execute(&mut *holder).await.unwrap();
     let (status, _, _) = start_from(&site, ANA, LAPTOP).await;
-    assert_eq!(status, 502);
+    assert_eq!(status, 503);
     holder.rollback().await.unwrap();
     assert_eq!(notices_settle(&site, 2).await.len(), 1);
 }
@@ -1737,7 +2272,7 @@ async fn taking_back_waits_for_a_connection_at_most_three_seconds(db: PgPool) {
     };
     let ((status, answer, _), connections) = tokio::join!(starting, take_the_pool);
     let took = began.elapsed();
-    assert_eq!((status, answer["error"].as_str()), (502, Some("mail_failed")), "{answer}");
+    assert_eq!((status, answer["error"].as_str()), (503, Some("mail_failed")), "{answer}");
     assert!(took >= Duration::from_millis(5800) && took < Duration::from_secs(10), "{took:?}");
     assert_eq!(site.state.app_sign_in_slots.available_permits(), 4);
     drop(connections);
@@ -1749,6 +2284,9 @@ async fn taking_back_waits_for_a_connection_at_most_three_seconds(db: PgPool) {
     assert!(notices[0].text.contains("could be neither taken back nor ended"), "{}", notices[0].text);
     assert!(!notices[0].text.contains(ANA));
 }
+
+/// The subject of the staff mail about many refusals by the network limits.
+const MANY_REFUSED: &str = "Sign-in: many tries refused by the network limits this hour";
 
 /// The limits come from the settings: with 2 starts and 3 verify tries a
 /// network and an alert at 4 refusals, the third start is refused, and
@@ -1778,7 +2316,7 @@ async fn set_limits_hold_and_many_refusals_mail_staff_once(db: PgPool) {
     let notices = notices_settle(&site, 1).await;
     assert_eq!(notices.len(), 1, "{notices:?}");
     assert_eq!(notices[0].to, STAFF);
-    assert_eq!(notices[0].subject, "Sign-in: many tries refused by the network limits this hour");
+    assert_eq!(notices[0].subject, MANY_REFUSED);
     assert!(notices[0].text.starts_with("4 sign-in tries were refused this hour."), "{}", notices[0].text);
     assert!(notices[0].text.contains("2 by their network's limit of 2 an hour"), "{}", notices[0].text);
     assert!(!notices[0].text.contains("203.0.113"), "no network in the mail");

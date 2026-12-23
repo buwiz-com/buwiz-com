@@ -9,9 +9,10 @@
 //!
 //! All three take JSON; the web's form posts to the first two paths stay
 //! the web's ([`crate::account::web`] tells them apart by content type).
-//! Each request has its own code ([`accounts::issue_code_as`], purpose
-//! `app_sign_in`), which works with that request only, under the web's
-//! limits and counters. A request belongs to the device that made it: the
+//! Each request has its own code ([`accounts::plan_code`], purpose
+//! `app_sign_in`), which works with that request only, under the address's
+//! five codes an hour, which the web shares, and the caps on codes to every
+//! address together. A request belongs to the device that made it: the
 //! app makes a secret, sends only its SHA-256 at the start, and must show
 //! the secret itself to resend or verify. A code lasts
 //! `APP_SIGN_IN_MINUTES` (5), and no new one is mailed for the request,
@@ -45,7 +46,8 @@ use sha2::{Digest, Sha256};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-use crate::account::accounts::{self, CODE_ATTEMPTS, CodeError, IssuedCode, NewAddressBudget, Planned, Purpose, Tried};
+use crate::account::accounts::{self, CODE_ATTEMPTS, CodeError, IssuedCode, NewAddressBudget, Purpose, Tried};
+use crate::account::guard::{Capped, SignInLimits};
 use crate::account::mail::AppCodeWords;
 use crate::account::oauth::{self, SCOPE_APP};
 use crate::account::roles;
@@ -58,15 +60,12 @@ const RESEND_WITHIN: time::Duration = time::Duration::hours(1);
 /// The largest body these endpoints read.
 const BODY_LIMIT: usize = 16 * 1024;
 
-/// The testing cap: requests without an app check (a Turnstile token),
-/// across every address, in an hour and in a day. Above the web's own
-/// limits, which every request passes either way.
-const UNCHECKED_PER_HOUR: i64 = 20;
-const UNCHECKED_PER_DAY: i64 = 50;
-/// Staff are mailed once a day when this many unchecked requests came in
-/// a day.
-const UNCHECKED_ALERT_AT: i64 = 25;
-/// The advisory lock the cap is counted and added under, so two requests
+/// The codes mailed without an app check (a Turnstile token), as
+/// [`accounts::cap_wait`] picks them. How many every address together may
+/// have in an hour and in a day are settings
+/// ([`SignInLimits::app_codes_per_hour`], [`SignInLimits::app_codes_per_day`]).
+const UNCHECKED_CODES: &str = "c.unchecked";
+/// The advisory lock both caps are counted and added under, so two requests
 /// at once cannot both take the last place.
 const UNCHECKED_LOCK: i64 = 0x6275_7769_7a02;
 /// How long a refusal by a per-hour limit asks to wait, when the wait is
@@ -92,8 +91,8 @@ const BUSY_RETRY_S: i64 = 5;
 
 /// Reserved: the refusal of a request without a Turnstile token from a
 /// platform that requires one (`403`). Not used yet: every platform may
-/// still go without, under the testing cap. A platform's 1.0.0 requires
-/// the token (docs/accounts.md, "The app check and the testing cap").
+/// still go without, under the caps of docs/accounts.md, "The app check and
+/// the caps".
 pub const TURNSTILE_REQUIRED: &str = "turnstile_required";
 
 /// Whether a request is for these endpoints rather than the web's forms.
@@ -142,6 +141,42 @@ impl Refusal {
             message: Cow::Borrowed("Too many sign-in codes are being checked right now. Wait, then try again."),
             ..Self::too_many(retry_after)
         }
+    }
+
+    /// `503 mail_failed`: a limit on the codes of many addresses together is
+    /// reached for `wait` more seconds. Nothing was mailed, and `sentence`
+    /// says so, given when to try again; it is the same for every address,
+    /// with an account or without. `mail_failed`, because every version of
+    /// the app shows the sentence that comes with that code (for
+    /// `too_many_requests` it says one of its own, as if the person had
+    /// asked too often).
+    fn not_mailed(wait: i64, sentence: impl FnOnce(&str) -> String) -> Self {
+        let wait = wait.max(1);
+        // Rounded up: never sooner than there is room.
+        let when = match (wait + HOUR_S - 1) / HOUR_S {
+            1 => "in an hour".to_owned(),
+            hours => format!("in {hours} hours"),
+        };
+        Self {
+            message: Cow::Owned(sentence(&when)),
+            retry_after: Some(wait),
+            ..Self::new(StatusCode::SERVICE_UNAVAILABLE, "mail_failed", "")
+        }
+    }
+
+    /// A cap on codes to every address together is reached ([`caps_wait`]).
+    fn cannot_send(wait: i64) -> Self {
+        Self::not_mailed(wait, |when| format!("We can't send a code right now. Please try again {when}."))
+    }
+
+    /// The caller's network had its share of the codes ([`network_wait`]).
+    fn network_full(wait: i64) -> Self {
+        Self::not_mailed(wait, |when| {
+            format!(
+                "Too many codes were asked for from your network. Please try again {when}, or use another internet \
+                 connection."
+            )
+        })
     }
 
     fn internal(error: impl Into<anyhow::Error>) -> Self {
@@ -380,7 +415,7 @@ async fn start_inner(state: &AppState, headers: &HeaderMap, request: Request) ->
 
     // Then the database, in one transaction under the address's lock:
     // every refusal comes before anything is written, and the request is
-    // added with its code (mailed or not), or not at all.
+    // added with its code, or not at all.
     let slot = database_slot(state).await?;
     let mut tx = begin(state).await?;
     accounts::lock_address(&mut tx, &email).await?;
@@ -401,7 +436,7 @@ async fn start_inner(state: &AppState, headers: &HeaderMap, request: Request) ->
             return Err(already_sent(whole_seconds(ends - OffsetDateTime::now_utc())));
         }
     }
-    let ((code_id, code), alert) = code_in(&mut tx, state, &email, checked).await?;
+    let ((code_id, code), alert) = code_in(&mut tx, state, headers, &email, checked, fixed).await?;
     let request_id: Uuid = sqlx::query_scalar(
         "INSERT INTO app_sign_ins
              (email, client_id, secret_hash, intent, platform, install_id, code_id, expires_at)
@@ -439,7 +474,8 @@ fn count_attempt(state: &AppState, headers: &HeaderMap) -> Result<(), Refusal> {
 /// Mails staff, at most once an hour, when the hour's refusals by the
 /// per-network limits and the shared budgets reached the threshold
 /// ([`crate::account::guard::SignInGuard::take_refusal_alert`]). Called
-/// after every count, start's and verify's.
+/// after every count, start's and verify's, and after a refusal by a
+/// network's share of the codes ([`share_used`]).
 pub(crate) fn alert_if_refused_many(state: &AppState) {
     if let Some(counts) = state.sign_in_guard.take_refusal_alert() {
         tokio::spawn(refusal_alert(state.clone(), counts));
@@ -459,8 +495,11 @@ fn refusal_alert_words(
     counts: &crate::account::guard::RefusalCounts,
     limits: &crate::account::guard::SignInLimits,
 ) -> (String, String) {
-    let refused =
-        counts.starts_by_network + counts.starts_by_budget + counts.verifies_by_network + counts.verifies_by_budget;
+    let refused = counts.starts_by_network
+        + counts.starts_by_budget
+        + counts.codes_by_network
+        + counts.verifies_by_network
+        + counts.verifies_by_budget;
     let failed = counts.tokens_by_network + counts.tokens_by_budget;
     let subject = match (refused > 0, failed > 0) {
         (true, true) => "Sign-in: many tries refused, and many failed tries at a token counted, this hour",
@@ -472,17 +511,21 @@ fn refusal_alert_words(
         parts.push(format!(
             "{refused} sign-in tries were refused this hour.\n\n\
              Starts and resends (the apps'): {} by their network's limit of {} an hour, {} by the shared budget of \
-             {} for new networks once 100,000 are counted.\n\
+             {} for new networks once 100,000 are counted, {} because their network had its share of the codes (half \
+             of each number for every address together, and at most {} unused an hour).\n\
              Tries at a code (the apps' and the web form's): {} by their network's limit of {} an hour, {} by the \
              shared budget of {}.\n\n\
              Refusals by a network's limit can be a flood from one network, or many people behind one carrier's \
              or office's network (near a filing deadline). Look at Cloudflare's analytics for the sign-in paths. \
-             To let more through, raise APP_SIGN_IN_STARTS_PER_NETWORK, SIGN_IN_VERIFIES_PER_NETWORK or the \
-             budgets and restart (docs/deploy.md). Refusals by the shared budget mean a flood from many networks.",
+             To let more through, raise APP_SIGN_IN_STARTS_PER_NETWORK, SIGN_IN_VERIFIES_PER_NETWORK, the budgets or, \
+             for the codes, APP_SIGN_IN_UNUSED_CODES_PER_NETWORK and the four numbers for every address together, and \
+             restart (docs/deploy.md). Refusals by the shared budget mean a flood from many networks.",
             counts.starts_by_network,
             limits.starts_per_network,
             counts.starts_by_budget,
             limits.starts_past_full,
+            counts.codes_by_network,
+            limits.of_a_network().app_unused_codes_per_hour,
             counts.verifies_by_network,
             limits.verifies_per_network,
             counts.verifies_by_budget,
@@ -553,8 +596,7 @@ pub(crate) async fn begin_waiting(db: &sqlx::PgPool) -> sqlx::Result<sqlx::Trans
 
 /// Until when a code given for `email` to `install` still works: open,
 /// unexpired, with tries left, on a live request. `None` when there is no
-/// such code (its tries are used up). A code that was not mailed (a
-/// budget was full) holds the install exactly as a mailed one does.
+/// such code (its tries are used up).
 async fn usable_code_until(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     email: &str,
@@ -681,7 +723,7 @@ async fn end(state: &AppState, request_id: Uuid) -> sqlx::Result<()> {
 }
 
 /// What start and resend answer, whether or not the address has an
-/// account, and whether or not its code was mailed.
+/// account.
 fn sent(state: &AppState, request_id: Uuid) -> Response {
     let seconds = ttl(state).whole_seconds();
     answer(json!({
@@ -694,7 +736,7 @@ fn sent(state: &AppState, request_id: Uuid) -> Response {
 
 /// The app check: whether a Turnstile token came and passed. A token
 /// that fails is refused; none (or Turnstile off) is `false`, and the
-/// request then counts towards the testing cap.
+/// request then counts towards the cap on codes without one.
 async fn app_check(state: &AppState, headers: &HeaderMap, turnstile: Option<&str>) -> Result<bool, Refusal> {
     match state.sign_in_guard.app_check(headers, turnstile).await {
         Some(true) => Ok(true),
@@ -705,122 +747,254 @@ async fn app_check(state: &AppState, headers: &HeaderMap, turnstile: Option<&str
     }
 }
 
-/// What a request's code is.
-enum Code {
-    /// A random code, to mail.
-    Mail(String),
-    /// A test account's fixed code: nothing is mailed.
-    Fixed,
-    /// A random code that is not mailed, because a budget of mail was full
-    /// ([`Planned::Busy`]). Everything else about it is as for [`Code::Mail`]:
-    /// its request is answered, held and verified the same way.
-    Unmailed,
-}
-
-/// A code [`code_in`] stored: its row, and what it is.
-type Issued = (Uuid, Code);
+/// A code [`code_in`] stored: its row, and the code to mail, or that it is a
+/// test account's fixed one and nothing is mailed.
+type Issued = (Uuid, IssuedCode);
 
 /// The code, in the caller's transaction under the address's lock: the
-/// testing cap (unless `checked`), then the web's limits per address and
-/// for new addresses ([`accounts::plan_code`]; without an app check, the
-/// apps' own budget for new addresses). A refusal writes nothing. When a
-/// budget of mail is full, a code is stored all the same and not mailed
-/// ([`Code::Unmailed`]), so the answer and everything after it are those
-/// of a mailed code. With the code, the day's count of unchecked codes
-/// when staff are to be told now.
+/// limits on the codes of many addresses together ([`check_room`]), then
+/// the address's own ([`accounts::plan_code`]). A refusal writes nothing.
+///
+/// A limit that is reached refuses every address alike, and nobody looks
+/// whether the address has an account. So the answer is true for everyone,
+/// and tells nothing about who has one. Nothing is mailed to a test account
+/// with a fixed code (`fixed`), so no such limit holds it and it takes no
+/// place in one.
+///
+/// With the code, the day's count of codes without an app check when staff
+/// are to be told now ([`half_used`]).
 async fn code_in(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     state: &AppState,
+    headers: &HeaderMap,
     email: &str,
     checked: bool,
+    fixed: bool,
 ) -> Result<(Issued, Option<i64>), Refusal> {
-    // A full cap refuses here, before any lock but the address's.
-    if !checked {
-        testing_cap(tx, false).await?;
+    // A look first, so a limit that is reached refuses before any lock but
+    // the address's.
+    if !fixed {
+        check_room(tx, state, headers, checked).await?;
     }
-    let budget = if checked { NewAddressBudget::Web } else { NewAddressBudget::Unchecked };
-    let unchecked = !checked;
-    let admins = &state.config.admin_emails;
-    let planned = match accounts::plan_code(tx, email, admins, budget).await {
+    let (hash, code) = match accounts::plan_code(tx, email, &state.config.admin_emails).await {
         Ok(planned) => planned,
         Err(CodeError::TooMany) => return Err(Refusal::too_many(HOUR_S)),
         Err(error) => return Err(Refusal::internal(anyhow::anyhow!(error))),
     };
-    let (hash, code) = match planned {
-        Planned::Code(hash, IssuedCode::Mail(code)) => (hash, Code::Mail(code)),
-        Planned::Code(hash, IssuedCode::Fixed) => (hash, Code::Fixed),
-        Planned::Busy => {
-            tracing::info!("in-app sign-in: a budget of mail is full; a code is stored and not mailed");
-            let hash = accounts::unmailed_code(email);
-            let id = accounts::add_code(tx, email, hash, Purpose::AppSignIn, ttl(state), unchecked, false).await?;
-            return Ok(((id, Code::Unmailed), None));
+    let mailed = matches!(code, IssuedCode::Mail(_));
+    if mailed {
+        // The limits again, under the caps' lock, for the code that takes a
+        // place: the last one may have gone since the look.
+        if checked {
+            NewAddressBudget::Web.lock(tx).await?;
+        } else {
+            sqlx::query("SELECT pg_advisory_xact_lock($1)").bind(UNCHECKED_LOCK).execute(&mut **tx).await?;
         }
-    };
-    // The cap again, under its lock, for the code that takes a place.
-    let day = if checked { None } else { Some(testing_cap(tx, true).await?) };
-    let id = accounts::add_code(tx, email, hash, Purpose::AppSignIn, ttl(state), unchecked, true).await?;
-    let mut alert = None;
-    if let Some(day) = day.map(|day| day + 1)
-        && day >= UNCHECKED_ALERT_AT
-    {
-        let first = sqlx::query(
-            "INSERT INTO app_sign_in_alerts (day) VALUES ((now() AT TIME ZONE 'Asia/Manila')::date)
-             ON CONFLICT DO NOTHING",
-        )
-        .execute(&mut **tx)
-        .await?
-        .rows_affected()
-            == 1;
-        alert = first.then_some(day);
+        check_room(tx, state, headers, checked).await?;
     }
+    let id = accounts::add_code(tx, email, hash, Purpose::AppSignIn, ttl(state), !checked, mailed).await?;
+    if mailed {
+        // Still under the lock, so whoever waits for it finds the code among
+        // its network's.
+        state.sign_in_guard.note_code(headers, id);
+    }
+    let alert = if mailed && !checked { half_used(tx, &state.config.sign_in_limits).await? } else { None };
     Ok(((id, code), alert))
 }
 
-/// The testing cap: codes mailed to the apps without an app check, across
-/// every address, an hour and a day (a code not mailed takes no place).
-/// The day's count so far, or the refusal with how long to wait. With
-/// `locked`, counted under the cap's own lock, held until the caller
-/// commits, so two requests at once cannot both take the last place; the
-/// caller adds its code under it. Without, a first look that takes no lock,
-/// so a full cap refuses without waiting for one.
-async fn testing_cap(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, locked: bool) -> Result<i64, Refusal> {
-    if locked {
-        sqlx::query("SELECT pg_advisory_xact_lock($1)").bind(UNCHECKED_LOCK).execute(&mut **tx).await?;
+/// Refuses a code while a limit on the codes of many addresses together is
+/// reached: a cap on every address ([`caps_wait`]) or the share of the
+/// caller's network ([`network_wait`]). When both are, the one that holds
+/// longer answers, so that nobody is told to come back while the other still
+/// holds.
+async fn check_room(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    state: &AppState,
+    headers: &HeaderMap,
+    checked: bool,
+) -> Result<(), Refusal> {
+    let limits = &state.config.sign_in_limits;
+    let caps = caps_wait(tx, limits, checked).await?;
+    let share = network_wait(tx, limits, &state.sign_in_guard.codes_asked_from(headers)).await?;
+    match (caps, share) {
+        // `None` is less than any wait.
+        (_, Some(wait)) if share > caps => Err(share_used(state, wait)),
+        (Some(wait), _) => Err(capped(state, checked, wait)),
+        _ => Ok(()),
     }
-    let (hour, day, hour_wait, day_wait): (i64, i64, Option<f64>, Option<f64>) = sqlx::query_as(
-        "SELECT count(*) FILTER (WHERE created_at > now() - interval '1 hour'), count(*),
-                extract(epoch FROM min(created_at) FILTER (WHERE created_at > now() - interval '1 hour')
-                                  + interval '1 hour' - now())::float8,
-                extract(epoch FROM min(created_at) + interval '1 day' - now())::float8
-         FROM email_codes WHERE unchecked AND mailed AND created_at > now() - interval '1 day'",
+}
+
+/// How long the caps on codes to every address together hold a request, or
+/// `None` while they have room: the web's budget when it came with an app
+/// check (`checked`), else the apps' two, and of those the longer wait, so
+/// that nobody is told to come back while the other still holds.
+///
+/// The apps' second cap ([`SignInLimits::app_unused_codes_per_hour`],
+/// [`SignInLimits::app_unused_codes_per_day`]) counts the unused codes
+/// ([`accounts::UNUSED`]) of every address, with an account or without: so
+/// what the next request is answered tells nothing about the last one's
+/// address.
+async fn caps_wait(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    limits: &SignInLimits,
+    checked: bool,
+) -> sqlx::Result<Option<i64>> {
+    if checked {
+        return accounts::new_address_wait(tx, NewAddressBudget::Web).await;
+    }
+    let every =
+        accounts::cap_wait(tx, None, UNCHECKED_CODES, limits.app_codes_per_hour, limits.app_codes_per_day).await?;
+    let unused_codes = format!("{UNCHECKED_CODES} AND {}", accounts::UNUSED);
+    let unused =
+        accounts::cap_wait(tx, None, &unused_codes, limits.app_unused_codes_per_hour, limits.app_unused_codes_per_day)
+            .await?;
+    Ok(every.max(unused))
+}
+
+/// How long the caller's network has its share of the apps' codes
+/// ([`SignInLimits::of_a_network`]), or `None` while it may have more;
+/// with an app check or without, the same. `asked` are the codes it asked
+/// for ([`crate::account::guard::SignInGuard::codes_asked_from`]). Among the
+/// unused ones only a sign-in with one of them frees places, so the answer
+/// tells nothing about who signs in from elsewhere.
+async fn network_wait(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    limits: &SignInLimits,
+    asked: &[Uuid],
+) -> sqlx::Result<Option<i64>> {
+    if asked.is_empty() {
+        return Ok(None);
+    }
+    let share = limits.of_a_network();
+    let every = accounts::cap_wait(tx, Some(asked), "true", share.app_codes_per_hour, share.app_codes_per_day).await?;
+    let unused = accounts::cap_wait(
+        tx,
+        Some(asked),
+        accounts::UNUSED,
+        share.app_unused_codes_per_hour,
+        share.app_unused_codes_per_day,
     )
+    .await?;
+    Ok(every.max(unused))
+}
+
+/// The day's count of codes without an app check, the one just added among
+/// them, once it has reached half of the day's cap: for the staff mail,
+/// once a (Manila) day.
+async fn half_used(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, limits: &SignInLimits) -> sqlx::Result<Option<i64>> {
+    let day: i64 = sqlx::query_scalar(&format!(
+        "SELECT count(*) FROM email_codes c
+         WHERE c.created_at > now() - interval '1 day' AND c.mailed AND {UNCHECKED_CODES}"
+    ))
     .fetch_one(&mut **tx)
     .await?;
-    let wait = |seconds: Option<f64>| seconds.map_or(HOUR_S, |seconds| seconds.ceil() as i64);
-    if day >= UNCHECKED_PER_DAY {
-        tracing::warn!(day, "in-app sign-in: the day's codes without an app check are at the cap");
-        return Err(Refusal::too_many(wait(day_wait)));
+    if day < i64::from(limits.app_codes_per_day / 2).max(1) {
+        return Ok(None);
     }
-    if hour >= UNCHECKED_PER_HOUR {
-        tracing::warn!(hour, "in-app sign-in: the hour's codes without an app check are at the cap");
-        return Err(Refusal::too_many(wait(hour_wait)));
+    let first = sqlx::query(
+        "INSERT INTO app_sign_in_alerts (day) VALUES ((now() AT TIME ZONE 'Asia/Manila')::date)
+         ON CONFLICT DO NOTHING",
+    )
+    .execute(&mut **tx)
+    .await?
+    .rows_affected()
+        == 1;
+    Ok(first.then_some(day))
+}
+
+/// Refuses a start or resend because a cap on codes to every address
+/// together is reached, for `wait` more seconds: the web's budget when it
+/// came with an app check (`checked`), else one of the apps' own. Counted,
+/// and staff are told ([`note_capped`]).
+fn capped(state: &AppState, checked: bool, wait: i64) -> Refusal {
+    tracing::warn!(
+        wait,
+        checked,
+        "in-app sign-in: the codes to every address together are at a cap; nothing is mailed"
+    );
+    note_capped(state, if checked { Capped::Web } else { Capped::App });
+    Refusal::cannot_send(wait)
+}
+
+/// Refuses a start or resend because its network had its share of the codes,
+/// for `wait` more seconds. Counted with the other refusals by a network's
+/// limit, for the hourly log line and the staff alert; the network is named
+/// nowhere.
+fn share_used(state: &AppState, wait: i64) -> Refusal {
+    tracing::warn!(wait, "in-app sign-in: a network had its share of the codes; nothing is mailed");
+    state.sign_in_guard.note_share_used();
+    alert_if_refused_many(state);
+    Refusal::network_full(wait)
+}
+
+/// Counts a code that a cap on codes to every address together stopped, for
+/// the hourly log line, and mails staff about it, at most once a day for the
+/// apps' caps and once for the web's.
+pub(crate) fn note_capped(state: &AppState, by: Capped) {
+    state.sign_in_guard.note_capped(by);
+    if state.sign_in_guard.take_capped_alert(by) {
+        tokio::spawn(capped_alert(state.clone(), by));
     }
-    Ok(day)
+}
+
+async fn capped_alert(state: AppState, by: Capped) {
+    let (subject, text) = capped_alert_words(by, &state.config.sign_in_limits);
+    mail_staff(&state, subject, &text).await;
+}
+
+/// The subject and text of the staff mail that a cap is reached.
+fn capped_alert_words(by: Capped, limits: &SignInLimits) -> (&'static str, String) {
+    let (subject, first) = match by {
+        Capped::App => (
+            "In-app sign-in: the codes are at a limit, and people are told to try again later",
+            format!(
+                "The codes mailed to the apps are at a limit for all people together, so nobody is mailed one until \
+                 there is room. The app says so, and when to try again. Test accounts with a fixed code still sign \
+                 in.\n\n\
+                 The limits are {} codes an hour and {} a day; of those, {} an hour and {} a day that nobody used. Once \
+                 somebody signs in, the codes their address was sent before are not counted among the second any \
+                 more.\n\n\
+                 If these are people signing up, raise APP_SIGN_IN_CODES_PER_HOUR, APP_SIGN_IN_CODES_PER_DAY, \
+                 APP_SIGN_IN_UNUSED_CODES_PER_HOUR and APP_SIGN_IN_UNUSED_CODES_PER_DAY, as far as the mail \
+                 service's plan goes, and restart (docs/deploy.md). If nobody finishes, it is a flood: leave them.",
+                limits.app_codes_per_hour,
+                limits.app_codes_per_day,
+                limits.app_unused_codes_per_hour,
+                limits.app_unused_codes_per_day,
+            ),
+        ),
+        Capped::Web => (
+            "Web sign-in: the unused codes are at their limit, new addresses get none",
+            format!(
+                "The website's codes that nobody used are at their limit ({} an hour, {} a day), so an address \
+                 without an account is mailed none until there is room. The code page says so. People who have an \
+                 account are mailed theirs as ever.\n\n\
+                 An app that sends an app check (Turnstile) is held to the same limit: while it is reached the app \
+                 says that no code can be sent right now, whoever asks.",
+                accounts::NEW_ADDRESS_CODES_PER_HOUR,
+                accounts::NEW_ADDRESS_CODES_PER_DAY,
+            ),
+        ),
+    };
+    let last = "This is mailed at most once a day, unless the server restarts. The log has one line an hour with how \
+                many codes were stopped.";
+    (subject, format!("{first}\n\n{last}"))
 }
 
 /// Mails what [`code_in`] made: the code only, no link. A fixed code (a
-/// test account) is not mailed: its holder has it. Nor is an unmailed one.
-async fn mail(state: &AppState, email: &str, code: &Code, words: AppCodeWords) -> Result<(), Refusal> {
+/// test account) is not mailed: its holder has it.
+async fn mail(state: &AppState, email: &str, code: &IssuedCode, words: AppCodeWords) -> Result<(), Refusal> {
     match code {
-        Code::Mail(code) => state.mailer.send_app_sign_in_code(email, code, words).await.map_err(|error| {
+        IssuedCode::Mail(code) => state.mailer.send_app_sign_in_code(email, code, words).await.map_err(|error| {
             tracing::error!(error = ?error, "an app's sign-in code could not be mailed");
-            Refusal::new(StatusCode::BAD_GATEWAY, "mail_failed", "The code could not be mailed. Try again.")
+            // Not 502: Cloudflare answers a 502 with a page of its own, and
+            // the app would never see this sentence.
+            Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "mail_failed", "The code could not be mailed. Try again.")
         }),
-        Code::Fixed => {
+        IssuedCode::Fixed => {
             tracing::info!("an app asked a code for a test account with a fixed code: nothing is mailed");
             Ok(())
         }
-        Code::Unmailed => Ok(()),
     }
 }
 
@@ -841,16 +1015,23 @@ pub(crate) async fn mail_staff(state: &AppState, subject: &str, text: &str) {
     }
 }
 
-/// Mails staff that the testing cap is filling. A failure is logged; it is
-/// not tried again that day.
+/// Mails staff that half of the day's codes without an app check are used.
+/// A failure is logged; it is not tried again that day.
 async fn alert_staff(state: &AppState, count: i64) {
-    let subject = "In-app sign-in: many requests without an app check today";
+    let limits = &state.config.sign_in_limits;
+    let subject = "In-app sign-in: half of the day's codes are used";
     let text = format!(
-        "{count} in-app sign-in requests came without an app check (Turnstile) in the last day.\n\n\
-         Requests without one are capped at {UNCHECKED_PER_HOUR} an hour and {UNCHECKED_PER_DAY} a day \
-         across every address while the token is optional. Past the cap the apps are told to wait. \
-         This is mailed at most once a day.\n\n\
-         See docs/accounts.md, \"In-app sign-in\"."
+        "{count} codes were mailed to the apps without an app check (Turnstile) in the last day.\n\n\
+         Requests without one get at most {} codes an hour and {} a day, every address together, and of those at \
+         most {} an hour and {} a day that nobody used. Past either the app says that no code can be sent right now, \
+         and when to try again. If these are people signing up, raise APP_SIGN_IN_CODES_PER_HOUR, \
+         APP_SIGN_IN_CODES_PER_DAY, APP_SIGN_IN_UNUSED_CODES_PER_HOUR and APP_SIGN_IN_UNUSED_CODES_PER_DAY, as far \
+         as the mail service's plan goes, and restart (docs/deploy.md). This is mailed at most once a day.\n\n\
+         See docs/accounts.md, \"The app check and the caps\".",
+        limits.app_codes_per_hour,
+        limits.app_codes_per_day,
+        limits.app_unused_codes_per_hour,
+        limits.app_unused_codes_per_day,
     );
     mail_staff(state, subject, &text).await;
 }
@@ -945,7 +1126,8 @@ async fn resend_inner(state: &AppState, headers: &HeaderMap, request: Request) -
     if open.is_none() {
         return Err(Refusal::too_many(ttl(state).whole_seconds()));
     }
-    let ((code_id, code), alert) = code_in(&mut tx, state, &stored.email, checked).await?;
+    let fixed = accounts::has_fixed_code(&mut *tx, &stored.email, &state.config.admin_emails).await?;
+    let ((code_id, code), alert) = code_in(&mut tx, state, headers, &stored.email, checked, fixed).await?;
     // A new code: the old one ends, and the request's time starts again
     // from now.
     sqlx::query("UPDATE app_sign_ins SET code_id = $2, expires_at = $3 WHERE id = $1")
@@ -1021,8 +1203,7 @@ async fn verify_inner(state: &AppState, request: Request) -> Result<Response, Re
         return Err(CODE_EXPIRED);
     }
     // Only the request's own code: the same digits from another request,
-    // or a code from the web, are wrong here. Every live request has its
-    // code, mailed or not, and both are tried the same way.
+    // or a code from the web, are wrong here.
     let tried = match stored.code_id {
         Some(code_id) => accounts::try_code_row(&mut tx, code_id, &email, Purpose::AppSignIn, &asked.code).await?,
         None => Tried::NoCode,
@@ -1079,6 +1260,13 @@ mod tests {
         assert_eq!(subject, "Sign-in: many tries refused by the network limits this hour");
         assert!(text.starts_with("100 sign-in tries were refused this hour."), "{text}");
         assert!(!text.contains("at a token"), "{text}");
+
+        let codes = RefusalCounts { codes_by_network: 100, ..RefusalCounts::default() };
+        let (subject, text) = refusal_alert_words(&codes, &limits);
+        assert_eq!(subject, "Sign-in: many tries refused by the network limits this hour");
+        assert!(text.starts_with("100 sign-in tries were refused this hour."), "{text}");
+        assert!(text.contains("100 because their network had its share of the codes"), "{text}");
+        assert!(text.contains("at most 5 unused an hour"), "{text}");
 
         let both = RefusalCounts { verifies_by_network: 60, tokens_by_budget: 40, ..RefusalCounts::default() };
         let (subject, text) = refusal_alert_words(&both, &limits);

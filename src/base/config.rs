@@ -43,7 +43,7 @@ impl Default for StoreLinks {
             mac_app_store: StoreLink { url: apple.into(), live: false },
             microsoft_store: StoreLink { url: "https://apps.microsoft.com/detail/9N1V7GD74NBG".into(), live: true },
             google_play: StoreLink {
-                url: "https://play.google.com/store/apps/details?id=com.buwiz.ebirforms".into(),
+                url: "https://play.google.com/store/apps/details?id=com.buwiz.forms".into(),
                 live: false,
             },
         }
@@ -762,7 +762,7 @@ mod tests {
         assert!(today.microsoft_store.live);
         assert!(!today.google_play.live);
         assert_eq!(today.app_store.url, "https://apps.apple.com/ph/app/ebirforms/id6767850225");
-        assert_eq!(today.google_play.url, "https://play.google.com/store/apps/details?id=com.buwiz.ebirforms");
+        assert_eq!(today.google_play.url, "https://play.google.com/store/apps/details?id=com.buwiz.forms");
 
         let set = from(&[
             ("GOOGLE_PLAY_LIVE", "true"),

@@ -48,9 +48,9 @@ instead.
 A store in review is not shown. iOS is store-only; Android serves a released
 APK directly while Google Play is not live. Once it is live, the Android card
 has the store's badge and says how to move there from that APK (a different
-app id: Export in the old app, Import in the new one), and `?kind=apk` goes
-to that card. A phone with no file goes back to its card on `/download`
-(`/download#ios` or `/download#android`).
+app id: Export in the old app for each branch, Import in the new one), and
+`?kind=apk` goes to that card. A phone with no file goes back to its card on
+`/download` (`/download#ios` or `/download#android`).
 macOS and Windows show the live store badge first and the installer as a
 secondary desktop link; Linux stays an installer download. Until a version is
 released, installer facts say "Coming soon", but live stores still link.

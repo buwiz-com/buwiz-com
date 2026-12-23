@@ -22,10 +22,12 @@ pub(super) const TITLE: &str = "Download Buwiz";
 pub(super) const DESCRIPTION: &str = "Download the Buwiz app.";
 
 /// Google Play has the app under a new id: it installs beside the 1.0.0 this
-/// page handed out, and has none of its data.
+/// page handed out, and has none of its data. One file of 1.0.0 holds the one
+/// branch that is open there.
 const FROM_THE_OLD_ANDROID_APP: &str = "Have version 1.0.0 from this page? The new app installs beside it and starts \
-    without your returns. To move them, export each taxpayer in the old app under Settings, Import / Export. Then sign \
-    in to the new app with the same Buwiz account and import the files there.";
+    without your returns. To move them, open each taxpayer and each branch in the old app and tap Export under \
+    Settings, Import / Export. The files are saved in Downloads on your phone. Then sign in to the new app with the \
+    same Buwiz account and import each file there.";
 
 #[page("/download")]
 pub async fn download_page(cx: &Cx) -> Result<impl View> {

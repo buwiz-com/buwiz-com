@@ -494,8 +494,9 @@ async fn the_android_apk_is_a_direct_file_with_its_own_version_label_until_googl
     assert!(!live_android.contains("Version ") && !live_android.contains("SHA-256"), "{live_android}");
     assert!(!live_page.contains("kind=apk") && !live_page.contains(SHA_APK), "{live_page}");
     let moving = "<p class=\"dl-facts\">Have version 1.0.0 from this page? The new app installs beside it and starts \
-        without your returns. To move them, export each taxpayer in the old app under Settings, Import / Export. Then \
-        sign in to the new app with the same Buwiz account and import the files there.</p>";
+        without your returns. To move them, open each taxpayer and each branch in the old app and tap Export under \
+        Settings, Import / Export. The files are saved in Downloads on your phone. Then sign in to the new app with \
+        the same Buwiz account and import each file there.</p>";
     assert_eq!(live_page.matches(moving).count(), 1, "{live_page}");
     assert!(live_android.contains(moving), "{live_android}");
     assert!(!page.contains("Have version 1.0.0"), "not before Google Play is live: {page}");

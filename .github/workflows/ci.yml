@@ -127,6 +127,7 @@ jobs:
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo clippy --target wasm32-unknown-unknown --locked -- -D warnings
       - run: cargo test --locked
+      - run: tests/secrets.sh
       - run: cargo install -q worker-build --locked --version 0.9.0
       - run: worker-build --release -- --locked
       - run: node tests/worker/calls.mjs

@@ -58,10 +58,16 @@ Look at the log after every change of a setting.
 
 None of them stands in `wrangler.toml`, and a deploy leaves them as they are.
 
+The two secrets are the server's as well. `./secrets.sh new` makes the shared
+one and gives it to both, `./secrets.sh again` gives this program the server's
+once more, and `./secrets.sh tester` asks for the tester's address. It shows
+none of them. The server reads its settings when it starts.
+
 ## Tests
 
 ```sh
 cargo test                                # the rules, with made-up letters
+tests/secrets.sh                          # the secrets, with made-up programs
 worker-build --release -- --locked        # the program for Cloudflare
 node tests/worker/calls.mjs               # no call that stops it there
 npm ci --prefix tests/worker
@@ -96,9 +102,9 @@ Each step is done by hand, once, and has its own yes from the owner.
 4. **One test address.** The server's `TIN_MAIL` at `test`, and a rule for
    `000000000@buwiz.com` to this program. Check:
    - The tester's letter arrives, and a mail from anybody else comes back.
-   - **Without `TIN_PUSH_SECRET` a letter waits here.** Take the secret away,
-     send a letter, and put the secret back: the letter arrives within some
-     minutes.
+   - **Without `TIN_PUSH_SECRET` a letter waits here.** Take the secret away
+     (`wrangler secret delete`), send a letter, and put the secret back
+     (`./secrets.sh again`): the letter arrives within some minutes.
    - **Without `BIR_MAIL_DOMAIN` a letter is not returned.** Take the domain
      away, send a letter, put the domain back, and wait until the letter arrives.
      See "Try again later" below.

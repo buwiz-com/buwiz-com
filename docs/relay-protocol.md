@@ -1405,7 +1405,8 @@ made under a grant (sender, owner, grant, both rows, ticket or return).
 
 ## 11. BIR confirmations from the mail server (S4)
 
-The mail server that receives `<root>@buwiz.com` hands the Gatekeeper each
+The mail server that receives `<root>@buwiz.com` is the receiver in
+[`bir-mail/`](../bir-mail/README.md). It hands the Gatekeeper each
 mail it accepted, one request per mail and address, and does what the
 answer says. The rules behind it are D42 to D51 of the
 [1.0.1 design note](design/1.0.1-account-profiles.md). This section is the
@@ -1493,13 +1494,17 @@ constant time, and the body is read only up to the limit.
 | Answer | The mail server |
 |---|---|
 | `200`, `201` | Deletes its copy |
-| `404` or `422` with one of the codes above, `413 file_too_big` | Deletes its copy; the mail goes nowhere else |
-| Anything else: `400`, `401`, `503`, another status or code, no answer | Keeps the mail and tries again with growing gaps, each try signed anew, for 30 days at most; then deletes it |
+| `404 no_address` or `no_owner`; `422 not_confirmation`, `file_tin_mismatch` or `delivery_conflict`; `413 file_too_big` | Deletes its copy; the mail goes nowhere else |
+| Anything else: `400`, `401`, `422 not_bir`, `503`, another status or code, no answer | Keeps the mail and tries again with growing gaps, each try signed anew, for 30 days at most; then deletes it |
 
-Each of these raises an alert: a `413` or a `422` (the two sides disagree
-about a mail the mail server accepted); a `400`, or a `401` that lasts (a
-fault, different secrets, or clocks more than 300 seconds apart); and a
-mail deleted after 30 days. The alert carries the `delivery_id`, the
+`422 not_bir` ends nothing, because the mail server accepted the mail by the
+same rule (D44): one of the two sides has to be put right, and the mail waits
+for it.
+
+Each of these is an error in the mail server's log: a `413` or a `422` (the
+two sides disagree about a mail the mail server accepted); a `400` or a
+`401` (a fault, different secrets, or clocks more than 300 seconds apart);
+and a mail deleted after 30 days. The line carries the `delivery_id`, the
 answer and the time, nothing of the mail (D50). A change of secret loses
 nothing as long as both sides match again within those 30 days.
 

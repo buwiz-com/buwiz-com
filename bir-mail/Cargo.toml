@@ -1,0 +1,50 @@
+# The receiver of the TINs' mail boxes. It is a program of its own on
+# Cloudflare Workers and no part of the server, so it has its own lock file.
+[package]
+name = "buwiz-bir-mail"
+version = "0.1.0"
+edition = "2024"
+license = "UNLICENSED"
+publish = false
+
+[workspace]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+base64 = "0.22"
+futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
+hmac = "0.12"
+# Verifies the signatures. Its parser reads the letters too, so that a letter
+# is read and verified as the same headers.
+mail-auth = { version = "=0.17.1", default-features = false, features = ["dns-doh", "rust-crypto"] }
+mail-parser = { version = "=1.0.4", default-features = false }
+rsa = "0.9"
+serde_json = "1"
+sha2 = "0.10"
+web-time = "1.1"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+getrandom = { version = "0.2", features = ["js"] }
+worker = { version = "0.9", default-features = false }
+
+[dev-dependencies]
+chrono = { version = "0.4", default-features = false, features = ["alloc"] }
+mail-auth = { version = "=0.17.1", default-features = false, features = ["generate"] }
+rustls-pki-types = "1"
+tokio = { version = "1", features = ["macros", "rt"] }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "deny"
+
+[lints.clippy]
+unwrap_used = "deny"
+panic = "deny"

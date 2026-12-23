@@ -798,21 +798,13 @@ async fn download(
         && let Some(store) = downloads::store_for(platform)
         && store.link(&state.config.stores).live
     {
-        // A phone's explicit file ask is answered from the manifest when the
-        // file exists (the Android APK beside Google Play). An explicit APK
-        // ask never becomes a store click; anything else on a live store goes
-        // to the store without waiting for `latest.json`.
-        if phone && installer_asked {
-            if let Some(release) = state.downloads.latest().await
-                && let Some(file) = asked_file(&release, platform, &query)
-            {
-                return hand_out(&state, &method, &headers, &release.version, file).await;
-            }
-            let asks_apk = platform == Platform::Android
-                && present(query.kind.as_ref()).and_then(Kind::from_name) == Some(Kind::Apk);
-            if asks_apk {
-                return found(&format!("/download#{}", platform.slug()));
-            }
+        // A phone's live store has the app, and no file is handed out beside
+        // it. An explicit APK ask never becomes a store click: it goes to the
+        // card, which has the store's badge.
+        let asks_apk =
+            platform == Platform::Android && present(query.kind.as_ref()).and_then(Kind::from_name) == Some(Kind::Apk);
+        if asks_apk {
+            return found(&format!("/download#{}", platform.slug()));
         }
         // A store redirect never waits for `latest.json`. Count it under
         // the version already in memory; before one is known the version

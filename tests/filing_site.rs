@@ -442,15 +442,16 @@ async fn ebirforms_reads_its_own_latest_json_or_else_the_root_one_and_counts_bot
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn the_android_apk_is_a_direct_file_with_its_own_version_label(db: PgPool) {
+async fn the_android_apk_is_a_direct_file_with_its_own_version_label_until_google_play_is_live(db: PgPool) {
     let (releases, url) = FakeReleases::start().await;
     releases.set_latest(&latest_json(&[apk_file()]));
     let site = Site::with_downloads(db.clone(), &url);
     let file = |name: &str| format!("{url}/releases/v1.2.0/{name}");
     let apk = file("eBIRForms-Android-1.0.0-33.apk");
 
-    // While Google Play is not live the bare route hands the file out, and
-    // an explicit ask does so on a live store too.
+    // While Google Play is not live, the bare route and an explicit ask both
+    // hand the file out. Once it is live the store has the app: the explicit
+    // ask goes to the card with its badge.
     assert_redirects(&site, &[("/download/android", apk.clone()), ("/download/android?kind=apk", apk.clone())]).await;
     let play = "https://play.google.com/store/apps/details?id=com.buwiz.forms";
     let play_on = Site::with_downloads_config(db.clone(), &url, |config| config.stores.google_play.live = true);
@@ -458,7 +459,8 @@ async fn the_android_apk_is_a_direct_file_with_its_own_version_label(db: PgPool)
         &play_on,
         &[
             ("/download/android", play.into()),
-            ("/download/android?kind=apk", apk.clone()),
+            ("/download/android?kind=apk", "/download#android".into()),
+            ("/download/android?arch=universal", play.into()),
             // iOS is unchanged: store-first, and no file exists for it.
             ("/download/ios", "https://apps.apple.com/ph/app/ebirforms/id6767850225".into()),
         ],
@@ -477,8 +479,7 @@ async fn the_android_apk_is_a_direct_file_with_its_own_version_label(db: PgPool)
     assert!(android.contains("Version 1.0.0 (33) · .apk · 171.4 MB"), "{android}");
     assert!(android.contains(&format!("<code>{SHA_APK}</code>")), "{android}");
     assert!(!android.contains("1.2.0"), "never the release's version: {android}");
-    // On a live store the badge stays first and the file is secondary,
-    // exactly like the desktop files.
+    // On a live store the card is its badge alone: no file, no version.
     let live_page = text(browse(&play_on, "/download", ANDROID).await).await;
     let live_android = card(&platform_cards(&live_page), "Android");
     assert!(
@@ -488,11 +489,9 @@ async fn the_android_apk_is_a_direct_file_with_its_own_version_label(db: PgPool)
         "{live_android}"
     );
     assert!(!live_android.contains("Coming to Google Play"), "{live_android}");
-    assert!(
-        live_android.contains(r#"<a href="/download/android?kind=apk">Or download the Android installer</a>"#),
-        "{live_android}"
-    );
-    assert!(live_android.contains("Version 1.0.0 (33) · .apk · 171.4 MB"), "{live_android}");
+    assert_eq!(live_android.matches("<a ").count(), 1, "store only: {live_android}");
+    assert!(!live_android.contains("Version ") && !live_android.contains("SHA-256"), "{live_android}");
+    assert!(!live_page.contains("kind=apk") && !live_page.contains(SHA_APK), "{live_page}");
 
     // The home button for an Android visitor is the direct download.
     let home = text(browse(&site, "/", ANDROID).await).await;

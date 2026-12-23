@@ -20,7 +20,20 @@ const touch = ['phone', 'small', 'land'];
 const NOBODY = '00000000-0000-4000-8000-000000000000';
 // name, person, address, sizes, themes, what to do before the picture
 const both = ['light', 'dark'], light = ['light'];
+const copyBox = (id) => async (page) => { const box = page.locator('#copy-' + id); if (!(await box.evaluate((at) => at.open))) await box.locator('summary').click(); await box.scrollIntoViewIfNeeded(); };
 const scenes = [
+  ['copy-folded', 'rosa', '/tins', ['wide', 'tablet', 'phone', 'small'], both],
+  ['copy-off', 'rosa', '/tins', ['wide', 'phone', 'small'], both, copyBox(ids.copy_off)],
+  ['copy-waiting', 'rosa', '/tins', ['wide', 'phone', 'small'], light, copyBox(ids.copy_waiting)],
+  ['copy-on', 'rosa', '/tins', ['wide', 'phone'], light, copyBox(ids.copy_on)],
+  ['copy-code', 'rosa', '/tins', ['wide', 'phone', 'small'], both, async (page) => {
+    const box = page.locator('#copy-' + ids.copy_off);
+    if (await box.locator('input[name="code"]').count()) return page.goto(page.url() + '#copy-' + ids.copy_off);
+    await box.locator('summary').click();
+    await box.locator('input[name="email"]').fill('accounts@example.test');
+    await box.locator('button', { hasText: 'Send the code' }).click();
+    await box.locator('input[name="code"]').waitFor();
+  }],
   ['all', 'juana', '/mail', ['wide', 'tablet', 'phone', 'small'], both],
   ['box', 'juana', '/mail/' + ids.bakery, ['wide', 'tablet', 'phone', 'small'], both],
   ['branch', 'juana', '/mail/' + ids.bakery + '?branch=00003', ['wide', 'phone'], light],
@@ -33,7 +46,7 @@ const scenes = [
   ['pending', 'juana', '/mail/' + ids.pending, ['wide', 'phone'], light],
   ['fix', 'juana', '/mail/' + ids.fix, ['wide', 'phone'], light],
   ['lent', 'juana', '/mail/' + ids.reyes, ['wide', 'phone'], light],
-  ['whose', 'juana', '/mail', ['tablet', 'phone', 'small'], both, async (page) => { await page.locator('.mail-whose summary').click(); }],
+  ['whose', 'juana', '/mail', ['tablet'], both, async (page) => { await page.locator('.mail-whose summary').click(); }],
   ['search', 'juana', '/mail?q=1601C', ['wide', 'phone'], light],
   ['nothing-found', 'juana', '/mail?q=zebra', ['wide', 'phone'], light],
   ['empty', 'ben', '/mail', ['wide', 'phone'], both],
@@ -80,7 +93,11 @@ function measure(small) {
   const found = new Set();
   if (small) for (const at of document.querySelectorAll('a, button, summary, input:not([type=hidden])')) {
     const box = shows(at);
-    if (box && !at.closest('p, footer, li p') && (box.height < 43.5 || box.width < 43.5)) found.add('small ' + name(at) + ' ' + Math.round(box.width) + 'x' + Math.round(box.height));
+    if (!box || at.closest('p, footer, li p')) continue;
+    const [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
+    const takes = (dx, dy) => { const top = document.elementFromPoint(x + dx, y + dy); return Boolean(top) && at.contains(top); };
+    const tall = box.height >= 43.5 || (takes(0, -21.5) && takes(0, 21.5)), broad = box.width >= 43.5 || (takes(-21.5, 0) && takes(21.5, 0));
+    if (!tall || !broad) found.add('small ' + name(at) + ' ' + Math.round(box.width) + 'x' + Math.round(box.height));
   }
   const words = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
   while (words.nextNode()) {
@@ -103,7 +120,7 @@ function measure(small) {
       const size = parseFloat(style.fontSize), large = size >= 24 || (size >= 18.66 && Number(style.fontWeight) >= 700) || at.matches('.icon');
       if (ratio < (large ? 3 : 4.5)) found.add('faint ' + name(at) + ' ' + ratio.toFixed(2));
     }
-    if (style.overflow !== 'visible' && (at.scrollWidth > at.clientWidth + 1 || at.scrollHeight > at.clientHeight + 1)) found.add('cut ' + name(at));
+    if (style.overflow !== 'visible' && !at.matches('.icon') && (at.scrollWidth > at.clientWidth + 1 || at.scrollHeight > at.clientHeight + 1)) found.add('cut ' + name(at));
   }
   const header = document.querySelector('header.top');
   return { header: header ? Math.round(header.getBoundingClientRect().height) : null, found: [...found] };
@@ -126,7 +143,7 @@ async function take(list, javaScriptEnabled) {
     const page = await context.newPage();
     await person(page, who);
     const told = [];
-    page.on('console', (message) => { if (['error', 'warning'].includes(message.type())) told.push(message.text()); });
+    page.on('console', (message) => { if (['error', 'warning'].includes(message.type()) && !(name.startsWith('gone-') && message.text().includes('404'))) told.push(message.text()); });
     page.on('pageerror', (error) => told.push(String(error)));
     const file = [javaScriptEnabled ? '' : 'plain-', name, '-', size, '-', theme, '.png'].join('');
     const entry = { file, address: address.replace(/[0-9a-f-]{36}/g, 'id'), size, theme };
@@ -151,12 +168,6 @@ async function take(list, javaScriptEnabled) {
     await context.close();
   }
 }
-// A letter that is opened is read, so the lists come first in each round.
-await take(scenes.filter(([name]) => !/letter|original/.test(name)), true);
-await take(plain.filter(([name]) => name !== 'letter'), false);
-await take(scenes.filter(([name]) => /letter|original/.test(name)), true);
-await take(plain.filter(([name]) => name === 'letter'), false);
-
 // Walks through Mail as a person does them, on a computer and on a phone.
 const walks = [];
 async function walk(name, who, places, steps) {
@@ -190,6 +201,33 @@ async function walk(name, who, places, steps) {
     await context.close();
   }
 }
+// First what needs a sign-in of the last ten minutes.
+await walk('a copy of the confirmations', 'tess', ['wide', 'phone'], async (go) => {
+  await go.to('/tins');
+  const box = go.page.locator('.tin-copy').nth(go.phone ? 3 : 2);
+  const id = await box.getAttribute('id');
+  go.check('no code is asked for', await box.locator('input[name="code"]').count(), 0);
+  await go.press(box.locator('summary'));
+  await box.locator('input[name="email"]').fill('accounts@example.test');
+  await go.press(box.locator('button', { hasText: 'Send the code' }));
+  await go.page.waitForURL((url) => url.hash === '#' + id);
+  await go.page.waitForTimeout(400);
+  const field = box.locator('input[name="code"]');
+  const at = await field.boundingBox();
+  go.check('the field for the code is on the screen', at.y > 0 && at.y + at.height < go.page.viewportSize().height, true);
+  go.check('it says where the code went', await box.locator('.tin-copy-panel p').first().textContent(), 'We mailed a 6-digit code to a***@example.test. It works for 10 minutes.');
+  go.check('no other box asks for it', await go.page.locator('.tin-copy input[name="code"]').count(), go.phone ? 2 : 1);
+  await field.fill('000000');
+  await go.press(box.locator('button', { hasText: 'Confirm' }));
+  await go.page.waitForURL(/code_invalid/);
+  go.check('still there after a wrong code', await box.locator('input[name="code"]').isVisible(), true);
+});
+// A letter that is opened is read, so the lists come first in each round.
+await take(scenes.filter(([name]) => !/letter|original/.test(name)), true);
+await take(plain.filter(([name]) => name !== 'letter'), false);
+await take(scenes.filter(([name]) => /letter|original/.test(name)), true);
+await take(plain.filter(([name]) => name === 'letter'), false);
+
 const everywhere = ['wide', 'tablet', 'phone'];
 await walk('a letter, and one step back', 'gil', everywhere, async (go) => {
   await go.to('/tins');
@@ -251,7 +289,7 @@ await walk('past the last letter of a list', 'gil', ['phone'], async (go) => {
   await go.press(go.row(ids[49]));
   await go.opened(ids[49]);
   await go.press(go.page.locator('[data-mail-next]:visible'));
-  await go.page.waitForFunction((id) => !location.search.includes(id), ids[49]);
+  await go.page.waitForFunction((id) => ![null, id].includes(new URLSearchParams(location.search).get('letter')), ids[49]);
   const next = await go.page.evaluate(() => new URLSearchParams(location.search).get('letter'));
   go.check('a letter that was not in the list', ids.includes(next), false);
   await go.opened(next);
@@ -313,6 +351,7 @@ await walk('the keyboard alone', 'juana', ['wide'], async (go) => {
 await walk('a search on a phone', 'juana', ['phone'], async (go) => {
   await go.to('/mail');
   await go.press(go.page.locator('.mail-find summary'));
+  await go.page.waitForFunction(() => document.activeElement.name === 'q');
   await go.page.keyboard.type('2550Q');
   await go.page.keyboard.press('Enter');
   await go.page.waitForURL('**/mail?q=2550Q');

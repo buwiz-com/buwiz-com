@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 use buwiz_cloud::base::config::TinMail;
 use buwiz_cloud::base::crypto;
-use buwiz_cloud::filing::{confirmations, test_letters};
+use buwiz_cloud::filing::{confirmations, copy, test_letters};
 use common::*;
 
 /// A letter in the BIR's own words, all of it made up.
@@ -268,6 +268,25 @@ async fn pictures(db: PgPool) {
         letter(&db, nora, nora_row, of("1601Cv2018", "112026", hour * (number * 3 + 1))).await;
     }
 
+    // Rosa: a copy that is off, one that waits its 24 hours, one that is on. Tess: copies to ask for.
+    let (rosa, rosa_cookie) = site.person("rosa@example.test").await;
+    let copy_off = tin(&db, rosa, "000147258", "00000", "Rosario Flower Shop", None, "approved").await;
+    let copy_waiting = tin(&db, rosa, "000147258", "00001", "Rosario Flower Shop", None, "approved").await;
+    let copy_on = tin(&db, rosa, "000369147", "00000", "Rosa Rosario", None, "approved").await;
+    let key = &site.state.config.document_key;
+    for claim in [copy_waiting, copy_on] {
+        copy::confirm(&db, key, claim, rosa, "bookkeeper@example.test").await.unwrap();
+    }
+    sqlx::query("UPDATE tin_copy_settings SET pending_effective_at = now() - interval '1 minute' WHERE claim_id = $1")
+        .bind(copy_on)
+        .execute(&db)
+        .await
+        .unwrap();
+    let (tess, tess_cookie) = site.person("tess@example.test").await;
+    for number in 0..4 {
+        tin(&db, tess, &format!("00074125{number}"), "00000", "Tess Villanueva", None, "approved").await;
+    }
+
     // The firm: 24 clients who lend their mail.
     let (firm, firm_cookie) = site.person("firm@example.test").await;
     for (number, name) in CLIENTS.iter().enumerate() {
@@ -294,11 +313,12 @@ async fn pictures(db: PgPool) {
     let scenes = serde_json::json!({
         "people": {
             "juana": juana_cookie, "ben": ben_cookie, "cora": cora_cookie, "eva": eva_cookie, "gil": gil_cookie,
-            "firm": firm_cookie, "pia": pia_cookie, "nora": nora_cookie,
+            "firm": firm_cookie, "pia": pia_cookie, "nora": nora_cookie, "rosa": rosa_cookie, "tess": tess_cookie,
         },
         "ids": {
             "bakery": bakery, "catering": catering, "unverified": unverified, "pending": pending, "fix": fix,
-            "reyes": reyes_row, "open": open, "test": test_letter,
+            "reyes": reyes_row, "open": open, "test": test_letter, "copy_off": copy_off, "copy_waiting": copy_waiting,
+            "copy_on": copy_on,
         },
     });
     let folder = std::path::PathBuf::from(folder);

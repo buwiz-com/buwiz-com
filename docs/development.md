@@ -18,6 +18,8 @@ and `src/base/config.rs`.
 | `S3_ENDPOINT`, `S3_REGION`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | The claim file store. Without them, files go to Postgres |
 | `TICKET_SIGNING_KEY`, `RECEIPT_SIGNING_KEY`, `SENDER_URL`, `SENDER_SECRET`, `BIR_*` | The relay ([relay.md](relay.md)) |
 | `TIN_PUSH_SECRET` | The BIR-confirmation push's shared secret; unset keeps the push dark (relay-protocol.md §11) |
+| `TIN_MAIL` | Who has Mail: `off` (default), `test` (practice accounts, with their test TIN's box), `staff` (accounts with a staff role too) or `on` (everybody). Any other value stops the start. Read once at start (relay-protocol.md §14) |
+| `TIN_TEST_SENDER` | The one address whose mail to a test TIN is kept, such as `tester@example.test`, never one at `bir.gov.ph`. Unset, a test TIN takes no mail (relay-protocol.md §11.2) |
 | `OCR_MODEL_DIR` | The OCR models, with `--features ocr` |
 | `AUTO_VERIFY` | Automatic activation of a TIN from its TIN ID photo ([accounts.md](accounts.md#automatic-activation-auto_verify)). Off unless exactly `on`; any other value, or none, is off. Read once at start |
 | `HOST`, `PORT`, `RUST_LOG` | Listening address and logs |
@@ -104,9 +106,19 @@ where a test turns it on itself (`Site::with_auto`).
 | `--features bir` with `BIR_IAF_PASSPHRASE` | `tests/iaf_golden.rs` checks the encryption against official `Encrypt.exe` output |
 | `scripts/ocr-models.sh && cargo test --features ocr` | `tests/ocr.rs`: OCR of a synthetic TIN ID drawn in the test, alone, through a claim, and through automatic activation (a drawn card passes; see [deploy.md](deploy.md#automatic-activation)) |
 | `scripts/v6.sh` | `e2e/`, its own workspace: submission v2 with the real Buwiz Forms client, from a queued 1701Q to a verified receipt, plus the attacks it must refuse |
+| `cargo test` in `e2e-mail/` | Mail as the app reads it: the boxes, the letters, the read marks and the address, with the real client against this server |
 
 About `scripts/v6.sh`:
 - The client (`bir-submit`, and `bir-core` for the queue worker) comes from [hexuria/buwiz-forms](https://github.com/hexuria/buwiz-forms), pinned by rev in `e2e/Cargo.toml`. `BUWIZ_FORMS_PATH=<checkout>` tests a local checkout instead.
 - It needs Docker and the BIR files.
+
+About `e2e-mail/`, a workspace of its own too:
+- The client (`bir-submit`) is the one in [eBIRForms/eBIRForms](https://github.com/eBIRForms/eBIRForms), at the commit that the job `app-client` of `.github/workflows/ci.yml` names. The job puts it in `e2e-mail/client/`, which is not committed. By hand, from a checkout of the app at that commit:
+  ```sh
+  mkdir -p e2e-mail/client
+  git -C <the app's checkout> archive <commit> Cargo.toml crates/bir-submit | tar x -C e2e-mail/client
+  ```
+- It needs `DATABASE_URL`, as above, and no BIR files. On Linux the client also needs `libdbus-1-dev` and `pkg-config`.
+- To move it to a newer client, change the commit in the job. If the client's crates changed too, run `cargo test` there once without `--locked` and commit `e2e-mail/Cargo.lock`.
 
 For the Bot site, see [bot-site.md](bot-site.md).

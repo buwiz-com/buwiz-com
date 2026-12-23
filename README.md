@@ -53,6 +53,7 @@ load that file. See
 | `migrations/` | Postgres migrations, run at start |
 | `tests/` | Integration tests. The site tests (`accounts.rs`, `claims.rs`, `filing_site.rs`, `bot_site.rs`, `seo.rs`, sharing `common/`) need `DATABASE_URL` |
 | `e2e/` | A workspace of its own: submission v2 end to end with the real Buwiz Forms client (`scripts/v6.sh`) |
+| `e2e-mail/` | A workspace of its own: Mail as the app reads it, with the real client against this server ([docs/development.md](docs/development.md)) |
 | `scripts/` | `v6.sh` (the e2e run), `ocr-models.sh` (fetches the OCR models) and `smoke.sh` |
 | `docs/` | One page per host or subsystem (below) |
 

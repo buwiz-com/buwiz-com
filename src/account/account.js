@@ -913,9 +913,13 @@ document.documentElement.classList.add("js");
       });
     }
 
+    // The field is focused while the press lasts: only then does an iPhone
+    // bring its keyboard up.
     function wireSearch(search) {
       const field = search.querySelector('input[name="q"]');
-      search.addEventListener("toggle", () => {
+      search.querySelector("summary").addEventListener("click", (event) => {
+        event.preventDefault();
+        search.open = !search.open;
         if (search.open) field.focus();
         else if (field.defaultValue) window.location.assign(search.dataset.clear);
       });

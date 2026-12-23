@@ -1651,7 +1651,8 @@ async fn copy_start(
         }
         Err(accounts::CodeError::Internal(error)) => return internal(error),
     }
-    see_other(link("/tins", Some(Notice::CopyCodeSent), &[]))
+    // To the TIN's own box, which now asks for the code.
+    see_other(format!("{}#copy-{claim_id}", link("/tins", Some(Notice::CopyCodeSent), &[])))
 }
 
 /// The copy confirm form: the mailed code.

@@ -359,6 +359,23 @@ pub async fn issue_code(db: &PgPool, email: &str, session_id: Uuid, claim_id: Uu
     Ok(code)
 }
 
+/// The rows whose newest copy code the session asked for and can still type
+/// in, each with the hint of the address it was mailed to.
+pub async fn open_codes(db: &PgPool, session_id: Uuid) -> sqlx::Result<std::collections::HashMap<Uuid, String>> {
+    let codes: Vec<(Uuid, String, bool)> = sqlx::query_as(
+        "SELECT DISTINCT ON (copy_claim_id) copy_claim_id, email,
+                consumed_at IS NULL AND expires_at > now() AND attempts < $2
+         FROM email_codes
+         WHERE web_session_id = $1 AND purpose = 'copy_address' AND copy_claim_id IS NOT NULL
+         ORDER BY copy_claim_id, created_at DESC",
+    )
+    .bind(session_id)
+    .bind(accounts::CODE_ATTEMPTS)
+    .fetch_all(db)
+    .await?;
+    Ok(codes.into_iter().filter(|(_, _, open)| *open).map(|(claim_id, email, _)| (claim_id, hint(&email))).collect())
+}
+
 /// Uses up the session's newest open copy code when `code` is it, as
 /// [`accounts::take_code`] counts a wrong try either way. On the code:
 /// the address it was mailed to, in clear from the row, for sealing.

@@ -1760,8 +1760,9 @@ Every POST is same-origin. Then, in order:
    per-address limits read them — so the address sits in clear for 30 days,
    as a sign-in address does. The new purpose is one the sign-in and
    deletion paths refuse, as `Purpose` keeps them apart.
-5. Confirming the code needs the same web session that asked for it.
-   The code confirmed, the address is sealed into the settings and the
+5. Confirming the code needs the same web session that asked for it, so
+   My TINs has the code's field in that session only, on the row it was
+   asked for, while the code can still be typed in. The code confirmed, the address is sealed into the settings and the
    24 hours start. Another change in that time starts them again, for
    the newest address.
 

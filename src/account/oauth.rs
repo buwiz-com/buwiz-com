@@ -19,10 +19,10 @@ use crate::base::state::AppState;
 
 /// Public clients allowed to sign in with the device flow, with the scope
 /// each gets. They hold no secret. Only the BIR apps (`app`) may file and
-/// see full TINs: the eBIRForms desktop app and the eBIRForms mini app in
-/// Buwiz Bot.
+/// see full TINs: the Buwiz Forms app and the eBIRForms mini app in Buwiz
+/// Bot.
 pub const CLIENTS: &[(&str, &str, &str)] = &[
-    ("buwiz-desktop", "Buwiz", SCOPE_APP),
+    ("buwiz-desktop", "Buwiz Forms", SCOPE_APP),
     ("buwiz-ebirforms", "eBIRForms", SCOPE_APP),
     ("buwiz-books", "Buwiz Books", SCOPE_BOOKS),
 ];

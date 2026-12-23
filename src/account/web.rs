@@ -648,7 +648,8 @@ async fn render_page(pages: &topcoat::router::Router, state: &AppState, request:
     if (path == "/app-sign-in" || path == "/app-check/done") && response.status().is_success() {
         response.headers_mut().insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(STATIC_PAGE_CSP));
     }
-    if (path == "/mail" || path.starts_with("/mail/")) && response.status().is_success() {
+    // Also the page that says a letter is gone, a 404.
+    if path == "/mail" || path.starts_with("/mail/") {
         let headers = response.headers_mut();
         headers.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(MAIL_CSP));
         headers.insert("x-robots-tag", HeaderValue::from_static("noindex"));
@@ -1635,9 +1636,7 @@ async fn copy_start(
     if email.ends_with("@buwiz.com") {
         return see_other(link("/tins", Some(Notice::EmailInvalid), &[]));
     }
-    match crate::filing::copy::issue_code(&state.db, &email, &state.config.admin_emails, session.session_id, claim_id)
-        .await
-    {
+    match crate::filing::copy::issue_code(&state.db, &email, session.session_id, claim_id).await {
         Ok(code) => {
             if let Err(error) = state.mailer.send_copy_code(&email, &code).await {
                 tracing::error!(error = ?error, "copy code mail failed");

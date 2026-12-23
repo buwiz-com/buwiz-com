@@ -10,7 +10,7 @@ use crate::account::roles;
 use crate::base::crypto;
 
 pub const CODE_TTL: Duration = Duration::minutes(10);
-const CODES_PER_HOUR: i64 = 5;
+pub(crate) const CODES_PER_HOUR: i64 = 5;
 /// Codes mailed to addresses without an account, all of them together, in
 /// an hour and in a day. Whoever gets past the form's other checks
 /// ([`crate::account::guard`]) can still mail strangers no more than this;
@@ -27,12 +27,6 @@ const NEW_ADDRESS_LOCK: i64 = 0x6275_7769_7a01;
 const UNCHECKED_NEW_ADDRESS_CODES_PER_HOUR: i64 = 10;
 const UNCHECKED_NEW_ADDRESS_CODES_PER_DAY: i64 = 30;
 const UNCHECKED_NEW_ADDRESS_LOCK: i64 = 0x6275_7769_7a03;
-/// The copy's own budget for addresses without an account (D49): the
-/// same shape as the sign-in form's, so turning a copy on never uses up
-/// the form's, nor the other way round.
-const COPY_NEW_ADDRESS_CODES_PER_HOUR: i64 = 20;
-const COPY_NEW_ADDRESS_CODES_PER_DAY: i64 = 60;
-const COPY_NEW_ADDRESS_LOCK: i64 = 0x6275_7769_7a04;
 pub(crate) const CODE_ATTEMPTS: i32 = 5;
 pub const SESSION_TTL: Duration = Duration::days(30);
 /// How long sign-in records are kept: codes from when they were made,
@@ -167,9 +161,6 @@ pub(crate) enum NewAddressBudget {
     /// The apps' without an app check, 10 an hour and 30 a day. Its codes
     /// are marked `unchecked` and do not count towards the web's.
     Unchecked,
-    /// The copy's own (D49), 20 an hour and 60 a day, counting only
-    /// `copy_address` codes — and never counted by the other two.
-    Copy,
 }
 
 /// Takes the address's lock for this transaction: every code for an
@@ -212,33 +203,26 @@ pub(crate) async fn plan_code(
         .fetch_one(&mut **tx)
         .await?;
     if !known {
-        let (lock, per_hour, per_day, unchecked, copy_purpose) = match budget {
-            NewAddressBudget::Web => {
-                (NEW_ADDRESS_LOCK, NEW_ADDRESS_CODES_PER_HOUR, NEW_ADDRESS_CODES_PER_DAY, false, false)
-            }
+        let (lock, per_hour, per_day, unchecked) = match budget {
+            NewAddressBudget::Web => (NEW_ADDRESS_LOCK, NEW_ADDRESS_CODES_PER_HOUR, NEW_ADDRESS_CODES_PER_DAY, false),
             NewAddressBudget::Unchecked => (
                 UNCHECKED_NEW_ADDRESS_LOCK,
                 UNCHECKED_NEW_ADDRESS_CODES_PER_HOUR,
                 UNCHECKED_NEW_ADDRESS_CODES_PER_DAY,
                 true,
-                false,
             ),
-            NewAddressBudget::Copy => {
-                (COPY_NEW_ADDRESS_LOCK, COPY_NEW_ADDRESS_CODES_PER_HOUR, COPY_NEW_ADDRESS_CODES_PER_DAY, false, true)
-            }
         };
         sqlx::query("SELECT pg_advisory_xact_lock($1)").bind(lock).execute(&mut **tx).await?;
         // Codes mailed: one held back ([`add_code`]'s `mailed`) is no mail.
-        // The copy's purpose counts towards its own budget only (D49).
+        // The copy's form has limits of its own (D49).
         let (hour, day): (i64, i64) = sqlx::query_as(
             "SELECT count(*) FILTER (WHERE c.created_at > now() - interval '1 hour'), count(*)
              FROM email_codes c
              WHERE c.created_at > now() - interval '1 day' AND c.unchecked = $1 AND c.mailed
-               AND (c.purpose = 'copy_address') = $2
+               AND c.purpose <> 'copy_address'
                AND NOT EXISTS (SELECT 1 FROM accounts a WHERE a.email = c.email)",
         )
         .bind(unchecked)
-        .bind(copy_purpose)
         .fetch_one(&mut **tx)
         .await?;
         if hour >= per_hour || day >= per_day {
@@ -315,7 +299,7 @@ fn random_code() -> String {
 }
 
 /// Codes of any purpose made for `email` in the last hour.
-async fn codes_this_hour(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, email: &str) -> sqlx::Result<i64> {
+pub(crate) async fn codes_this_hour(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, email: &str) -> sqlx::Result<i64> {
     sqlx::query_scalar("SELECT count(*) FROM email_codes WHERE email = $1 AND created_at > now() - interval '1 hour'")
         .bind(email)
         .fetch_one(&mut **tx)

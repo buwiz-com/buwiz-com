@@ -5,6 +5,7 @@
 //! account.js only saves loading a page. Which boxes and letters a person
 //! reads is [`mail_box`]'s to say, in every read here.
 
+use http::StatusCode;
 use sqlx::PgPool;
 use topcoat::view::Unescaped;
 
@@ -84,6 +85,13 @@ async fn my_mail(cx: &Cx) -> Result<Mail> {
 pub(super) async fn new_letters(cx: &Cx) -> Result<Option<usize>> {
     let mail = my_mail(cx).await?;
     Ok(mail.on.then_some(mail.unread.len()))
+}
+
+/// The account's rows that have a mail box: the cards on My TINs with a way
+/// to it.
+pub(super) async fn rows_with_a_box(cx: &Cx) -> Result<Vec<Uuid>> {
+    let mail = my_mail(cx).await?;
+    Ok(mail.boxes.iter().flat_map(|mail_box| &mail_box.branches).map(|branch| branch.profile_id).collect())
 }
 
 /// One TIN of the person: a box, or a TIN that has none yet.
@@ -273,9 +281,9 @@ async fn find_letters(
         after = if last { None } else { read.last().map(|letter| Order::Received.place(letter)) };
         letters.extend(read.into_iter().filter(|letter| {
             let words = Words::read(letter.form_type.as_deref(), letter.period.as_deref());
-            tins.iter()
-                .find(|tin| tin.has(letter.profile_id))
-                .is_some_and(|tin| search.is_none_or(|search| fits(search, tin, letter.profile_id, &words)))
+            tins.iter().find(|tin| tin.has(letter.profile_id)).is_some_and(|tin| {
+                search.is_none_or(|search| fits(search, tin, letter.tin().branch(), &branch_of(tin, letter), &words))
+            })
         }));
         if last || letters.len() > PAGE {
             break;
@@ -290,12 +298,11 @@ async fn find_letters(
 }
 
 /// Whether a letter or a waiting return is what a person looks for: by name,
-/// TIN, form or time.
-fn fits(search: &str, tin: &Tin, profile_id: Uuid, words: &Words) -> bool {
-    let mut text = vec![tin.name.clone(), tin.number.clone(), tin.root.clone()];
-    text.extend(
-        tin.branches.iter().filter(|branch| branch.profile_id == profile_id).map(|branch| branch.label.clone()),
-    );
+/// TIN, branch, form or time, as the page shows them. `code` and `branch`
+/// are its branch's.
+fn fits(search: &str, tin: &Tin, code: &str, branch: &str, words: &Words) -> bool {
+    let mut text =
+        vec![tin.name.clone(), format!("{}-{code}", tin.number), format!("{}{code}", tin.root), branch.to_owned()];
     if let Some((form, period)) = &words.about {
         text.push(format!("{form} {}", period.long()));
         text.push(format!("{form} {}", period.short()));
@@ -400,6 +407,11 @@ struct List {
     name: String,
     under: String,
     copy: Option<String>,
+    /// What the page was asked for and does not have, and its own address
+    /// without that.
+    lost: Option<(&'static str, String)>,
+    /// What the letters were searched for, and the page without the search.
+    search: Option<(String, String)>,
     branches: Vec<BranchLink>,
     waiting: Vec<WaitingRow>,
     only_waiting: bool,
@@ -446,11 +458,11 @@ pub async fn mail_page(cx: &Cx) -> Result<impl View> {
 pub mod box_id {
     use super::*;
 
-    /// One box. Its address carries its first row's id, never the TIN.
+    /// One box. Its address carries its first row's id, never the TIN. What
+    /// is no id is no box's, as the nil one.
     #[page("/mail/{box_id}")]
     pub async fn box_page(cx: &Cx) -> Result<impl View> {
-        signed_in(cx).await?;
-        mail_view(cx, Some(path_id(cx, 0)?)).await
+        mail_view(cx, Some(path_id(cx, 0).unwrap_or_default())).await
     }
 }
 
@@ -469,11 +481,14 @@ async fn mail_view(cx: &Cx, id: Option<Uuid>) -> Result<impl View> {
     let locked = locked_tins(db, account.id, &mail.boxes).await?;
     let tins: Vec<Tin> = own.into_iter().chain(locked).chain(lent).collect();
 
-    let here = match id {
-        Some(id) => Some(tins.iter().find(|tin| tin.has(id)).ok_or_else(gone)?),
-        None if tins.len() == 1 => tins.first(),
-        None => None,
-    };
+    // A box or a letter that is not there any more, or not for this person,
+    // is said over the letters there are.
+    let mut lost = None;
+    let asked_box = id.map(|id| tins.iter().find(|tin| tin.has(id)));
+    if matches!(asked_box, Some(None)) {
+        lost = Some("This mail box is no longer here.");
+    }
+    let here = asked_box.flatten().or_else(|| tins.first().filter(|_| tins.len() == 1));
     let all = here.is_none();
     let branch = query(cx, "branch")
         .and_then(|code| here.filter(|tin| tin.branches.len() > 1)?.branches.iter().find(|branch| branch.code == code));
@@ -481,7 +496,7 @@ async fn mail_view(cx: &Cx, id: Option<Uuid>) -> Result<impl View> {
     let search = search.filter(|text| !text.is_empty());
     let before = query(cx, "before").as_deref().and_then(read_cursor);
     let mut place = Place {
-        path: uri(cx).path().to_owned(),
+        path: if lost.is_some() { "/mail".to_owned() } else { uri(cx).path().to_owned() },
         branch: branch.map(|branch| branch.code.clone()),
         search: search.clone(),
         before: before.map(cursor),
@@ -502,19 +517,20 @@ async fn mail_view(cx: &Cx, id: Option<Uuid>) -> Result<impl View> {
         let Some(tin) = tins.iter().find(|tin| tin.has(sent.profile_id)) else {
             continue;
         };
+        let Some(branch) = tin.branches.iter().find(|branch| branch.profile_id == sent.profile_id) else {
+            continue;
+        };
         let words = Words::read(Some(&sent.form_type), Some(&sent.period));
-        if search.as_deref().is_some_and(|search| !fits(search, tin, sent.profile_id, &words)) {
+        if search.as_deref().is_some_and(|search| !fits(search, tin, &branch.code, &branch.label, &words)) {
             continue;
         }
-        let branch = tin.branches.iter().find(|branch| branch.profile_id == sent.profile_id);
-        let branch = branch.map(|branch| branch.label.clone()).unwrap_or_default();
         waiting.push(WaitingRow {
             what: match &words.about {
                 Some(_) => words.line(false),
                 None => words::form(&sent.form_type).to_owned(),
             },
             amended: words.amended,
-            who: if all { whose(tin, &branch) } else { branch },
+            who: if all { whose(tin, &branch.label) } else { branch.label.clone() },
             sent: words::sent(sent.sent_at, now),
         });
     }
@@ -522,21 +538,27 @@ async fn mail_view(cx: &Cx, id: Option<Uuid>) -> Result<impl View> {
     let strip = if only_waiting { place.with(&[]) } else { place.with(&[("waiting", "1")]) };
     place.waiting = only_waiting;
 
-    let asked = match asked_letter(cx) {
-        Some(id) => Some(mail_box::letter(db, config, account.id, id).await?.ok_or_else(gone)?),
-        None => None,
-    };
+    let mut asked = None;
+    if let Some(id) = asked_letter(cx) {
+        asked = mail_box::letter(db, config, account.id, id).await?;
+        if asked.is_none() {
+            lost = lost.or(Some("This letter is no longer here."));
+        }
+    }
     let found = if only_waiting || here.is_some_and(|tin| tin.locked.is_some()) {
         Found { letters: Vec::new(), older: None, next: None }
     } else {
         find_letters(cx, account.id, &tins, profiles, search.as_deref(), before).await?
     };
 
-    // The newest letter opens by itself, but never a test letter.
+    // The newest letter opens by itself, but never a test letter, and never
+    // in the place of one that is gone.
     let by_itself = asked.is_none();
     let opened = match asked {
         Some(letter) => Some(letter),
-        None if before.is_none() && search.is_none() => found.letters.iter().find(|letter| !letter.test).cloned(),
+        None if before.is_none() && search.is_none() && lost.is_none() => {
+            found.letters.iter().find(|letter| !letter.test).cloned()
+        }
         None => None,
     };
     let paper = match &opened {
@@ -584,7 +606,8 @@ async fn mail_view(cx: &Cx, id: Option<Uuid>) -> Result<impl View> {
 
     let boxes = tins.iter().filter(|tin| tin.locked.is_none()).count();
     let mail_boxes = if boxes == 1 { "1 mail box".to_owned() } else { format!("{boxes} mail boxes") };
-    let branches = branch_links(here, branch, &place.path);
+    let branches = branch_links(here, branch, &place.path, None);
+    let clear = Place { search: None, before: None, ..place.clone() }.with(&[]);
     let nothing = match here.and_then(|tin| tin.locked.as_ref()) {
         Some(locked) => Some(Nothing {
             picture: "lock",
@@ -615,7 +638,9 @@ async fn mail_view(cx: &Cx, id: Option<Uuid>) -> Result<impl View> {
             Some(tin) => tin.address.clone(),
         },
         copy: here.filter(|tin| tin.locked.is_none()).map(|tin| tin.address.clone()),
-        branches: branches.clone(),
+        lost: lost.map(|lost| (lost, place.with(&[]))),
+        search: search.clone().map(|search| (search, clear.clone())),
+        branches: branch_links(here, branch, &place.path, search.as_deref()),
         waiting: if before.is_none() { waiting } else { Vec::new() },
         only_waiting,
         strip,
@@ -658,7 +683,7 @@ async fn mail_view(cx: &Cx, id: Option<Uuid>) -> Result<impl View> {
     let many = cards.len() >= MANY_CARDS;
     let folded = tins.len() > 1 || !branches.is_empty();
     let button = list.name.clone();
-    let clear = Place { search: None, before: None, ..place.clone() }.with(&[]);
+    let finds = shelf.find.is_some();
     let branch_code = place.branch.clone();
     let class = match (&paper, tins.is_empty()) {
         (_, true) => "home mail mail-bare",
@@ -667,6 +692,9 @@ async fn mail_view(cx: &Cx, id: Option<Uuid>) -> Result<impl View> {
     };
     Ok(view! {
         cx =>
+        if lost.is_some() {
+            (StatusCode::NOT_FOUND)
+        }
         <main class=(class) data-mail="" data-copy-group="">
             <p class="mail-toast" role="status"></p>
             <div class="mail-top" data-mail-part="top">
@@ -687,11 +715,14 @@ async fn mail_view(cx: &Cx, id: Option<Uuid>) -> Result<impl View> {
                 }
             </div>
             if cards.is_empty() {
+                if let Some(lost) = lost {
+                    <p class="mail-lost">(lost)</p>
+                }
                 empty_state(picture: "mail", title: "No mail box yet", line: FIRST_DAY.to_owned(), button: Some(("Open My TINs", "/tins".to_owned())))
             } else {
                 deck(cards: cards, many: many)
                 if folded {
-                    <details class=(if many { "mail-whose many" } else { "mail-whose" }) data-mail-part="whose">
+                    <details class=(if many { "mail-whose many" } else { "mail-whose" }) open=(finds) data-mail-part="whose">
                         <summary>
                             <span class="wide-only">(button)</span>
                             <span class="phone-only" data-mail-rank="">(rank)</span>
@@ -715,14 +746,20 @@ async fn mail_view(cx: &Cx, id: Option<Uuid>) -> Result<impl View> {
     })
 }
 
-/// The branch filter of the open box, when it has more than one branch.
-fn branch_links(here: Option<&Tin>, chosen: Option<&Branch>, path: &str) -> Vec<BranchLink> {
+/// The branch filter of the open box, when it has more than one branch. The
+/// one over the letters keeps the `search` they are filtered by.
+fn branch_links(here: Option<&Tin>, chosen: Option<&Branch>, path: &str, search: Option<&str>) -> Vec<BranchLink> {
     let Some(tin) = here.filter(|tin| tin.branches.len() > 1) else {
         return Vec::new();
     };
-    let every = BranchLink { href: path.to_owned(), label: "All branches".to_owned(), here: chosen.is_none() };
+    let href = |code: Option<&str>| {
+        let params: Vec<(&str, &str)> =
+            [("branch", code), ("q", search)].into_iter().filter_map(|(key, value)| Some((key, value?))).collect();
+        link(path, None, &params)
+    };
+    let every = BranchLink { href: href(None), label: "All branches".to_owned(), here: chosen.is_none() };
     let each = tin.branches.iter().map(|branch| BranchLink {
-        href: link(path, None, &[("branch", branch.code.as_str())]),
+        href: href(Some(&branch.code)),
         label: branch.label.clone(),
         here: chosen.is_some_and(|chosen| chosen.profile_id == branch.profile_id),
     });
@@ -1049,6 +1086,15 @@ async fn list_part(list: List) -> Result<impl View> {
                     </button>
                 }
             </div>
+            if let Some((lost, here)) = list.lost {
+                <p class="mail-lost" data-here=(here)>(lost)</p>
+            }
+            if let Some((search, all)) = list.search {
+                <p class="mail-searched wide-only">
+                    <span>"Letters with “" (search) "”"</span>
+                    <a href=(all)>"Show all"</a>
+                </p>
+            }
             if !list.branches.is_empty() {
                 branch_list(branches: list.branches, class: "mail-chips", every: "All")
             }

@@ -63,8 +63,8 @@ fn open_sql(setting: TinMail, account: &str, root: &str) -> String {
 
 /// The rows whose letters account `$1` reads (D55); `$2` is the list
 /// `ADMIN_EMAILS`. Each with the reader's own row of the same TIN and
-/// branch (`profile_id`), whose TIN it is (`owner_id`), and since when its
-/// letters are new to the reader (`since`, NULL for all of them).
+/// branch (`profile_id`), and since when its letters are new to the reader
+/// (`since`, NULL for all of them).
 ///
 /// Its own approved rows, paused or not. And the approved rows of an owner
 /// who lets it read them, for as long as the two share the TIN; never a
@@ -72,13 +72,13 @@ fn open_sql(setting: TinMail, account: &str, root: &str) -> String {
 fn readable_sql(setting: TinMail) -> String {
     format!(
         "SELECT cl.id AS claim_id, cl.id AS profile_id, 'own' AS access, NULL::timestamptz AS since,
-                cl.account_id AS owner_id, cl.tin_root, cl.branch_code, cl.registered_name, cl.trade_name
+                cl.tin_root, cl.branch_code, cl.registered_name, cl.trade_name
          FROM tin_claims cl JOIN accounts a ON a.id = cl.account_id
          WHERE cl.account_id = $1 AND $2::text[] IS NOT NULL
            AND cl.status = 'approved' AND a.banned_at IS NULL AND {own}
          UNION ALL
          SELECT oc.id, gc.id, 'lent', g.mail_since,
-                oc.account_id, oc.tin_root, oc.branch_code, gc.registered_name, gc.trade_name
+                oc.tin_root, oc.branch_code, gc.registered_name, gc.trade_name
          FROM claim_grants g
          JOIN tin_claims gc ON gc.id = g.grantee_claim_id AND gc.account_id = $1 AND gc.{live}
          JOIN tin_claims oc ON oc.id = g.owner_claim_id AND oc.status = 'approved'
@@ -277,7 +277,6 @@ pub struct Letter {
     pub id: Uuid,
     pub profile_id: Uuid,
     pub lent: bool,
-    owner_id: Uuid,
     tin_root: String,
     branch_code: String,
     pub file_name: String,
@@ -315,9 +314,10 @@ impl Letter {
     }
 
     /// The item in the feed's shape (§12.1). `ticket` is there only when
-    /// the ticket was issued to the reader. `sent_through_share` says that
-    /// neither the reader nor the TIN's owner sent the return, but an
-    /// account the owner lets file (D48).
+    /// the ticket was issued to the reader. `sent_through_share` tells the
+    /// TIN's owner that an account the owner lets file sent the return
+    /// (D48); who else files for a TIN is nothing for a reader of a lent
+    /// box.
     pub fn json(&self, reader: Uuid) -> Value {
         let own_ticket = self.ticket_jti.filter(|_| self.ticket_account == Some(reader));
         json!({
@@ -332,9 +332,7 @@ impl Letter {
             "stored_at": self.created_at.unix_timestamp(),
             "size_bytes": self.size_bytes,
             "ticket": own_ticket,
-            "sent_through_share": self.ticket_jti.is_some()
-                && own_ticket.is_none()
-                && self.ticket_account != Some(self.owner_id),
+            "sent_through_share": self.ticket_jti.is_some() && own_ticket.is_none() && !self.lent,
         })
     }
 
@@ -389,7 +387,7 @@ pub struct Page {
     pub limit: i64,
 }
 
-const LETTER_COLUMNS: &str = "c.id, m.profile_id, m.access = 'lent' AS lent, m.owner_id, m.tin_root, m.branch_code,
+const LETTER_COLUMNS: &str = "c.id, m.profile_id, m.access = 'lent' AS lent, m.tin_root, m.branch_code,
      c.file_name, c.form_type, c.period, c.bir_received_at, c.received_at, c.created_at, c.size_bytes,
      c.ticket_jti, t.account_id AS ticket_account, c.test";
 

@@ -186,7 +186,7 @@ Its profile details and TIN rows are stored in the same way so the app can be tr
 practice account: our server says no when the app asks for permission to send (section 3), the return never leaves the
 device, and nothing from that account is ever sent to the BIR. In the app, a practice account cannot add papers, send
 a TIN for review or continue on a phone; sharing and the copy of confirmations are not available to it. Its Mail holds
-only test letters that our server makes, each marked as one, and never a letter of a real taxpayer.
+only test letters (section 4), each marked as one, and never a letter of a real taxpayer.
 
 ## 2. What is stored on your device
 
@@ -332,8 +332,8 @@ devices. An account sees only its own marks. A mark is deleted with its letter.
   message that comes to these addresses for about a month: the sender, the address (it contains the TIN), the subject,
   the time, the result of its own checks and whether the message was accepted. The message itself is not in that list.
 - When the account server accepts a message, or finally refuses it, the mail service deletes its copy. If the account
-  server cannot answer yet, the mail service retries with growing gaps for at most 30 days and then deletes its copy.
-  After a successful hand-off the mail service keeps no copy.
+  server cannot give a final answer yet, the mail service retries with growing gaps for at most 30 days and then
+  deletes its copy. After a successful hand-off the mail service keeps no copy.
 - The account server stores the letter encrypted (sealed). Beside it, not sealed, it keeps the file name (it contains
   the TIN), the form, the period, the times, the size, the mail server's signature on the email and the id of the
   matching send. Our server matches a letter to a send by the TIN, the form, the period and the time in the email.
@@ -355,7 +355,8 @@ devices. An account sees only its own marks. A mark is deleted with its letter.
   TIN's letters, and its app deletes the ones it has at its next contact with our server.
 - You can remove the TIN from your account; its letters are then deleted.
 - We can turn Mail off. The app and the website then show no Mail. The letters that came stay stored, with us and on
-  your device, until they are deleted as described above, and show again if we turn Mail back on.
+  your device, until they are deleted as described above, and show again if we turn Mail back on. While Mail is off, no
+  copies go to your own email, and none are sent later for letters that came meanwhile.
 
 Our two test TINs, which our staff and the practice accounts use, hold only test letters: some our server makes, the
 others we send ourselves. Each is marked as a test letter. The BIR never writes to these TINs.
@@ -412,7 +413,7 @@ ask GitHub for updates (section 7).
 
 | Company | What it does for us | What it receives |
 | --- | --- | --- |
-| Cloudflare | Carries all traffic to our servers and protects sign-in from abuse; stores the encrypted TIN documents; receives mail sent to `buwiz.com` addresses and runs our confirmation mail service | Everything the app and your browser send to our server passes through it, including TIN documents and the permission request in step 1 of section 3, and with it your IP address (your network address). The sealed return stays sealed, and the upload to the BIR stays encrypted. For the check against robots at sign-in, your browser runs a script from Cloudflare, which reads technical details of the browser. Where a TIN has a Buwiz address, each BIR confirmation sent there passes through it, with the TIN and the return's file name in it, and is held there until our server has taken or refused it, for at most 30 days. Cloudflare's own list of received messages (sender, address, subject, time, the result of its checks, accepted or not) is kept for about a month. Mails you write to support@buwiz.com arrive there too, with your address, your message and what you attach. |
+| Cloudflare | Carries all traffic to our servers and protects sign-in from abuse; stores the encrypted TIN documents; receives mail sent to `buwiz.com` addresses and runs our confirmation mail service | Everything the app and your browser send to our server passes through it, including TIN documents and the permission request in step 1 of section 3, and with it your IP address (your network address). The sealed return stays sealed, and the upload to the BIR stays encrypted. For the check against robots at sign-in, your browser runs a script from Cloudflare, which reads technical details of the browser. Where a TIN has a Buwiz address, each BIR confirmation sent there passes through it, with the TIN and the return's file name in it, and is held there until our server has taken it or finally refused it, for at most 30 days. Cloudflare's own list of received messages (sender, address, subject, time, the result of its checks, accepted or not) is kept for about a month. Mails you write to support@buwiz.com arrive there too, with your address, your message and what you attach. |
 | Neon | Our database (hosted in Singapore) | Everything listed in sections 1, 3 and 4 as held by us, including encrypted profile details, verification-paper records, sharing records and encrypted confirmations, but not the TIN documents themselves or the server logs |
 | Amazon Web Services | The servers that run our service (Singapore) | The same data and the TIN documents while they are being processed, the return itself while the sending service has it open in memory, and server logs |
 | Resend | Sends our account mails: the codes (sign-in, account deletion, PIN reset, confirmation copy), notices about your account (a new device, a repeated sign-in, a PIN reset, a changed copy address), and the optional confirmation copies | The email address and what the mail says: the code, or for a notice the device, the time or the hint of the new address; for a copy, the confirmed copy address and the BIR confirmation attached as an email message; in an alert to our own staff, only ids (of an account, a confirmation or a request). Resend keeps its own log of sent messages for its own retention period. |

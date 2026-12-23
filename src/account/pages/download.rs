@@ -21,6 +21,12 @@ use crate::sites::downloads::{self, Arch, File, Kind, Platform, Release, Store, 
 pub(super) const TITLE: &str = "Download Buwiz";
 pub(super) const DESCRIPTION: &str = "Download the Buwiz app.";
 
+/// Google Play has the app under a new id: it installs beside the 1.0.0 this
+/// page handed out, and has none of its data.
+const FROM_THE_OLD_ANDROID_APP: &str = "Have version 1.0.0 from this page? The new app installs beside it and starts \
+    without your returns. To move them, export each taxpayer in the old app under Settings, Import / Export. Then sign \
+    in to the new app with the same Buwiz account and import the files there.";
+
 #[page("/download")]
 pub async fn download_page(cx: &Cx) -> Result<impl View> {
     let header = |name| headers(cx).get(name).and_then(|value| value.to_str().ok()).unwrap_or_default();
@@ -177,6 +183,9 @@ async fn platform_card(
             </div>
             if let Some(store) = store {
                 store_badge(href: store_href.clone().unwrap(), store: store)
+                if platform == Some(Platform::Android) {
+                    <p class="dl-facts">(FROM_THE_OLD_ANDROID_APP)</p>
+                }
                 if let Some((file, href, others, version)) = installer {
                     installer_details(
                         file: file,

@@ -479,7 +479,8 @@ async fn the_android_apk_is_a_direct_file_with_its_own_version_label_until_googl
     assert!(android.contains("Version 1.0.0 (33) · .apk · 171.4 MB"), "{android}");
     assert!(android.contains(&format!("<code>{SHA_APK}</code>")), "{android}");
     assert!(!android.contains("1.2.0"), "never the release's version: {android}");
-    // On a live store the card is its badge alone: no file, no version.
+    // On a live store the card is its badge, and how to move there from the
+    // file of 1.0.0: no file, no version of one.
     let live_page = text(browse(&play_on, "/download", ANDROID).await).await;
     let live_android = card(&platform_cards(&live_page), "Android");
     assert!(
@@ -492,6 +493,12 @@ async fn the_android_apk_is_a_direct_file_with_its_own_version_label_until_googl
     assert_eq!(live_android.matches("<a ").count(), 1, "store only: {live_android}");
     assert!(!live_android.contains("Version ") && !live_android.contains("SHA-256"), "{live_android}");
     assert!(!live_page.contains("kind=apk") && !live_page.contains(SHA_APK), "{live_page}");
+    let moving = "<p class=\"dl-facts\">Have version 1.0.0 from this page? The new app installs beside it and starts \
+        without your returns. To move them, export each taxpayer in the old app under Settings, Import / Export. Then \
+        sign in to the new app with the same Buwiz account and import the files there.</p>";
+    assert_eq!(live_page.matches(moving).count(), 1, "{live_page}");
+    assert!(live_android.contains(moving), "{live_android}");
+    assert!(!page.contains("Have version 1.0.0"), "not before Google Play is live: {page}");
 
     // The home button for an Android visitor is the direct download.
     let home = text(browse(&site, "/", ANDROID).await).await;

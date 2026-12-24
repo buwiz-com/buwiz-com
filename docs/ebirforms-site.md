@@ -15,6 +15,12 @@ on the host in `FORMS_ORIGIN`.
 | `/install-linux.sh` | The Linux install script, once a version is released | `src/sites/downloads.rs` |
 | `/assets/screens/*`, `/assets/demo/*` | The tour screenshots and the demo assets | `src/assets/` |
 
+The account's pages (`/login`, `/signup`, `/tins`, `/delete`, `/device`,
+`/oauth/authorize`, the phone links, `/staff`) answer here with a 301 to the
+same address on the account host: their forms are taken there only, and a
+sign-in's cookie is that host's. See `is_account_page` in
+`src/sites/canonical.rs`; a test asks of every new page which host has it.
+
 The page renders server-side, with no client framework:
 - the tour switches screens with radio buttons;
 - the FAQ uses `<details>`;

@@ -12,7 +12,7 @@ use axum::Json;
 use axum::extract::{Request, State};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Redirect, Response};
-use http::{HeaderValue, Method, StatusCode, header};
+use http::{HeaderValue, Method, StatusCode, Uri, header};
 use serde_json::json;
 
 use crate::base::state::AppState;
@@ -77,17 +77,21 @@ pub async fn host_roots(State(account_origin): State<Arc<str>>, request: Request
 /// bundle under `/bot/`
 /// (see [`bot_site`]), and sends the filing site's pages to
 /// [`Config::forms_origin`] and the sign-in pages to the account host, both
-/// with a 301. Everything else passes on.
+/// with a 301. The filing site sends the account's pages to the account host,
+/// with a 301 too. Everything else passes on.
 ///
 /// [`Config::forms_origin`]: crate::base::config::Config::forms_origin
 pub async fn split_site(State(state): State<AppState>, request: Request, next: Next) -> Response {
     let config = &state.config;
     let host = request.headers().get(header::HOST).and_then(|value| value.to_str().ok()).unwrap_or_default();
     let reading = request.method() == Method::GET || request.method() == Method::HEAD;
-    if !reading || Site::for_host(host) != Site::Bot {
+    let (site, path) = (Site::for_host(host), request.uri().path());
+    if reading && site == Site::Forms && is_account_page(path) {
+        return moved(&config.account_origin, request.uri());
+    }
+    if !reading || site != Site::Bot {
         return next.run(request).await;
     }
-    let path = request.uri().path();
     if bot_site::is_page(path) {
         let (release, stars) = tokio::join!(state.bot_downloads.latest(), state.stars.count());
         return bot_site::index(config, path, release.as_deref(), stars);
@@ -102,9 +106,31 @@ pub async fn split_site(State(state): State<AppState>, request: Request, next: N
         Some(_) => &config.account_origin,
         None => return next.run(request).await,
     };
-    let path_and_query = request.uri().path_and_query().map_or("/", |pq| pq.as_str());
-    let location = HeaderValue::from_str(&format!("{target}{path_and_query}")).expect("an origin and a request path");
-    (StatusCode::MOVED_PERMANENTLY, [(header::LOCATION, location)]).into_response()
+    moved(target, request.uri())
+}
+
+/// A 301 to the same path and query on `origin`. A phone link's address
+/// holds its token, so its answer is not to be stored.
+fn moved(origin: &str, uri: &Uri) -> Response {
+    let path_and_query = uri.path_and_query().map_or("/", |pq| pq.as_str());
+    let location = HeaderValue::from_str(&format!("{origin}{path_and_query}")).expect("an origin and a request path");
+    let mut response = (StatusCode::MOVED_PERMANENTLY, [(header::LOCATION, location)]).into_response();
+    if uri.path().starts_with("/handoff") {
+        response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    }
+    response
+}
+
+/// Whether `path` is one of the account's pages. Their forms are taken on the
+/// account host only, and a sign-in's cookie is that host's, so the filing
+/// site sends them there. `/app-check` and `/app-sign-in` are not among them:
+/// off the account host these answer 404 themselves.
+fn is_account_page(path: &str) -> bool {
+    let under = |page: &str| path.strip_prefix(page).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
+    ["/account", "/admin", "/delete", "/device", "/handoff", "/login", "/signup", "/staff", "/tins"]
+        .into_iter()
+        .any(under)
+        || ["/handoff-done", "/oauth/authorize"].contains(&path)
 }
 
 /// Which site a path on the Bot host belongs to, if it moved off it.
@@ -234,6 +260,44 @@ mod tests {
             "/robots.txt",
         ] {
             assert_eq!(moved_to(path), None, "{path}");
+        }
+    }
+
+    /// The path of every page of the server, from the `#[page("…")]` above it.
+    fn pages(dir: &std::path::Path) -> Vec<String> {
+        let mut found = Vec::new();
+        for entry in std::fs::read_dir(dir).unwrap().map(|entry| entry.unwrap().path()) {
+            if entry.is_dir() {
+                found.extend(pages(&entry));
+            } else if entry.extension().is_some_and(|extension| extension == "rs") {
+                let source = std::fs::read_to_string(entry).unwrap();
+                let marked =
+                    source.lines().filter_map(|line| line.trim().strip_prefix("#[page(\"")?.strip_suffix("\")]"));
+                found.extend(marked.map(str::to_owned));
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn a_page_is_the_filing_sites_or_the_accounts() {
+        let filing = ["/", "/bir-status", "/delete-account", "/download", "/privacy", "/support"];
+        let not_found_elsewhere = ["/app-check", "/app-check/done", "/app-sign-in"];
+        let pages = pages(concat!(env!("CARGO_MANIFEST_DIR"), "/src/account").as_ref());
+        let served = include_str!("../account/pages.rs").matches(".page(").count();
+        assert_eq!(pages.len(), served, "every page that is served is read here: {pages:?}");
+        for page in &pages {
+            let stays = filing.contains(&page.as_str()) || not_found_elsewhere.contains(&page.as_str());
+            assert_ne!(is_account_page(page), stays, "{page}: which host has it?");
+        }
+        // Not pages, and pages whose names begin alike.
+        for path in
+            ["/api/devices", "/auth/email/start", "/me", "/mcp", "/oauth/token", "/devices", "/loginx", "/tins-a"]
+        {
+            assert!(!is_account_page(path), "{path}");
+        }
+        for path in ["/account", "/admin", "/admin/claims", "/login/verify", "/staff/documents/7f3a"] {
+            assert!(is_account_page(path), "{path}");
         }
     }
 

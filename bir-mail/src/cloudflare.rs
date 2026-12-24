@@ -10,7 +10,7 @@ use worker::{
     event,
 };
 
-use crate::{Answer, Fault, Outside, Request, Response, Settings, UNKNOWN_RECIPIENT};
+use crate::{Answer, Arrival, Fault, Outside, Request, Response, Settings, UNKNOWN_RECIPIENT};
 
 /// The store of the letters that wait, as wrangler.toml names it.
 const LETTERS: &str = "LETTERS";
@@ -21,10 +21,11 @@ const TO: &str = "to";
 async fn email(message: ForwardableEmailMessage, env: Env, _: Context) -> worker::Result<()> {
     let settings = settings(&env);
     let outside = Cloudflare(env);
+    let (to, from) = (message.to(), message.headers().get("from").ok().flatten().unwrap_or_default());
     // The platform's own number, which is never negative and never near a
     // number that a size cannot hold.
-    let size = message.raw_size() as usize;
-    match crate::receive(&outside, &settings, &message.to(), size, async || message.raw_bytes().await).await {
+    let arrival = Arrival { to: &to, from: &from, size: message.raw_size() as usize };
+    match crate::receive(&outside, &settings, arrival, async || message.raw_bytes().await).await {
         Answer::Taken => Ok(()),
         Answer::Refused => {
             message.set_reject(UNKNOWN_RECIPIENT);

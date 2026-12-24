@@ -71,6 +71,19 @@ impl<'a> Sender<'a> {
     }
 }
 
+/// Whether a From header names an address of the BIR, at its domain or below
+/// it. Anybody can write one, so it lets no letter in: it only decides how a
+/// letter that does not count is turned away.
+#[must_use]
+pub fn names_the_bir(from: &str) -> bool {
+    from.split('@').skip(1).any(|after| {
+        let end = after.find(|sign: char| !(sign.is_ascii_alphanumeric() || matches!(sign, '.' | '-')));
+        let domain = after[..end.unwrap_or(after.len())].to_ascii_lowercase();
+        let above = domain.trim_end_matches('.').strip_suffix(Sender::BIR.domain);
+        above.is_some_and(|name| name.is_empty() || name.ends_with('.'))
+    })
+}
+
 /// What a raw letter reads as.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verdict {
@@ -436,6 +449,33 @@ mod tests {
             "ana@BIR.gov.ph",
         ] {
             assert!(Sender::tester(address).is_none(), "{address}");
+        }
+    }
+
+    #[test]
+    fn the_bir_is_named_by_an_address_at_its_domain_or_below() {
+        for from in [
+            "ebirforms-noreply@bir.gov.ph",
+            "Bureau of Internal Revenue <Contact_Us@BIR.gov.ph>",
+            "\"ebirforms-noreply@bir.gov.ph\" <ebirforms-noreply@bir.gov.ph>",
+            "noreply@mail.bir.gov.ph",
+            "noreply@bir.gov.ph.",
+            "ana@mail.example, ebirforms-noreply@bir.gov.ph",
+        ] {
+            assert!(names_the_bir(from), "{from}");
+        }
+        for from in [
+            "",
+            "bir.gov.ph",
+            "Bureau of Internal Revenue <bir.gov.ph@mail.example>",
+            "ana@bir.gov.ph.mail.example",
+            "ana@notbir.gov.ph",
+            "ana@not-bir.gov.ph",
+            "ana@gov.ph",
+            "ana@",
+            "@",
+        ] {
+            assert!(!names_the_bir(from), "{from}");
         }
     }
 

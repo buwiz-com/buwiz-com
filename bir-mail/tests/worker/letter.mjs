@@ -109,19 +109,26 @@ try {
   await step("a tester's letter goes to a test TIN and nowhere else", async () => {
     assert.deepEqual(await hand(letter(TESTER, TEST), TESTER, TEST), TAKEN);
     assert.deepEqual(await hand(letter(TESTER, TO), TESTER, TO), REFUSED);
-    assert.deepEqual(await hand(letter(BIR, TEST), BIR, TEST), REFUSED);
+    assert.deepEqual(await hand(letter(BIR, TEST), BIR, TEST), LATER);
     assert.equal(pushes.length, 2);
   });
 
-  await step('everything else is refused for good', async () => {
+  await step("a letter in the BIR's name that does not count must come again, and is not kept", async () => {
     const good = letter(BIR, TO);
-    for (const [raw, to] of [
-      [good.replace('102026', '112026'), TO],
-      [good.slice(good.indexOf('From:')), TO],
-      [good, `987654321@${DOMAIN}`],
-      [good, `support@${DOMAIN}`],
-    ]) assert.deepEqual(await hand(raw, BIR, to), REFUSED, to);
-    assert.equal(pushes.length, 2);
+    for (const [what, raw, to] of [
+      ['changed', good.replace('102026', '112026'), TO],
+      ['not signed', good.slice(good.indexOf('From:')), TO],
+      ['for another TIN', good, `987654321@${DOMAIN}`],
+      ['too big', good + 'a'.repeat(131_072), TO],
+    ]) assert.deepEqual(await hand(raw, BIR, to), LATER, what);
+    assert.deepEqual([await kept(), pushes.length], [[], 2]);
+  });
+
+  await step('everything else is refused for good', async () => {
+    const lookalike = 'ebirforms-noreply@bir.gov.ph.mail.example';
+    assert.deepEqual(await hand(letter(lookalike, TO), lookalike, TO), REFUSED);
+    assert.deepEqual(await hand(letter(BIR, `support@${DOMAIN}`), BIR, `support@${DOMAIN}`), REFUSED);
+    assert.deepEqual([await kept(), pushes.length], [[], 2]);
   });
 
   await step('a letter whose key cannot be fetched must come again', async () => {
@@ -163,7 +170,7 @@ try {
   await step("without the secret the BIR's letter waits here", async () => {
     const raw = letter(BIR, TO);
     assert.deepEqual(await hand(raw, BIR, TO), TAKEN);
-    assert.deepEqual(await hand(raw.slice(raw.indexOf('From:')), BIR, TO), REFUSED);
+    assert.deepEqual(await hand(raw.slice(raw.indexOf('From:')), BIR, TO), LATER);
     await clock();
     assert.deepEqual([(await kept()).map(({ size }) => size), pushes.length], [[0, raw.length], 3]);
     assert.ok(log.some((line) => line.includes('TIN_PUSH_SECRET')), 'the log names the setting');
@@ -184,10 +191,11 @@ try {
 
   worker = start({}, 'off');
   base = `https://${(await worker.ready).host}`;
-  await step('without its settings it refuses everything', async () => {
-    assert.deepEqual(await hand(letter(BIR, TO), BIR, TO), REFUSED);
+  await step('without its settings it takes nothing', async () => {
+    assert.deepEqual(await hand(letter(BIR, TO), BIR, TO), LATER);
+    assert.deepEqual(await hand(letter(TESTER, TEST), TESTER, TEST), REFUSED);
     await clock();
-    assert.equal(pushes.length, 3);
+    assert.deepEqual([await kept(), pushes.length], [[], 3]);
   });
 
   await step('the log names no address and no fault of the program', async () => {

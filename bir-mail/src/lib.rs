@@ -2,17 +2,21 @@
 //! comes in here, and the BIR's own letters go on to the Buwiz server.
 //!
 //! One letter, start to end:
-//! 1. An address that is not exactly nine digits is refused, and so is
-//!    everything while the receiver is off.
+//! 1. An address that is not exactly nine digits is refused.
 //! 2. The letter must be the BIR's: its sender, its one recipient, its date
 //!    and a signature made with the BIR's key, all read from the raw bytes
 //!    ([check]). For a test TIN the one tester's own letters count instead,
 //!    and nothing else.
-//! 3. It goes to the server at once, signed. The sending server is told that
-//!    it is taken, whether the TIN has a mail box or not: so nobody learns
-//!    from here which TIN has one, and the BIR's mail server never takes an
-//!    address for a dead one.
-//! 4. Only when the server gives no final answer, or cannot be asked yet, is
+//! 3. A letter that does not count is refused. If it names the BIR as its
+//!    sender it must come again later instead, whatever is wrong with it: a
+//!    refusal is for good, and the BIR's mail service may never write to that
+//!    address again, not even once its TIN is verified. Such a letter is
+//!    never let in and never kept: only its sender tries again.
+//! 4. A letter that counts goes to the server at once, signed. The sending
+//!    server is told that it is taken, whether the TIN has a mail box or not:
+//!    so nobody learns from here which TIN has one, and the BIR's mail server
+//!    never takes an address for a dead one.
+//! 5. Only when the server gives no final answer, or cannot be asked yet, is
 //!    the letter kept here. The scheduled run hands it over later, for at most
 //!    28 days.
 //!
@@ -33,7 +37,7 @@ use futures_util::future::{Either, select};
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
 
-use check::{Sender, Verdict};
+use check::{Sender, Verdict, Why};
 
 /// The largest letter that is taken (128 KiB), the server's own limit.
 pub const MAX_BYTES: usize = 131_072;
@@ -193,12 +197,13 @@ impl Settings {
     /// Who may write to this address.
     fn door(&self, to: &str) -> Door<'_> {
         let (Some(root), Some((_, domain))) = (tin_root(to), to.trim().rsplit_once('@')) else {
-            return Door::Shut;
+            return Door::Nowhere;
         };
         let config = match self {
             Self::On(config) if domain.eq_ignore_ascii_case(&config.domain) => config,
+            Self::On(_) => return Door::Nowhere,
             Self::NoDomain => return Door::Later,
-            _ => return Door::Shut,
+            Self::Off => return Door::Shut,
         };
         let sender = if TEST_ROOTS.contains(&root) {
             config.tester.as_deref().and_then(Sender::tester)
@@ -213,9 +218,17 @@ impl Settings {
 }
 
 enum Door<'a> {
+    /// The address cannot be a TIN's.
+    Nowhere,
+    /// A TIN's address that takes nothing for now.
     Shut,
+    /// Nobody can say yet.
     Later,
-    Open { config: &'a Config, sender: Sender<'a>, to: String },
+    Open {
+        config: &'a Config,
+        sender: Sender<'a>,
+        to: String,
+    },
 }
 
 fn is_https(url: &str) -> bool {
@@ -244,52 +257,60 @@ pub enum Answer {
     Later,
 }
 
-/// Decides on one letter. size is what the platform says of it before it is
-/// read; read reads it.
+/// What the platform says of a letter before it is read.
+#[derive(Clone, Copy)]
+pub struct Arrival<'a> {
+    /// The address it came to.
+    pub to: &'a str,
+    /// Its From header, empty when it has none.
+    pub from: &'a str,
+    /// Its size in bytes.
+    pub size: usize,
+}
+
+/// Decides on one letter. read reads it.
 pub async fn receive<O: Outside, E>(
     outside: &O,
     settings: &Settings,
-    to: &str,
-    size: usize,
+    arrival: Arrival<'_>,
     read: impl AsyncFnOnce() -> Result<Vec<u8>, E>,
 ) -> Answer {
-    let (config, sender, to) = match settings.door(to) {
-        Door::Open { config, sender, to } => (config, sender, to),
-        Door::Later => {
-            outside.complain("a letter must come again later: BIR_MAIL_DOMAIN is missing");
+    let later = |why: &str| {
+        outside.complain(&format!("a letter must come again later: {why}"));
+        Answer::Later
+    };
+    let turn_away = |why: &str| {
+        if check::names_the_bir(arrival.from) {
+            outside.complain(&format!("a letter in the BIR's name must come again later: {why}"));
             return Answer::Later;
         }
-        Door::Shut => {
+        outside.note(&format!("refused: {why}"));
+        Answer::Refused
+    };
+    let (config, sender, to) = match settings.door(arrival.to) {
+        Door::Open { config, sender, to } => (config, sender, to),
+        Door::Later => return later("BIR_MAIL_DOMAIN is missing"),
+        Door::Shut => return turn_away("the address takes no mail"),
+        Door::Nowhere => {
             outside.note("refused: no such address");
             return Answer::Refused;
         }
     };
-    if size > MAX_BYTES {
-        outside.note("refused: too big");
-        return Answer::Refused;
+    if arrival.size > MAX_BYTES {
+        return turn_away(Why::Size.as_str());
     }
     let Ok(raw) = read().await else {
-        outside.complain("a letter must come again later: it could not be read");
-        return Answer::Later;
+        return later("it could not be read");
     };
     let now = outside.now();
     match check::check(outside, &raw, &sender, &to, now).await {
         Verdict::Accepted => {}
-        Verdict::Refused(why) => {
-            outside.note(&format!("refused: {}", why.as_str()));
-            return Answer::Refused;
-        }
-        Verdict::TryLater => {
-            outside.complain("a letter must come again later: the sender's key could not be fetched");
-            return Answer::Later;
-        }
+        Verdict::Refused(why) => return turn_away(why.as_str()),
+        Verdict::TryLater => return later("the sender's key could not be fetched"),
     }
     let id = match outside.random() {
         Ok(random) => format!("{now}-{random}"),
-        Err(fault) => {
-            outside.complain(&format!("a letter must come again later: {fault}"));
-            return Answer::Later;
-        }
+        Err(fault) => return later(&fault.to_string()),
     };
     let letter = Letter { id: &id, to: &to, received_at: now, raw: &raw };
     let pushed = match &config.server {

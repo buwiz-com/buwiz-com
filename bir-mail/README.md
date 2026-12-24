@@ -12,7 +12,13 @@ It has no address on the web, no users and no database.
 |---|---|
 | The BIR's own letter, whole and signed by the BIR (design D44) | taken |
 | The BIR's letter while its signing key cannot be fetched, or while it can be neither handed over nor kept | try again later |
+| Any other letter to nine digits whose `From` names an address at `bir.gov.ph`, whatever is wrong with it: no signature that counts, too big, too old, sent while the receiver is off | try again later; it is not taken, and nothing of it is kept |
 | Any other mail to nine digits, and any mail to another name | refused: `Unknown or unconfigured recipient` |
+
+A refusal is for good. The BIR's mail service could note the address as a dead
+one and never write to it again, not even once its TIN is verified. So a letter
+in the BIR's name never gets a refusal here. Anybody can write such a letter,
+and it stays outside like any other: only its sender tries it again.
 
 A letter that is taken goes to the server at once, signed with the shared
 secret. The sending server hears the same whether the TIN has a mail box or
@@ -43,8 +49,8 @@ an address, a header or a word of a letter.
 | `TIN_PUSH_SECRET` (secret) | The same 32 or more characters as on the server |
 | `TIN_TEST_SENDER` (secret) | The one tester's address. While it is not set, the test TINs take nothing |
 
-While none of the first three is set, the receiver is off: it refuses
-everything. With only some of them there:
+While none of the first three is set, the receiver is off: it takes nothing.
+With only some of them there:
 
 - **The address or the secret is missing, or cannot work.** Letters are checked
   and taken as ever, and wait here until the setting is right.
@@ -91,7 +97,7 @@ Each step is done by hand, once, and has its own yes from the owner.
    One letter that the BIR sent and somebody saved must pass `src/check.rs`,
    with the address it came to and a time near its `Date`. It stays out of this
    repository. Write down what it says to these four, because each of them alone
-   would refuse every letter of the BIR:
+   would keep out every letter of the BIR:
    - The signing key has 2048 bits or more.
    - The signature's `d=` is exactly `bir.gov.ph`.
    - Its `h=` covers `To`, `Date`, `Content-Type` and
@@ -147,7 +153,6 @@ that the server has are safe there.
 
 ## Open
 
-- No real letter of the BIR has passed `src/check.rs` yet (step 1).
 - Whether a letter fits into the free plan's processor time is measured in
   step 4.
 - Errors stand in the log only. Nobody is sent a mail about them.

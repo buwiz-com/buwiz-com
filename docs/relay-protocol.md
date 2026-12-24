@@ -1436,9 +1436,9 @@ same on both sides; the HMAC key is its text as bytes. It signs this push
 and nothing else. A shorter one stops the Gatekeeper at start-up, as a
 short `SENDER_SECRET` does.
 
-The body is at most 262,144 bytes (256 KiB). The mail server refuses any
-mail for a nine-digit address over 131,072 bytes (128 KiB) at SMTP (design
-D43), so every body it sends fits:
+The body is at most 262,144 bytes (256 KiB). The mail server accepts no mail
+for a nine-digit address over 131,072 bytes (128 KiB) (design D43), so every
+body it sends fits:
 
 ```json
 {"delivery_id": "…", "envelope_to": "<root>@buwiz.com", "received_at": 1796947200, "raw": "…"}

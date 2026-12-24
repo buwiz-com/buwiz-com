@@ -12,12 +12,12 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use buwiz_bir_mail::{Answer, Fault, MAX_BYTES, Outside, Request, Response, Settings};
+use buwiz_bir_mail::{Answer, Arrival, Fault, MAX_BYTES, Outside, Request, Response, Settings};
 use chrono::DateTime;
 use hmac::{Hmac, Mac};
 use mail_auth::crypto::{Ed25519Key, RsaKey, Sha256};
-use mail_auth::dkim::DkimSigner;
 use mail_auth::dkim::generate::DkimKeyPair;
+use mail_auth::dkim::{Canonicalization, DkimSigner};
 use mail_auth::headers::HeaderWriter;
 use rustls_pki_types::PrivateKeyDer;
 use serde_json::{Value, json};
@@ -306,11 +306,13 @@ fn letter(headers: &[(&str, String)]) -> Vec<u8> {
     format!("{headers}\r\n{TEXT}\r\n").into_bytes()
 }
 
-fn sign_with(raw: &[u8], selector: &str, domain: &str, signed: &[&str], body_length: bool) -> Vec<u8> {
+fn rsa_key(selector: &str) -> RsaKey<Sha256> {
     let pair = if selector == "weak" { &keys().weak } else { &keys().strong };
-    let key = RsaKey::<Sha256>::from_key_der(PrivateKeyDer::Pkcs1(pair.private_key().to_vec().into()))
-        .expect("a signing key");
-    let signature = DkimSigner::from_key(key)
+    RsaKey::from_key_der(PrivateKeyDer::Pkcs1(pair.private_key().to_vec().into())).expect("a signing key")
+}
+
+fn sign_with(raw: &[u8], selector: &str, domain: &str, signed: &[&str], body_length: bool) -> Vec<u8> {
+    let signature = DkimSigner::from_key(rsa_key(selector))
         .domain(domain)
         .selector(selector)
         .headers(signed.iter().copied())
@@ -333,6 +335,41 @@ fn good_letter() -> Vec<u8> {
     sign(&letter(&headers()))
 }
 
+/// A letter laid out as the BIR's mail service sends them: one part in HTML,
+/// a tab between a name and its value, and beside the BIR's signature the mail
+/// service's own. It is sent nine days after the return came in. The TIN, the
+/// file and the times are made up.
+fn letter_in_the_birs_layout() -> Vec<u8> {
+    let body = "<b>This confirms receipt of your submission with the following details subj=\r\n\
+        ect to validation by BIR:</b><br><br>File name:\t12345678900000-1601Cv2018-=\r\n\
+        102026.xml<br>Date received by BIR:\t02 December 2026<br>Time received by B=\r\n\
+        IR:\t02:34 PM<br><br><strong>This is a system-generated email. Please do no=\r\n\
+        t reply.</strong>\r\n";
+    let signed = [
+        ("MIME-Version", "1.0".to_owned()),
+        ("From", BIR.to_owned()),
+        ("To", TO.to_owned()),
+        ("Date", date(NOW)),
+        ("Subject", "Tax Return Receipt Confirmation".to_owned()),
+        ("Content-Type", "text/html; charset=us-ascii".to_owned()),
+        ("Content-Transfer-Encoding", "quoted-printable".to_owned()),
+        ("Message-ID", "<made-up-1@mail.example>".to_owned()),
+    ];
+    let headers = signed.iter().map(|(name, value)| format!("{name}: {value}\r\n")).collect::<String>();
+    let raw = format!("{headers}\r\n{body}");
+    let seal = |selector, domain: &str| {
+        DkimSigner::from_key(rsa_key(selector))
+            .domain(domain)
+            .selector(selector)
+            .headers(signed.iter().map(|(name, _)| *name))
+            .body_canonicalization(Canonicalization::Simple)
+            .sign(raw.as_bytes())
+            .expect("a signature")
+            .to_header()
+    };
+    [seal("strong", "bir.gov.ph"), seal("weak", "mail.example"), raw.clone()].concat().into_bytes()
+}
+
 /// The tester's letter to an address, signed as an everyday mail service does:
 /// without the headers that say how the text is to be read.
 fn testers_letter(to: &str) -> Vec<u8> {
@@ -341,8 +378,24 @@ fn testers_letter(to: &str) -> Vec<u8> {
     sign_with(&letter(&all), "strong", "mail.example", &["From", "To", "Date", "Subject"], false)
 }
 
+/// The letter's From header as Cloudflare hands it over: several stand in one.
+fn from_header(raw: &[u8]) -> String {
+    let text = String::from_utf8_lossy(raw);
+    let headers = text.split("\r\n\r\n").next().unwrap_or_default();
+    headers.lines().filter_map(|line| line.strip_prefix("From: ")).collect::<Vec<_>>().join(", ")
+}
+
 async fn receive_with(world: &World, settings: &Settings, to: &str, raw: &[u8]) -> Answer {
-    buwiz_bir_mail::receive(world, settings, to, raw.len(), async || Ok::<_, Fault>(raw.to_vec())).await
+    let arrival = Arrival { to, from: &from_header(raw), size: raw.len() };
+    buwiz_bir_mail::receive(world, settings, arrival, async || Ok::<_, Fault>(raw.to_vec())).await
+}
+
+/// The answer to a letter that must be turned away unread.
+async fn unread(world: &World, to: &str, from: &str, size: usize) -> Answer {
+    buwiz_bir_mail::receive(world, &settings(), Arrival { to, from, size }, async || -> Result<Vec<u8>, Fault> {
+        unreachable!("the letter for {to} was read")
+    })
+    .await
 }
 
 async fn receive(world: &World, to: &str, raw: &[u8]) -> Answer {
@@ -396,6 +449,19 @@ async fn the_birs_letter_goes_to_the_server_at_once_and_is_not_kept() {
 }
 
 #[tokio::test]
+async fn a_letter_in_the_birs_layout_counts() {
+    let world = World::with_server([stored()]);
+    let raw = letter_in_the_birs_layout();
+    assert_eq!(receive(&world, TO, &raw).await, Answer::Taken);
+    assert_eq!(
+        *world.lookups.borrow(),
+        ["strong._domainkey.bir.gov.ph"],
+        "the mail service's signature counts for nothing"
+    );
+    assert_eq!(STANDARD.decode(world.pushed(0)["raw"].as_str().expect("raw")).expect("base64"), raw);
+}
+
+#[tokio::test]
 async fn an_ed25519_signature_counts_too() {
     let raw = letter(&headers());
     let key = Ed25519Key::from_pkcs8_der(keys().ed25519.private_key()).expect("a signing key");
@@ -418,10 +484,10 @@ async fn the_date_limits_are_inclusive() {
     }
 }
 
-// What is refused
+// What is turned away
 
 #[tokio::test]
-async fn everything_else_is_refused_and_goes_nowhere() {
+async fn a_letter_in_the_birs_name_that_does_not_count_must_come_again_later() {
     let plain = letter(&headers());
     let bir = "bir.gov.ph";
     let changed = [good_letter().as_slice(), b"One more line.\r\n"].concat();
@@ -430,26 +496,49 @@ async fn everything_else_is_refused_and_goes_nowhere() {
     let no_to = ["From", "Date", "Content-Type", "Content-Transfer-Encoding"];
     let no_type = ["From", "To", "Date", "Content-Transfer-Encoding"];
     let two = format!("{TO}, ana@mail.example");
+    let (unsigned, broken) = ("no signature that could count", "no signature holds");
+    let (twice, date_off) = ("a header is missing or there twice", "the date is too old or lies ahead");
     let cases = [
-        ("no signature", plain.clone()),
-        ("only somebody's report of a check", reported),
-        ("a changed body", changed),
-        ("a body length tag", sign_with(&plain, "strong", bir, &SIGNED, true)),
-        ("another domain", sign_as("strong", "evil.example", &SIGNED)),
-        ("a subdomain", sign_as("strong", "mail.bir.gov.ph", &SIGNED)),
-        ("a 1024-bit key", sign_as("weak", bir, &SIGNED)),
-        ("a key that does not exist", sign_as("gone", bir, &SIGNED)),
-        ("To not signed", sign_as("strong", bir, &no_to)),
-        ("Content-Type not signed", sign_as("strong", bir, &no_type)),
-        ("another sender", sign(&letter(&with("From", "noreply@bir.gov.ph")))),
-        ("another TIN in To", sign(&letter(&with("To", "987654321@buwiz.example")))),
-        ("two addresses in To", sign(&letter(&with("To", &two)))),
-        ("a second From", sign(&letter(&plus("From", BIR)))),
-        ("a second To", sign(&letter(&plus("To", TO)))),
-        ("a second Date", sign(&letter(&plus("Date", &date(NOW))))),
-        ("a second Content-Type", sign(&letter(&plus("Content-Type", "text/html")))),
-        ("too old", sign(&letter(&with("Date", &date(NOW - 7 * DAY - 1))))),
-        ("too new", sign(&letter(&with("Date", &date(NOW + 3_601))))),
+        ("no signature", plain.clone(), unsigned),
+        ("only somebody's report of a check", reported, unsigned),
+        ("a changed body", changed, broken),
+        ("a body length tag", sign_with(&plain, "strong", bir, &SIGNED, true), unsigned),
+        ("another domain", sign_as("strong", "evil.example", &SIGNED), unsigned),
+        ("a subdomain", sign_as("strong", "mail.bir.gov.ph", &SIGNED), unsigned),
+        ("a 1024-bit key", sign_as("weak", bir, &SIGNED), broken),
+        ("a key that does not exist", sign_as("gone", bir, &SIGNED), broken),
+        ("To not signed", sign_as("strong", bir, &no_to), unsigned),
+        ("Content-Type not signed", sign_as("strong", bir, &no_type), unsigned),
+        ("another address of the BIR", sign(&letter(&with("From", "noreply@bir.gov.ph"))), "another sender"),
+        ("another TIN in To", sign(&letter(&with("To", "987654321@buwiz.example"))), "another address in To"),
+        ("two addresses in To", sign(&letter(&with("To", &two))), "another address in To"),
+        ("a second From", sign(&letter(&plus("From", "ana@mail.example"))), twice),
+        ("a second To", sign(&letter(&plus("To", TO))), twice),
+        ("a second Date", sign(&letter(&plus("Date", &date(NOW)))), twice),
+        ("a second Content-Type", sign(&letter(&plus("Content-Type", "text/html"))), twice),
+        ("too old", sign(&letter(&with("Date", &date(NOW - 7 * DAY - 1)))), date_off),
+        ("too new", sign(&letter(&with("Date", &date(NOW + 3_601)))), date_off),
+    ];
+    for (case, raw, reason) in cases {
+        let world = World::with_server([stored()]);
+        assert_eq!(receive(&world, TO, &raw).await, Answer::Later, "{case}");
+        // It is not let in, and not kept to be tried again from here.
+        assert_eq!((world.push_count(), world.kept.borrow().len()), (0, 0), "{case}");
+        let told = format!("a letter in the BIR's name must come again later: {reason}");
+        assert_eq!((world.log.borrow().as_slice(), world.complaints.get()), ([told].as_slice(), 1), "{case}");
+    }
+}
+
+#[tokio::test]
+async fn anybody_elses_mail_is_refused_at_once() {
+    let from = |sender: &str| letter(&with("From", sender));
+    let theirs = |sender: &str| sign_with(&from(sender), "strong", "mail.example", &SIGNED, false);
+    let cases = [
+        ("a letter with its own service's signature", theirs("Ana <ana@mail.example>")),
+        ("no signature", from("ana@mail.example")),
+        ("the BIR only by the name shown", theirs("Bureau of Internal Revenue <bir.gov.ph@mail.example>")),
+        ("a domain that begins like the BIR's", theirs("ebirforms-noreply@bir.gov.ph.mail.example")),
+        ("a domain that ends like the BIR's", theirs("ebirforms-noreply@not-bir.gov.ph")),
         ("not a letter", b"\0\0\0".to_vec()),
         ("empty", Vec::new()),
     ];
@@ -457,6 +546,7 @@ async fn everything_else_is_refused_and_goes_nowhere() {
         let world = World::with_server([stored()]);
         assert_eq!(receive(&world, TO, &raw).await, Answer::Refused, "{case}");
         assert_eq!((world.push_count(), world.kept.borrow().len()), (0, 0), "{case}");
+        assert_eq!(world.complaints.get(), 0, "{case}: this happens every day");
     }
 }
 
@@ -474,25 +564,24 @@ async fn an_address_that_is_no_tins_is_refused_before_the_letter_is_read() {
         "",
     ] {
         let world = World::with_server([stored()]);
-        let answer = buwiz_bir_mail::receive(&world, &settings(), to, 1, async || -> Result<Vec<u8>, Fault> {
-            unreachable!("the letter for {to} was read")
-        })
-        .await;
-        assert_eq!(answer, Answer::Refused, "{to}");
+        for from in [BIR, "ana@mail.example"] {
+            assert_eq!(unread(&world, to, from, 1).await, Answer::Refused, "{to} {from}");
+        }
         assert_eq!(world.push_count(), 0, "{to}");
     }
 }
 
 #[tokio::test]
-async fn while_the_receiver_is_off_everything_is_refused() {
+async fn while_the_receiver_is_off_it_takes_nothing() {
     // The tester's address alone sets nothing going.
     for (blank, unset) in [(None, None), (Some(""), Some("")), (Some("  "), None)] {
         let off = Settings::from_values(blank, blank, unset, Some(TESTER));
-        for to in [TO, TEST_TIN, "support@buwiz.example"] {
-            let world = World::with_server([stored()]);
-            assert_eq!(receive_with(&world, &off, to, &good_letter()).await, Answer::Refused, "{blank:?} {to}");
-            assert_eq!((world.push_count(), world.kept.borrow().len()), (0, 0));
+        let world = World::with_server([stored()]);
+        for (to, birs) in [(TO, Answer::Later), (TEST_TIN, Answer::Later), ("support@buwiz.example", Answer::Refused)] {
+            assert_eq!(receive_with(&world, &off, to, &good_letter()).await, birs, "{blank:?} {to}");
+            assert_eq!(receive_with(&world, &off, to, &testers_letter(to)).await, Answer::Refused, "{blank:?} {to}");
         }
+        assert_eq!((world.push_count(), world.kept.borrow().len()), (0, 0));
     }
 }
 
@@ -508,17 +597,15 @@ async fn the_size_limit_is_exact() {
     };
     let world = World::with_server([stored(), stored()]);
     assert_eq!(receive(&world, TO, &of_size(MAX_BYTES)).await, Answer::Taken);
-    assert_eq!(receive(&world, TO, &of_size(MAX_BYTES + 1)).await, Answer::Refused);
     // The size that is announced decides first, the real one last.
-    let big = of_size(MAX_BYTES + 1);
-    let answer = buwiz_bir_mail::receive(&world, &settings(), TO, 10, async || Ok::<_, Fault>(big)).await;
-    assert_eq!(answer, Answer::Refused);
-    let answer = buwiz_bir_mail::receive(&world, &settings(), TO, MAX_BYTES + 1, async || -> Result<Vec<u8>, Fault> {
-        unreachable!("a letter over the limit was read")
-    })
-    .await;
-    assert_eq!(answer, Answer::Refused);
-    assert_eq!(world.push_count(), 1);
+    for (from, answer) in [(BIR, Answer::Later), (TESTER, Answer::Refused)] {
+        assert_eq!(unread(&world, TO, from, MAX_BYTES + 1).await, answer, "{from}");
+        let arrival = Arrival { to: TO, from, size: 10 };
+        let big = of_size(MAX_BYTES + 1);
+        let real = buwiz_bir_mail::receive(&world, &settings(), arrival, async || Ok::<_, Fault>(big)).await;
+        assert_eq!(real, answer, "{from}");
+    }
+    assert_eq!((world.push_count(), world.kept.borrow().len()), (1, 0));
 }
 
 #[tokio::test]
@@ -527,7 +614,7 @@ async fn no_key_is_fetched_for_a_letter_that_cannot_count() {
     let injected = sign_as("x&name=evil.example", "bir.gov.ph", &SIGNED);
     let wrong_to = sign(&letter(&with("To", "987654321@buwiz.example")));
     for raw in [injected, wrong_to] {
-        assert_eq!(receive(&world, TO, &raw).await, Answer::Refused);
+        assert_eq!(receive(&world, TO, &raw).await, Answer::Later);
     }
     assert!(world.lookups.borrow().is_empty());
 }
@@ -542,7 +629,7 @@ fn crafted_signature(fields: &str) -> String {
 }
 
 #[tokio::test]
-async fn a_letter_made_to_be_slow_is_refused_before_any_lookup() {
+async fn a_letter_made_to_be_slow_is_turned_away_before_any_lookup() {
     let plain = String::from_utf8(letter(&headers())).expect("a letter of plain text");
     let fields = SIGNED.join(":");
     let one = crafted_signature(&fields);
@@ -566,7 +653,7 @@ async fn a_letter_made_to_be_slow_is_refused_before_any_lookup() {
         let world = World::new();
         #[expect(clippy::disallowed_methods, reason = "tests run natively, where this clock works")]
         let started = std::time::Instant::now();
-        assert_eq!(receive(&world, TO, raw.as_bytes()).await, Answer::Refused, "{what}");
+        assert_eq!(receive(&world, TO, raw.as_bytes()).await, Answer::Later, "{what}");
         let took = started.elapsed();
         assert!(took < Duration::from_secs(2), "{what} took {took:?}");
         assert_eq!(!world.lookups.borrow().is_empty(), looked_up, "{what}");
@@ -585,7 +672,9 @@ async fn a_letter_that_cannot_be_decided_now_must_come_again_later() {
     world.names.set(Names::Answer);
     world.no_random.set(true);
     assert_eq!(receive(&world, TO, &good_letter()).await, Answer::Later);
-    let torn = buwiz_bir_mail::receive(&world, &settings(), TO, 1, async || {
+    // Whoever sent it: nobody has seen yet what it is.
+    let arrival = Arrival { to: TO, from: TESTER, size: 1 };
+    let torn = buwiz_bir_mail::receive(&world, &settings(), arrival, async || {
         Err::<Vec<u8>, _>(Fault("connection lost".to_owned()))
     })
     .await;
@@ -628,13 +717,14 @@ async fn while_letters_cannot_go_to_the_server_they_wait_here() {
         let raw = good_letter();
         assert_eq!(receive_with(&world, &broken, TO, &raw).await, Answer::Taken, "{case}");
         // The rules are the same as ever: nothing else is taken.
-        for (to, other) in [
-            (TO, letter(&headers())),
-            ("987654321@buwiz.example", good_letter()),
-            ("123456789@mail.example", good_letter()),
-            ("support@buwiz.example", good_letter()),
+        for (to, other, answer) in [
+            (TO, letter(&headers()), Answer::Later),
+            ("987654321@buwiz.example", good_letter(), Answer::Later),
+            (TO, testers_letter(TO), Answer::Refused),
+            ("123456789@mail.example", good_letter(), Answer::Refused),
+            ("support@buwiz.example", good_letter(), Answer::Refused),
         ] {
-            assert_eq!(receive_with(&world, &broken, to, &other).await, Answer::Refused, "{case}: {to}");
+            assert_eq!(receive_with(&world, &broken, to, &other).await, answer, "{case}: {to}");
         }
 
         run_at(&world, &broken, NOW + 60).await;
@@ -869,14 +959,14 @@ async fn a_test_tin_takes_the_testers_letters_and_nobody_elses() {
     let mut someone = with("From", "ben@mail.example");
     someone[1].1 = TEST_TIN.to_owned();
     let someone = sign_with(&letter(&someone), "strong", "mail.example", &SIGNED, false);
-    for (case, to, raw) in [
-        ("the BIR never writes to a test TIN", TEST_TIN, sign(&letter(&birs))),
-        ("the tester has no way to another TIN", TO, testers_letter(TO)),
-        ("not signed", TEST_TIN, unsigned),
-        ("somebody else at the tester's mail service", TEST_TIN, someone),
-        ("one test TIN's letter for the other", "111111114@buwiz.example", testers_letter(TEST_TIN)),
+    for (case, to, raw, answer) in [
+        ("the BIR never writes to a test TIN", TEST_TIN, sign(&letter(&birs)), Answer::Later),
+        ("the tester has no way to another TIN", TO, testers_letter(TO), Answer::Refused),
+        ("not signed", TEST_TIN, unsigned, Answer::Refused),
+        ("somebody else at the tester's mail service", TEST_TIN, someone, Answer::Refused),
+        ("one test TIN's letter for the other", "111111114@buwiz.example", testers_letter(TEST_TIN), Answer::Refused),
     ] {
-        assert_eq!(receive_with(&world, &open, to, &raw).await, Answer::Refused, "{case}");
+        assert_eq!(receive_with(&world, &open, to, &raw).await, answer, "{case}");
     }
     assert_eq!((world.push_count(), world.kept.borrow().len()), (2, 0));
 }
@@ -886,8 +976,8 @@ async fn without_a_tester_a_test_tin_takes_nothing() {
     let birs = sign(&letter(&with("To", TEST_TIN)));
     for shut in [settings(), settings_with_tester("  "), settings_with_tester("ana@mail.example, ben@mail.example")] {
         let world = World::with_server([stored()]);
-        for raw in [&testers_letter(TEST_TIN), &birs] {
-            assert_eq!(receive_with(&world, &shut, TEST_TIN, raw).await, Answer::Refused);
+        for (raw, answer) in [(&testers_letter(TEST_TIN), Answer::Refused), (&birs, Answer::Later)] {
+            assert_eq!(receive_with(&world, &shut, TEST_TIN, raw).await, answer);
         }
         // Everybody else's mail goes on as before.
         assert_eq!(receive_with(&world, &shut, TO, &good_letter()).await, Answer::Taken);

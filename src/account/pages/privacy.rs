@@ -288,9 +288,9 @@ pub async fn privacy_page(cx: &Cx) -> Result<impl View> {
                                     <td>"The same data while it is being processed, and server logs"</td>
                                 </tr>
                                 <tr>
-                                    <td>"Resend"</td>
-                                    <td>"Sends our account mails: the codes (sign-in, account deletion, PIN reset, confirmation copy), notices about your account (a new device, a repeated sign-in, a PIN reset, a changed copy address), and the optional confirmation copies"</td>
-                                    <td>"The email address and what the mail says: the code, or for a notice the device, the time or the hint of the new address; for a copy, the confirmed copy address and the BIR confirmation attached as an email message. Resend keeps its own log of sent messages for its own retention period."</td>
+                                    <td>"Amazon Web Services, its mail service"</td>
+                                    <td>"Sends our account mails, from Singapore: the codes (sign-in, account deletion, PIN reset, confirmation copy), notices about your account (a new device, a repeated sign-in, a PIN reset, a changed copy address), and the optional confirmation copies"</td>
+                                    <td>"The email address and what the mail says: the code, or for a notice the device, the time or the hint of the new address; for a copy, the confirmed copy address and the BIR confirmation attached as an email message. Before it sends a mail, Amazon checks whether the address can receive it; if not, the mail is not sent. Amazon can archive the mails it sends for us; we have not turned that on. An address that could not be reached, or whose owner reported a mail as spam, goes on our list there, so that no more mail is sent to it, and stays on it until we remove it; an address that could not be reached is also on a list of Amazon's own for up to 14 days. When a mail is not delivered or is reported as spam, Amazon also sends us a notice about it, with the address; we do not keep these notices. Resend, which sent these mails before, keeps its log of them for its own retention period."</td>
                                 </tr>
                             </tbody>
                         </table>
@@ -322,7 +322,7 @@ pub async fn privacy_page(cx: &Cx) -> Result<impl View> {
                     </p>
                     <p>
                         <strong>"What stays:"</strong>
-                        " lines in our staff audit logs, which name a TIN only in masked form and the account only by its id; the scrambled records described in section 1, for their 90 days; server logs, which carry ids only, for their 30 days; and whatever our database provider's backups and our email provider's message log still hold for their own limited time."
+                        " lines in our staff audit logs, which name a TIN only in masked form and the account only by its id; the scrambled records described in section 1, for their 90 days; server logs, which carry ids only, for their 30 days; whatever our database provider's backups still hold, for their own limited time; and what the companies that sent our mails keep of them (section 6)."
                     </p>
                     <p>
                         <strong>"When deletion is refused:"</strong>

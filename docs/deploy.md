@@ -30,6 +30,7 @@ lost, every stored claim document becomes unreadable.**
 | `SENDER_URL`, `SENDER_SECRET` | The Sender's private address (`http://127.0.0.1:3009`) and a shared secret, `openssl rand -base64 32` |
 | `TIN_PUSH_SECRET` | The push's own shared secret, `openssl rand -base64 32`, the same value on the mail server; unset keeps `/hooks/bir-confirmations` dark. Set it only once the privacy policy's first change for the confirmations is live |
 | `RESEND_API_KEY`, `MAIL_FROM` | Resend, with buwiz.com verified as the sending domain |
+| `SES_ACCESS_KEY_ID`, `SES_SECRET_ACCESS_KEY` | Amazon SES, with buwiz.com verified as the sending domain; `deploy/ec2/ses-setup.sh` makes the key and stores both. `SES_REGION` puts them to use ([below](#amazon-ses)) |
 | `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY` | A Cloudflare Turnstile widget (Managed) for the hostname `account.buwiz.com`; `deploy/ec2/turnstile-keys.sh` stores both and restarts the server. Without them the sign-in forms have no check against scripts, and the server says so in its log at start ([accounts.md](accounts.md#who-can-be-mailed-a-code)) |
 | `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | An R2 API token, "Object Read & Write", limited to the `buwiz` and `assets` buckets |
 
@@ -86,6 +87,9 @@ The rest of `deploy/ec2/` sets up a new instance:
   `ACCOUNT_ID` and `DEPLOY_BUCKET` before use.
 - `sender-keys.sh`: creates the Sender's keys in Parameter Store. It prints
   only names and versions, and refuses to replace a key that exists.
+- `ses-setup.sh`: makes Amazon SES ready for the server's mails
+  ([below](#amazon-ses)). `test-ses-setup.sh` tries it with the real AWS CLI
+  against a made-up Amazon on the same machine.
 
 ## Deploying the TIN release (migrations 11 and 12)
 
@@ -1085,16 +1089,19 @@ hours (`NEW_DEVICE_MAILS_PER_DAY`).
 `…CODES_PER_DAY` settings bound every code the apps ask for without a
 Turnstile token ([accounts.md](accounts.md#the-caps)). While one is reached, the apps say
 that no code can be sent right now, and when to try again. What the mail
-service's plan sends sets them. Every code is a mail, the website's too,
+service sends for us sets them. Every code is a mail, the website's too,
 and a sign-in on a further device mails a notice as well, so give the apps
-at most half of what the plan sends in a day:
+at most half of what it sends in a day:
 
-| The plan sends | `…CODES_PER_HOUR` | `…CODES_PER_DAY` | `…UNUSED_CODES_PER_HOUR` | `…UNUSED_CODES_PER_DAY` |
+| The mail service sends | `…CODES_PER_HOUR` | `…CODES_PER_DAY` | `…UNUSED_CODES_PER_HOUR` | `…UNUSED_CODES_PER_DAY` |
 |---|---|---|---|---|
 | 100 a day | 20 | 50 | 10 | 30 |
-| 50,000 a month (about 1,600 a day) | 200 | 800 | 100 | 300 |
+| 50,000 a month (about 1,600 a day), or more | 200 | 800 | 100 | 300 |
 
-The first line is the default. Staff are mailed once a day when half of
+The first line is the default. Amazon SES sends 50,000 a day for us, and the
+second line holds for it too, with `APP_SIGN_IN_UNUSED_CODES_PER_NETWORK` at
+20: codes for made-up addresses come back undelivered, and Amazon stops an
+account that has too many of those. Staff are mailed once a day when half of
 the day's codes are used, and once a day when a cap is reached (that one is
 remembered in memory: a restart starts it again). When those are people
 signing up, raise the settings, as far as the plan goes, and restart.
@@ -2063,6 +2070,82 @@ should take 3 to 6 on a t4g.micro, which uses one of its two cores for it.
 Move to a t4g.small (2 GB) when the server's own memory passes about
 350 MB, when the host starts to swap, or when claims queue faster than one
 every few seconds.
+
+## Amazon SES
+
+While `SES_REGION` is set, every mail of the server goes through Amazon SES
+in that region: codes, new-device mails, notices, staff alerts and the copies
+of the BIR's confirmations. While it is not set, Resend carries them. Nothing
+else decides it, and each start logs which one it is (`mail service`). Leave
+`MAIL_TRANSPORT` unset on the server: it would come before `SES_REGION`.
+When `SES_REGION` is set and its key is missing, Resend carries the mails and
+the log has an error line.
+
+**Once: the key, the alarm, the address check.** Signed in with
+`aws login --profile buwiz`:
+
+```sh
+bash deploy/ec2/ses-setup.sh you@example.com
+```
+
+- The key belongs to the user `buwiz-server-mail`, which may only send from
+  buwiz.com. It goes to Parameter Store and is not shown. (The instance's own
+  role would not do: the services cannot reach the metadata address.)
+- The alarm writes to that address, once the link in Amazon's first mail is
+  clicked: when 2 of 100 mails cannot be delivered, or 1 of 1,000 is reported
+  as spam.
+- With the address check (Amazon's "Auto Validation", "SES managed") Amazon
+  looks at each address before it delivers, and holds back a mail to one that
+  does not exist. Those mails do not count for the alarm.
+
+Started again, it does only what is missing.
+
+**To Amazon:**
+
+1. On the instance, hand Amazon a code, a notice and a copy with the server's
+   own settings. They go to Amazon's address for tries, so nobody gets them.
+   Each must say `taken`:
+   ```sh
+   sudo systemd-run --quiet --uid=buwiz --pipe --wait -p EnvironmentFile=/etc/buwiz/env \
+     -E SES_REGION=ap-southeast-1 -E RUST_LOG=off /opt/buwiz/buwiz-cloud mail-try
+   ```
+2. Set the parameter `/buwiz/SES_REGION` to `ap-southeast-1` and restart
+   (`sudo systemctl restart buwiz.service`). The start line must name SES.
+3. Sign in once with a real address: the code arrives.
+
+**Back to Resend:** delete the parameter `/buwiz/SES_REGION` and restart.
+The privacy policy names the mail service, so it changes with either step.
+
+**A new key:** delete the parameter `/buwiz/SES_ACCESS_KEY_ID`, start
+`ses-setup.sh` again and restart the server at once. The old key ends when
+the new one is made, and until the restart no mail goes out.
+
+**When the alarm comes**, first look which addresses it is about. Amazon can
+stop every mail of ours over them, the codes too:
+
+```sh
+aws sesv2 list-suppressed-destinations --profile buwiz --region ap-southeast-1
+```
+
+If they are made up, lower `APP_SIGN_IN_UNUSED_CODES_PER_HOUR` and
+`APP_SIGN_IN_UNUSED_CODES_PER_DAY`. To see that the alarm arrives at all:
+`aws cloudwatch set-alarm-state --alarm-name buwiz-mail-not-delivered
+--state-value ALARM --state-reason "a try"`.
+
+**When someone gets no mail:** Amazon says "taken" for a mail it holds back
+too, so nothing in our log shows it. Look the address up (both only read):
+
+- `aws sesv2 get-suppressed-destination --email-address …`: since when it is
+  on our list, and whether a mail came back or was reported as spam. Not
+  found means it is not on it. When the person says the address works,
+  `delete-suppressed-destination` takes it off.
+- `aws sesv2 get-email-address-insights --email-address …` (needs an AWS CLI
+  newer than 2.32): what the address check makes of it.
+
+Amazon has a list of its own as well, on which an address stays for up to 14
+days, and which nobody can read. If the address check holds back real people,
+switch it off: SES console, Auto Validation, untick "Enabled", "Save changes".
+`ses-setup.sh` switches it on again.
 
 ## Logs
 

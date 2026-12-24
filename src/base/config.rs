@@ -124,6 +124,19 @@ pub enum MailConfig {
         api_key: String,
         from: String,
     },
+    Ses(SesConfig),
+}
+
+/// Amazon SES, and a key that may only send (`deploy/ec2/ses-setup.sh`).
+#[derive(Clone)]
+pub struct SesConfig {
+    /// `SES_REGION`, such as `ap-southeast-1`.
+    pub region: String,
+    pub access_key_id: String,
+    pub secret_access_key: Zeroizing<String>,
+    pub from: String,
+    /// `https://email.<region>.amazonaws.com`, or a test's own.
+    pub endpoint: String,
 }
 
 /// A Turnstile widget's keys (`TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY`).
@@ -182,6 +195,14 @@ impl std::fmt::Debug for MailConfig {
             Self::Resend { from, .. } => {
                 f.debug_struct("Resend").field("api_key", &Redacted).field("from", from).finish()
             }
+            Self::Ses(SesConfig { region, from, endpoint, .. }) => f
+                .debug_struct("Ses")
+                .field("region", region)
+                .field("access_key_id", &Redacted)
+                .field("secret_access_key", &Redacted)
+                .field("from", from)
+                .field("endpoint", endpoint)
+                .finish(),
         }
     }
 }
@@ -212,15 +233,7 @@ impl Config {
     pub fn from_env() -> anyhow::Result<Self> {
         let account_origin = origin(&var_or("ACCOUNT_ORIGIN", "http://localhost:3008"))?;
         let secure_cookies = secure_cookies(&account_origin, std::env::var("SECURE_COOKIES").ok().as_deref())?;
-        // Without an explicit MAIL_TRANSPORT, a Resend key means send email;
-        // no key means print codes to the log.
-        let has_resend_key = std::env::var("RESEND_API_KEY").is_ok_and(|key| !key.trim().is_empty());
-        let default_transport = if has_resend_key { "resend" } else { "log" };
-        let mail = match var_or("MAIL_TRANSPORT", default_transport).as_str() {
-            "log" => MailConfig::Log,
-            "resend" => MailConfig::Resend { api_key: required("RESEND_API_KEY")?, from: required("MAIL_FROM")? },
-            other => bail!("MAIL_TRANSPORT must be `log` or `resend`, not `{other}`"),
-        };
+        let mail = mail_config(optional)?;
         if secure_cookies && matches!(mail, MailConfig::Log) {
             bail!("MAIL_TRANSPORT=log would print sign-in codes on a public deployment");
         }
@@ -295,6 +308,46 @@ fn optional(name: &str) -> Option<String> {
 
 fn required(name: &str) -> anyhow::Result<String> {
     std::env::var(name).ok().filter(|value| !value.is_empty()).with_context(|| format!("{name} is not set"))
+}
+
+/// The service that carries every mail. `SES_REGION` decides: with it that is
+/// Amazon SES, without it Resend when it has a key, and else sign-in codes are
+/// printed to the log. An explicit `MAIL_TRANSPORT` (`log`, `resend`) goes
+/// first. If SES is asked for and cannot be used, Resend carries the mails
+/// when it has a key: a setting that went missing would else take the whole
+/// site with it.
+fn mail_config(setting: impl Fn(&str) -> Option<String>) -> anyhow::Result<MailConfig> {
+    let needed = |name: &str| setting(name).with_context(|| format!("{name} is not set"));
+    let resend = || anyhow::Ok(MailConfig::Resend { api_key: needed("RESEND_API_KEY")?, from: needed("MAIL_FROM")? });
+    match setting("MAIL_TRANSPORT").as_deref() {
+        Some("log") => return Ok(MailConfig::Log),
+        Some("resend") => return resend(),
+        Some(other) => bail!("MAIL_TRANSPORT must be `log` or `resend`, not `{other}`"),
+        None => {}
+    }
+    let has_resend_key = setting("RESEND_API_KEY").is_some();
+    if let Some(region) = setting("SES_REGION") {
+        let ses = || {
+            let plain = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-';
+            anyhow::ensure!(region.chars().all(plain), "SES_REGION is not the name of a region: `{region}`");
+            let from = needed("MAIL_FROM")?;
+            anyhow::ensure!(from.is_ascii(), "MAIL_FROM has a letter that is not ASCII");
+            Ok(MailConfig::Ses(SesConfig {
+                access_key_id: needed("SES_ACCESS_KEY_ID")?,
+                secret_access_key: Zeroizing::new(needed("SES_SECRET_ACCESS_KEY")?),
+                from,
+                endpoint: format!("https://email.{region}.amazonaws.com"),
+                region: region.clone(),
+            }))
+        };
+        match ses() {
+            Err(error) if has_resend_key => {
+                tracing::error!(error = ?error, "mails cannot go through Amazon SES: Resend carries them");
+            }
+            decided => return decided,
+        }
+    }
+    if has_resend_key { resend() } else { Ok(MailConfig::Log) }
 }
 
 /// `ADMIN_EMAILS`, split on commas, trimmed and lowercased. An entry that
@@ -676,9 +729,74 @@ mod tests {
         for shown in ["public-site-key", "noreply@example.test", "https://account.example", "port: 3008"] {
             assert!(printed.contains(shown), "{shown} missing: {printed}");
         }
-        let unset = Config { tin_push_secret: None, mail: MailConfig::Log, turnstile: None, ..config };
+        let unset = Config { tin_push_secret: None, mail: MailConfig::Log, turnstile: None, ..config.clone() };
         let printed = format!("{unset:?}");
         assert!(printed.contains("tin_push_secret: None") && printed.contains("mail: Log"), "{printed}");
+        let ses = MailConfig::Ses(SesConfig {
+            region: "ap-southeast-1".into(),
+            access_key_id: "SECRET-key-id".into(),
+            secret_access_key: Zeroizing::new("SECRET-ses-key".into()),
+            from: "noreply@example.test".into(),
+            endpoint: "https://email.example".into(),
+        });
+        let printed = format!("{:?}", Config { mail: ses, ..config });
+        assert!(!printed.contains("SECRET-"), "a secret printed: {printed}");
+        for shown in ["region: \"ap-southeast-1\"", "secret_access_key: [redacted]", "from: \"noreply@example.test\""] {
+            assert!(printed.contains(shown), "{shown} missing: {printed}");
+        }
+    }
+
+    /// The service of these settings: "log", "resend" or the SES endpoint.
+    fn carrier(settings: &[(&str, &str)]) -> Result<String, String> {
+        let setting = |name: &str| settings.iter().find(|(key, _)| *key == name).map(|(_, value)| (*value).to_owned());
+        match mail_config(setting) {
+            Ok(MailConfig::Log) => Ok("log".into()),
+            Ok(MailConfig::Resend { .. }) => Ok("resend".into()),
+            Ok(MailConfig::Ses(ses)) => Ok(ses.endpoint),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+
+    #[test]
+    fn ses_region_alone_moves_the_mails_to_amazon_and_back() {
+        let from = ("MAIL_FROM", "Buwiz <noreply@example.test>");
+        let resend = [("RESEND_API_KEY", "a key"), from];
+        let keys = [("SES_ACCESS_KEY_ID", "an id"), ("SES_SECRET_ACCESS_KEY", "a secret")];
+        let region = ("SES_REGION", "ap-southeast-1");
+        let amazon = "https://email.ap-southeast-1.amazonaws.com";
+        let with = |more: &[(&'static str, &'static str)]| [&resend[..], more].concat();
+        assert_eq!(carrier(&[]).unwrap(), "log");
+        assert_eq!(carrier(&resend).unwrap(), "resend");
+        // The keys lie there and change nothing yet.
+        assert_eq!(carrier(&with(&keys)).unwrap(), "resend");
+        assert_eq!(carrier(&with(&[keys[0], keys[1], region])).unwrap(), amazon);
+        assert_eq!(carrier(&[from, keys[0], keys[1], region]).unwrap(), amazon, "Resend is not needed");
+        // The explicit setting goes first.
+        for transport in ["log", "resend"] {
+            let explicit = with(&[keys[0], keys[1], region, ("MAIL_TRANSPORT", transport)]);
+            assert_eq!(carrier(&explicit).unwrap(), transport);
+        }
+        assert!(carrier(&with(&[("MAIL_TRANSPORT", "ses")])).is_err());
+    }
+
+    #[test]
+    fn without_a_usable_ses_setting_resend_carries_the_mails_or_the_server_does_not_start() {
+        let from = ("MAIL_FROM", "Buwiz <noreply@example.test>");
+        let whole = [
+            from,
+            ("SES_ACCESS_KEY_ID", "an id"),
+            ("SES_SECRET_ACCESS_KEY", "a secret"),
+            ("SES_REGION", "ap-southeast-1"),
+        ];
+        let mut broken: Vec<Vec<(&str, &str)>> = vec![[&whole[..3], &[("SES_REGION", "x.example/")]].concat()];
+        for missing in ["SES_ACCESS_KEY_ID", "SES_SECRET_ACCESS_KEY"] {
+            broken.push(whole.into_iter().filter(|(name, _)| *name != missing).collect());
+        }
+        for mut settings in broken {
+            assert!(carrier(&settings).is_err(), "{settings:?}");
+            settings.push(("RESEND_API_KEY", "a key"));
+            assert_eq!(carrier(&settings).unwrap(), "resend", "{settings:?}");
+        }
     }
 
     #[test]

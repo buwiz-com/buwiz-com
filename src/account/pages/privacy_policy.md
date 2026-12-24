@@ -291,7 +291,7 @@ We use these companies to run the service. Each receives only what its job needs
 | Cloudflare | Carries all traffic to our servers and protects sign-in from abuse; stores the encrypted TIN documents; receives mail sent to `buwiz.com` addresses and runs our confirmation mail service | Everything the app sends to our server passes through it, including the permission request in step 1 of section 3. The sealed return stays sealed, and the upload to the BIR stays encrypted. For the sign-in check it receives your network address. Where a TIN has a Buwiz address, each BIR confirmation sent there passes through it, with the TIN and the return's file name in it, and is held there until our server has taken or refused it, for at most 30 days. |
 | Neon | Our database (hosted in Singapore) | Everything listed in sections 1, 3 and 4 as held by us, including encrypted profile details, verification-paper records, sharing records and encrypted confirmations |
 | Amazon Web Services | The servers that run our service (Singapore) | The same data while it is being processed, and server logs |
-| Resend | Sends our account mails: the codes (sign-in, account deletion, PIN reset, confirmation copy), notices about your account (a new device, a repeated sign-in, a PIN reset, a changed copy address), and the optional confirmation copies | The email address and what the mail says: the code, or for a notice the device, the time or the hint of the new address; for a copy, the confirmed copy address and the BIR confirmation attached as an email message. Resend keeps its own log of sent messages for its own retention period. |
+| Amazon Web Services, its mail service | Sends our account mails, from Singapore: the codes (sign-in, account deletion, PIN reset, confirmation copy), notices about your account (a new device, a repeated sign-in, a PIN reset, a changed copy address), and the optional confirmation copies | The email address and what the mail says: the code, or for a notice the device, the time or the hint of the new address; for a copy, the confirmed copy address and the BIR confirmation attached as an email message. Before it sends a mail, Amazon checks whether the address can receive it; if not, the mail is not sent. Amazon can archive the mails it sends for us; we have not turned that on. An address that could not be reached, or whose owner reported a mail as spam, goes on our list there, so that no more mail is sent to it, and stays on it until we remove it; an address that could not be reached is also on a list of Amazon's own for up to 14 days. When a mail is not delivered or is reported as spam, Amazon also sends us a notice about it, with the address; we do not keep these notices. Resend, which sent these mails before, keeps its log of them for its own retention period. |
 
 If you turn on receipt tracking, your device connects directly to your own mail provider; Goldcoders does not use that
 provider for the app's service, and Buwiz sends nothing to it.
@@ -330,8 +330,8 @@ during a BIR outage; and the records of sign-in codes you asked for.
 
 **What stays:** lines in our staff audit logs, which name a TIN only in masked form and the account only by its id;
 the scrambled records described in section 1, for their 90 days; server logs, which carry ids only, for
-their 30 days; and whatever our database provider's backups and our email provider's message log still hold for
-their own limited time.
+their 30 days; whatever our database provider's backups still hold, for their own limited time; and what the
+companies that sent our mails keep of them (section 6).
 
 **When deletion is refused:** an account with a staff role must ask an administrator; an account that is named in
 staff work on other accounts must write to support@buwiz.com; an account that has been banned must write to

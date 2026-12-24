@@ -656,6 +656,13 @@ only number. The device's name comes from fixed words only, from
 An unknown `platform` is stored as nothing and is never an error; no text
 from the request goes into a mail.
 
+**What every mail with a page keeps to** (the web's code, the apps' and the
+PIN's; `src/account/email/`): nothing in it is hidden, it loads the logo
+from the account site and nothing else, and its text says all that the page
+says. An inbox shows a mail's first words, so the heading says what the mail
+is. A test in `src/account/mail.rs` sends every kind of mail the server has
+and holds each to this.
+
 <a id="the-caps"></a>
 **The app check and the caps.** A request may carry `turnstile`, a
 Cloudflare Turnstile token, checked as the web form's is

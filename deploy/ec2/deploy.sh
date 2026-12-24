@@ -23,7 +23,7 @@ echo "command $cid"
 aws ssm wait command-executed --command-id "$cid" --instance-id "$BUWIZ_INSTANCE_ID" || true
 aws ssm get-command-invocation --command-id "$cid" --instance-id "$BUWIZ_INSTANCE_ID" \
   --query '[Status,StandardOutputContent,StandardErrorContent]' --output text | tail -25
-for url in https://buwiz.com/ https://buwiz.com/mini-apps https://ebirforms.buwiz.com/download \
+for url in https://buwiz.com/ https://buwiz.com/mini-apps https://forms.buwiz.com/download https://ebirforms.buwiz.com/download \
   https://account.buwiz.com/login https://api.buwiz.com/healthz; do
   curl -sS -o /dev/null -w "$url -> %{http_code} %{redirect_url}\n" "$url"
 done

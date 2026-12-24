@@ -1786,7 +1786,7 @@ async fn the_app_endpoints_are_the_api_hosts_and_the_form_the_account_hosts(db: 
     let code = json!({ "request_id": started.id, "secret": started.secret, "code": last_code(&site, ANA) });
 
     // Not on the account host, nor on any other.
-    for host in ["account.buwiz.com", ACCOUNT_HOST, "buwiz.com", "ebirforms.buwiz.com"] {
+    for host in ["account.buwiz.com", ACCOUNT_HOST, "buwiz.com", "forms.buwiz.com"] {
         for (path, body) in
             [("/auth/email/start", &body), ("/auth/email/resend", &again), ("/auth/email/verify", &code)]
         {
@@ -1820,7 +1820,7 @@ async fn the_app_endpoints_are_the_api_hosts_and_the_form_the_account_hosts(db: 
     }
 
     // The web's form: on the account host only.
-    for host in ["api.buwiz.com", API_HOST, "buwiz.com", "ebirforms.buwiz.com", "localhost.example.test"] {
+    for host in ["api.buwiz.com", API_HOST, "buwiz.com", "forms.buwiz.com", "localhost.example.test"] {
         for (path, form) in [
             ("/auth/email/start", "email=bea%40example.test".to_owned()),
             ("/auth/email/verify", "email=bea%40example.test&code=123456".to_owned()),

@@ -30,9 +30,9 @@ pub const PDF: &[u8] = b"%PDF-1.7\nscan";
 /// so nothing is released.
 pub const NO_DOWNLOADS: &str = "http://127.0.0.1:9";
 /// The filing site's own host.
-pub const FORMS: &str = "https://ebirforms.buwiz.com";
+pub const FORMS: &str = "https://forms.buwiz.com";
 /// The filing site's host, as in [`FORMS`].
-pub const FORMS_HOST: &str = "ebirforms.buwiz.com";
+pub const FORMS_HOST: &str = "forms.buwiz.com";
 /// The account host that hostless test requests go to. Not [`ORIGIN`]'s own
 /// host: `localhost:3008` is the Bot site.
 pub const ACCOUNT_HOST: &str = "account.localhost:3008";

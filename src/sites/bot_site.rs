@@ -44,8 +44,8 @@ pub const PAGES: &[Page] = &[
     },
     Page {
         path: "/mini-apps",
-        title: "Mini apps: eBIRForms, Books, Word and Spreadsheet | Buwiz Bot",
-        description: "Buwiz mini apps run inside Buwiz Bot, in the chat and full screen: eBIRForms, Books, Word and Spreadsheet.",
+        title: "Mini apps: Buwiz Forms, Books, Word and Spreadsheet | Buwiz Bot",
+        description: "Buwiz mini apps run inside Buwiz Bot, in the chat and full screen: Buwiz Forms, Books, Word and Spreadsheet.",
         prerender: "prerender/mini-apps.html",
     },
 ];
@@ -56,7 +56,7 @@ pub fn is_page(path: &str) -> bool {
 }
 
 /// The page at `path`, one of [`PAGES`]: index.html with its forms-origin
-/// meta filled in from `config`, so its eBIRForms links go to this server's
+/// meta filled in from `config`, so its Buwiz Forms links go to this server's
 /// host; its download meta from Buwiz Bot's `release` (see
 /// [`download_meta`]) and its stars meta from `stars`, each empty while
 /// unknown; its title, description and canonical address set for the page;
@@ -192,7 +192,7 @@ mod tests {
     #[test]
     fn each_page_has_its_own_head_and_its_prerendered_body() {
         for page in PAGES {
-            let html = page_html("https://ebirforms.buwiz.com", page.path, None, None);
+            let html = page_html("https://forms.buwiz.com", page.path, None, None);
             assert!(html.contains(&format!("<title>{}</title>", page.title)), "{}", page.path);
             assert_eq!(html.matches(page.description).count(), 3, "description, og and twitter: {}", page.path);
             let canonical = format!(r#"<link rel="canonical" href="https://buwiz.com{}" />"#, page.path);
@@ -202,7 +202,7 @@ mod tests {
             assert_eq!(body.matches("<h1").count(), 1, "one h1: {}", page.path);
             assert!(body.contains("<footer") && !body.contains("<script"), "{}", page.path);
         }
-        let mini = page_html("https://ebirforms.buwiz.com", "/mini-apps", None, None);
+        let mini = page_html("https://forms.buwiz.com", "/mini-apps", None, None);
         assert!(!mini.contains(PAGES[0].title) && !mini.contains(PAGES[0].description));
     }
 
@@ -222,7 +222,7 @@ mod tests {
     #[test]
     fn nothing_released_and_no_stars_leave_both_metas_empty() {
         for page in PAGES {
-            let html = page_html("https://ebirforms.buwiz.com", page.path, None, None);
+            let html = page_html("https://forms.buwiz.com", page.path, None, None);
             assert!(html.contains(r#"<meta name="buwiz-bot-download" content="" />"#), "{}", page.path);
             assert!(html.contains(r#"<meta name="buwiz-bot-stars" content="" />"#), "{}", page.path);
         }
@@ -252,7 +252,7 @@ mod tests {
         );
         assert!(!meta.contains(' ') && !meta.contains('\n'), "compact: {meta}");
 
-        let html = page_html("https://ebirforms.buwiz.com", "/", Some(&release), Some(128));
+        let html = page_html("https://forms.buwiz.com", "/", Some(&release), Some(128));
         let escaped = meta.replace('"', "&quot;");
         assert!(html.contains(&format!(r#"<meta name="buwiz-bot-download" content="{escaped}" />"#)), "{html}");
         assert!(html.contains(r#"<meta name="buwiz-bot-stars" content="128" />"#));
@@ -289,10 +289,10 @@ mod tests {
 
     #[test]
     fn the_prerendered_home_page_says_no_release_only_while_there_is_none() {
-        let html = page_html("https://ebirforms.buwiz.com", "/", None, None);
+        let html = page_html("https://forms.buwiz.com", "/", None, None);
         assert!(html.contains(NO_RELEASE), "built with nothing released: rebuild dist/");
         let release = bot_release(&[("macos", "arm64", "dmg", "Buwiz-Bot-0.4.0-arm64.dmg", 80_000_000)]);
-        let html = page_html("https://ebirforms.buwiz.com", "/", Some(&release), None);
+        let html = page_html("https://forms.buwiz.com", "/", Some(&release), None);
         assert!(!html.contains(NO_RELEASE));
         assert!(html.contains("Version 0.4.0 is out"));
     }

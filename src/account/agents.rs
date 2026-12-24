@@ -785,7 +785,7 @@ pub struct NewDeviceNotice {
     pub third_in_24_hours: bool,
 }
 
-/// Mails "New sign-in to eBIRForms on …", with when, and where to log it
+/// Mails "New sign-in to Buwiz Forms on …", with when, and where to log it
 /// out, to the address the exchange decided on ([`new_device_to`]); none,
 /// no mail. Runs on its own task after the exchange committed, so the
 /// token answer never waits for it, and reads nothing from the database.

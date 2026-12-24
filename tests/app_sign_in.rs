@@ -144,16 +144,26 @@ fn last_code(site: &Site, email: &str) -> String {
     site.state.mailer.app_sign_in_mails().iter().rev().find(|mail| mail.to == email).unwrap().code.clone()
 }
 
-/// Ends the wait: the request's code expires, so it may be resent.
-async fn expire(site: &Site, started: &Started) {
+/// Lets `seconds` go by for the request's code: it was mailed that much
+/// earlier, and ends that much sooner.
+async fn pass(site: &Site, started: &Started, seconds: f64) {
     sqlx::query(
-        "WITH r AS (UPDATE app_sign_ins SET expires_at = now() - interval '1 second' WHERE id = $1::uuid RETURNING code_id)
-         UPDATE email_codes SET expires_at = now() - interval '1 second' WHERE id = (SELECT code_id FROM r)",
+        "WITH r AS (UPDATE app_sign_ins SET expires_at = expires_at - make_interval(secs => $2)
+                    WHERE id = $1::uuid RETURNING code_id)
+         UPDATE email_codes SET created_at = created_at - make_interval(secs => $2),
+                                expires_at = expires_at - make_interval(secs => $2)
+         WHERE id = (SELECT code_id FROM r)",
     )
     .bind(&started.id)
+    .bind(seconds)
     .execute(&site.db)
     .await
     .unwrap();
+}
+
+/// The ten minutes of the request's code go by.
+async fn expire(site: &Site, started: &Started) {
+    pass(site, started, 600.0).await;
 }
 
 async fn count(db: &PgPool, sql: &str) -> i64 {
@@ -167,7 +177,7 @@ async fn a_code_typed_in_the_app_gives_the_device_flows_tokens(db: PgPool) {
     assert_eq!(status, 200);
     let keys: Vec<&String> = answer.as_object().unwrap().keys().collect();
     assert_eq!(keys, ["code_length", "expires_in", "request_id", "resend_after"]);
-    assert_eq!((answer["expires_in"].as_i64(), answer["resend_after"].as_i64()), (Some(300), Some(300)));
+    assert_eq!((answer["expires_in"].as_i64(), answer["resend_after"].as_i64()), (Some(600), Some(60)));
     assert_eq!(answer["code_length"], 6);
     let started = Started { id: answer["request_id"].as_str().unwrap().to_owned(), secret };
     // No mail for the web; one for the app.
@@ -294,38 +304,86 @@ async fn only_the_right_secret_and_code_before_the_expiry_sign_in(db: PgPool) {
     assert_eq!(count(&site.db, "SELECT count(*) FROM oauth_grants").await, 0);
 }
 
+/// Reads a refusal that asks to wait for the rest of the minute after a
+/// code.
+fn wait_a_minute((status, answer): (u16, Value), error: &str) {
+    assert_eq!((status, answer["error"].as_str()), (429, Some(error)), "{answer}");
+    assert!((50..=60).contains(&answer["retry_after"].as_i64().unwrap()), "{answer}");
+}
+
 #[sqlx::test(migrations = "./migrations")]
-async fn a_resend_waits_for_the_code_to_expire_and_ends_it(db: PgPool) {
+async fn a_code_works_for_ten_minutes(db: PgPool) {
+    let site = Site::with_mailbox(db);
+    let (early, late) = (start(&site, ANA).await, start(&site, "bea@example.test").await);
+    pass(&site, &early, 590.0).await;
+    assert_eq!(verify(&site, &early, &last_code(&site, ANA)).await.0, 200);
+    expire(&site, &late).await;
+    assert_eq!(verify(&site, &late, &last_code(&site, "bea@example.test")).await, (400, refused("code_expired")));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_resend_waits_a_minute_and_then_only_the_newest_code_works(db: PgPool) {
     let site = Site::with_mailbox(db);
     let started = start(&site, ANA).await;
     let first = last_code(&site, ANA);
-    let (status, answer) = resend(&site, &started).await;
-    assert_eq!((status, answer["error"].as_str()), (429, Some("too_many_requests")));
-    assert!((295..=300).contains(&answer["retry_after"].as_i64().unwrap()), "{answer}");
+    wait_a_minute(resend(&site, &started).await, "too_many_requests");
     assert_eq!(site.state.mailer.app_sign_in_mails().len(), 1);
 
     // The wrong secret cannot resend.
-    expire(&site, &started).await;
+    pass(&site, &started, 60.0).await;
     let other = Started { id: started.id.clone(), secret: secret().0 };
     assert_eq!(resend(&site, &other).await, (400, refused("invalid_request")));
 
-    let (status, answer) = resend(&site, &started).await;
+    // Of two at once, one mails a code.
+    let (one, two) = tokio::join!(resend(&site, &started), resend(&site, &started));
+    let ((status, answer), held) = if one.0 == 200 { (one, two) } else { (two, one) };
     assert_eq!(status, 200, "{answer}");
     assert_eq!(answer["request_id"], started.id.as_str());
-    assert_eq!((answer["expires_in"].as_i64(), answer["resend_after"].as_i64()), (Some(300), Some(300)));
+    assert_eq!((answer["expires_in"].as_i64(), answer["resend_after"].as_i64()), (Some(600), Some(60)));
+    wait_a_minute(held, "too_many_requests");
+    assert_eq!(site.state.mailer.app_sign_in_mails().len(), 2);
     let second = last_code(&site, ANA);
-    // The five minutes started again.
+    // The ten minutes started again.
     let left = count(
         &site.db,
         &format!("SELECT extract(epoch FROM expires_at - now())::bigint FROM app_sign_ins WHERE id = '{}'", started.id),
     )
     .await;
-    assert!((290..=300).contains(&left), "{left}");
+    assert!((590..=600).contains(&left), "{left}");
     if first != second {
         let (status, answer) = verify(&site, &started, &first).await;
         assert_eq!((status, answer["error"].as_str()), (400, Some("invalid_code")));
     }
     assert_eq!(verify(&site, &started, &second).await.0, 200);
+}
+
+/// While the last code works, a resend that cannot be mailed costs nothing:
+/// `code_already_sent`, at which the app stays on its code page, and that
+/// code signs in.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_resend_that_cannot_be_mailed_leaves_the_last_code_working(db: PgPool) {
+    let site = Site::with_mailbox(db);
+    let started = start(&site, ANA).await;
+    let code = last_code(&site, ANA);
+    pass(&site, &started, 60.0).await;
+
+    // The mail service fails.
+    site.state.mailer.fail_app_codes(true);
+    let (status, answer) = resend(&site, &started).await;
+    assert_eq!((status, answer["error"].as_str()), (429, Some("code_already_sent")), "{answer}");
+    assert_eq!(answer["retry_after"], 60);
+    assert_eq!(count(&site.db, "SELECT count(*) FROM email_codes").await, 1, "the new code is taken back");
+    site.state.mailer.fail_app_codes(false);
+
+    // A cap is reached: the wait is the cap's.
+    unchecked(&site.db, 20, "20 minutes").await;
+    let (status, answer) = resend(&site, &started).await;
+    assert_eq!((status, answer["error"].as_str()), (429, Some("code_already_sent")), "{answer}");
+    let wait = answer["retry_after"].as_i64().unwrap();
+    assert!((2300..=2400).contains(&wait), "{wait}");
+    assert_eq!(count(&site.db, "SELECT count(*) FROM email_codes WHERE email NOT LIKE 'filler%'").await, 1);
+
+    assert_eq!(verify(&site, &started, &code).await.0, 200);
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -353,18 +411,14 @@ const PHONE: &str = "install-phone-0001";
 const LAPTOP: &str = "install-laptop-0002";
 
 #[sqlx::test(migrations = "./migrations")]
-async fn one_install_gets_one_working_code_for_an_address_at_a_time(db: PgPool) {
+async fn one_install_gets_a_new_code_a_minute_after_the_last_which_then_ends(db: PgPool) {
     let site = Site::with_mailbox(db);
     let (status, _, first) = start_from(&site, ANA, PHONE).await;
     assert_eq!(status, 200);
+    let first_code = last_code(&site, ANA);
     let (status, answer, _) = start_from(&site, ANA, PHONE).await;
-    assert_eq!((status, answer["error"].as_str()), (429, Some("code_already_sent")), "{answer}");
-    let wait = answer["retry_after"].as_i64().unwrap();
-    assert!((295..=300).contains(&wait), "{wait}");
-    assert_eq!(
-        answer["message"],
-        "A sign-in code was already sent to this address. Use it, or try again in 5 minutes."
-    );
+    assert_eq!(answer["message"], "A sign-in code was already sent to this address. Use it, or try again in 1 minute.");
+    wait_a_minute((status, answer), "code_already_sent");
     assert_eq!(site.state.mailer.app_sign_in_mails().len(), 1, "no second mail");
     assert_eq!(count(&site.db, "SELECT count(*) FROM app_sign_ins").await, 1, "no second request");
 
@@ -372,11 +426,34 @@ async fn one_install_gets_one_working_code_for_an_address_at_a_time(db: PgPool) 
     let (status, _, _) = start_from(&site, "bea@example.test", PHONE).await;
     assert_eq!(status, 200);
 
-    // Once the code expired, a start works again.
-    expire(&site, &first).await;
-    let (status, _, again) = start_from(&site, ANA, PHONE).await;
-    assert_eq!(status, 200);
+    // A minute after it, whoever lost the code page starts again. Of two at
+    // once, one gets a code.
+    pass(&site, &first, 60.0).await;
+    let (one, two) = tokio::join!(start_from(&site, ANA, PHONE), start_from(&site, ANA, PHONE));
+    let ((status, answer, again), held) = if one.0 == 200 { (one, two) } else { (two, one) };
+    assert_eq!(status, 200, "{answer}");
+    wait_a_minute((held.0, held.1), "code_already_sent");
+    // The first request has ended, and its code with it.
+    assert_ne!(again.id, first.id);
+    assert_eq!(verify(&site, &first, &first_code).await, (400, refused("invalid_request")));
+    assert_eq!(resend(&site, &first).await, (400, refused("invalid_request")));
     assert_eq!(verify(&site, &again, &last_code(&site, ANA)).await.0, 200);
+}
+
+/// A start that is refused ends nothing: here the sixth in the hour.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_refused_start_leaves_the_last_code_working(db: PgPool) {
+    let site = Site::with_mailbox(db);
+    let mut asked = Vec::new();
+    for n in 0..5 {
+        let (status, answer, started) = start_from(&site, ANA, PHONE).await;
+        assert_eq!(status, 200, "{n}: {answer}");
+        pass(&site, &started, 60.0).await;
+        asked.push(started);
+    }
+    let (status, answer, _) = start_from(&site, ANA, PHONE).await;
+    assert_eq!((status, answer["error"].as_str()), (429, Some("too_many_requests")), "{answer}");
+    assert_eq!(verify(&site, &asked[4], &last_code(&site, ANA)).await.0, 200);
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -456,11 +533,14 @@ async fn bad_install_ids_are_refused(db: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn app_sign_in_minutes_sets_both_waits_and_the_mails_words(db: PgPool) {
-    let site = Site::with_config(db, |config| config.app_sign_in_minutes = 2);
+async fn both_times_are_settings_and_the_mail_says_the_codes(db: PgPool) {
+    let site = Site::with_config(db, |config| {
+        config.app_sign_in_minutes = 2;
+        config.app_sign_in_resend_seconds = 30;
+    });
     let (status, answer, _) = start_with(&site, ANA, json!({})).await;
     assert_eq!(status, 200);
-    assert_eq!((answer["expires_in"].as_i64(), answer["resend_after"].as_i64()), (Some(120), Some(120)));
+    assert_eq!((answer["expires_in"].as_i64(), answer["resend_after"].as_i64()), (Some(120), Some(30)));
     let mail = site.state.mailer.app_sign_in_mails().pop().unwrap();
     assert!(mail.text.contains("It expires in two minutes"), "{}", mail.text);
     // The web's code still lasts ten minutes.
@@ -1391,7 +1471,7 @@ async fn the_mail_has_the_code_and_no_link(db: PgPool) {
     let started = start(&site, ANA).await;
     let mail = site.state.mailer.app_sign_in_mails().pop().unwrap();
     assert!(mail.text.contains(&mail.code) && mail.html.contains(&mail.code));
-    assert!(mail.text.contains("It expires in five minutes"), "{}", mail.text);
+    assert!(mail.text.contains("It expires in ten minutes"), "{}", mail.text);
     for part in [&mail.text, &mail.html] {
         assert!(!part.contains("app-sign-in") && !part.contains("Open in Buwiz Forms"), "{part}");
     }

@@ -1046,10 +1046,11 @@ Expected: `ParameterNotFound` (unset, so on), or `true`. Any other value,
 an empty one included: do not deploy; the owner decides whether to change
 it (`buwiz-env`), and only then deploy.
 
-One optional setting: `APP_SIGN_IN_MINUTES`, how long an in-app code
-works and so how long before a new one (1 to 30; 5 when unset). Any other
-value stops the server at start-up. The web's codes keep their ten
-minutes.
+Two optional settings: `APP_SIGN_IN_MINUTES`, how long an in-app code
+works (1 to 30; 10 when unset), and `APP_SIGN_IN_RESEND_SECONDS`, how long
+after it the app may ask for the next one (from 30 to the life of a code; 60
+when unset). Any other value stops the server at start-up. The web's codes
+last ten minutes whatever these say, and a code for a PIN reset five.
 
 In production `SECURE_COOKIES` must be on: leave it unset (an https
 `ACCOUNT_ORIGIN` turns it on) or set it to `true`. Off is what marks a

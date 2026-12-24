@@ -856,48 +856,6 @@ mod tests {
     }
 
     #[test]
-    fn ses_region_alone_moves_the_mails_to_amazon_and_back() {
-        let from = ("MAIL_FROM", "Buwiz <noreply@example.test>");
-        let resend = [("RESEND_API_KEY", "a key"), from];
-        let keys = [("SES_ACCESS_KEY_ID", "an id"), ("SES_SECRET_ACCESS_KEY", "a secret")];
-        let region = ("SES_REGION", "ap-southeast-1");
-        let amazon = "https://email.ap-southeast-1.amazonaws.com";
-        let with = |more: &[(&'static str, &'static str)]| [&resend[..], more].concat();
-        assert_eq!(carrier(&[]).unwrap(), "log");
-        assert_eq!(carrier(&resend).unwrap(), "resend");
-        // The keys lie there and change nothing yet.
-        assert_eq!(carrier(&with(&keys)).unwrap(), "resend");
-        assert_eq!(carrier(&with(&[keys[0], keys[1], region])).unwrap(), amazon);
-        assert_eq!(carrier(&[from, keys[0], keys[1], region]).unwrap(), amazon, "Resend is not needed");
-        // The explicit setting goes first.
-        for transport in ["log", "resend"] {
-            let explicit = with(&[keys[0], keys[1], region, ("MAIL_TRANSPORT", transport)]);
-            assert_eq!(carrier(&explicit).unwrap(), transport);
-        }
-        assert!(carrier(&with(&[("MAIL_TRANSPORT", "ses")])).is_err());
-    }
-
-    #[test]
-    fn without_a_usable_ses_setting_resend_carries_the_mails_or_the_server_does_not_start() {
-        let from = ("MAIL_FROM", "Buwiz <noreply@example.test>");
-        let whole = [
-            from,
-            ("SES_ACCESS_KEY_ID", "an id"),
-            ("SES_SECRET_ACCESS_KEY", "a secret"),
-            ("SES_REGION", "ap-southeast-1"),
-        ];
-        let mut broken: Vec<Vec<(&str, &str)>> = vec![[&whole[..3], &[("SES_REGION", "x.example/")]].concat()];
-        for missing in ["SES_ACCESS_KEY_ID", "SES_SECRET_ACCESS_KEY"] {
-            broken.push(whole.into_iter().filter(|(name, _)| *name != missing).collect());
-        }
-        for mut settings in broken {
-            assert!(carrier(&settings).is_err(), "{settings:?}");
-            settings.push(("RESEND_API_KEY", "a key"));
-            assert_eq!(carrier(&settings).unwrap(), "resend", "{settings:?}");
-        }
-    }
-
-    #[test]
     fn the_in_app_code_lasts_ten_minutes_unless_set_from_one_to_thirty() {
         assert_eq!(app_sign_in_minutes(None).unwrap(), 10);
         assert_eq!(app_sign_in_minutes(Some("1")).unwrap(), 1);

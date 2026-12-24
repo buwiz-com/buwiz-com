@@ -144,3 +144,36 @@ jobs:
           workspaces: bot-site
       - run: cargo fmt --check
       - run: cargo clippy --target wasm32-unknown-unknown --locked -- -D warnings
+
+  # The receiver of the TINs' mail boxes (bir-mail/), a crate of its own that
+  # runs on Cloudflare Workers: its rules natively, then the built program in
+  # Cloudflare's simulator.
+  bir-mail:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: bir-mail
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.99"
+          targets: wasm32-unknown-unknown
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: bir-mail
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo clippy --target wasm32-unknown-unknown --locked -- -D warnings
+      - run: cargo test --locked
+      - run: tests/secrets.sh
+      - run: cargo install -q worker-build --locked --version 0.9.0
+      - run: worker-build --release -- --locked
+      - run: node tests/worker/calls.mjs
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci --prefix tests/worker
+      - run: node tests/worker/letter.mjs

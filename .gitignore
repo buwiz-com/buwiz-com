@@ -1,4 +1,8 @@
 /target
+/bir-mail/target
+/bir-mail/build
+/bir-mail/.wrangler
+/bir-mail/tests/worker/node_modules
 __pycache__/
 *.pyc
 .env

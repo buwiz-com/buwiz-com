@@ -83,10 +83,12 @@ pub struct Config {
     /// The GitHub API, `https://api.github.com`, read for Buwiz Bot's star
     /// count (see [`crate::sites::github`]).
     pub github_api_url: String,
-    /// `APP_SIGN_IN_MINUTES` (1 to 30, 5 when unset): how long an in-app
-    /// sign-in code works, which is also how long before the app may ask
-    /// for a new one ([`crate::account::app_sign_in`]).
+    /// `APP_SIGN_IN_MINUTES` (1 to 30, 10 when unset): how long an in-app
+    /// sign-in code works ([`crate::account::app_sign_in`]).
     pub app_sign_in_minutes: i64,
+    /// `APP_SIGN_IN_RESEND_SECONDS` (30 up to the life of a code, 60 when
+    /// unset): how long after one in-app code the app may ask for the next.
+    pub app_sign_in_resend_seconds: i64,
     /// The per-network limits of sign-in tries and the shared budgets past
     /// a full map, when staff are told of refusals, and how many codes the
     /// apps may have mailed, every address together ([`sign_in_limits`]).
@@ -180,6 +182,7 @@ impl std::fmt::Debug for Config {
             .field("forms_origin", &self.forms_origin)
             .field("github_api_url", &self.github_api_url)
             .field("app_sign_in_minutes", &self.app_sign_in_minutes)
+            .field("app_sign_in_resend_seconds", &self.app_sign_in_resend_seconds)
             .field("sign_in_limits", &self.sign_in_limits)
             .field("stores", &self.stores)
             .field("tin_push_secret", &self.tin_push_secret.as_ref().map(|_| Redacted))
@@ -258,6 +261,7 @@ impl Config {
                 None
             }
         };
+        let app_sign_in_minutes = app_sign_in_minutes(optional("APP_SIGN_IN_MINUTES").as_deref())?;
         Ok(Self {
             host: var_or("HOST", "127.0.0.1"),
             port: var_or("PORT", "3008").parse().context("PORT")?,
@@ -276,7 +280,11 @@ impl Config {
             downloads_url: origin(&var_or("DOWNLOADS_URL", "https://downloads.buwiz.com")).context("DOWNLOADS_URL")?,
             forms_origin: origin(&var_or("FORMS_ORIGIN", "https://ebirforms.buwiz.com")).context("FORMS_ORIGIN")?,
             github_api_url: origin(&var_or("GITHUB_API_URL", "https://api.github.com")).context("GITHUB_API_URL")?,
-            app_sign_in_minutes: app_sign_in_minutes(optional("APP_SIGN_IN_MINUTES").as_deref())?,
+            app_sign_in_minutes,
+            app_sign_in_resend_seconds: app_sign_in_resend_seconds(
+                optional("APP_SIGN_IN_RESEND_SECONDS").as_deref(),
+                app_sign_in_minutes,
+            )?,
             sign_in_limits: sign_in_limits(optional)?,
             stores: store_links(optional)?,
             tin_push_secret: tin_push_secret()?,
@@ -378,15 +386,32 @@ pub fn parse_admin_emails(raw: &str) -> (Vec<String>, Vec<String>) {
     (list, bad)
 }
 
-/// `APP_SIGN_IN_MINUTES` as read: 5 when unset, else 1 to 30. Only the
-/// apps' codes: the web's last ten minutes whatever this says.
+/// `APP_SIGN_IN_MINUTES` as read: 10 when unset, else 1 to 30. Only the
+/// apps' sign-in codes: the web's last ten minutes whatever this says.
 pub fn app_sign_in_minutes(raw: Option<&str>) -> anyhow::Result<i64> {
     let Some(raw) = raw else {
-        return Ok(5);
+        return Ok(10);
     };
     match raw.parse::<i64>() {
         Ok(minutes) if (1..=30).contains(&minutes) => Ok(minutes),
         _ => bail!("APP_SIGN_IN_MINUTES must be a whole number of minutes from 1 to 30, not `{raw}`"),
+    }
+}
+
+/// `APP_SIGN_IN_RESEND_SECONDS` as read: 60 when unset, else from 30 to the
+/// `minutes` a code works. Longer than that, nobody could get a new code when
+/// the last one has run out.
+pub fn app_sign_in_resend_seconds(raw: Option<&str>, minutes: i64) -> anyhow::Result<i64> {
+    let Some(raw) = raw else {
+        return Ok(60);
+    };
+    let life = minutes * 60;
+    match raw.parse::<i64>() {
+        Ok(seconds) if (30..=life).contains(&seconds) => Ok(seconds),
+        _ => bail!(
+            "APP_SIGN_IN_RESEND_SECONDS must be a whole number of seconds from 30 to {life} (APP_SIGN_IN_MINUTES), \
+             not `{raw}`"
+        ),
     }
 }
 
@@ -706,7 +731,8 @@ mod tests {
             downloads_url: "https://downloads.example".into(),
             forms_origin: "https://forms.example".into(),
             github_api_url: "https://api.github.example".into(),
-            app_sign_in_minutes: 5,
+            app_sign_in_minutes: 10,
+            app_sign_in_resend_seconds: 60,
             sign_in_limits: Default::default(),
             stores: Default::default(),
             tin_push_secret: Some(Zeroizing::new("SECRET-push-secret-of-32-characters!".into())),
@@ -800,13 +826,26 @@ mod tests {
     }
 
     #[test]
-    fn the_in_app_code_lasts_five_minutes_unless_set_from_one_to_thirty() {
-        assert_eq!(app_sign_in_minutes(None).unwrap(), 5);
+    fn the_in_app_code_lasts_ten_minutes_unless_set_from_one_to_thirty() {
+        assert_eq!(app_sign_in_minutes(None).unwrap(), 10);
         assert_eq!(app_sign_in_minutes(Some("1")).unwrap(), 1);
         assert_eq!(app_sign_in_minutes(Some("30")).unwrap(), 30);
         for bad in ["0", "31", "-5", "ten", "2.5"] {
             assert!(app_sign_in_minutes(Some(bad)).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_new_in_app_code_waits_a_minute_unless_set_from_thirty_seconds_to_a_codes_life() {
+        for minutes in [1, 10] {
+            assert_eq!(app_sign_in_resend_seconds(None, minutes).unwrap(), 60);
+        }
+        assert_eq!(app_sign_in_resend_seconds(Some("30"), 1).unwrap(), 30);
+        assert_eq!(app_sign_in_resend_seconds(Some("600"), 10).unwrap(), 600);
+        for bad in ["29", "601", "-60", "a minute", "60.5", ""] {
+            assert!(app_sign_in_resend_seconds(Some(bad), 10).is_err(), "{bad}");
+        }
+        assert!(app_sign_in_resend_seconds(Some("61"), 1).is_err());
     }
 
     #[cfg(feature = "bir")]

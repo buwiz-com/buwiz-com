@@ -40,6 +40,9 @@ use crate::base::error::ApiError;
 use crate::base::state::AppState;
 use crate::uptime::keys::{Bucket, RateLimiter};
 
+/// How long a code works. The app is told only this one time, and offers no
+/// new code before it is over, so it is shorter than a sign-in code's.
+pub const CODE_MINUTES: i64 = 5;
 /// Starts one device (a practice account: one sign-in) may make in an
 /// hour, and one account across its devices. Kept in memory.
 pub const STARTS_PER_DEVICE: u32 = 3;
@@ -366,7 +369,7 @@ async fn start_inner(state: &AppState, bearer: &Bearer, body: &[u8]) -> Result<R
     bearer.require_app()?;
     let reported = reported_name(body)?;
     let account = &bearer.account;
-    let ttl = Duration::minutes(state.config.app_sign_in_minutes);
+    let ttl = Duration::minutes(CODE_MINUTES);
 
     let mut tx = begin(state).await?;
     let bound = lock_and_bind(&mut tx, state, bearer).await?.ok_or_else(not_registered)?;
@@ -412,8 +415,7 @@ async fn start_inner(state: &AppState, bearer: &Bearer, body: &[u8]) -> Result<R
     // Only after the commit, and only a random code: a practice account's
     // fixed code is its holder's already.
     if let IssuedCode::Mail(code) = &code
-        && let Err(error) =
-            state.mailer.send_pin_reset_code(&account.email, code, state.config.app_sign_in_minutes).await
+        && let Err(error) = state.mailer.send_pin_reset_code(&account.email, code, CODE_MINUTES).await
     {
         tracing::error!(error = ?error, %request_id, "a PIN reset code could not be mailed");
         take_back(state, request_id, code_id).await;

@@ -2,7 +2,7 @@ name: CI
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, spike/big-union]
   # Weekly, so main's caches (the OCR models above all) don't expire in a
   # quiet week: GitHub evicts a cache after 7 days without use.
   schedule:

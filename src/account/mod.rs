@@ -11,6 +11,7 @@ pub mod claims;
 pub mod deletion;
 pub mod guard;
 pub mod handoff;
+pub mod letter_words;
 pub mod mail;
 pub mod mcp;
 pub mod notice;

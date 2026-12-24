@@ -29,6 +29,7 @@ lost, every stored claim document becomes unreadable.**
 | `TICKET_SIGNING_KEY` | `openssl rand -base64 32` |
 | `SENDER_URL`, `SENDER_SECRET` | The Sender's private address (`http://127.0.0.1:3009`) and a shared secret, `openssl rand -base64 32` |
 | `TIN_PUSH_SECRET` | The push's own shared secret, `openssl rand -base64 32`, the same value on the mail server; unset keeps `/hooks/bir-confirmations` dark. Set it only once the privacy policy's first change for the confirmations is live |
+| `TIN_TEST_SENDER` | The one address whose mail to a test TIN is kept, the same value on the mail server. It is a person's address, so it is kept as a secret: the server never logs it. Unset, a test TIN takes no mail |
 | `RESEND_API_KEY`, `MAIL_FROM` | Resend, with buwiz.com verified as the sending domain |
 | `SES_ACCESS_KEY_ID`, `SES_SECRET_ACCESS_KEY` | Amazon SES, with buwiz.com verified as the sending domain; `deploy/ec2/ses-setup.sh` makes the key and stores both. `SES_REGION` puts them to use ([below](#amazon-ses)) |
 | `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY` | A Cloudflare Turnstile widget (Managed) for the hostname `account.buwiz.com`; `deploy/ec2/turnstile-keys.sh` stores both and restarts the server. Without them the sign-in forms have no check against scripts, and the server says so in its log at start ([accounts.md](accounts.md#who-can-be-mailed-a-code)) |
@@ -37,6 +38,22 @@ lost, every stored claim document becomes unreadable.**
 Claim documents live in the R2 bucket `buwiz` as `claims/{claim}/{document}`.
 They are encrypted with `DOCUMENT_KEY` before upload. They are deleted when
 the claim is decided or withdrawn.
+
+`TIN_MAIL` is no secret but stands beside them, as `/buwiz/TIN_MAIL`. It
+says who has Mail, the TIN's Buwiz address and copies
+([relay-protocol.md](relay-protocol.md#14-mail)):
+
+| Position | Who |
+|---|---|
+| `off`, or unset | Nobody |
+| `test` | Practice accounts, with their test TIN's box. Nobody has an address or a copy |
+| `staff` | Also accounts with a staff role, with their own TINs |
+| `on` | Everybody |
+
+The server reads both settings once, when it starts, and does not start on
+a value that is not allowed. Letters are received in every position, so
+moving back to `off` hides Mail and loses no letter. No copies go out while
+it is `off`, and none later of the letters that came meanwhile.
 
 ## Releasing a build
 
@@ -2023,6 +2040,74 @@ purpose CHECK. With rows in the three tables, decide first. Then:
 ```sh
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/0032_tin_copy.down.sql
 ```
+
+## Migration 33 (mail boxes)
+
+The release with Mail (relay-protocol.md §14) runs migration 33 when it
+starts. It adds one table, two columns and an index, and widens one check:
+
+- `tin_mail_reads` holds which account has opened which letter, two ids
+  and no time. Deleting the letter or the account deletes the row.
+- `claim_grants.mail_since` is when the owner let the other account read
+  the TIN's mail; empty means no, and every share starts empty.
+- `tin_confirmations.test` marks a test letter, false on every letter
+  already stored; a check keeps a ticket off a test letter.
+- `tin_confirmations_stored` is the index a page of letters is read by.
+- `grant_audit` takes two more actions, `mail_on` and `mail_off`. The
+  wider check is added `NOT VALID`, validated, then the old one dropped
+  and the new one given its name, so the column is never without a check.
+
+It runs in one transaction. The tables are small, and the 10-second lock
+timeout bounds the wait: on a timeout start-up fails with `lock timeout`
+and nothing changed, as with every migration.
+
+**The release before keeps working beside it** while it still runs: both
+columns have a default, and it writes neither. It does not start again on
+a database at 33, as every release refuses a version it does not know. It
+does not know a test letter from the BIR's, so no test letter may be
+written while it runs: leave `TIN_MAIL` and `TIN_TEST_SENDER` as they are
+until this release is up.
+
+**Start order** as for every release. Then set `TIN_TEST_SENDER` and
+`TIN_MAIL` ([above](#secrets)) and restart the server. With `TIN_MAIL` at
+`test` it writes the test letters of each practice account that has a test
+TIN as it starts.
+
+**Rolling back.** To hide Mail no rollback is needed: `TIN_MAIL=off` and a
+restart hide it for everybody, and letters, switches and read marks stay.
+
+The down file refuses, changing nothing, once an owner has turned "Can read
+mail" on for anybody. The audit is the record of who could read a TIN's
+letters and is kept for good, so after one switch the refusal is for good
+too. Read-only, the count:
+```sql
+SELECT (SELECT count(*) FROM grant_audit WHERE action IN ('mail_on', 'mail_off'))
+     + (SELECT count(*) FROM claim_grants WHERE mail_since IS NOT NULL);   -- 0
+```
+If it is not 0, stop: do not delete or change those rows. Keep this
+release, or start it again, with `TIN_MAIL=off`, and bring the fix in a new
+release. If it is 0:
+
+1. Set `TIN_MAIL` to `off`. The release before does not start with `test`;
+   it does not read `TIN_TEST_SENDER`.
+2. `sudo systemctl stop buwiz.service`, then confirm it is stopped:
+   `systemctl is-active buwiz.service` prints `inactive`. The mail server
+   keeps what comes meanwhile and tries again for 28 days.
+3. Run the down file of every newer migration first, then this one, in the
+   root shell ([above](#running-psql-on-the-instance)):
+   ```sh
+   python3 /root/buwiz-psql.py down migrations/0033_mail_boxes.down.sql
+   python3 /root/buwiz-psql.py ro "SELECT max(version) FROM _sqlx_migrations"   # must be 32
+   ```
+   It deletes the test letters and the read marks, takes the columns and
+   the index away, puts the check of `grant_audit` back and deletes its own
+   `_sqlx_migrations` row. The BIR's letters stay. If it refuses (a switch
+   came in since the count), it has changed nothing: start this release
+   again and go on as for a count that is not 0.
+4. Put the previous binaries back and start them, as
+   [above](#putting-the-previous-binaries-back). If this release's binary
+   starts instead, it runs migration 33 again, and the rollback starts over
+   at 1.
 
 ## Cloudflare rules for sign-in
 

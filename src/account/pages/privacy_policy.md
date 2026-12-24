@@ -5,8 +5,9 @@
 This policy covers Buwiz Forms for macOS, Windows, Linux, iPhone, iPad and Android, version 1.0.0 and later, published
 by Goldcoders Corp. It says what the app stores, what it sends, and to whom.
 
-Four things it describes are in the app from version 1.0.2, and not in versions 1.0.0 and 1.0.1: syncing profile details
-with your account, sharing a TIN, BIR confirmations at a TIN's Buwiz address, and sending papers to verify a TIN.
+Three things it describes are in the app from version 1.0.2, and not in versions 1.0.0 and 1.0.1: syncing profile
+details with your account, sharing a TIN, and sending papers to verify a TIN. The Buwiz address of a TIN, and Mail,
+the page that shows the BIR's letters sent there (section 4), are in the app from version 1.0.3.
 
 ## In short
 
@@ -17,7 +18,8 @@ with your account, sharing a TIN, BIR confirmations at a TIN's Buwiz address, an
 - You need a Buwiz account to use the app. Goldcoders holds the account's email address, your devices and sign-ins
   with an id for the app on each device, the TINs registered with it, the documents sent to verify a TIN, such as a
   TIN ID and a selfie (until the request is decided or you remove them; see section 1), sharing and permission
-  records, BIR confirmations received at a TIN's Buwiz address, and a record of each return sent.
+  records, the BIR's confirmation letters that came to a TIN's Buwiz address, with a mark for each one you opened, and
+  a record of each return sent.
 - When you send a return, it travels through Buwiz's sending service on its way to the Bureau of Internal Revenue
   (BIR). That service opens the return in memory to check it and to encrypt it the way the BIR requires. It does not
   keep the return's contents after the send.
@@ -130,6 +132,9 @@ users cannot send each other messages.
   or print returns for it, but not send them.
 - A **file** share lets the other account do the same and also send returns for the TIN while it is approved on the
   owner's account and not paused.
+- **Can read mail** is a switch of its own. Viewing and filing do not include it, and it is off until the owner turns
+  it on for that account on the website. While it is on, that account can read the confirmation letters at the TIN's
+  Buwiz address (section 4), also the ones that came before.
 - The owner sees the asking account's email address, the TIN and registered name, and can decline, allow viewing or
   allow filing. Ask to file by itself does not show the person asking the owner's account email address.
 - With an invitation, the invited person sees the inviter's email address, the TIN in masked form, the registered
@@ -143,9 +148,9 @@ users cannot send each other messages.
   database.
 
 Sharing can be ended by the owner or the receiving account. The other account can then no longer read the synced
-details or send for the TIN. Its own entry for the TIN, with the TIN and the registered name, stays on that account
-until it is removed there, and the profiles and returns already on its devices stay there. Our record that a share or
-a request existed stays as well; it names the accounts by an id, not by their email address.
+details or the TIN's letters, or send for the TIN. Its own entry for the TIN, with the TIN and the registered name,
+stays on that account until it is removed there, and the profiles and returns already on its devices stay there. Our
+record that a share or a request existed stays as well; it names the accounts by an id, not by their email address.
 
 **What the app keeps on your device:** the saved sign-in (tokens, your email address and account id) and the device's
 key and id. On iPhone, iPad and Android they are in files in the app's own storage. On a computer they are in the
@@ -159,12 +164,16 @@ code, the email address you typed and the secret of that request are kept in the
   it where needed;
 - while it is open and unlocked, to check that you are still signed in (every five minutes, every minute while a
   return is queued, and when its window comes back);
-- when it syncs the account's TINs, the profile details, the requests from others to file for your TINs and the
-  account's confirmations (the confirmations also every minute while a sent return waits for one);
+- when it syncs the account's TINs, the profile details and the requests from others to file for your TINs;
+- when it asks whether Mail is on for you and whether new letters came: when the app starts, when you sign in or
+  unlock it, when you open Mail, about every ten minutes while the app is running (two minutes after a try that
+  failed), about a minute after you open a letter, and every minute while a sent return waits for its confirmation;
 - when you add a TIN to your account, add papers to verify a TIN or remove one, send a TIN for review or remove it,
   continue on your phone to photograph the papers (while that is open, the app asks every few seconds whether the
   photos have arrived) or check how a review stands;
-- when you ask to file for a TIN or answer such a request, and when you open a confirmation to read its email;
+- when you ask to file for a TIN or answer such a request;
+- when you open a letter for the first time, in Mail or elsewhere in the app, or print a confirmed return whose letter
+  is not on this device yet, to fetch the letter; and to say which letters you have opened in Mail;
 - when you send a return, and to ask how a send that was cut off ended.
 
 A send also renews the sign-in if it has expired, registers the device the first time (its name, operating system,
@@ -176,7 +185,8 @@ you have signed in.
 Its profile details and TIN rows are stored in the same way so the app can be tried. Queue does not send for a
 practice account: our server says no when the app asks for permission to send (section 3), the return never leaves the
 device, and nothing from that account is ever sent to the BIR. In the app, a practice account cannot add papers, send
-a TIN for review or continue on a phone; sharing and the copy of confirmations are not available to it.
+a TIN for review or continue on a phone; sharing and the copy of confirmations are not available to it. Its Mail holds
+only test letters (section 4), each marked as one, and never a letter of a real taxpayer.
 
 ## 2. What is stored on your device
 
@@ -196,6 +206,11 @@ It holds:
 - **Returns:** drafts, sent copies, amendments, the signed receipt for each send made through Buwiz, BIR confirmation
   emails the app has downloaded, a temporary PDF of a return you preview or print, safety copies of the app's data
   made before an import or an upgrade, and on a phone or tablet a temporary copy of a file you import.
+- **Mail:** your mail boxes, the list of their letters, which of them you opened, and the text of each letter the app
+  has fetched, so that Mail also works without a connection. A letter leaves Mail 400 days after it came, and, at the
+  app's next contact with our server, when you may no longer read it. If it is your own letter and it confirmed a
+  return on this device, its email then stays with that return, because the return's receipt page is made from it. A
+  return that somebody else's letter confirmed stays confirmed without the letter.
 - **The saved sign-in** (always), and the device's key and id when they are not in the system's credential store.
 - **The accounts used on this device:** the email address and account id of each Buwiz account that has signed in
   here. This list stays after you sign out, so that the app can open that account's data again.
@@ -283,34 +298,68 @@ servers, and seals nothing unless the sending service's key is on a list signed 
 to the BIR and nothing about a return to us. A return for one of our own test TINs goes through our server like any
 other and leaves a record there, but it is never sent to the BIR.
 
-## 4. BIR confirmations at the TIN's Buwiz address
+## 4. Mail: the BIR's letters at the TIN's Buwiz address
 
 For a verified TIN, the account server can give that TIN an address of the form `123456789@buwiz.com` — the first
 nine digits of the TIN at Buwiz's mail domain. When a return carries that address, the BIR's confirmation email is
-delivered there.
+delivered there. Once the address is on for a TIN, new returns for it carry it by themselves; you can put another
+address in the email box of a return, and the BIR then writes there.
 
-We turn the Buwiz confirmation address, the list of confirmations in the app (the account feed) and the copy on for an
-account. Until then the app and the website show none of them. A BIR confirmation that still reaches the address of a
-verified TIN is checked, kept and deleted as described here.
+We turn the Buwiz confirmation address, Mail (the page that shows the letters, in the app and on the website) and the
+copy on for an account. Until then the app and the website show none of them. A BIR confirmation that still reaches
+the address of a verified TIN is checked, kept and deleted as described here.
+
+**What a letter holds.** The BIR writes one when it has received a return. It names the return's file, with the TIN,
+the form and the period, and the day and time the BIR received it. It does not carry the return itself.
+
+**Who can read the letters**
+
+- You, for each TIN that is verified on your account, also while that TIN is paused. A letter for a branch that is on
+  nobody's account goes to the owner of the TIN's head office.
+- An account you share the TIN with, only while you have **Can read mail** turned on for it on the website. It is off
+  until you turn it on. That account then reads the same letters as you, also the ones that came before.
+- Nobody else, apart from the copy you can turn on yourself (below). The pages of our staff do not show the letters,
+  and an AI agent you allowed (section 6) cannot read them.
+
+We keep, for each account, a mark for every letter it opened, so that a letter is not shown as new again on your other
+devices. An account sees only its own marks. A mark is deleted with its letter.
+
+**How a letter comes in, and how long it stays**
 
 - The confirmation mail service, which we run on Cloudflare, receives the message and hands it to the account server.
   Only a confirmation that passes our checks (that it really comes from the BIR and belongs to an approved TIN) is
-  accepted into the account's confirmations.
+  accepted. Any other mail to the address is refused. Cloudflare, which receives the mail for us, also lists each
+  message that comes to these addresses for about a month: the sender, the address (it contains the TIN), the subject,
+  the time, the result of its own checks and whether the message was accepted. The message itself is not in that list.
 - When the account server accepts a message, or finally refuses it, the mail service deletes its copy. If the account
-  server cannot answer yet, the mail service retries with growing gaps for at most 30 days and then deletes its copy.
-  After a successful hand-off the mail service keeps no copy.
-- The account server stores the accepted confirmation email encrypted (sealed) and shows the confirmation in the
-  account feed. Beside it, not sealed, it keeps the file name (it contains the TIN), the form, the period, the times,
-  the size, the mail server's signature on the email and the id of the matching send. Our server matches a
-  confirmation to a send by the TIN, the form, the period and the time in the email. The app shows it with the return
-  on the device that has that return, and otherwise as a confirmation that matches no return there; for a return sent
-  through a share, it can say that someone the TIN is shared with sent it. The app reads only the feed item first; it
-  downloads the email itself when you open it, and then keeps that copy on your device.
-- A TIN's confirmations are kept for at most 400 days. If the TIN is removed from your account, they are deleted
-  within about an hour, and when the account is deleted, with it.
-- When a return filed through a share carries the TIN's Buwiz address, the confirmation belongs to the TIN owner's
-  account feed, and the account that pressed Queue does not receive it. When the return carries another email address,
-  the BIR sends the confirmation there.
+  server cannot give a final answer yet, the mail service retries with growing gaps for at most 30 days and then
+  deletes its copy. After a successful hand-off the mail service keeps no copy.
+- The account server stores the letter encrypted (sealed). Beside it, not sealed, it keeps the file name (it contains
+  the TIN), the form, the period, the times, the size, the mail server's signature on the email and the id of the
+  matching send. Our server matches a letter to a send by the TIN, the form, the period and the time in the email.
+- The app shows the letter in Mail, and with the return on the device that has that return. It reads the list first;
+  it downloads a letter when you open it, or when you print the confirmed return it belongs to (the return's receipt
+  page is made from it), and then keeps that copy on your device (section 2). It shows the text without links and
+  without pictures. When you print, save or share a letter, that copy goes where you send it.
+- A TIN's letters are kept for at most 400 days. Nobody can delete one sooner by hand, and nothing can be sent from
+  the address. If the TIN is removed from your account, they are deleted within about an hour, and when the account is
+  deleted, with it.
+- When a return filed through a share carries the TIN's Buwiz address, the letter goes to the TIN owner's Mail. The
+  account that pressed Queue reads it only while the owner has Can read mail on for it. When the return carries
+  another email address, the BIR sends the confirmation there.
+
+**What can be turned off**
+
+- You can put another email address in a return, as said above.
+- You can turn Can read mail off for an account at any time. From then on our server gives that account none of the
+  TIN's letters, and its app deletes the ones it has at its next contact with our server.
+- You can remove the TIN from your account; its letters are then deleted.
+- We can turn Mail off. The app and the website then show no Mail. The letters that came stay stored, with us and on
+  your device, until they are deleted as described above, and show again if we turn Mail back on. While Mail is off, no
+  copies go to your own email, and none are sent later for letters that came meanwhile.
+
+Our two test TINs, which our staff and the practice accounts use, hold only test letters: some our server makes, the
+others we send ourselves. Each is marked as a test letter. The BIR never writes to these TINs.
 
 **The optional copy to your own email.** On the website's My TINs page, the owner can turn on a copy for a TIN's Buwiz
 confirmations. The copy address is confirmed with a code sent to it. In the settings of the copy the address is stored
@@ -327,7 +376,7 @@ The record of the code we sent to a copy address holds the address in clear and 
 after confirmation, until that record is deleted about 30 days after it was made. The address a copy went to is kept,
 sealed, with that confirmation until the confirmation is deleted, also after the copy is turned off. Resend, which
 sends our mails (section 6), keeps its own log of them for its own retention period. A practice account cannot turn on
-the copy, and our test TINs have no Buwiz confirmation address.
+the copy, and there is no copy of the letters of our test TINs.
 
 ## 5. Receipt tracking for another mailbox (optional)
 
@@ -364,7 +413,7 @@ ask GitHub for updates (section 7).
 
 | Company | What it does for us | What it receives |
 | --- | --- | --- |
-| Cloudflare | Carries all traffic to our servers and protects sign-in from abuse; stores the encrypted TIN documents; receives mail sent to `buwiz.com` addresses and runs our confirmation mail service | Everything the app and your browser send to our server passes through it, including TIN documents and the permission request in step 1 of section 3, and with it your IP address (your network address). The sealed return stays sealed, and the upload to the BIR stays encrypted. For the check against robots at sign-in, your browser runs a script from Cloudflare, which reads technical details of the browser. Where a TIN has a Buwiz address, each BIR confirmation sent there passes through it, with the TIN and the return's file name in it, and is held there until our server has taken or refused it, for at most 30 days. Mails you write to support@buwiz.com arrive there too, with your address, your message and what you attach. |
+| Cloudflare | Carries all traffic to our servers and protects sign-in from abuse; stores the encrypted TIN documents; receives mail sent to `buwiz.com` addresses and runs our confirmation mail service | Everything the app and your browser send to our server passes through it, including TIN documents and the permission request in step 1 of section 3, and with it your IP address (your network address). The sealed return stays sealed, and the upload to the BIR stays encrypted. For the check against robots at sign-in, your browser runs a script from Cloudflare, which reads technical details of the browser. Where a TIN has a Buwiz address, each BIR confirmation sent there passes through it, with the TIN and the return's file name in it, and is held there until our server has taken it or finally refused it, for at most 30 days. Cloudflare's own list of received messages (sender, address, subject, time, the result of its checks, accepted or not) is kept for about a month. Mails you write to support@buwiz.com arrive there too, with your address, your message and what you attach. |
 | Neon | Our database (hosted in Singapore) | Everything listed in sections 1, 3 and 4 as held by us, including encrypted profile details, verification-paper records, sharing records and encrypted confirmations, but not the TIN documents themselves or the server logs |
 | Amazon Web Services | The servers that run our service (Singapore) | The same data and the TIN documents while they are being processed, the return itself while the sending service has it open in memory, and server logs |
 | Resend | Sends our account mails: the codes (sign-in, account deletion, PIN reset, confirmation copy), notices about your account (a new device, a repeated sign-in, a PIN reset, a changed copy address), and the optional confirmation copies | The email address and what the mail says: the code, or for a notice the device, the time or the hint of the new address; for a copy, the confirmed copy address and the BIR confirmation attached as an email message; in an alert to our own staff, only ids (of an account, a confirmation or a request). Resend keeps its own log of sent messages for its own retention period. |
@@ -379,8 +428,8 @@ If you allow an AI agent to connect to your account on the account site, it can 
 id, the list of your devices and sign-ins, your TINs in masked form (only the last three digits and the branch code
 show), their registered names and review status, with the reason a request was sent back or rejected, and the records
 of the returns you sent, but not the full TIN, the email address the BIR confirms to, or the receipt. It cannot send a
-return or see your documents. What it reads goes to the company that runs the agent, under that company's own terms.
-You can end the connection on the account site.
+return, see your documents or read your letters. What it reads goes to the company that runs the agent, under that
+company's own terms. You can end the connection on the account site.
 
 The BIR receives the return you send, its file name (with the TIN and the confirmation email address), the short
 request before it that section 3 describes, and your IP address. We do not sell personal data, and we do not share it
@@ -416,7 +465,8 @@ The page `https://forms.buwiz.com/delete-account` explains the steps and needs n
 - your devices, sign-ins and tokens (the app is signed out);
 - the TINs on the account with their documents, and the synced profile details;
 - the sharing invitations you made, the requests to file you made or got, and the access you gave or were given;
-- confirmation-copy settings and queued copies, and the BIR confirmations received at those TINs' Buwiz addresses;
+- confirmation-copy settings and queued copies, the BIR's letters that came to those TINs' Buwiz addresses, and your
+  marks for the letters you opened;
 - the records of the returns you sent, with their tickets and receipts;
 - the records of the codes we sent to the account's email address.
 

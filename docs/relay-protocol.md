@@ -213,29 +213,39 @@ row also carries:
   `Verify to send` (D31). A `view` row, and a row whose share ended, read
   their own state too. The list and the gate always agree on `can_send`.
 
-**The TIN's Buwiz address** (the `app` scope only; design D42, D47,
-D48). Each `include=all` row also carries `confirmation_email` —
+**The TIN's Buwiz address** (the `app` scope only; design D42, D47, D48).
+Each `include=all` row also carries `confirmation_email` —
 `<root>@buwiz.com`, the address the app puts on a return so the BIR's
-confirmation comes to Buwiz ([section 12](#12-the-apps-confirmations-feed-s4))
-— when the row reads approved on the standing the list already gives it:
-its own approved review, paused or not, or a live `file` grant while the
-owner's row is approved and not paused — never through a `view` grant,
-never after the share ended — and the row is not a test TIN, and
-`TIN_MAIL` lets the reading account see it
-([section 7](#7-server-settings)). Every other row has no
-`confirmation_email`, as `test_only` reads on non-test rows. The address
-is read, never stored: it appears on the row exactly while these hold.
+confirmation comes to Buwiz ([section
+12](#12-the-apps-confirmations-feed-s4)) — when the row reads approved on
+the standing the list already gives it: its own approved review, paused or
+not, or a live `file` grant while the owner's row is approved and not
+paused — never through a `view` grant, never after the share ended — and
+the row is not a test TIN, and `TIN_MAIL` lets the reading account see it
+([section 7](#7-server-settings)), which it never does for a practice
+account, and the app is Buwiz Forms 1.0.3 or later (design D57). Every other row has no `confirmation_email`, as
+`test_only` reads on non-test rows. The address is read, never stored: it
+appears on the row exactly while these hold.
+
+The app's version is read from its `User-Agent`, which begins
+`buwiz-forms/<version> (<system>)` with three numbers for the version, as
+in `buwiz-forms/1.0.3 (macos)`. An earlier version, any other name and a
+request without the header get the row without `confirmation_email` and
+without `copy`. The same holds for the row in the answers of `POST
+/api/tax-profiles`, `GET /api/tax-profiles/{id}` and `POST
+/api/tax-profiles/{id}/send-for-review`. Mail itself ([section
+14](#14-mail)) does not look at the version.
 
 **The copy's state** (the `app` scope only; design D49, [section
 13](#13-a-copy-of-each-confirmation-s4)). Each `include=all` row that
-carries `confirmation_email` also carries `copy`, the state of the copy
-of the row's BIR confirmations to an email address of the owner's
-choice, set on My TINs — but only where the row is approved on its own
-review, paused or not. The copy is the owner's setting: a row shared
-with the reader never carries it, even when a live `file` grant gives
-the row the address. Where no copy can exist — a grantee's row, a test
-TIN's, a row `TIN_MAIL` hides — `copy` is omitted, so the app never
-offers to turn a copy on where the website would refuse:
+carries `confirmation_email` also carries `copy`, the state of the copy of
+the row's BIR confirmations to an email address of the owner's choice, set
+on My TINs — but only where the row is approved on its own review, paused
+or not. The copy is the owner's setting: a row shared with the reader
+never carries it, even when a live `file` grant gives the row the address.
+Where no copy can exist — a grantee's row, a test TIN's, a row `TIN_MAIL`
+hides — and for an app that is not given the address, `copy` is omitted,
+so the app never offers to turn a copy on where the website would refuse:
 
 - `{"state": "off"}` — no copy is made;
 - `{"state": "on", "hint": "r***@example.com"}` — copies go to the
@@ -751,7 +761,8 @@ Gatekeeper (`buwiz-cloud`):
 | `TRUST_LIST_JWS` | The offline-signed relay trust list served at `/.well-known/buwiz-trust.json` |
 | `BIR_UPTIME`, `BIR_UPTIME_UPLOAD_PORTS` | The BIR uptime record and sign: [bir-uptime.md](bir-uptime.md#13-server-settings) |
 | `TIN_PUSH_SECRET` | HMAC key of the mail server's pushes, 32+ characters ([section 11](#11-bir-confirmations-from-the-mail-server-s4)). Unset, the push answers `503 not_ready` |
-| `TIN_MAIL` | `off` (default), `staff` or `on`: who the TIN's Buwiz address and the confirmations feed show for (design D47, [section 12](#12-the-apps-confirmations-feed-s4)). `staff` means accounts with a staff role, `ADMIN_EMAILS` included. Read where the address is shown, where the feed lists and where a copy is sent, each time it is read; receiving never depends on it |
+| `TIN_MAIL` | Who has Mail, the TIN's Buwiz address and copies (design D47, [section 14](#14-mail)): `off` (default), nobody; `test`, practice accounts have Mail with their test TIN's box, and nobody's TIN list has an address (`confirmation_email`) or a copy; `staff`, also accounts with a staff role, `ADMIN_EMAILS` included, with their address and copies; `on`, everybody. In all three a practice account has its test TIN's box alone, which names that TIN's address, and its TIN list has none. Another value stops the start. Receiving never depends on it |
+| `TIN_TEST_SENDER` | The one address whose mail to a test TIN is kept, as a test letter (design D53, [section 11.2](#112-the-answers)): one plain address, never one at `bir.gov.ph`; another value stops the start. Unset, a test TIN takes no mail. The mail server has the same value |
 
 Sender (`buwiz-sender`):
 
@@ -1213,11 +1224,12 @@ Rows with a live grant do not count toward the 20 TINs not verified.
 
 Sharing endpoints are `app` scope only (`403 insufficient_scope`); Books
 and AI agents never see grants, requests or invites. A practice account
-cannot ask, answer, invite or accept (`403 account_practice`). A test TIN
-takes no sharing (`400 test_tin`). Every `{id}` is the caller's own row;
-any other id, grant, request or invite is `404 not_found`, as one that
-does not exist. Asking, answering and invite-making are `403` for a
-practice account and `404` for rows that are not the caller's.
+cannot ask, answer, invite, accept or let anyone read a TIN's mail (`403
+account_practice`). A test TIN takes no sharing (`400 test_tin`). Every
+`{id}` is the caller's own row; any other id, grant, request or invite is
+`404 not_found`, as one that does not exist. Asking, answering and
+invite-making are `403` for a practice account and `404` for rows that are
+not the caller's.
 
 ### Ask to file
 
@@ -1340,15 +1352,19 @@ on the row ends with it.
 ```
 GET    /api/tax-profiles/{id}/grants           → {"grants": […]}
 PUT    /api/tax-profiles/{id}/grants/{grant_id}   {"role": "view"|"file"}
+PUT    /api/tax-profiles/{id}/grants/{grant_id}/mail   {"can_read_mail": true|false}
 DELETE /api/tax-profiles/{id}/grants/{grant_id}
 DELETE /api/tax-profiles/{id}/grant
 ```
 
-The owner's side of a row's grants: list, change the role, revoke — at
-most 20 live grants per row. A grant reads `{"id", "role", "since",
-"grantee_email"}`, `since` in Unix seconds. The grantee stops using a
-share with `DELETE /api/tax-profiles/{id}/grant` on **its own** row.
-Every change writes the grant audit.
+The owner's side of a row's grants: list, change the role, let the other
+account read the TIN's mail or no longer ([section
+14.6](#146-the-switch-can-read-mail)), revoke — at most 20 live grants per
+row. A grant reads `{"id", "role", "since", "grantee_email",
+"grantee_tax_profile_id", "tin_masked", "can_read_mail"}`, `since` in Unix
+seconds and `can_read_mail` only while the owner has Mail. The grantee
+stops using a share with `DELETE /api/tax-profiles/{id}/grant` on **its
+own** row. Every change writes the grant audit.
 
 ```
 GET /api/tax-profiles/{id}/owner-details
@@ -1400,15 +1416,16 @@ ticket is spent.
 A grantee's send is audited as every step is: S3's own audit table, with
 no foreign keys and no emails, holding account and row ids only — asked,
 answered, taken back, invited, invite accepted, declined, revoked or
-expired, an ask expired (the lazy 30-day one, or the row's own end),
-role changed, grant revoked, left, ended, and each ticket or v1 return
-made under a grant (sender, owner, grant, both rows, ticket or return).
+expired, an ask expired (the lazy 30-day one, or the row's own end), role
+changed, reading the mail turned on or off, grant revoked, left, ended,
+and each ticket or v1 return made under a grant (sender, owner, grant,
+both rows, ticket or return).
 
 ## 11. BIR confirmations from the mail server (S4)
 
 The mail server that receives `<root>@buwiz.com` hands the Gatekeeper each
 mail it accepted, one request per mail and address, and does what the
-answer says. The rules behind it are D42 to D51 of the
+answer says. The rules behind it are D42 to D54 of the
 [1.0.1 design note](design/1.0.1-account-profiles.md). This section is the
 contract the mail server builds against; the Gatekeeper serves it from the
 change that adds migration 30. The mail server takes mail for nine-digit
@@ -1469,11 +1486,11 @@ the file name.
 | `400 bad_request` | The body is not this JSON, or `raw` is not one line of standard base64 |
 | `200` `{"confirmation":{"id":"…"}}` | The same `delivery_id` with the same mail, or the same mail under another `delivery_id`, is already stored |
 | `422 delivery_conflict` | The same `delivery_id` with a different mail is already stored |
-| `422 not_bir` | Not the BIR's mail (D44) |
+| `422 not_bir` | Not the BIR's mail (D44); at a test TIN, not the tester's (D53) |
 | `422 not_confirmation` | No `File name:` line (D44) |
 | `422 file_tin_mismatch` | The file name reads (D44) and its TIN is not the address's root |
 | `404 no_address` | No approved row holds the root (D45) |
-| `404 no_owner` | No approved row holds the file name's branch or, for a name that gives none, no row can take it (D45) |
+| `404 no_owner` | No approved row holds the file name's branch or the head office (D54) or, for a name that gives no branch, no row can take it (D45) |
 | `201` `{"confirmation":{"id":"…"}}` | Stored, past 1,000 confirmations on the row too (D45) |
 | `503 try_later` | At any step: the BIR's signing key could not be fetched for now (D44), a return the mail may confirm has been `sending` for less than 10 minutes (D45), or the database failed |
 
@@ -1488,6 +1505,20 @@ different mail under a stored `delivery_id` is `422 delivery_conflict`.
 Two pushes of one mail at the same time end as one `201` and one `200`. A
 `2xx` goes out only after the commit. The push's signature is compared in
 constant time, and the body is read only up to the limit.
+
+**A branch that is on no account** (design D54). The letter is stored on
+the row of the TIN's head office, `201` as any other. It keeps the branch
+of its file name and names no return.
+
+**A test TIN** (design D53). Its address takes the mail of
+`TIN_TEST_SENDER` and no other: the BIR's own mail is `422 not_bir`
+there, and so is every mail while the setting is unset. At any other TIN
+the tester's mail is `422 not_bir`, as anybody's is. The tester's mail
+passes the list of D44 with the tester's address and domain in the BIR's
+place, except that its signature need not cover the two content headers.
+It needs no `File name:` line and is never `not_confirmation` or
+`file_tin_mismatch`. What is stored is a mail the server writes itself, of
+the tester's words alone, with the sender's address nowhere in it.
 
 ### 11.3 What the mail server does with the answer
 
@@ -1515,18 +1546,22 @@ file name or the mail (D50).
 
 Once the BIR's confirmations arrive at `<root>@buwiz.com` ([section
 11](#11-bir-confirmations-from-the-mail-server-s4)), the app reads them
-here. The rules are D42 to D48 of the [1.0.1 design
+here. The rules are D42 to D48 and D52 to D57 of the [1.0.1 design
 note](design/1.0.1-account-profiles.md): one feed for the whole account,
-read by cursor, the items not signed. `TIN_MAIL` decides who may read
-([section 7](#7-server-settings)): while it is `off`, and while it is
-`staff` for an account without a staff role, the feed answers `200` with
-an empty page (`{"confirmations": [], "next_cursor": null}`), and the
-single item and the raw mail answer `404 not_found`. Nothing the setting
-holds back is ever listed. All three paths are `app` scope only (`403
+read by cursor, the items not signed. An app that has Mail asks with
+`mail=1` and gets lent letters and test letters too ([section
+14.2](#142-the-feed-with-mail1)); this section says what holds for both,
+and what the feed is without it.
+
+`TIN_MAIL` decides who may read ([section 7](#7-server-settings)): for an
+account it holds back, the feed answers `200` with an empty page
+(`{"confirmations": [], "next_cursor": null}`), and the single item and
+the raw mail answer `404 not_found`. Nothing the setting holds back is
+ever listed. All three paths are `app` scope only (`403
 insufficient_scope` for any other token) and follow the account rules of
 the TIN list (`403 account_banned` for a banned account). A practice
-account reads the feed as it reads the TIN list (D7), and a test TIN
-carries no address (D8), so nothing of either ever lists.
+account reads its test TIN's letters and no others (D55), so without
+`mail=1` its feed is empty.
 
 ### 12.1 The feed
 
@@ -1555,34 +1590,41 @@ stored first:
 }
 ```
 
-- An account whose rows carry no `confirmation_email` has no feed to
-  read: the answer is an empty page. The server answers empty either
-  way, so the app may read the feed only when some row carries one.
+- The feed does not look at the app's version, so a row without
+  `confirmation_email` can have letters in it. Whether an account has Mail
+  is `on` in `GET /api/mail/boxes` ([section
+  14.1](#141-the-boxes-is-mail-on-and-for-which-tins)).
 - One object per stored confirmation, ordered by when Buwiz stored it
-  (`stored_at`, Unix seconds), newest first. `received_at` — when the
-  mail server accepted the mail — can be days earlier, since a push
-  retried across a `503 try_later` is stored late; a late-stored
-  confirmation still reads at the top of the feed. `id` is the
-  confirmation's own id; `profile_id` the id of the account's row as the
-  TIN list carries it; `tin` the TIN the same way (`app` scope: in
-  full). `file_name` is the BIR's `File name:` line as it read;
-  `form_type`, `period` and `bir_received_at` (the BIR's receipt minute,
-  Unix seconds) are null when the mail does not give them. `size_bytes`
-  is the mail's size as pushed.
+  (`stored_at`, Unix seconds), newest first. `received_at` — when the mail
+  server accepted the mail — can be days earlier, since a push retried
+  across a `503 try_later` is stored late; a late-stored confirmation
+  still reads at the top of the feed. `id` is the confirmation's own id;
+  `profile_id` the id of the account's row as the TIN list carries it;
+  `tin` the TIN in full with the branch the file name gives, which is not
+  the row's when that branch is on no account (D54), and the row's branch
+  when the file name gives none. `file_name` is the BIR's `File name:`
+  line as it read; `form_type`, `period` and `bir_received_at` (the BIR's
+  receipt minute, Unix seconds) are null when the mail does not give them.
+  `size_bytes` is the mail's size as pushed.
 - `ticket` is the confirmed ticket's `jti`, exactly as the app got it
   with the ticket, when the ticket was issued to the reading account. It
   is null when the confirmation names no ticket — the app shows such a
   confirmation as one it could not match to a return — and when the
-  ticket was issued to another account through a `file` grant; that case
-  alone carries `sent_through_share`: true, so the app can say the
-  return was sent by someone this TIN is shared with.
+  ticket was issued to another account. `sent_through_share` is true only
+  on a letter to the account's own row whose ticket another account got,
+  so the app can say the return was sent by someone this TIN is shared
+  with. On a lent letter it is always false.
 - Only rows that are `approved` now (paused included) feed the list: the
   query joins the row with `account_id` of the caller and the approved
   state in the same statement (D9), and items that arrived more than
   400 days ago are left out on the upkeep's own bound, so the bound of
-  D46 holds exactly even before the hourly upkeep has run. A confirmation of a return sent through a grant is the
-  owner's, and the grantee's feed never lists it. A paused row's
+  D46 holds exactly even before the hourly upkeep has run. A confirmation
+  of a return sent through a grant is the owner's; a grantee reads it only
+  with `mail=1`, and only while the owner lets it (D55). A paused row's
   confirmations are listed as the others are.
+- `?profile_id=<id>` gives the letters of that one row, with or without
+  `mail=1`, paged the same way. A row that is not the account's gives an
+  empty page; a value that is no UUID is `400 bad_request`.
 - A page is 50 items at most. With more to come, `next_cursor` is the
   position of the page's last item — its stored time to the microsecond
   (two confirmations can share a second) and its `id`, joined by `:`, in
@@ -1597,29 +1639,31 @@ stored first:
   pushes whose transactions commit out of order. On a `429` it keeps its
   cursor and goes on after `Retry-After`. It fetches the raw mail only
   when a person opens one confirmation.
-- `GET /api/bir-confirmations/{id}` answers
-  `{"confirmation": {…}}`, one item in the feed's shape, or `404
+- `GET /api/bir-confirmations/{id}` answers `{"confirmation": {…}}`, one
+  item in the feed's shape with the three fields of `mail=1` ([section
+  14.3](#143-one-letter)), for own, lent and test letters; or `404
   not_found` — the same body as an id that does not exist — for a
-  confirmation that is not the account's own, for an id of a row no
-  longer approved, and for an id that is no UUID at all.
+  confirmation the account may not read, for an id of a row no longer
+  approved, and for an id that is no UUID at all.
 
 ### 12.2 The raw mail
 
 `GET /api/bir-confirmations/{id}/raw` answers the confirmation's mail as
 the BIR's server sent it — the exact bytes the mail server pushed,
-unsealed, at most 131,072 bytes — with `Content-Type: message/rfc822`
-and no JSON envelope. The app keeps it as the taxpayer's own record.
-`404 not_found` is as in 12.1, a malformed id included.
+unsealed, at most 131,072 bytes — with `Content-Type: message/rfc822` and
+no JSON envelope. The app keeps it as the taxpayer's own record. A test
+letter's is the plain-text mail the server wrote (D53). `404 not_found` is
+as in 12.1, a malformed id included.
 
 ### 12.3 Errors and the limit
 
 Errors are in the one shape, `{"error":{"code":"…","message":"…"}}`, and
 reuse the closed list's codes: `insufficient_scope`, `account_banned`,
-`bad_request` (a cursor that does not parse), `not_found`,
-`rate_limited`. No feed error is named beyond these. All three answers
-carry `Cache-Control: no-store`, as the tax-profiles answers do. The
-limit is per sign-in, in memory, as the TIN list's: 120 reads in 10
-minutes across 12.1 and 12.2 together; past it `429` with `Retry-After`
+`bad_request` (a cursor or a `profile_id` that does not parse),
+`not_found`, `rate_limited`. No feed error is named beyond these. All
+three answers carry `Cache-Control: no-store`, as the tax-profiles answers
+do. The limit is per sign-in, in memory, as the TIN list's: 120 reads in
+10 minutes across 12.1 and 12.2 together; past it `429` with `Retry-After`
 and `rate_limited`. At 120 reads in 10 minutes a first full read covers
 6,000 items, which a firm with many branches could pass in 400 days, so
 the cursor is built to survive a `429` in the middle of a walk.
@@ -1649,6 +1693,7 @@ Where copies come from, said once each:
 - A banned account's copy is queued as usual and goes when the ban
   ends.
 - A paused row still gets copies; only the row ending stops them.
+- A test letter is never copied (D53).
 
 ### 13.1 The states
 
@@ -1702,18 +1747,23 @@ Every POST is same-origin. Then, in order:
 3. The address: an `@buwiz.com` address is refused. The answer is the
    same whether or not an account holds it (D27), so the form never
    tells.
-4. A code is mailed to the new address: always random, of its own
-   purpose, counted towards the address's five an hour with `CODE_TTL`
-   and `CODE_ATTEMPTS` as a sign-in code; codes to addresses without an
-   account draw on their own budget (`NewAddressBudget`), never the
-   sign-in form's. While the code is open the address sits in the
-   code's row in clear, as a sign-in address does. Code rows stay 30
-   days after they were made — the per-address limits read them — so
-   the address sits in clear for 30 days, as a sign-in address does.
-   The new purpose is one the sign-in and deletion paths refuse, as
-   `Purpose` keeps them apart.
-5. Confirming the code needs the same web session that asked for it.
-   The code confirmed, the address is sealed into the settings and the
+4. A code is mailed to the new address: always random, of its own purpose,
+   counted towards the address's five an hour with `CODE_TTL` and
+   `CODE_ATTEMPTS` as a sign-in code. The form has limits of its own, which
+   count every address alike, so that no answer tells which address has an
+   account. Of codes nobody typed in: 5 an hour for one account, and 20 an
+   hour and 60 a day for all accounts together. Of all its codes, typed in
+   or not: 60 a day for one account. Over a limit, no code goes and the
+   page says so. The sign-in form's mail to new addresses
+   (`NewAddressBudget`) does not count these codes, nor do they count its.
+   While the code is open the address sits in the code's row in clear, as a
+   sign-in address does. Code rows stay 30 days after they were made — the
+   per-address limits read them — so the address sits in clear for 30 days,
+   as a sign-in address does. The new purpose is one the sign-in and
+   deletion paths refuse, as `Purpose` keeps them apart.
+5. Confirming the code needs the same web session that asked for it, so
+   My TINs has the code's field in that session only, on the row it was
+   asked for, while the code can still be typed in. The code confirmed, the address is sealed into the settings and the
    24 hours start. Another change in that time starts them again, for
    the newest address.
 
@@ -1785,3 +1835,228 @@ upkeep retries what is still queued — the failed sends and the copies
 that waited out a ban. Nothing is copied for a confirmation stored
 while the copy was off, and turning the copy back on does not copy what
 came while it was off.
+
+## 14. Mail
+
+The app and the website show the letters of section 11 as Mail: one box
+per TIN, its branches a filter inside the box. The rules are D47 and D52
+to D57 of the [1.0.1 design note](design/1.0.1-account-profiles.md).
+Nothing is sent from a box and nobody deletes a letter; a letter leaves by
+itself 400 days after it arrived, or with its row (D46).
+
+Every call here is the app's, with its own sign-in (`app` scope), times
+are Unix seconds, and every answer carries `Cache-Control: no-store`. The
+app reads each field added here as optional. The website's Mail is a page
+of its own at `/mail` on the account host and follows the same rules.
+
+### 14.1 The boxes: is Mail on, and for which TINs
+
+`GET /api/mail/boxes` answers:
+
+```json
+{
+  "on": true,
+  "boxes": [
+    {
+      "tin": "000-123-453",
+      "name": "Santos Bakery",
+      "address": "000123453@buwiz.com",
+      "test": false,
+      "branches": [
+        {"profile_id": "7f3a91c2-0000-4000-8000-000000000001", "code": "00000",
+         "name": "Santos Bakery", "label": "Head office", "access": "own"},
+        {"profile_id": "7f3a91c2-0000-4000-8000-000000000002", "code": "00003",
+         "name": "Santos Bakery Cebu", "label": "Santos Bakery Cebu", "access": "own"}
+      ]
+    },
+    {
+      "tin": "000-222-111",
+      "name": "Reyes Hardware",
+      "address": "000222111@buwiz.com",
+      "test": false,
+      "branches": [
+        {"profile_id": "7f3a91c2-0000-4000-8000-000000000003", "code": "00000",
+         "name": "Reyes Hardware", "label": "Head office", "access": "lent"}
+      ]
+    }
+  ],
+  "unread": ["c0a80001-0000-4000-8000-000000000001", "c0a80001-0000-4000-8000-000000000004"],
+  "newest_stored_at": 1796900101
+}
+```
+
+- `on` says whether this account has Mail (`TIN_MAIL`, [section
+  7](#7-server-settings)). Without it the answer is `200` with
+  `{"on": false, "boxes": [], "unread": [], "newest_stored_at": null}`,
+  and the app shows no Mail anywhere.
+- A box is there while the account reads it, with or without letters: its
+  own approved rows, paused or not, and rows whose owner lets it read the
+  mail ([section 14.6](#146-the-switch-can-read-mail)). A practice account
+  has its test TIN's box and no other. A TIN that is not in `boxes` has no
+  box for this account.
+- `name` is the registered name of the head office's row, or of the first
+  branch in the list when the head office is not in it. `test` marks a
+  test TIN's box, which takes test letters only.
+- `profile_id` is the reader's own row for that TIN and branch, the id of
+  the TIN list. `name` of a branch is its trade name, or its registered
+  name without one. `label` is "Head office" for `00000`; for another
+  branch its name, or "Branch 00003" when that is also the name of the box
+  or of its head office, in capitals or not.
+- `access` is `own` or `lent`. One box can hold both.
+- Order: boxes with an own branch first, then the lent ones; in both by
+  name, then by TIN. Branches by code.
+- `unread`: the ids of the letters this account has not read, newest
+  stored first, 1,000 at most; older ones past that count as read. In a
+  lent box only letters stored since the owner turned the reading on are
+  new.
+- `newest_stored_at`: when the newest letter of these boxes was stored,
+  read or not; null without one. The app reads the feed when it is newer
+  than what it has, or when a `profile_id` is new.
+
+### 14.2 The feed with `mail=1`
+
+`GET /api/bir-confirmations?mail=1` is the feed of [section
+12.1](#121-the-feed) with lent letters and test letters in it, and three
+more fields on each item. `cursor` and `profile_id` work as there. Only
+the value `1` asks for it; without it the feed has the BIR's letters to
+the account's own rows, and none of the three fields.
+
+```json
+{
+  "confirmations": [
+    {
+      "id": "c0a80001-0000-4000-8000-000000000001",
+      "profile_id": "7f3a91c2-0000-4000-8000-000000000001",
+      "tin": "000-123-453-00000",
+      "file_name": "00012345300000-1601Cv2018-112026.xml",
+      "form_type": "1601Cv2018",
+      "period": "112026",
+      "bir_received_at": 1796900040,
+      "received_at": 1796900100,
+      "stored_at": 1796900101,
+      "size_bytes": 4211,
+      "ticket": "5b1e0001-0000-4000-8000-000000000001",
+      "sent_through_share": false,
+      "access": "own",
+      "test": false,
+      "new": true
+    },
+    {
+      "id": "c0a80001-0000-4000-8000-000000000004",
+      "profile_id": "7f3a91c2-0000-4000-8000-000000000003",
+      "tin": "000-222-111-00000",
+      "file_name": "00022211100000-2550Qv2024-122026Q3.xml",
+      "form_type": "2550Qv2024",
+      "period": "122026Q3",
+      "bir_received_at": 1796800000,
+      "received_at": 1796800060,
+      "stored_at": 1796800061,
+      "size_bytes": 4198,
+      "ticket": null,
+      "sent_through_share": false,
+      "access": "lent",
+      "test": false,
+      "new": true
+    },
+    {
+      "id": "c0a80001-0000-4000-8000-000000000009",
+      "profile_id": "7f3a91c2-0000-4000-8000-000000000008",
+      "tin": "000-000-000-00000",
+      "file_name": "",
+      "form_type": null,
+      "period": null,
+      "bir_received_at": null,
+      "received_at": 1796700000,
+      "stored_at": 1796700001,
+      "size_bytes": 512,
+      "ticket": null,
+      "sent_through_share": false,
+      "access": "own",
+      "test": true,
+      "new": true
+    }
+  ],
+  "next_cursor": null
+}
+```
+
+- `access`: `own` or `lent`, as on the letter's branch in 14.1.
+- `test`: a test letter (design D53). Its `ticket` is always null and it
+  never confirms a return. The three the server writes have a file name,
+  a form, a period and a BIR time; one the tester sent has `file_name`
+  `""` and null for the other three.
+- `new`: this account has not read it, by the rule of `unread` without its
+  limit of 1,000.
+- A lent letter carries `ticket` when the reader sent the return, and then
+  confirms it as an own letter does. For a return the owner sent, or
+  another account the owner shares the TIN with, `ticket` is null.
+  `sent_through_share` is false on every lent letter: who else files for
+  the TIN is the owner's to know.
+
+### 14.3 One letter
+
+- `GET /api/bir-confirmations/{id}`: `{"confirmation": {…}}`, one item as
+  in 14.2, with its three fields.
+- `GET /api/bir-confirmations/{id}/raw`: the mail itself ([section
+  12.2](#122-the-raw-mail)).
+
+Both answer for own, lent and test letters, and neither marks the letter
+read. A test letter's mail carries no sender.
+
+### 14.4 Read marks
+
+`POST /api/mail/read`
+
+```json
+{"ids": ["c0a80001-0000-4000-8000-000000000001"]}
+```
+
+1 to 100 ids; `204` without a body. Ids the account may not read are
+passed over without a word, and all of them while it has no Mail. Marks
+are per account: two accounts that read one box each have their own (design
+D56). There is no "mark as unread".
+
+### 14.5 Errors and limits
+
+Errors are in the one shape, `{"error":{"code":"…","message":"…"}}`.
+
+| Answer | When |
+|---|---|
+| `401 invalid_token` | Missing, expired or revoked token |
+| `403 insufficient_scope` | Not the BIR app's token |
+| `403 account_banned` | The account is banned |
+| `400 bad_request` | A `cursor` or `profile_id` that does not parse, or a body that is not the one asked for |
+| `404 not_found` | One letter: another's, one no longer lent, one over 400 days old, or the account has no Mail |
+| `429 rate_limited` | Over a limit below, with `Retry-After` |
+
+The limits are per sign-in, in 10 minutes: 60 calls of `GET
+/api/mail/boxes` and `POST /api/mail/read` together, and 120 reads of the
+feed, single letters and raw mails together (section 12.3).
+
+### 14.6 The switch "Can read mail"
+
+The owner of a TIN decides for each account it shares the TIN with. The
+switch is off until the owner turns it on, and apart from the role:
+neither `view` nor `file` includes it, and a change of role leaves it as it
+is. While it is on, the other account reads every letter of that row,
+older ones too. It ends when the owner turns it off, and with the grant.
+
+`PUT /api/tax-profiles/{id}/grants/{grant_id}/mail`
+
+```json
+{"can_read_mail": true}
+```
+
+`{id}` is the owner's own row. The answer is `200 {"grant": {…}}`, the
+grant as [section 10](#grants) lists it. A second yes changes nothing.
+Each change writes one line to the grant audit.
+
+`can_read_mail` is on a grant only while the owner has Mail; without the
+field the app shows no switch. The website has the switch on My TINs.
+
+| Answer | When |
+|---|---|
+| `400 bad_request` | The body is not this JSON |
+| `403 account_practice` | A practice account turns it on; it may turn it off |
+| `403 insufficient_scope` | Not the BIR app's token |
+| `404 not_found` | No such live grant on this account's row, a test TIN's, or the owner has no Mail |

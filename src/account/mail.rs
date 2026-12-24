@@ -859,7 +859,8 @@ impl CodeMessage {
     }
 
     /// The mail of a code an app asked for. The code is still the only
-    /// number; the subject names the device instead.
+    /// number and leads the subject, where a notice on a phone shows it; the
+    /// text names the device.
     fn app(code: &str, words: AppCodeWords, logo_url: &str) -> Self {
         let device = words.device;
         let (heading, lead, asked) = if words.create {
@@ -879,7 +880,7 @@ impl CodeMessage {
             )
         };
         let text = AppCodeText {
-            subject: format!("Your Buwiz sign-in code for {device}"),
+            subject: format!("{code} is your Buwiz Forms sign-in code"),
             heading,
             lead,
             asked,
@@ -1116,12 +1117,13 @@ mod tests {
         for create in [false, true] {
             let words = AppCodeWords { device: "Buwiz Forms on iPhone", create, minutes: 5 };
             let message = CodeMessage::app("042917", words, "https://account.buwiz.com/assets/brand/x.png");
-            assert_eq!(message.subject, "Your Buwiz sign-in code for Buwiz Forms on iPhone");
+            assert_eq!(message.subject, "042917 is your Buwiz Forms sign-in code");
+            assert!(message.text.contains("in Buwiz Forms on iPhone to "), "{}", message.text);
             assert!(message.text.contains("Never give this code to anyone"));
             assert!(message.text.contains("It expires in five minutes"), "{}", message.text);
             assert!(message.html.contains("Expires in five minutes"));
             assert!(!message.html.contains("{{"));
-            for part in [message.text.as_str(), visible(&message.html).as_str()] {
+            for part in [message.subject.as_str(), message.text.as_str(), visible(&message.html).as_str()] {
                 assert!(numbers(part).iter().all(|number| *number == "042917"), "{part}");
                 assert!(part.contains("042917"));
             }
@@ -1220,7 +1222,7 @@ mod tests {
         // The sign-in mail keeps its own words.
         let words = AppCodeWords { device: "Buwiz Forms on Mac", create: false, minutes: 5 };
         let sign_in = CodeMessage::app("042917", words, "https://account.buwiz.com/x.png");
-        assert!(sign_in.html.contains("<title>Your Buwiz sign-in code for Buwiz Forms on Mac</title>"));
+        assert!(sign_in.html.contains("<title>042917 is your Buwiz Forms sign-in code</title>"));
         assert!(visible(&sign_in.html).contains("Sent because this address was entered in the Buwiz Forms app."));
         assert!(sign_in.text.contains("Nobody can get into your account without this code."), "{}", sign_in.text);
     }

@@ -635,13 +635,13 @@ works) but is never held, as above, nor refused by a cap or a network's
 share: accepted, since only staff make such accounts. `intent` (`sign_in`
 or `create`) only picks the mail's words.
 
-**The mail.** Its own message, not the web's (which is unchanged): the
-subject is "Your Buwiz sign-in code for Buwiz Forms on iPhone", and the text
-says "Someone asked to sign in to Buwiz Forms on iPhone with this address.
-If it wasn't you, ignore this mail.", "Never give this code to anyone"
-and how long it works, in words ("five minutes"), so the code stays its
-only number. The device's name comes from fixed words only, from
-`platform`:
+**The mail.** Its own message, not the web's: the subject is "042917 is
+your Buwiz Forms sign-in code", so a notice on a phone begins with the code
+and every code's mail has a subject of its own. The text says "Someone asked
+to sign in to Buwiz Forms on iPhone with this address. If it wasn't you,
+ignore this mail.", "Never give this code to anyone" and how long it works,
+in words ("five minutes"), so the code stays its only number. The device's
+name comes from fixed words only, from `platform`:
 
 | `platform` | Name in the mail |
 |---|---|
@@ -655,6 +655,13 @@ only number. The device's name comes from fixed words only, from
 
 An unknown `platform` is stored as nothing and is never an error; no text
 from the request goes into a mail.
+
+**What every mail with a page keeps to** (the web's code, the apps' and the
+PIN's; `src/account/email/`): nothing in it is hidden, it loads the logo
+from the account site and nothing else, and its text says all that the page
+says. An inbox shows a mail's first words, so the heading says what the mail
+is. A test in `src/account/mail.rs` sends every kind of mail the server has
+and holds each to this.
 
 <a id="the-caps"></a>
 **The app check and the caps.** A request may carry `turnstile`, a

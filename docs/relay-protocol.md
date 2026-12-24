@@ -1734,7 +1734,8 @@ subject and fixed words name no TIN, though the attached mail does
 One row of `tin_copy_sends` per confirmation keys the copy: it is
 queued in the transaction that stores the confirmation, so storing
 never loses or doubles it. The send itself is an HTTP call no
-transaction can cover, so once-only rests on the sender's idempotency:
+transaction can cover, so once-only rests on the mail service's
+idempotency, or on a mark set before the send where the service has none:
 
 - A worker claims a queued copy (`FOR UPDATE SKIP LOCKED`) and records
   the attempt. At the first attempt it pins the recipient on the send
@@ -1756,17 +1757,27 @@ transaction can cover, so once-only rests on the sender's idempotency:
 - A copy that a turn-off or an ending left under a live lease (§13.1)
   and whose send failed is dropped once its lease ends, before the
   23-hour give-up, so it never raises a staff alert.
-- The worker sends with `Idempotency-Key` set to the confirmation's id,
-  then marks the copy sent. A retry reuses the same key and the same
-  body, so the mail service drops a second copy of a send it already
-  took.
-- The keys do not live forever: the sender's documentation —
-  [Resend](https://resend.com/docs/api-reference/emails/send-email),
-  read 2026-12-12 — keeps a key for 24 hours. A copy still unsent 23
+- Through Resend the worker sends with `Idempotency-Key` set to the
+  confirmation's id, then marks the copy sent. A retry reuses the same
+  key and the same body, so Resend drops a second copy of a send it
+  already took.
+- Amazon SES has no such key. There the worker marks the copy sent, then
+  sends it. When SES says that it did not take the mail (a `4xx`, `500` or
+  `503` answer), or there is no connection at all, the mark is taken back
+  and the copy is retried; it comes twice only if SES took it all the
+  same. Without SES's own answer the mail may have gone, so the copy
+  counts as sent, and staff get an alert naming ids only. A server that
+  stops between the mark and the answer leaves the copy marked too,
+  without an alert. In these two cases the copy may not arrive; the
+  confirmation is in the account all the same.
+- Resend's keys do not live forever: its
+  [documentation](https://resend.com/docs/api-reference/emails/send-email),
+  read 2026-12-12, keeps a key for 24 hours. A copy still unsent 23
   hours after its `first_attempted_at` stops being retried and raises a
   staff alert naming ids only, rather than risking a second mail — the
   hour of margin covers an upkeep running late. A copy that waits out a
-  ban has no attempt yet, so its window has not started.
+  ban has no attempt yet, so its window has not started. The 23 hours
+  hold with Amazon SES too.
 
 The push handler tries each copy once after its commit; the hourly
 upkeep retries what is still queued — the failed sends and the copies

@@ -2109,6 +2109,30 @@ async fn after_a_mail_failure_nothing_is_left_and_the_install_starts_again(db: P
     assert_eq!(start_from(&site, ANA, PHONE).await.0, 200);
 }
 
+/// The same with the mail service itself: Amazon SES refuses the code, a
+/// second time too where it asks for patience, and takes the next one.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_code_amazon_ses_refuses_is_an_honest_mail_failure(db: PgPool) {
+    let ses = Ses::start().await;
+    let site = Site::with_ses(db, &ses);
+    for (status, name) in
+        [(400, "SendingPausedException"), (429, "TooManyRequestsException"), (503, "ServiceUnavailable")]
+    {
+        ses.answers(SesAnswer::Takes, SesAnswer::Refuses(status, name));
+        let (status, answer, _) = start_from(&site, ANA, PHONE).await;
+        assert_eq!((status, answer["error"].as_str()), (503, Some("mail_failed")), "{name}");
+        assert_eq!(count(&site.db, "SELECT count(*) FROM email_codes").await, 0, "{name}");
+    }
+    ses.answers(SesAnswer::Takes, SesAnswer::Takes);
+    assert_eq!(start_from(&site, ANA, PHONE).await.0, 200);
+    let mails = ses.others();
+    assert_eq!(mails.len(), 6);
+    assert!(mails[1] == mails[2] && mails[3] == mails[4], "the second try has the same code");
+    let (to, subject, text) = &mails[5];
+    assert_eq!((to.as_str(), subject.as_str()), (ANA, "Your Buwiz sign-in code for Buwiz Forms"));
+    assert!(text.starts_with("Your Buwiz verification code is "), "{text}");
+}
+
 /// A mail service that does not answer is waited for 15 seconds, less than
 /// the 20 an app waits: then the request and its code are taken back, as
 /// after any mail that did not go out, and the install starts again.

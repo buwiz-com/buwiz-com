@@ -29,7 +29,7 @@ pub async fn privacy_page(cx: &Cx) -> Result<impl View> {
             <section class="section policy-page">
                 <article class="policy">
                     <h1>"Privacy Policy for Buwiz Forms"</h1>
-                    <p class="policy-updated"><strong>"Last updated:"</strong>" December 22, 2026"</p>
+                    <p class="policy-updated"><strong>"Last updated:"</strong>" December 24, 2026"</p>
                     <p>"This policy covers Buwiz Forms for macOS, Windows, Linux, iPhone, iPad and Android, version 1.0.0 and later, published by Goldcoders Corp. It says what the app stores, what it sends, and to whom."</p>
                     <p>"Four things it describes are in the app from version 1.0.2, and not in versions 1.0.0 and 1.0.1: syncing profile details with your account, sharing a TIN, BIR confirmations at a TIN's Buwiz address, and sending papers to verify a TIN."</p>
 

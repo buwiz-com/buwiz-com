@@ -29,12 +29,12 @@ const JSON: &str = "application/json";
 const PAUSE: Duration = Duration::from_millis(500);
 
 /// Hands `mail` to SES. When SES says that it cannot take it now (too many
-/// at once, or a failure of its own), it gets one more try, as Amazon's own
-/// programs do.
+/// at once, by the status or by the error's name, or a failure of its own),
+/// it gets one more try, as Amazon's own programs do.
 pub(super) async fn send(http: &reqwest::Client, ses: &SesConfig, mail: &Outgoing<'_>) -> Result<(), NotSent> {
     let body = Bytes::from(request(&ses.from, mail).to_string());
     let mut answer = ask(http, ses, mail.timeout, &body).await?;
-    if matches!(answer.status().as_u16(), 429 | 500 | 503) {
+    if matches!(answer.status().as_u16(), 429 | 500 | 503) || error_name(&answer) == "ThrottlingException" {
         tokio::time::sleep(PAUSE).await;
         answer = ask(http, ses, mail.timeout, &body).await?;
     }
@@ -42,10 +42,8 @@ pub(super) async fn send(http: &reqwest::Client, ses: &SesConfig, mail: &Outgoin
     if status.is_success() {
         return Ok(());
     }
-    let header = |name: &str| answer.headers().get(name).and_then(|value| value.to_str().ok()).unwrap_or_default();
-    // "BadRequestException:http://…": the name comes first.
-    let name = plain(header("x-amzn-errortype").split(':').next().unwrap_or_default());
-    let id = plain(header("x-amzn-requestid"));
+    let name = error_name(&answer);
+    let id = plain(header(&answer, "x-amzn-requestid"));
     Err(NotSent {
         // With 500 and 503 SES says that it failed. Another `5xx` comes from
         // a machine in between, perhaps after SES took the mail.
@@ -77,6 +75,16 @@ async fn ask(
             unclear: !error.is_connect(),
             error: anyhow::Error::new(error).context("no answer from Amazon SES"),
         })
+}
+
+fn header<'a>(answer: &'a reqwest::Response, name: &str) -> &'a str {
+    answer.headers().get(name).and_then(|value| value.to_str().ok()).unwrap_or_default()
+}
+
+/// What SES calls its refusal. The name comes first:
+/// "BadRequestException:http://…".
+fn error_name(answer: &reqwest::Response) -> String {
+    plain(header(answer, "x-amzn-errortype").split(':').next().unwrap_or_default())
 }
 
 /// The first 64 letters, digits, dots, underscores and hyphens of a header.
@@ -364,9 +372,15 @@ mod tests {
         let slow_down = Some("HTTP/1.1 429 Too Many Requests\r\ncontent-length: 0\r\n\r\n");
         let failed = Some("HTTP/1.1 500 Internal Server Error\r\ncontent-length: 0\r\n\r\n");
         let later = Some("HTTP/1.1 503 Service Unavailable\r\ncontent-length: 0\r\n\r\n");
+        let throttled = Some(
+            "HTTP/1.1 400 Bad Request\r\nx-amzn-errortype: ThrottlingException:http://internal.example/\r\n\
+             content-length: 0\r\n\r\n",
+        );
         // SES took it, whatever becomes of its answer's words.
         let broken_off = Some("HTTP/1.1 200 OK\r\ncontent-length: 50\r\n\r\n{");
-        for (answers, tries) in [(vec![taken], 1), (vec![broken_off], 1), (vec![later, taken], 2)] {
+        for (answers, tries) in
+            [(vec![taken], 1), (vec![broken_off], 1), (vec![later, taken], 2), (vec![throttled, taken], 2)]
+        {
             let (result, tried) = answered(&answers).await;
             assert!(result.is_ok() && tried == tries, "{answers:?}: {tried}");
         }
@@ -384,6 +398,7 @@ mod tests {
             (vec![slow_down, slow_down], 2, false),
             (vec![failed, failed], 2, false),
             (vec![later, later], 2, false),
+            (vec![throttled, throttled], 2, false),
             (vec![Some("HTTP/1.1 403 Forbidden\r\ncontent-length: 0\r\n\r\n")], 1, false),
             (vec![in_between], 1, true),
             (vec![Some("")], 1, true),

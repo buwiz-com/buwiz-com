@@ -18,7 +18,7 @@
 # server's mails go as before until SES_REGION is set (docs/deploy.md, "Amazon
 # SES").
 set -uo pipefail
-export LC_ALL=C AWS_PAGER='' AWS_PROFILE=${AWS_PROFILE:-buwiz} AWS_REGION=${AWS_REGION:-ap-southeast-1}
+export LC_ALL=C AWS_PAGER='' AWS_PROFILE=${AWS_PROFILE:-buwiz} AWS_REGION=ap-southeast-1
 address=${1:-}
 user=buwiz-server-mail
 work=$(mktemp -d) || exit

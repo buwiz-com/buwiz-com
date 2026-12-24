@@ -2096,16 +2096,19 @@ bash deploy/ec2/ses-setup.sh you@example.com
   as spam.
 - With the address check (Amazon's "Auto Validation", "SES managed") Amazon
   looks at each address before it delivers, and holds back a mail to one that
-  does not exist. Those mails do not count for the alarm.
+  does not exist. Those mails do not count for the alarm. It costs 1 US cent
+  for 1,000 mails.
 
 Started again, it does only what is missing.
 
-**To Amazon:**
+**To Amazon**, on the day of the deploy whose privacy policy names it:
 
-1. On the instance, hand Amazon a code, a notice and a copy with the server's
-   own settings. They go to Amazon's address for tries, so nobody gets them.
-   Each must say `taken`:
+1. On the instance, have the settings files written again, because the key may
+   be newer than the server's last start (this restarts nothing). Then hand
+   Amazon a code, a notice and a copy with those settings. They go to Amazon's
+   address for tries, so nobody gets them. Each must say `taken`:
    ```sh
+   sudo systemctl start buwiz-env.service
    sudo systemd-run --quiet --uid=buwiz --pipe --wait -p EnvironmentFile=/etc/buwiz/env \
      -E SES_REGION=ap-southeast-1 -E RUST_LOG=off /opt/buwiz/buwiz-cloud mail-try
    ```
@@ -2113,8 +2116,9 @@ Started again, it does only what is missing.
    (`sudo systemctl restart buwiz.service`). The start line must name SES.
 3. Sign in once with a real address: the code arrives.
 
-**Back to Resend:** delete the parameter `/buwiz/SES_REGION` and restart.
-The privacy policy names the mail service, so it changes with either step.
+**Back to Resend:** delete the parameter `/buwiz/SES_REGION` and restart. The
+privacy policy then names the wrong service: deploy its former words on the
+same day.
 
 **A new key:** delete the parameter `/buwiz/SES_ACCESS_KEY_ID`, start
 `ses-setup.sh` again and restart the server at once. The old key ends when
@@ -2128,9 +2132,18 @@ aws sesv2 list-suppressed-destinations --profile buwiz --region ap-southeast-1
 ```
 
 If they are made up, lower `APP_SIGN_IN_UNUSED_CODES_PER_HOUR` and
-`APP_SIGN_IN_UNUSED_CODES_PER_DAY`. To see that the alarm arrives at all:
-`aws cloudwatch set-alarm-state --alarm-name buwiz-mail-not-delivered
---state-value ALARM --state-reason "a try"`.
+`APP_SIGN_IN_UNUSED_CODES_PER_DAY`.
+
+To see that the alarm arrives at all, set it off once by hand:
+
+```sh
+aws cloudwatch set-alarm-state --profile buwiz --region ap-southeast-1 \
+  --alarm-name buwiz-mail-not-delivered --state-reason "a try" --state-value ALARM
+```
+
+When its mail has come, start the same line with `--state-value OK`. Amazon
+writes only when the state changes, and an alarm without new figures keeps the
+state it has: left on, it would not write the next time.
 
 **When someone gets no mail:** Amazon says "taken" for a mail it holds back
 too, so nothing in our log shows it. Look the address up (both only read):

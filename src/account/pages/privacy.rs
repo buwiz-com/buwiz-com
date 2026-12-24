@@ -28,7 +28,7 @@ pub async fn privacy_page(cx: &Cx) -> Result<impl View> {
             <section class="section policy-page">
                 <article class="policy">
                     <h1>"Privacy Policy for Buwiz Forms"</h1>
-                    <p class="policy-updated"><strong>"Last updated:"</strong>" December 23, 2026"</p>
+                    <p class="policy-updated"><strong>"Last updated:"</strong>" December 24, 2026"</p>
                     <p>"This policy covers Buwiz Forms for macOS, Windows, Linux, iPhone, iPad and Android, version 1.0.0 and later, published by Goldcoders Corp. It says what the app stores, what it sends, and to whom."</p>
                     <p>"Three things it describes are in the app from version 1.0.2, and not in versions 1.0.0 and 1.0.1: syncing profile details with your account, sharing a TIN, and sending papers to verify a TIN. The Buwiz address of a TIN, and Mail, the page that shows the BIR's letters sent there (section 4), are in the app from version 1.0.3."</p>
 
@@ -356,7 +356,7 @@ pub async fn privacy_page(cx: &Cx) -> Result<impl View> {
                             </tbody>
                         </table>
                     </div>
-                    <p>"Some of our code mails ask your mail program to load a font from Google and our logo from our own site. A mail program that does so shows both of them your IP address. The logo has the same address for everyone."</p>
+                    <p>"Some of our code mails ask your mail program to load our logo from our own site, and nothing else. A mail program that does so shows our site your IP address. The logo has the same address for everyone."</p>
                     <p>"If you turn on receipt tracking, your device connects directly to your own mail provider (section 5); our servers take no part in that."</p>
                     <p>"If you allow an AI agent to connect to your account on the account site, it can read your account's email address and id, the list of your devices and sign-ins, your TINs in masked form (only the last three digits and the branch code show), their registered names and review status, with the reason a request was sent back or rejected, and the records of the returns you sent, but not the full TIN, the email address the BIR confirms to, or the receipt. It cannot send a return, see your documents or read your letters. What it reads goes to the company that runs the agent, under that company's own terms. You can end the connection on the account site."</p>
                     <p>"The BIR receives the return you send, its file name (with the TIN and the confirmation email address), the short request before it that section 3 describes, and your IP address. We do not sell personal data, and we do not share it for advertising."</p>

@@ -1,6 +1,6 @@
 # Privacy Policy for Buwiz Forms
 
-**Last updated:** December 23, 2026
+**Last updated:** December 24, 2026
 
 This policy covers Buwiz Forms for macOS, Windows, Linux, iPhone, iPad and Android, version 1.0.0 and later, published
 by Goldcoders Corp. It says what the app stores, what it sends, and to whom.
@@ -417,8 +417,8 @@ ask GitHub for updates (section 7).
 | Amazon Web Services | The servers that run our service (Singapore) | The same data and the TIN documents while they are being processed, the return itself while the sending service has it open in memory, and server logs |
 | Amazon Web Services, its mail service | Sends our account mails, from Singapore: the codes (sign-in, account deletion, PIN reset, confirmation copy), notices about your account (a new device, a repeated sign-in, a PIN reset, a changed copy address), and the optional confirmation copies | The email address and what the mail says: the code, or for a notice the device, the time or the hint of the new address; for a copy, the confirmed copy address and the BIR confirmation attached as an email message; in an alert to our own staff, only ids (of an account, a confirmation or a request). Before it sends a mail, Amazon checks whether the address can receive it; if not, the mail is not sent. Amazon can archive the mails it sends for us; we have not turned that on. An address that could not be reached, or whose owner reported a mail as spam, goes on our list there, so that no more mail is sent to it, and stays on it until we remove it; an address that could not be reached is also on a list of Amazon's own for up to 14 days. When a mail is not delivered or is reported as spam, Amazon also sends us a notice about it, with the address; we do not keep these notices. Resend, which sent these mails before, keeps its log of them for its own retention period. |
 
-Some of our code mails ask your mail program to load a font from Google and our logo from our own site. A mail program
-that does so shows both of them your IP address. The logo has the same address for everyone.
+Some of our code mails ask your mail program to load our logo from our own site, and nothing else. A mail program that
+does so shows our site your IP address. The logo has the same address for everyone.
 
 If you turn on receipt tracking, your device connects directly to your own mail provider (section 5); our servers take
 no part in that.

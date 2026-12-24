@@ -684,7 +684,7 @@ async fn the_mail_names_the_device_in_fixed_words_only(db: PgPool) {
         let (status, _, _) = start_with(&site, &email, extra).await;
         assert_eq!(status, 200);
         let mail = site.state.mailer.app_sign_in_mails().pop().unwrap();
-        assert_eq!(mail.subject, format!("Your Buwiz sign-in code for {device}"));
+        assert_eq!(mail.subject, format!("{} is your Buwiz Forms sign-in code", mail.code));
         assert!(
             mail.text.contains(&format!(
                 "Someone asked to sign in to {device} with this address. If it wasn't you, ignore this mail."
@@ -715,8 +715,7 @@ async fn a_resend_keeps_the_platform(db: PgPool) {
     assert_eq!(resend(&site, &started).await.0, 200);
     let mails = site.state.mailer.app_sign_in_mails();
     assert_eq!(mails.len(), 2);
-    assert_eq!(mails[1].subject, "Your Buwiz sign-in code for Buwiz Forms on Android");
-    assert!(mails[1].text.contains("to create your Buwiz account"));
+    assert!(mails[1].text.contains("in Buwiz Forms on Android to create your Buwiz account"), "{}", mails[1].text);
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -2209,8 +2208,8 @@ async fn a_code_amazon_ses_refuses_is_an_honest_mail_failure(db: PgPool) {
     assert_eq!(mails.len(), 6);
     assert!(mails[1] == mails[2] && mails[3] == mails[4], "the second try has the same code");
     let (to, subject, text) = &mails[5];
-    assert_eq!((to.as_str(), subject.as_str()), (ANA, "Your Buwiz sign-in code for Buwiz Forms"));
-    assert!(text.starts_with("Your Buwiz verification code is "), "{text}");
+    let code = text.strip_prefix("Your Buwiz verification code is ").and_then(|rest| rest.get(..6)).expect(text);
+    assert_eq!((to.as_str(), subject), (ANA, &format!("{code} is your Buwiz Forms sign-in code")));
 }
 
 /// A mail service that does not answer is waited for 15 seconds, less than

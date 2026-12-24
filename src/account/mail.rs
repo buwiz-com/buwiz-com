@@ -29,6 +29,8 @@ const CODE_TIMEOUT: Duration = Duration::from_secs(60);
 const RESEND: &str = "https://api.resend.com/emails";
 
 /// The HTML sign-in code email; `{{code}}` and `{{logo_url}}` are filled in.
+/// A mail's page shows every word it has, loads the logo and nothing else, and
+/// says nothing that the mail's text does not say.
 const SIGN_IN_CODE_HTML: &str = include_str!("email/sign_in_code.html");
 
 /// The HTML of the code an app asked for ([`crate::account::app_sign_in`]);
@@ -847,9 +849,9 @@ impl CodeMessage {
             text: format!(
                 "Your Buwiz verification code is {code}\n\n\
                  Enter it on the sign-in page to continue. It expires in ten minutes and works once.\n\n\
-                 Keep this code to yourself. Buwiz will never ask for it by phone, chat or email, \
-                 not even someone who says they are from Buwiz or the BIR.\n\n\
+                 Keep this code to yourself. Buwiz never asks for it by phone, chat or email.\n\n\
                  Didn't try to sign in? You can ignore this email. Nobody can get into your account without this code.\n\n\
+                 Sent because this address was entered on the Buwiz sign-in page.\n\n\
                  Buwiz - https://buwiz.com"
             ),
             html: SIGN_IN_CODE_HTML.replace("{{code}}", code).replace("{{logo_url}}", logo_url),
@@ -857,7 +859,8 @@ impl CodeMessage {
     }
 
     /// The mail of a code an app asked for. The code is still the only
-    /// number; the subject names the device instead.
+    /// number and leads the subject, where a notice on a phone shows it; the
+    /// text names the device.
     fn app(code: &str, words: AppCodeWords, logo_url: &str) -> Self {
         let device = words.device;
         let (heading, lead, asked) = if words.create {
@@ -877,7 +880,7 @@ impl CodeMessage {
             )
         };
         let text = AppCodeText {
-            subject: format!("Your Buwiz sign-in code for {device}"),
+            subject: format!("{code} is your Buwiz Forms sign-in code"),
             heading,
             lead,
             asked,
@@ -916,10 +919,11 @@ impl CodeMessage {
         Self {
             text: format!(
                 "Your Buwiz verification code is {code}\n\n\
+                 {heading}\n\
                  {lead} It expires in {minutes} and works once.{}\n\n\
-                 Never give this code to anyone. Buwiz will never ask for it by phone, chat or email, \
-                 not even someone who says they are from Buwiz or the BIR.\n\n\
+                 Never give this code to anyone. Buwiz never asks for it by phone, chat or email.\n\n\
                  {asked} {safe}\n\n\
+                 {why}\n\n\
                  Buwiz - https://buwiz.com",
                 after(" ")
             ),
@@ -944,9 +948,9 @@ struct AppCodeText {
     heading: &'static str,
     lead: String,
     asked: String,
-    /// The text's last words before the sign-off.
+    /// Said in the text only, after `asked`.
     safe: &'static str,
-    /// The footer's line: why the mail was sent.
+    /// The last line before the sign-off: why the mail was sent.
     why: &'static str,
     minutes: i64,
     /// What a new code does to this one, where one may be asked for while
@@ -956,7 +960,10 @@ struct AppCodeText {
 
 #[cfg(test)]
 mod tests {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
     use super::*;
+    use crate::base::config::SesConfig;
 
     /// Runs of digits in `text`.
     fn numbers(text: &str) -> Vec<&str> {
@@ -967,6 +974,109 @@ mod tests {
     fn visible(html: &str) -> String {
         let body = html.split("</style>").nth(1).expect("the template has a style block");
         body.split('>').filter_map(|chunk| chunk.split('<').next()).collect()
+    }
+
+    /// What a reader sees, piece by piece: the words between two tags, or on
+    /// one side of a middle dot.
+    fn pieces(html: &str) -> Vec<String> {
+        let body = html.split("</style>").nth(1).expect("the template has a style block");
+        body.split('>')
+            .filter_map(|chunk| chunk.split('<').next())
+            .flat_map(|words| words.split("&middot;"))
+            .map(one_line)
+            .filter(|words| !words.is_empty())
+            .collect()
+    }
+
+    fn one_line(words: &str) -> String {
+        words.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
+    /// Every mail the server sends, as a stand-in for Amazon SES is handed it.
+    async fn every_mail() -> Vec<Value> {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let ses = SesConfig {
+            region: "ap-southeast-1".into(),
+            access_key_id: "AKIDEXAMPLEBUWIZ0001".into(),
+            secret_access_key: "made-up".to_owned().into(),
+            from: "Buwiz <a@example.test>".into(),
+            endpoint: format!("http://{}", listener.local_addr().unwrap()),
+        };
+        let (taken, mut mails) = tokio::sync::mpsc::unbounded_channel();
+        let amazon = tokio::spawn(async move {
+            loop {
+                let (mut connection, _) = listener.accept().await.unwrap();
+                let mut asked = Vec::new();
+                let mail: Value = loop {
+                    assert!(connection.read_buf(&mut asked).await.unwrap() > 0);
+                    let head = asked.windows(4).position(|end| end == b"\r\n\r\n");
+                    // A part of a JSON object is not one.
+                    if let Some(Ok(mail)) = head.map(|end| serde_json::from_slice(&asked[end + 4..])) {
+                        break mail;
+                    }
+                };
+                taken.send(mail).unwrap();
+                let answer = b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
+                connection.write_all(answer).await.unwrap();
+            }
+        });
+        let mailer = Mailer::new(MailConfig::Ses(ses), "https://account.buwiz.com");
+        let (to, code, device) = ("ana@example.test", "042917", "Buwiz Forms on iPhone");
+        let at = time::OffsetDateTime::from_unix_timestamp(1_795_590_240).unwrap();
+        for create in [false, true] {
+            mailer.send_app_sign_in_code(to, code, AppCodeWords { device, create, minutes: 5 }).await.unwrap();
+        }
+        mailer.send_pin_reset_code(to, code, 5).await.unwrap();
+        mailer.send_sign_in_code(to, code).await.unwrap();
+        mailer.send_deletion_code(to, code).await.unwrap();
+        mailer.send_copy_code(to, code).await.unwrap();
+        mailer.send_confirmation_copy(to, b"Subject: One\r\n\r\nText\r\n", "id").await.unwrap();
+        mailer.send_new_device(to, device, at, "https://account.buwiz.com/tins", true).await.unwrap();
+        mailer.send_sign_in_replaced(to, device).await.unwrap();
+        mailer.send_pin_reset_notice(to, device, at).await.unwrap();
+        mailer.send_notice(to, "The subject", "The text").await.unwrap();
+        amazon.abort();
+        std::iter::from_fn(|| mails.try_recv().ok()).collect()
+    }
+
+    /// Nothing in a mail is hidden, it loads the logo and nothing else, and
+    /// who reads only its text reads everything. An inbox shows a mail's
+    /// first words: they say what it is.
+    #[tokio::test]
+    async fn every_mail_shows_all_its_words_and_loads_only_the_logo() {
+        let mails = every_mail().await;
+        let kinds = include_str!("mail.rs").matches(concat!("pub async fn", " send_")).count();
+        assert_eq!(mails.len(), kinds + 1, "`every_mail` sends each kind once, an app's code twice");
+        let mut begin = Vec::new();
+        for mail in &mails {
+            let content = &mail["Content"];
+            if let Some(copy) = content["Raw"]["Data"].as_str() {
+                let copy = base64::engine::general_purpose::STANDARD.decode(copy).unwrap();
+                assert!(!String::from_utf8(copy).unwrap().contains("text/html"), "the copy's own words are text");
+                continue;
+            }
+            let body = &content["Simple"]["Body"];
+            let Some(html) = body["Html"]["Data"].as_str() else { continue };
+            let code: String = html.to_lowercase().split_whitespace().collect();
+            for hides in
+                ["display:none", "visibility:", "opacity:", "font-size:0", "max-height:", "transparent", "mso-hide"]
+            {
+                assert!(!code.contains(hides), "{hides}: {html}");
+            }
+            for loads in ["<link", "<script", "@import", "@font-face", "url(", "srcset", "background="] {
+                assert!(!code.contains(loads), "{loads}: {html}");
+            }
+            let logo = r#"src="https://account.buwiz.com/assets/brand/buwiz_wordmark_email.png""#;
+            assert!(html.contains(logo) && html.matches("src=").count() == 1, "{html}");
+            let text = body["Text"]["Data"].as_str().unwrap();
+            let (said, shown) = (one_line(text).to_lowercase(), pieces(html));
+            for words in &shown {
+                assert!(said.contains(&words.to_lowercase()), "only the page says `{words}`: {text}");
+            }
+            begin.push(shown[0].clone());
+        }
+        let first = ["Sign in to Buwiz Forms", "Create your Buwiz account", "Reset your Buwiz Forms PIN"];
+        assert_eq!(begin, [&first[..], &["Your Buwiz verification code"]].concat());
     }
 
     #[test]
@@ -1015,7 +1125,8 @@ mod tests {
         for create in [false, true] {
             let words = AppCodeWords { device: "Buwiz Forms on iPhone", create, minutes: 5 };
             let message = CodeMessage::app("042917", words, "https://account.buwiz.com/assets/brand/x.png");
-            assert_eq!(message.subject, "Your Buwiz sign-in code for Buwiz Forms on iPhone");
+            assert_eq!(message.subject, "042917 is your Buwiz Forms sign-in code");
+            assert!(message.text.contains("in Buwiz Forms on iPhone to "), "{}", message.text);
             assert!(message.text.contains("Never give this code to anyone"));
             assert!(message.text.contains("It expires in five minutes"), "{}", message.text);
             assert!(message.html.contains("Expires in five minutes"));
@@ -1024,7 +1135,7 @@ mod tests {
             assert!(message.text.contains(&format!("works once. {again}\n")), "{}", message.text);
             assert!(message.html.contains(&format!("works once<br>{again}</td>")), "{}", message.html);
             assert!(!message.html.contains("{{"));
-            for part in [message.text.as_str(), visible(&message.html).as_str()] {
+            for part in [message.subject.as_str(), message.text.as_str(), visible(&message.html).as_str()] {
                 assert!(numbers(part).iter().all(|number| *number == "042917"), "{part}");
                 assert!(part.contains("042917"));
             }
@@ -1124,7 +1235,7 @@ mod tests {
         // The sign-in mail keeps its own words.
         let words = AppCodeWords { device: "Buwiz Forms on Mac", create: false, minutes: 5 };
         let sign_in = CodeMessage::app("042917", words, "https://account.buwiz.com/x.png");
-        assert!(sign_in.html.contains("<title>Your Buwiz sign-in code for Buwiz Forms on Mac</title>"));
+        assert!(sign_in.html.contains("<title>042917 is your Buwiz Forms sign-in code</title>"));
         assert!(visible(&sign_in.html).contains("Sent because this address was entered in the Buwiz Forms app."));
         assert!(sign_in.text.contains("Nobody can get into your account without this code."), "{}", sign_in.text);
     }

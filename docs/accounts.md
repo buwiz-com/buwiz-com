@@ -592,26 +592,34 @@ network: the apps have their own, of tries, and a share of the codes
 request, and nothing is mailed. A banned account gets no sign-in. The browser device flow above stays: it is what an app
 falls back to where its in-app check cannot run.
 
-**One wait for everything.** An in-app code works for
-`APP_SIGN_IN_MINUTES` (5 when unset, 1 to 30;
-[deploy.md](deploy.md#migration-17-in-app-sign-in)), and that is also how
-long before a new one: `expires_in` and `resend_after` are the same
-number. The web's codes keep their ten minutes. Within it:
-- a resend of the request is refused (`429 too_many_requests` with
-  `retry_after`, the seconds left on its code). Once the code has expired,
-  a resend mails a new code for the same request and restarts its time,
-  for up to an hour after the start; after that the app starts again;
-- a start for the same address from the same install (`install_id`) while
-  its code can still be used (unspent, unexpired, tries left) mails
-  nothing and makes no request: `429 code_already_sent`, with
-  `retry_after`. Once its five tries are used the next start goes through
-  (under the limits). A start from another install is
-  a new request with its own mail, held only by the limits above; both
-  codes then work, each with its own request. A start without
-  `install_id` is never held this way. A test account with a fixed code is
-  never held: its earlier request from that install ends;
+**Two times.** An in-app code works for `APP_SIGN_IN_MINUTES` (10 when
+unset, as the web's; the answer's `expires_in`), and the next one may be
+asked for `APP_SIGN_IN_RESEND_SECONDS` after it (60 when unset; the
+answer's `resend_after`). Both are settings
+([deploy.md](deploy.md#migration-17-in-app-sign-in)). Of the codes for one
+address from one install only the newest works, and the mail says so:
+- a resend within that minute is refused (`429 too_many_requests` with
+  `retry_after`, the seconds left of it). After it, a resend mails a new
+  code for the same request, which ends the last one, and restarts its
+  time, for up to an hour after the start; after that the app starts again;
+- a start for the same address from the same install (`install_id`) within a
+  minute of a code that can still be used (unspent, unexpired, tries left)
+  mails nothing and makes no request: `429 code_already_sent`, with
+  `retry_after`. After it the start is a new request with a code of its own,
+  and the earlier request from that install ends. So whoever lost the code
+  page waits a minute at most. Once a code's five tries are used the next
+  start goes through at once (under the limits). A start from another
+  install is a new request with its own mail, held only by the limits
+  above; both codes then work, each with its own request. A start without
+  `install_id` is never held this way, nor ends another. A test account with
+  a fixed code is never held;
 - a start for another address (the app's "Change email") is a new mail,
   and the old request is left to expire.
+
+A start or resend that a limit refuses ends nothing. When a resend cannot be
+mailed (the mail service fails, or a cap or the network's share is reached)
+while the last code still works, that code goes on working and the answer
+is `429 code_already_sent`: at `mail_failed` the apps leave the code page.
 
 **The request belongs to the device that asked.** Before it starts, the
 app makes a secret (32 random bytes, base64url without padding) and sends
@@ -638,10 +646,10 @@ or `create`) only picks the mail's words.
 **The mail.** Its own message, not the web's (which is unchanged): the
 subject is "Your Buwiz sign-in code for Buwiz Forms on iPhone", and the text
 says "Someone asked to sign in to Buwiz Forms on iPhone with this address.
-If it wasn't you, ignore this mail.", "Never give this code to anyone"
-and how long it works, in words ("five minutes"), so the code stays its
-only number. The device's name comes from fixed words only, from
-`platform`:
+If it wasn't you, ignore this mail.", "Never give this code to anyone",
+how long it works, in words ("ten minutes"), so the code stays its only
+number, and that only the newest code asked for on a device works. The
+device's name comes from fixed words only, from `platform`:
 
 | `platform` | Name in the mail |
 |---|---|
@@ -692,9 +700,11 @@ again in an hour." (or "in 5 hours": the time until both caps have room,
 rounded up; there can be room sooner, when somebody signs in at an address
 whose unused codes count). Nothing is stored, and no install is held. It is `mail_failed` because every version of
 the apps shows the message that comes with it; for `too_many_requests` they
-show one of their own, as if the person had asked too often. A test account
-with a fixed code still signs in, whoever is signed in stays signed in, and
-the website's own sign-in goes on for everyone who has an account.
+show one of their own, as if the person had asked too often. (A resend
+whose last code still works is answered `code_already_sent` instead, with
+the same wait, so that the app stays where that code is typed.) A test
+account with a fixed code still signs in, whoever is signed in stays signed
+in, and the website's own sign-in goes on for everyone who has an account.
 
 Each refusal by a cap is logged and counted for the hour's line, and Admins
 and Support are mailed at most once a day (remembered in memory, so a
@@ -807,7 +817,9 @@ a flood cannot leave them waiting without end. If no place comes ("no
 place to take it back in") or both fail ("could be neither taken back
 nor ended"), the request's and code's ids are logged (no address) and
 staff are mailed, at most once an hour. The app is answered
-`mail_failed` either way.
+`mail_failed` either way. A resend that is taken back while the last code
+still works gives the request that code again, and answers
+`code_already_sent`.
 
 Once a platform's app sends a token, its requests skip both caps, and
 one from that platform without a token can be refused with `403
@@ -897,16 +909,16 @@ only. Every refusal is
 `client_id` must be a client with scope `app`; `intent`, `platform` and
 `install_id` are optional. `install_id` is the app's own id for its
 install, an identifier, not a secret. Answers `200` (with the default
-five minutes):
+times):
 
 ```json
-{"request_id": "<uuid>", "expires_in": 300, "resend_after": 300, "code_length": 6}
+{"request_id": "<uuid>", "expires_in": 600, "resend_after": 60, "code_length": 6}
 ```
 
 `POST /auth/email/resend` with `{"request_id", "secret", "turnstile"?,
-"attestation"?}`: only once the request's code has expired (else `429
-too_many_requests` with `retry_after`), and up to an hour after the start
-(else `invalid_request`). Mails a new code for the request, which ends
+"attestation"?}`: only once `resend_after` seconds have gone by since the
+request's last code (else `429 too_many_requests` with `retry_after`), and
+up to an hour after the start (else `invalid_request`). Mails a new code for the request, which ends
 its old one, and restarts its time. The same checks, limits and answer
 as start; the request keeps its intent and platform.
 
@@ -942,8 +954,8 @@ flow's do.
 | 403 | `account_banned` | The account is banned (the message is `/me`'s for a banned account) |
 | 403 | `turnstile_failed` | A `turnstile` token that Turnstile refused |
 | 403 | `turnstile_required` | Reserved: not used yet ([above](#the-caps)) |
-| 429 | `code_already_sent` | A start from the same install for an address whose code from it still works; `retry_after` |
-| 429 | `too_many_requests` | Start and resend: the network's 200 tries an hour, a resend before the request's code expired, or the address's five codes an hour. Verify: the network's 300 tries at a code an hour. `retry_after` |
+| 429 | `code_already_sent` | A start from the same install within a minute of a code to that address which still works; or a resend that could not be mailed (as `mail_failed`) while the request's last code still works. That code goes on working; `retry_after` |
+| 429 | `too_many_requests` | Start and resend: the network's 200 tries an hour, a resend within a minute of the request's last code, or the address's five codes an hour. Verify: the network's 300 tries at a code an hour. `retry_after` |
 | 503 | `mail_failed` | No code was sent, and the message says so: the mail provider failed or did not answer within 15 seconds (the request cannot be used: start again), or a cap on codes to every address together, or the network's share of them, is reached (with `retry_after`; [above](#the-caps)). Never 502, which Cloudflare answers with a page of its own |
 | 503 | `busy` | Start, resend and verify: too many requests at once, no place for the database work within 2 seconds, or a lock not had within 3. Nothing was done; `Retry-After: 5` (try again in a few seconds) |
 | 503 | `restarting` | The server is stopping (deploy.md, "What a deploy does at stop"); `Retry-After: 30` |
@@ -1228,7 +1240,7 @@ refused on another, and refused once used.
 account's notice uses it). A code of the purpose `pin_reset` is mailed to
 the account's own address ("Your Buwiz Forms PIN reset code": the in-app
 sign-in code's mail with words for a PIN reset, the code its only number).
-It lasts `APP_SIGN_IN_MINUTES`. Answer: `200 {"request_id", "expires_in"}`.
+It lasts five minutes. Answer: `200 {"request_id", "expires_in"}`.
 A practice account is mailed nothing: its fixed code is accepted at
 verify. Refusals: `400 bad_request`; `409 device_not_registered`; `429
 code_already_sent` while this device's last code still works
@@ -1297,7 +1309,7 @@ deletes requests 30 days after they expired.
 Reviewed and accepted for now (PR 81's review):
 - **M5.** Five requests an hour for an address, from anyone, hold that address for the hour, as on the web.
 - **L5.** Address aliases (`name+1@`, Gmail's dots) count as other addresses for the per-address limit; the limits on codes to every address together bound them.
-- **L6.** `code_already_sent` tells someone who knows an install id that it has a live request for that address.
+- **L6.** `code_already_sent` tells someone who knows an install id that it was mailed a code for that address in the last minute. Past that minute such a start mails another code and ends the install's request, within the address's five codes an hour (M5).
 - **L7.** Response times may differ for accounts with a fixed code, and on the web form while its limit on unused codes is reached (a mailed code's mail is awaited before the answer, and then only an address with an account is mailed one); to be measured.
 - **Device replacement.** Someone who knows a device's install id and can complete a sign-in on the account replaces that device's sign-in ([Devices](#devices)); the account is mailed when the sign-in replaced was live.
 - **Fixed-code test accounts** are never held by `code_already_sent` nor refused by a cap or a network's share, so a second start from one install, or a start while one of those is reached, tells them apart; only staff make them.
@@ -1306,7 +1318,7 @@ Reviewed and accepted for now (PR 81's review):
 - **The per-network limits are a guess** (200 and 300 an hour): a large carrier range at a filing deadline may carry more. Refusals are counted, logged once an hour, and mailed to staff past 100 in an hour; the limits are settings, raised with a restart ([deploy.md](deploy.md#migration-17-in-app-sign-in)).
 - **A full map of networks** (100,000 in an hour) gives the networks new that hour one shared budget (20,000 tries at start and resend, 30,000 at verify), with no limit per network inside it. So one new network can spend the whole budget, and a burst can spend it in minutes (about 100 seconds when the start places are saturated); then every new network is refused until the hour ends, real people among them. An attacker needs 100,000 distinct networks in one hour first. What still holds: mail and guessing stay bounded (five codes an hour and five tries a code per address, the caps on codes to every address together), and networks already counted keep their own limits. At that scale Cloudflare's rules in front are the control; there is no second map.
 - **NEW-5.** The stuck-request alert goes over the mail service whose failure caused the stuck state, so it may not arrive; and the hour's alert is taken before the send, so a failed send is not tried again that hour (the log line stays).
-- **NEW-7.** In a mail outage during a flood, take-back may find no place, so more unmailed codes hold their installs until they expire (5 minutes).
+- **NEW-7.** In a mail outage during a flood, take-back may find no place, so more unmailed codes hold their installs for their minute.
 - **NEW-9.** "Public" is still only the https scheme of `ACCOUNT_ORIGIN` (with `SECURE_COOKIES`), not the ingress.
 - **L9, NL9.** Without `CF-Connecting-IP` there is no per-network count, at start, resend or verify. Production always sets it (the tunnel), and a missing header raises an hourly staff alert (BIR uptime's `NetworkReader`).
 - **NC1.** A cap that is reached holds for everybody in the apps, people with an account among them, so that the answer is true and tells nothing about who has one. Who is signed in is not touched. Staff are mailed, and the caps are settings: raise them before many people come.

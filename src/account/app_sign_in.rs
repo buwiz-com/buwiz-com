@@ -15,8 +15,9 @@
 //! address together. A request belongs to the device that made it: the
 //! app makes a secret, sends only its SHA-256 at the start, and must show
 //! the secret itself to resend or verify. A code lasts
-//! `APP_SIGN_IN_MINUTES` (5), and no new one is mailed for the request,
-//! or for the address to the same install, until it has expired.
+//! `APP_SIGN_IN_MINUTES` (10). `APP_SIGN_IN_RESEND_SECONDS` (60) after it
+//! the next one may be asked for, for the request or for the address from
+//! the same install, and then only the newest works.
 //!
 //! What a flood of requests can cost is bounded before any of it is done:
 //! every try at start and resend counts against its network's hour
@@ -341,14 +342,16 @@ fn secret_hash(secret: &str) -> Option<Vec<u8>> {
     (bytes.len() == 32).then(|| Sha256::digest(secret.as_bytes()).to_vec())
 }
 
-fn whole_seconds(duration: time::Duration) -> i64 {
-    let seconds = duration.whole_seconds();
-    if duration > time::Duration::seconds(seconds) { seconds + 1 } else { seconds }
-}
-
-/// How long an in-app code works, and so how long before a new one.
+/// How long an in-app code works.
 fn ttl(state: &AppState) -> time::Duration {
     time::Duration::minutes(state.config.app_sign_in_minutes)
+}
+
+/// How many seconds are left before a new code may be asked for, when the
+/// last one is `age` seconds old. `None` once it may.
+fn next_code_wait(state: &AppState, age: f64) -> Option<i64> {
+    let left = (state.config.app_sign_in_resend_seconds as f64 - age).ceil() as i64;
+    (left > 0).then_some(left)
 }
 
 /// Whether `id` is an `install_id` as the app makes one: 16 to 64 of
@@ -426,20 +429,24 @@ async fn start_inner(state: &AppState, headers: &HeaderMap, request: Request) ->
     accounts::lock_address(&mut tx, &email).await?;
     let fixed = accounts::has_fixed_code(&mut *tx, &email, &state.config.admin_emails).await?;
     if let Some(install) = install {
-        if fixed {
-            // Nothing is mailed to a test account with a fixed code, so it
-            // is never held: its earlier request from this install ends.
-            sqlx::query(
-                "UPDATE app_sign_ins SET used_at = now()
-                 WHERE email = $1 AND install_id = $2 AND used_at IS NULL AND expires_at > now()",
-            )
-            .bind(&email)
-            .bind(install)
-            .execute(&mut *tx)
-            .await?;
-        } else if let Some(ends) = usable_code_until(&mut tx, &email, install).await? {
-            return Err(already_sent(whole_seconds(ends - OffsetDateTime::now_utc())));
+        // Nothing is mailed to a test account with a fixed code, so it is
+        // never held.
+        if !fixed
+            && let Some(age) = usable_code_age(&mut tx, &email, install).await?
+            && let Some(wait) = next_code_wait(state, age)
+        {
+            return Err(already_sent(wait));
         }
+        // The newest request from an install is its only one: the earlier
+        // one ends, and its code with it.
+        sqlx::query(
+            "UPDATE app_sign_ins SET used_at = now()
+             WHERE email = $1 AND install_id = $2 AND used_at IS NULL AND expires_at > now()",
+        )
+        .bind(&email)
+        .bind(install)
+        .execute(&mut *tx)
+        .await?;
     }
     let ((code_id, code), alert) = code_in(&mut tx, state, headers, &email, checked, fixed).await?;
     let request_id: Uuid = sqlx::query_scalar(
@@ -463,7 +470,7 @@ async fn start_inner(state: &AppState, headers: &HeaderMap, request: Request) ->
         alert_staff(state, count).await;
     }
     if let Err(refusal) = mail(state, &email, &code, words).await {
-        take_back(state, request_id, code_id).await;
+        take_back(state, request_id, code_id, None).await;
         return Err(refusal);
     }
     Ok(sent(state, request_id))
@@ -599,16 +606,17 @@ pub(crate) async fn begin_waiting(db: &sqlx::PgPool) -> sqlx::Result<sqlx::Trans
     Ok(tx)
 }
 
-/// Until when a code given for `email` to `install` still works: open,
-/// unexpired, with tries left, on a live request. `None` when there is no
-/// such code (its tries are used up).
-async fn usable_code_until(
+/// How many seconds ago `email` got the code that still works for
+/// `install`: open, unexpired, with tries left, on a live request. `None`
+/// when there is no such code (its tries are used up).
+async fn usable_code_age(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     email: &str,
     install: &str,
-) -> sqlx::Result<Option<OffsetDateTime>> {
+) -> sqlx::Result<Option<f64>> {
     sqlx::query_scalar(
-        "SELECT max(c.expires_at) FROM app_sign_ins r JOIN email_codes c ON c.id = r.code_id
+        "SELECT extract(epoch FROM clock_timestamp() - max(c.created_at))::float8
+         FROM app_sign_ins r JOIN email_codes c ON c.id = r.code_id
          WHERE r.email = $1 AND r.install_id = $2 AND r.used_at IS NULL AND r.expires_at > now()
            AND c.consumed_at IS NULL AND c.expires_at > now() AND c.attempts < $3",
     )
@@ -621,34 +629,43 @@ async fn usable_code_until(
 
 /// After a mail that did not go out: the request and its code are taken
 /// back, in one transaction, and with them their place in every count and
-/// their hold on the install. If that fails, the request is at least ended
-/// (`used_at`), so it holds the install no more ([`usable_code_until`]).
-/// Both run in one of start's and resend's places ([`database_slot`]),
-/// and each waits at most [`LOCK_WAIT`] for a lock, so a mail outage in a
-/// flood cannot leave them waiting without end. If no place comes, or both
-/// fail ([`Stuck`]), only the ids are logged and staff are told, at most
-/// once an hour
-/// (the request then holds the install until its code expires). The caller
-/// answers `mail_failed` whatever happens here.
-async fn take_back(state: &AppState, request_id: Uuid, code_id: Uuid) {
+/// their hold on the install. A resend's request whose `last` code still
+/// works (its id, and until when) gets that one back instead. If this fails,
+/// the request is at least ended (`used_at`), so it holds the install no more
+/// ([`usable_code_age`]). Both run in one of start's and resend's places
+/// ([`database_slot`]), and each waits at most [`LOCK_WAIT`] for a lock, so a
+/// mail outage in a flood cannot leave them waiting without end. If no place
+/// comes, or both fail ([`Stuck`]), only the ids are logged and staff are
+/// told, at most once an hour (the request then holds the install as if its
+/// code had been mailed). Answers whether it was taken back; the caller
+/// answers a refusal either way.
+async fn take_back(state: &AppState, request_id: Uuid, code_id: Uuid, last: Option<(Uuid, OffsetDateTime)>) -> bool {
     let Some(_slot) = slot(&state.app_sign_in_slots).await else {
         stuck(state, request_id, code_id, Stuck::NoPlace);
-        return;
+        return false;
     };
-    let deleted = async {
+    let taken = async {
         let mut tx = begin_waiting(&state.db).await?;
-        sqlx::query("DELETE FROM app_sign_ins WHERE id = $1").bind(request_id).execute(&mut *tx).await?;
+        let request = match last {
+            Some((last, until)) => sqlx::query("UPDATE app_sign_ins SET code_id = $2, expires_at = $3 WHERE id = $1")
+                .bind(request_id)
+                .bind(last)
+                .bind(until),
+            None => sqlx::query("DELETE FROM app_sign_ins WHERE id = $1").bind(request_id),
+        };
+        request.execute(&mut *tx).await?;
         sqlx::query("DELETE FROM email_codes WHERE id = $1").bind(code_id).execute(&mut *tx).await?;
         tx.commit().await
     }
     .await;
-    if deleted.is_ok() {
-        return;
+    if taken.is_ok() {
+        return true;
     }
     tracing::warn!(%request_id, %code_id, "in-app sign-in: an unmailed request could not be taken back; ending it");
     if end(state, request_id).await.is_err() {
         stuck(state, request_id, code_id, Stuck::Failed);
     }
+    false
 }
 
 /// Why an unmailed request was left open.
@@ -695,15 +712,17 @@ fn stuck(state: &AppState, request_id: Uuid, code_id: Uuid, why: Stuck) {
 async fn stuck_alert(state: AppState, why: Stuck) {
     let (line, subject, first) = why.words();
     let text = format!(
-        "{first} Until its code expires, that install cannot ask for a new code for that address. The logs have \
-         the request's and code's ids (\"{line}\"); look at the database and the mail service.\n\n\
-         This is mailed at most once an hour. See docs/accounts.md, \"What a flood can cost\"."
+        "{first} That install must wait {} seconds before it can ask for a new code for that address, as after a \
+         code that was mailed. The logs have the request's and code's ids (\"{line}\"); look at the database and the \
+         mail service.\n\n\
+         This is mailed at most once an hour. See docs/accounts.md, \"What a flood can cost\".",
+        state.config.app_sign_in_resend_seconds
     );
     mail_staff(&state, subject, &text).await;
 }
 
-/// `429 code_already_sent`: a code mailed to this install for this address
-/// still works for `seconds`.
+/// `429 code_already_sent`: this install was mailed a code for this address,
+/// which works, and may ask for the next one in `seconds`.
 fn already_sent(seconds: i64) -> Refusal {
     let minutes = (seconds.max(1) + 59) / 60;
     Refusal {
@@ -719,6 +738,17 @@ fn already_sent(seconds: i64) -> Refusal {
     }
 }
 
+/// What a resend answers that could not be mailed while the request's last
+/// code still works. At `mail_failed` the apps drop the request and leave
+/// the code page; at `code_already_sent` they stay there, and the last code
+/// can still be typed.
+fn last_code_stays(state: &AppState, refusal: Refusal) -> Refusal {
+    match refusal.code {
+        "mail_failed" => already_sent(refusal.retry_after.unwrap_or(state.config.app_sign_in_resend_seconds)),
+        _ => refusal,
+    }
+}
+
 /// Ends a request that can no longer be used, waiting at most
 /// [`LOCK_WAIT`] for its row.
 async fn end(state: &AppState, request_id: Uuid) -> sqlx::Result<()> {
@@ -730,11 +760,10 @@ async fn end(state: &AppState, request_id: Uuid) -> sqlx::Result<()> {
 /// What start and resend answer, whether or not the address has an
 /// account.
 fn sent(state: &AppState, request_id: Uuid) -> Response {
-    let seconds = ttl(state).whole_seconds();
     answer(json!({
         "request_id": request_id,
-        "expires_in": seconds,
-        "resend_after": seconds,
+        "expires_in": ttl(state).whole_seconds(),
+        "resend_after": state.config.app_sign_in_resend_seconds,
         "code_length": CODE_LENGTH,
     }))
 }
@@ -1062,6 +1091,8 @@ struct Stored {
     platform: Option<String>,
     install_id: Option<String>,
     code_id: Option<Uuid>,
+    /// How many seconds old its code is.
+    code_age: Option<f64>,
     created_at: OffsetDateTime,
     expires_at: OffsetDateTime,
     used_at: Option<OffsetDateTime>,
@@ -1083,8 +1114,10 @@ impl Stored {
     }
 }
 
-const STORED: &str =
-    "SELECT email, client_id, secret_hash, intent, platform, install_id, code_id, created_at, expires_at, used_at
+const STORED: &str = "SELECT email, client_id, secret_hash, intent, platform, install_id, code_id,
+        (SELECT extract(epoch FROM clock_timestamp() - c.created_at)::float8 FROM email_codes c
+         WHERE c.id = code_id) AS code_age,
+        created_at, expires_at, used_at
      FROM app_sign_ins WHERE id = $1";
 
 #[derive(Deserialize)]
@@ -1107,6 +1140,30 @@ pub async fn resend(state: AppState, request: Request) -> Response {
     }
 }
 
+/// The request `asked` is for, read with `lock`, or why it gets no new code:
+/// it is used, an hour old or not this secret's, or its last code is too new
+/// ([`next_code_wait`]).
+async fn may_resend(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    state: &AppState,
+    asked: &Resend,
+    lock: &str,
+) -> Result<Stored, Refusal> {
+    let stored: Option<Stored> =
+        sqlx::query_as(&format!("{STORED} {lock}")).bind(asked.request_id).fetch_optional(&mut **tx).await?;
+    let stored = stored
+        .filter(|stored| {
+            stored.used_at.is_none()
+                && stored.created_at + RESEND_WITHIN > OffsetDateTime::now_utc()
+                && stored.belongs_to(&asked.secret)
+        })
+        .ok_or(INVALID_REQUEST)?;
+    match stored.code_age.and_then(|age| next_code_wait(state, age)) {
+        Some(wait) => Err(Refusal::too_many(wait)),
+        None => Ok(stored),
+    }
+}
+
 async fn resend_inner(state: &AppState, headers: &HeaderMap, request: Request) -> Result<Response, Refusal> {
     refuse_while_stopping(state)?;
     // As at the start: the network's tries, the body and Turnstile before
@@ -1118,33 +1175,21 @@ async fn resend_inner(state: &AppState, headers: &HeaderMap, request: Request) -
     // Every read in the transaction, so the pool is waited for at most
     // [`LOCK_WAIT`].
     let mut tx = begin(state).await?;
-    let stored: Option<Stored> = sqlx::query_as(STORED).bind(asked.request_id).fetch_optional(&mut *tx).await?;
-    let now = OffsetDateTime::now_utc();
-    let Some(stored) = stored.filter(|stored| {
-        stored.used_at.is_none() && stored.created_at + RESEND_WITHIN > now && stored.belongs_to(&asked.secret)
-    }) else {
-        return Err(INVALID_REQUEST);
-    };
-    // No new code while the request's own still works.
-    if stored.expires_at > now {
-        return Err(Refusal::too_many(whole_seconds(stored.expires_at - now)));
-    }
     // Every refusal before anything is written, and the request's new code
-    // and time in one transaction. The request's row is locked, so two
-    // resends at once give one code.
+    // and time in one transaction. It is read once more under the locks, so
+    // two resends at once give one code.
+    let stored = may_resend(&mut tx, state, &asked, "").await?;
     accounts::lock_address(&mut tx, &stored.email).await?;
-    let open: Option<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM app_sign_ins WHERE id = $1 AND used_at IS NULL AND expires_at <= now() FOR UPDATE",
-    )
-    .bind(asked.request_id)
-    .fetch_optional(&mut *tx)
-    .await?;
-    if open.is_none() {
-        return Err(Refusal::too_many(ttl(state).whole_seconds()));
-    }
+    let stored = may_resend(&mut tx, state, &asked, "FOR UPDATE").await?;
     let fixed = accounts::has_fixed_code(&mut *tx, &stored.email, &state.config.admin_emails).await?;
-    let ((code_id, code), alert) = code_in(&mut tx, state, headers, &stored.email, checked, fixed).await?;
-    // A new code: the old one ends, and the request's time starts again
+    // The last code while it still works, and until when.
+    let last =
+        stored.code_id.filter(|_| stored.expires_at > OffsetDateTime::now_utc()).map(|last| (last, stored.expires_at));
+    let ((code_id, code), alert) = match code_in(&mut tx, state, headers, &stored.email, checked, fixed).await {
+        Err(refusal) if last.is_some() => return Err(last_code_stays(state, refusal)),
+        issued => issued?,
+    };
+    // A new code: the last one ends, and the request's time starts again
     // from now.
     sqlx::query("UPDATE app_sign_ins SET code_id = $2, expires_at = $3 WHERE id = $1")
         .bind(asked.request_id)
@@ -1159,10 +1204,8 @@ async fn resend_inner(state: &AppState, headers: &HeaderMap, request: Request) -
     }
     let words = stored.words(state.config.app_sign_in_minutes);
     if let Err(refusal) = mail(state, &stored.email, &code, words).await {
-        // Nothing went out: the request, whose old code ended, and its new
-        // code are taken back.
-        take_back(state, asked.request_id, code_id).await;
-        return Err(refusal);
+        let taken = take_back(state, asked.request_id, code_id, last).await;
+        return Err(if taken && last.is_some() { last_code_stays(state, refusal) } else { refusal });
     }
     Ok(sent(state, asked.request_id))
 }

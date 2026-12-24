@@ -666,7 +666,7 @@ impl Mailer {
     /// The code for resetting an app's PIN, mailed to the account's own
     /// address `to`: the in-app sign-in code's message, with words for a
     /// PIN reset and the code its only number. `minutes`: how long it
-    /// works (`APP_SIGN_IN_MINUTES`).
+    /// works.
     pub async fn send_pin_reset_code(&self, to: &str, code: &str, minutes: i64) -> anyhow::Result<()> {
         let message = CodeMessage::pin_reset(code, minutes, &self.logo_url);
         if let Some(codes) = &self.pin_reset_codes {
@@ -884,6 +884,7 @@ impl CodeMessage {
             safe: "Nobody can get into your account without this code.",
             why: "Sent because this address was entered in the Buwiz Forms app.",
             minutes: words.minutes,
+            again: Some("If you ask for a new code on the same device, only the newest one works."),
         };
         Self::app_words(code, text, logo_url)
     }
@@ -902,22 +903,25 @@ impl CodeMessage {
             safe: "Nobody can reset the PIN without this code.",
             why: "Sent because a PIN reset was asked for in the Buwiz Forms app.",
             minutes,
+            again: None,
         };
         Self::app_words(code, text, logo_url)
     }
 
     /// An app's code mail in `words`. The code is its only number.
     fn app_words(code: &str, words: AppCodeText, logo_url: &str) -> Self {
-        let AppCodeText { subject, heading, lead, asked, safe, why, minutes } = words;
+        let AppCodeText { subject, heading, lead, asked, safe, why, minutes, again } = words;
         let minutes = minutes_in_words(minutes);
+        let after = |gap: &str| again.map_or_else(String::new, |again| format!("{gap}{again}"));
         Self {
             text: format!(
                 "Your Buwiz verification code is {code}\n\n\
-                 {lead} It expires in {minutes} and works once.\n\n\
+                 {lead} It expires in {minutes} and works once.{}\n\n\
                  Never give this code to anyone. Buwiz will never ask for it by phone, chat or email, \
                  not even someone who says they are from Buwiz or the BIR.\n\n\
                  {asked} {safe}\n\n\
-                 Buwiz - https://buwiz.com"
+                 Buwiz - https://buwiz.com",
+                after(" ")
             ),
             html: APP_SIGN_IN_CODE_HTML
                 .replace("{{subject}}", &subject)
@@ -925,6 +929,7 @@ impl CodeMessage {
                 .replace("{{lead}}", &lead)
                 .replace("{{asked}}", &asked)
                 .replace("{{minutes}}", &minutes)
+                .replace("{{again}}", &after("<br>"))
                 .replace("{{why}}", why)
                 .replace("{{code}}", code)
                 .replace("{{logo_url}}", logo_url),
@@ -944,6 +949,9 @@ struct AppCodeText {
     /// The footer's line: why the mail was sent.
     why: &'static str,
     minutes: i64,
+    /// What a new code does to this one, where one may be asked for while
+    /// this one still works.
+    again: Option<&'static str>,
 }
 
 #[cfg(test)]
@@ -1011,6 +1019,10 @@ mod tests {
             assert!(message.text.contains("Never give this code to anyone"));
             assert!(message.text.contains("It expires in five minutes"), "{}", message.text);
             assert!(message.html.contains("Expires in five minutes"));
+            // The words of the newest code are in the text and the page alike.
+            let again = "If you ask for a new code on the same device, only the newest one works.";
+            assert!(message.text.contains(&format!("works once. {again}\n")), "{}", message.text);
+            assert!(message.html.contains(&format!("works once<br>{again}</td>")), "{}", message.html);
             assert!(!message.html.contains("{{"));
             for part in [message.text.as_str(), visible(&message.html).as_str()] {
                 assert!(numbers(part).iter().all(|number| *number == "042917"), "{part}");
@@ -1029,7 +1041,7 @@ mod tests {
             message.text
         );
         assert!(message.text.contains("Your Buwiz verification code is 042917"), "{}", message.text);
-        assert!(message.text.contains("It expires in five minutes and works once."), "{}", message.text);
+        assert!(message.text.contains("It expires in five minutes and works once. If you ask"), "{}", message.text);
         assert!(message.text.contains("If it wasn't you, ignore this mail."), "{}", message.text);
         let seen = visible(&message.html);
         assert!(seen.contains("Enter this verification code in Buwiz Forms on Mac to sign in."), "{seen}");
@@ -1097,6 +1109,7 @@ mod tests {
             message.text
         );
         assert!(message.text.contains("Nobody can reset the PIN without this code."), "{}", message.text);
+        assert!(message.text.contains("works once.\n") && message.html.contains("works once</td>"), "{}", message.text);
         assert!(!message.text.contains("sign in") && !message.html.contains("sign-in code"), "{}", message.text);
         let seen = visible(&message.html);
         assert!(seen.contains("Reset your Buwiz Forms PIN") && seen.contains("Expires in five minutes"), "{seen}");

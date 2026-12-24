@@ -2109,6 +2109,48 @@ async fn after_a_mail_failure_nothing_is_left_and_the_install_starts_again(db: P
     assert_eq!(start_from(&site, ANA, PHONE).await.0, 200);
 }
 
+/// A mail service that does not answer is waited for 15 seconds, less than
+/// the 20 an app waits: then the request and its code are taken back, as
+/// after any mail that did not go out, and the install starts again.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_mail_service_that_does_not_answer_in_fifteen_seconds_leaves_nothing(db: PgPool) {
+    let site = Site::with_mailbox(db);
+    // The code is held at its start, as a mail service that does not
+    // answer; the clock is paused only once it is, so the database work
+    // before it runs on real time.
+    site.state.mailer.hold_app_codes(true);
+    let starting = {
+        let same = Site { db: site.db.clone(), router: site.router.clone(), state: site.state.clone() };
+        tokio::spawn(async move {
+            let (status, answer, _) = start_from(&same, ANA, PHONE).await;
+            (status, answer)
+        })
+    };
+    while site.state.mailer.app_codes_begun() == 0 {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        count(&site.db, "SELECT count(*) FROM email_codes").await,
+        1,
+        "the code has its place while it is mailed"
+    );
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(14)).await;
+    for _ in 0..10 {
+        tokio::task::yield_now().await;
+    }
+    assert!(!starting.is_finished(), "start answered before its 15 seconds");
+    tokio::time::advance(Duration::from_secs(2)).await;
+    tokio::time::resume();
+    let (status, answer) = starting.await.unwrap();
+    assert_eq!((status, answer["error"].as_str()), (503, Some("mail_failed")), "{answer}");
+    assert_eq!(count(&site.db, "SELECT count(*) FROM app_sign_ins").await, 0);
+    assert_eq!(count(&site.db, "SELECT count(*) FROM email_codes").await, 0);
+
+    site.state.mailer.hold_app_codes(false);
+    assert_eq!(start_from(&site, ANA, PHONE).await.0, 200);
+}
+
 /// Makes every `op` (`DELETE`, `UPDATE`) on `app_sign_ins` fail.
 async fn refuse_on_app_sign_ins(db: &PgPool, op: &str) {
     sqlx::query(

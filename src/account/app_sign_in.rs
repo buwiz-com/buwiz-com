@@ -88,6 +88,11 @@ pub const SLOT_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 /// What `503 busy` asks to wait.
 const BUSY_RETRY_S: i64 = 5;
+/// How long the mail service may take to answer for a code: less than the
+/// 20 s the apps wait for the whole answer. So a code it did not take in
+/// time is taken back with its request while the app still waits, and the
+/// app is answered `mail_failed`.
+pub const MAIL_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
 
 /// Reserved: the refusal of a request without a Turnstile token from a
 /// platform that requires one (`403`). Not used yet: every platform may
@@ -981,16 +986,27 @@ fn capped_alert_words(by: Capped, limits: &SignInLimits) -> (&'static str, Strin
     (subject, format!("{first}\n\n{last}"))
 }
 
-/// Mails what [`code_in`] made: the code only, no link. A fixed code (a
-/// test account) is not mailed: its holder has it.
+/// Mails what [`code_in`] made: the code only, no link. The mail service
+/// is waited for at most [`MAIL_WAIT`]. A fixed code (a test account) is not
+/// mailed: its holder has it.
 async fn mail(state: &AppState, email: &str, code: &IssuedCode, words: AppCodeWords) -> Result<(), Refusal> {
     match code {
-        IssuedCode::Mail(code) => state.mailer.send_app_sign_in_code(email, code, words).await.map_err(|error| {
-            tracing::error!(error = ?error, "an app's sign-in code could not be mailed");
-            // Not 502: Cloudflare answers a 502 with a page of its own, and
-            // the app would never see this sentence.
-            Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "mail_failed", "The code could not be mailed. Try again.")
-        }),
+        IssuedCode::Mail(code) => {
+            tokio::time::timeout(MAIL_WAIT, state.mailer.send_app_sign_in_code(email, code, words))
+                .await
+                .map_err(|_| anyhow::anyhow!("the mail service did not answer in {MAIL_WAIT:?}"))
+                .and_then(|sent| sent)
+                .map_err(|error| {
+                    tracing::error!(error = ?error, "an app's sign-in code could not be mailed");
+                    // Not 502: Cloudflare answers a 502 with a page of its own, and
+                    // the app would never see this sentence.
+                    Refusal::new(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "mail_failed",
+                        "The code could not be mailed. Try again.",
+                    )
+                })
+        }
         IssuedCode::Fixed => {
             tracing::info!("an app asked a code for a test account with a fixed code: nothing is mailed");
             Ok(())

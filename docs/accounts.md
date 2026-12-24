@@ -798,7 +798,9 @@ their locks, so one that is reached refuses at once; a lock is taken only
 to add a code that counts), the address's five an hour. The request is
 written with its code in that transaction, or not at all; a refusal writes
 nothing and spends no place in any count, and a code that could not be
-mailed is taken back with its request, in one transaction. If that fails,
+mailed is taken back with its request, in one transaction. The mail
+service has 15 seconds to take a code (`MAIL_WAIT`), less than the 20 the
+apps wait for their answer. If taking it back fails,
 the request is ended (`used_at`), so it holds the install no more. Both run in one of start's places, each waiting at
 most 3 seconds for a lock and for a pool connection, so a mail outage in
 a flood cannot leave them waiting without end. If no place comes ("no
@@ -942,7 +944,7 @@ flow's do.
 | 403 | `turnstile_required` | Reserved: not used yet ([above](#the-caps)) |
 | 429 | `code_already_sent` | A start from the same install for an address whose code from it still works; `retry_after` |
 | 429 | `too_many_requests` | Start and resend: the network's 200 tries an hour, a resend before the request's code expired, or the address's five codes an hour. Verify: the network's 300 tries at a code an hour. `retry_after` |
-| 503 | `mail_failed` | No code was sent, and the message says so: the mail provider failed (the request cannot be used: start again), or a cap on codes to every address together, or the network's share of them, is reached (with `retry_after`; [above](#the-caps)). Never 502, which Cloudflare answers with a page of its own |
+| 503 | `mail_failed` | No code was sent, and the message says so: the mail provider failed or did not answer within 15 seconds (the request cannot be used: start again), or a cap on codes to every address together, or the network's share of them, is reached (with `retry_after`; [above](#the-caps)). Never 502, which Cloudflare answers with a page of its own |
 | 503 | `busy` | Start, resend and verify: too many requests at once, no place for the database work within 2 seconds, or a lock not had within 3. Nothing was done; `Retry-After: 5` (try again in a few seconds) |
 | 503 | `restarting` | The server is stopping (deploy.md, "What a deploy does at stop"); `Retry-After: 30` |
 

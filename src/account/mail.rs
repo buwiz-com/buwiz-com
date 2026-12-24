@@ -19,7 +19,9 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// uptime's ticker for longer ...
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// ... but a sign-in code gets longer: a slow provider that still delivers
-/// it must not show the person an error page for a code that arrives.
+/// it must not show the person an error page for a code that arrives. The
+/// code an app asked for is waited for less
+/// ([`crate::account::app_sign_in::MAIL_WAIT`]).
 const CODE_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// The HTML sign-in code email; `{{code}}` and `{{logo_url}}` are filled in.
@@ -77,6 +79,11 @@ pub struct Mailer {
     failing_sign_in_codes: AtomicBool,
     /// Tests only: a recording mailer that fails every app's code.
     failing_app_codes: AtomicBool,
+    /// Tests only: an app's codes wait at their start while this is set
+    /// ([`Mailer::hold_app_codes`]).
+    holding_app_codes: AtomicBool,
+    /// How many of the apps' codes a [`Mailer::recording`] began to send.
+    app_codes_begun: AtomicUsize,
     /// Tests only: a recording mailer that fails every PIN reset code.
     failing_pin_reset_codes: AtomicBool,
     /// Tests only: a recording mailer that fails every PIN reset notice.
@@ -199,6 +206,8 @@ impl Mailer {
             failing: AtomicBool::new(false),
             failing_sign_in_codes: AtomicBool::new(false),
             failing_app_codes: AtomicBool::new(false),
+            holding_app_codes: AtomicBool::new(false),
+            app_codes_begun: AtomicUsize::new(0),
             failing_pin_reset_codes: AtomicBool::new(false),
             failing_pin_reset_notices: AtomicBool::new(false),
             holding_pin_reset_notices: AtomicBool::new(false),
@@ -259,6 +268,18 @@ impl Mailer {
     /// `fail`.
     pub fn fail_app_codes(&self, fail: bool) {
         self.failing_app_codes.store(fail, Ordering::SeqCst);
+    }
+
+    /// Tests only: a [`Mailer::recording`] holds every app's code at its
+    /// start while `hold`, as a mail service that does not answer.
+    pub fn hold_app_codes(&self, hold: bool) {
+        self.holding_app_codes.store(hold, Ordering::SeqCst);
+    }
+
+    /// How many of the apps' codes a [`Mailer::recording`] began to send,
+    /// held or not.
+    pub fn app_codes_begun(&self) -> usize {
+        self.app_codes_begun.load(Ordering::SeqCst)
     }
 
     /// The PIN reset codes a [`Mailer::recording`] kept, oldest first.
@@ -554,6 +575,10 @@ impl Mailer {
     pub async fn send_app_sign_in_code(&self, to: &str, code: &str, words: AppCodeWords) -> anyhow::Result<()> {
         let message = CodeMessage::app(code, words, &self.logo_url);
         if let Some(codes) = &self.app_codes {
+            self.app_codes_begun.fetch_add(1, Ordering::SeqCst);
+            while self.holding_app_codes.load(Ordering::SeqCst) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
             if self.failing_app_codes.load(Ordering::SeqCst) {
                 anyhow::bail!("made-up mail failure");
             }

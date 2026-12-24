@@ -2404,7 +2404,9 @@ cargo run --release --bin buwiz-trust-sign -- sign trust.key 365 sender-keys.jso
 ```
 
 The `host:port` list is every host the Sender opens through the pipe: BIR's
-dispatcher (HTTPS and HTTP, primary and backup) and its SFTP upload server.
+dispatcher (HTTPS, primary and backup) and its SFTP upload server. A list
+that also names the dispatcher's plain HTTP port still serves: the Sender
+never opens it.
 
 Keep `trust.key` offline (password manager or hardware). It is the only
 thing that exists only on the owner's Mac: everything else is in Parameter

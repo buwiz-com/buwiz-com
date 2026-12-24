@@ -205,7 +205,7 @@ pub async fn privacy_page(cx: &Cx) -> Result<impl View> {
                         </li>
                         <li>
                             <strong>"Everything that goes to the BIR travels through connections your device opens."</strong>
-                            " The app connects only to the BIR servers named on our signed list and passes the bytes along without reading them, so the BIR sees your own network address, not ours. First the sending service asks the BIR's server where to upload; that request contains the first nine digits of the TIN and the form number, and uses HTTPS, falling back to plain HTTP if the BIR's server does not answer over HTTPS (those digits then cross your own network unencrypted). The upload itself is encrypted between our sending service and the BIR. The file's name contains the TIN and the confirmation email address, as the BIR requires. The BIR then emails its confirmation to that address."
+                            " The app connects only to the BIR servers named on our signed list and passes the bytes along without reading them, so the BIR sees your own network address, not ours. First the sending service asks the BIR's server where to upload; that request contains the first nine digits of the TIN and the form number, and goes over HTTPS only. The upload itself is encrypted between our sending service and the BIR. The file's name contains the TIN and the confirmation email address, as the BIR requires. The BIR then emails its confirmation to that address."
                         </li>
                         <li>
                             <strong>"Our server gives the app a signed receipt."</strong>

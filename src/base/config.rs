@@ -563,13 +563,20 @@ pub fn relay_settings() -> anyhow::Result<RelaySettings> {
             Mode::Live => secret("BIR_DISPATCHER_PASSPHRASE")?,
             _ => Zeroizing::new(String::new()),
         },
-        dispatchers: bir::bir_dispatchers(),
+        dispatchers: tls_only(bir::bir_dispatchers()),
         sftp_hosts,
         pinned_keys,
         lab,
         tls: bir::Settings::tls_config(),
         sftp_timeout: bir::sftp::TIMEOUT,
     })
+}
+
+/// The front desks that answer over TLS, in their order. The request names a
+/// TIN and a form, so it never travels where the filer's network can read it.
+#[cfg(feature = "bir")]
+fn tls_only(dispatchers: Vec<bir::DispatcherTarget>) -> Vec<bir::DispatcherTarget> {
+    dispatchers.into_iter().filter(|target| target.tls).collect()
 }
 
 /// `user:password@host:port`.
@@ -807,6 +814,25 @@ mod tests {
         for bad in ["0", "31", "-5", "ten", "2.5"] {
             assert!(app_sign_in_minutes(Some(bad)).is_err(), "{bad}");
         }
+    }
+
+    #[cfg(feature = "bir")]
+    #[test]
+    fn the_dispatcher_is_asked_over_tls_only() {
+        let target = |host: &str, port, tls| bir::DispatcherTarget { host: host.to_owned(), port, tls };
+        let kept = tls_only(vec![
+            target("one.test", 443, true),
+            target("one.test", 80, false),
+            target("two.test", 443, true),
+            target("two.test", 80, false),
+        ]);
+        let kept: Vec<_> = kept.iter().map(|target| (target.host.as_str(), target.port, target.tls)).collect();
+        assert_eq!(kept, [("one.test", 443, true), ("two.test", 443, true)]);
+
+        // What the server runs with: a primary and a backup, both over TLS.
+        let dispatchers = relay_settings().unwrap().dispatchers;
+        assert_eq!(dispatchers.len(), 2);
+        assert!(dispatchers.iter().all(|target| target.tls && target.port == 443));
     }
 
     #[cfg(feature = "bir")]

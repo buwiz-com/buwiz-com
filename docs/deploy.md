@@ -1037,9 +1037,9 @@ deployment as not public, and that lets a loopback host (`localhost`,
 https `ACCOUNT_ORIGIN`, any other value stops the server at start-up
 (`src/base/config.rs`, `secure_cookies`).
 
-Seven optional settings for the sign-in limits per network
+Twelve optional settings for the sign-in limits
 (`src/account/guard.rs`). Each is a whole number in its range; unset, it
-is today's value; any other value stops the server at start-up. Each is a
+is the default; any other value stops the server at start-up. Each is a
 parameter `/buwiz/<NAME>`, which `buwiz-env` writes to the Gatekeeper's
 settings at each start. They are read at start, so raising one needs a
 restart (`sudo systemctl restart buwiz.service`) and no release:
@@ -1052,15 +1052,25 @@ restart (`sudo systemctl restart buwiz.service`) and no release:
 | `SIGN_IN_VERIFIES_PAST_FULL` | 30,000 | 0 to 10,000,000 | The same for tries at a code |
 | `TOKEN_FAILURES_PER_NETWORK` | 300 | 1 to 1,000,000 | Failed tries at a token an hour per network (an unknown or wrong code, refresh token or device code on `/oauth/token` and `/auth/device/poll`) past which its tries are reported. Tries that do not fail are not counted. It sets an alert threshold only: nothing is ever refused by it |
 | `TOKEN_FAILURES_PAST_FULL` | 30,000 | 0 to 10,000,000 | The same for every new network together once 100,000 are counted |
-| `SIGN_IN_REFUSALS_ALERT_AT` | 100 | 1 to 10,000,000 | Refusals by the four sign-in limits above, plus tries at a token past the two counts above, in an hour at which staff are mailed (at most once an hour) |
+| `SIGN_IN_REFUSALS_ALERT_AT` | 100 | 1 to 10,000,000 | Refusals by the four sign-in limits above and by a network's share of the codes, plus tries at a token past the two counts above, in an hour at which staff are mailed (at most once an hour) |
+| `APP_SIGN_IN_CODES_PER_HOUR` | 20 | 1 to 1,000,000 | Codes mailed to the apps in an hour, every address together ([below](#how-many-codes-the-apps-may-have)) |
+| `APP_SIGN_IN_CODES_PER_DAY` | 50 | 1 to 1,000,000 | The same in 24 hours |
+| `APP_SIGN_IN_UNUSED_CODES_PER_HOUR` | 10 | 1 to 1,000,000 | Of those, the codes of an hour that are unused: nobody has signed in at their address since |
+| `APP_SIGN_IN_UNUSED_CODES_PER_DAY` | 30 | 1 to 1,000,000 | The same in 24 hours |
+| `APP_SIGN_IN_UNUSED_CODES_PER_NETWORK` | 10 | 1 to 1,000,000 | The unused codes one network may have asked for through the apps in an hour. It never gets more than half (at least one) of each of the four numbers above either ([accounts.md](accounts.md#the-caps)) |
 
 Every hour with refusals, the log has one line (`tries refused in the
 last hour`) with how many starts and tries at a code were refused by a
-network's limit and by the shared budget, and how many tries at a token
-came past the counts (served, never refused). Many refusals by a
+network's limit and by the shared budget, how many starts because their
+network had its share of the codes (`codes_by_network`), how many tries at
+a token came past the counts (served, never refused), and how many codes the
+caps on every address together stopped (`starts_by_cap` by the apps' caps,
+`web_by_cap` by the web's). Many refusals by a
 network's limit near a filing deadline can be a carrier's range being
-squeezed: raise the per-network settings and restart. The line is
-written at the first try after the hour ends.
+squeezed: raise the per-network settings and restart. For
+`codes_by_network` raise the four numbers for every address together too,
+because a network gets at most half of each. The line is written at the
+first try after the hour ends.
 
 The rest are constants in the code: 4 places for start's and resend's
 database work and 3 for verify's (`DATABASE_SLOTS`, `VERIFY_SLOTS`,
@@ -1070,10 +1080,26 @@ pool's 10 connections, each waiting at most 3 seconds for a lock and for
 a connection. An account gets at most 3 new-device mails in any 24
 hours (`NEW_DEVICE_MAILS_PER_DAY`).
 
-The cap on requests without an app check (20 an hour, 50 a day, one staff
-alert at 25) is for testing only. A platform's 1.0.0 needs the Turnstile
-token required (`turnstile_required`); do not ship one without it. The
-release before it (at 16) refuses to start on a database at 17.
+<a id="how-many-codes-the-apps-may-have"></a>
+**How many codes the apps may have.** The four `…CODES_PER_HOUR` and
+`…CODES_PER_DAY` settings bound every code the apps ask for without a
+Turnstile token ([accounts.md](accounts.md#the-caps)). While one is reached, the apps say
+that no code can be sent right now, and when to try again. What the mail
+service's plan sends sets them. Every code is a mail, the website's too,
+and a sign-in on a further device mails a notice as well, so give the apps
+at most half of what the plan sends in a day:
+
+| The plan sends | `…CODES_PER_HOUR` | `…CODES_PER_DAY` | `…UNUSED_CODES_PER_HOUR` | `…UNUSED_CODES_PER_DAY` |
+|---|---|---|---|---|
+| 100 a day | 20 | 50 | 10 | 30 |
+| 50,000 a month (about 1,600 a day) | 200 | 800 | 100 | 300 |
+
+The first line is the default. Staff are mailed once a day when half of
+the day's codes are used, and once a day when a cap is reached (that one is
+remembered in memory: a restart starts it again). When those are people
+signing up, raise the settings, as far as the plan goes, and restart.
+
+The release before it (at 16) refuses to start on a database at 17.
 
 **Before you deploy.** The database is at 16 (a read-only check):
 ```sql

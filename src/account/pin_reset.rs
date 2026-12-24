@@ -31,7 +31,7 @@ use serde_json::json;
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
-use crate::account::accounts::{self, CODE_ATTEMPTS, CodeError, IssuedCode, NewAddressBudget, Planned, Purpose, Tried};
+use crate::account::accounts::{self, CODE_ATTEMPTS, CodeError, IssuedCode, Purpose, Tried};
 use crate::account::admin::{self, Line, Source};
 use crate::account::app_sign_in::{begin_waiting, is_lock_timeout, mail_staff};
 use crate::account::oauth::Bearer;
@@ -447,16 +447,11 @@ async fn add_request(
         let seconds = wait.map_or(HOUR_S, |seconds| seconds.ceil() as i64);
         return Err(ApiError::rate_limited(Duration::seconds(seconds)).into());
     }
-    let (hash, code) =
-        match accounts::plan_code(tx, &account.email, &state.config.admin_emails, NewAddressBudget::Web).await {
-            Ok(Planned::Code(hash, code)) => (hash, code),
-            Err(CodeError::TooMany) => return Err(ApiError::rate_limited(Duration::seconds(HOUR_S)).into()),
-            // The account exists, so no budget for new addresses applies.
-            Ok(Planned::Busy) => {
-                return Err(ApiError::Internal(anyhow::anyhow!("an account's address planned as new")).into());
-            }
-            Err(error) => return Err(ApiError::Internal(anyhow::anyhow!(error)).into()),
-        };
+    let (hash, code) = match accounts::plan_code(tx, &account.email, &state.config.admin_emails).await {
+        Ok(planned) => planned,
+        Err(CodeError::TooMany) => return Err(ApiError::rate_limited(Duration::seconds(HOUR_S)).into()),
+        Err(error) => return Err(ApiError::Internal(anyhow::anyhow!(error)).into()),
+    };
     let code_id = accounts::add_code(tx, &account.email, hash, Purpose::PinReset, ttl, false, true).await?;
     let device_name = match bound {
         Bound::Device { name, .. } => name.clone(),

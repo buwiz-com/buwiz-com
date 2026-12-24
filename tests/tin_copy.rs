@@ -1089,7 +1089,7 @@ async fn copy_codes_have_their_own_new_address_budget(db: PgPool) {
     let response = site.post(&format!("/tins/claims/{claim}/copy"), &cookie, &format!("email={address}")).await;
     let location = response.headers().get("location").unwrap().to_str().unwrap().to_owned();
     assert!(location.contains("copy_code_sent"), "the copy's own budget answers as ever: {location}");
-    let issued = buwiz_cloud::account::accounts::issue_code(&db, "fresh@example.net", &[]).await.unwrap();
+    let issued = buwiz_cloud::account::accounts::issue_code(&db, "fresh@example.net", &[]).await.unwrap().code;
     assert!(
         matches!(issued, buwiz_cloud::account::accounts::IssuedCode::Mail(_)),
         "the sign-in form still mails a new address: the budgets do not share"

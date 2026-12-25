@@ -2,7 +2,7 @@ name: CI
 on:
   pull_request:
   push:
-    branches: [main, spike/big-union]
+    branches: [main, spike/big-union, spike/whole-way]
   # Weekly, so main's caches (the OCR models above all) don't expire in a
   # quiet week: GitHub evicts a cache after 7 days without use.
   schedule:
@@ -10,6 +10,7 @@ on:
 
 jobs:
   check:
+    if: github.ref != 'refs/heads/spike/whole-way'
     runs-on: ubuntu-latest
     # The site tests (tests/accounts.rs and the others) make a database per test here.
     services:
@@ -42,6 +43,7 @@ jobs:
   # The OCR build and its tests (tests/ocr.rs): oar-ocr (vendor/oar-ocr,
   # patched to zip 9), ONNX Runtime and the PaddleOCR models.
   ocr:
+    if: github.ref != 'refs/heads/spike/whole-way'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     # Two of the OCR tests are #[sqlx::test]s, which make a database each.
@@ -121,13 +123,25 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: e2e-mail
+          workspaces: |
+            e2e-mail
+            bir-mail
+      # The receiver as Cloudflare runs it, for the tests of a letter's whole way.
+      - run: rustup target add wasm32-unknown-unknown
+      - run: cargo install -q worker-build --locked --version 0.9.0
+      - run: worker-build --release -- --locked
+        working-directory: bir-mail
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci --prefix ../bir-mail/tests/worker
       - run: cargo clippy --tests --locked -- -D warnings
       - run: cargo test --locked --no-fail-fast
 
   # The Buwiz Bot site (bot-site/), a crate of its own built for wasm. Its
   # dist/ is committed (bot-site/build.sh) and checked by the server's tests.
   bot-site:
+    if: github.ref != 'refs/heads/spike/whole-way'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -149,6 +163,7 @@ jobs:
   # runs on Cloudflare Workers: its rules natively, then the built program in
   # Cloudflare's simulator.
   bir-mail:
+    if: github.ref != 'refs/heads/spike/whole-way'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     defaults:

@@ -15,6 +15,7 @@ use std::process::Stdio;
 use std::sync::{Arc, OnceLock};
 
 use axum::http::StatusCode;
+use base64::Engine as _;
 use bir_submit::secrets::MemoryStore;
 use bir_submit::{
     AccountTin, BirConfirmation, ClientError, MailAccess, MailBoxes, SubmitConfig, Submitter, TinCopy, TokenSource,
@@ -627,7 +628,14 @@ async fn the_testers_mail_to_the_test_address_is_in_the_practice_accounts_box_an
     let [letter] = letters.as_slice() else { panic!("{letters:?}") };
     assert_eq!((letter.test, letter.is_new, letter.ticket.as_deref()), (true, true, None));
     let original = String::from_utf8(pia.app.bir_confirmation_raw(&letter.id).await.unwrap()).unwrap();
-    assert!(original.contains("Does this letter arrive?") && !original.contains(TESTER), "{original}");
+    // The server writes it anew: the tester's words, and no word of who wrote them.
+    let (head, body) = original.split_once("\r\n\r\n").unwrap();
+    let words = base64::engine::general_purpose::STANDARD.decode(body.replace("\r\n", "")).unwrap();
+    assert_eq!(String::from_utf8(words).unwrap(), "Hello box\n\nDoes this letter arrive?");
+    assert!(!head.contains(TESTER) && !head.contains("Tess"), "{head}");
     let page = text(server.site.get(&format!("/mail?letter={}", letter.id), &pia.cookie).await).await;
-    assert!(page.contains("Test letter, not from the BIR"));
+    for words in ["Test letter, not from the BIR", "Does this letter arrive?"] {
+        assert!(page.contains(words), "{words}");
+    }
+    assert!(!page.contains(TESTER));
 }

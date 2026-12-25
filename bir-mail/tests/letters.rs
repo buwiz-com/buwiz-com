@@ -732,7 +732,7 @@ async fn while_letters_cannot_go_to_the_server_they_wait_here() {
             (TO, letter(&headers()), Answer::Later),
             ("987654321@buwiz.example", good_letter(), Answer::Later),
             (TO, testers_letter(TO), Answer::Refused),
-            ("123456789@mail.example", good_letter(), Answer::Refused),
+            ("123456789@mail.example", good_letter(), Answer::Later),
             ("support@buwiz.example", good_letter(), Answer::Refused),
         ] {
             assert_eq!(receive_with(&world, &broken, to, &other).await, answer, "{case}: {to}");

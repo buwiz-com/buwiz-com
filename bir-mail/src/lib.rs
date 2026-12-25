@@ -201,7 +201,9 @@ impl Settings {
         };
         let config = match self {
             Self::On(config) if domain.eq_ignore_ascii_case(&config.domain) => config,
-            Self::On(_) => return Door::Nowhere,
+            // A mistyped setting looks the same as a stranger's domain, so the
+            // BIR's letters must come again later and none is lost by it.
+            Self::On(_) => return Door::Shut,
             Self::NoDomain => return Door::Later,
             Self::Off => return Door::Shut,
         };
@@ -220,7 +222,7 @@ impl Settings {
 enum Door<'a> {
     /// The address cannot be a TIN's.
     Nowhere,
-    /// A TIN's address that takes nothing for now.
+    /// A TIN's address that takes nothing for now, or one at another domain.
     Shut,
     /// Nobody can say yet.
     Later,

@@ -115,7 +115,7 @@ Each step is done by hand, once, and has its own yes from the owner.
      (`./secrets.sh again`): the letter arrives within some minutes.
    - **Without `BIR_MAIL_DOMAIN` a letter is not returned.** Take the domain
      away, send a letter, put the domain back, and wait until the letter arrives.
-     See "Try again later" below.
+     See "Try again later" below. A mistyped domain does the same.
    - A letter waits here while the server is down.
    - The processor time of a letter. The free plan gives 10 ms.
    - One whole record of the log as Cloudflare keeps it. No address may stand

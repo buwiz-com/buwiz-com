@@ -551,6 +551,19 @@ async fn anybody_elses_mail_is_refused_at_once() {
 }
 
 #[tokio::test]
+async fn at_a_domain_that_is_not_the_settings_the_birs_letters_must_come_again_later() {
+    let mistyped = |domain| Settings::from_values(Some(domain), Some(PUSH_URL), Some(SECRET), None);
+    for domain in ["@buwiz.example", "buwiz.example.", "buwiz.exampel", "mail.buwiz.example"] {
+        let world = World::with_server([stored()]);
+        assert_eq!(receive_with(&world, &mistyped(domain), TO, &good_letter()).await, Answer::Later, "{domain}");
+        assert_eq!(world.complaints.get(), 1, "{domain}");
+        let theirs = letter(&with("From", "ana@mail.example"));
+        assert_eq!(receive_with(&world, &mistyped(domain), TO, &theirs).await, Answer::Refused, "{domain}");
+        assert_eq!((world.push_count(), world.kept.borrow().len()), (0, 0), "{domain}");
+    }
+}
+
+#[tokio::test]
 async fn an_address_that_is_no_tins_is_refused_before_the_letter_is_read() {
     for to in [
         "support@buwiz.example",
@@ -558,8 +571,6 @@ async fn an_address_that_is_no_tins_is_refused_before_the_letter_is_read() {
         "1234567890@buwiz.example",
         "00000000000000@buwiz.example",
         "123456789+x@buwiz.example",
-        "123456789@mail.buwiz.example",
-        "123456789@bir.gov.ph",
         "123456789",
         "",
     ] {

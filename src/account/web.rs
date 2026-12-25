@@ -256,6 +256,7 @@ pub fn router(state: AppState, pages: topcoat::router::Router) -> Router {
         .route("/tins/claims/{claim_id}/copy/confirm", post(copy_confirm))
         .route("/tins/claims/{claim_id}/copy/off", post(copy_off))
         .route("/mail/read", post(mail_read))
+        .route("/mail/search", post(mail_search))
         .route(
             "/tins/claims/{claim_id}/documents/{document_id}/replace",
             post(replace_document).layer(DefaultBodyLimit::max(CLAIM_BODY_LIMIT)),
@@ -1737,6 +1738,44 @@ async fn mail_read(State(state): State<AppState>, headers: HeaderMap, Form(form)
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(error) => internal(error),
     }
+}
+
+#[derive(Deserialize)]
+struct MailSearchForm {
+    at: String,
+    branch: Option<String>,
+    q: Option<String>,
+    find: Option<String>,
+}
+
+/// `POST /mail/search` — back to the page of Mail it came from, with what was
+/// typed sealed in the address: it can be a TIN, and an address stays in the
+/// browser's history.
+async fn mail_search(State(state): State<AppState>, headers: HeaderMap, Form(form): Form<MailSearchForm>) -> Response {
+    if let Err(refused) = same_origin(&state, &headers) {
+        return refused;
+    }
+    let account = match require_session(&state, &headers, "/mail").await {
+        Ok(account) => account,
+        Err(redirect) => return redirect,
+    };
+    let at = match form.at.strip_prefix("/mail/").and_then(|id| id.parse::<Uuid>().ok()) {
+        Some(id) => format!("/mail/{id}"),
+        None => "/mail".to_owned(),
+    };
+    let mut params = Vec::new();
+    if let Some(branch) = form.branch {
+        params.push(("branch", branch));
+    }
+    for (name, typed) in [("q", form.q), ("find", form.find)] {
+        match crate::filing::mail_box::seal_search(&state.config, account.id, typed.as_deref().unwrap_or_default()) {
+            Ok(Some(sealed)) => params.push((name, sealed)),
+            Ok(None) => {}
+            Err(error) => return internal(error),
+        }
+    }
+    let params: Vec<(&str, &str)> = params.iter().map(|(name, value)| (*name, value.as_str())).collect();
+    see_other(link(&at, None, &params))
 }
 
 /// `POST /tins/claims/{id}/copy/off` — off at once (§13.1): a waiting

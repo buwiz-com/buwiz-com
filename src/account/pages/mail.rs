@@ -214,6 +214,7 @@ async fn locked_tins(db: &PgPool, account_id: Uuid, boxes: &[MailBox]) -> Result
 struct Place {
     path: String,
     branch: Option<String>,
+    /// Sealed, as [`mail_box::seal_search`] makes it.
     search: Option<String>,
     before: Option<String>,
     waiting: bool,
@@ -492,13 +493,15 @@ async fn mail_view(cx: &Cx, id: Option<Uuid>) -> Result<impl View> {
     let all = here.is_none();
     let branch = query(cx, "branch")
         .and_then(|code| here.filter(|tin| tin.branches.len() > 1)?.branches.iter().find(|branch| branch.code == code));
-    let search = query(cx, "q").map(|text| text.trim().chars().take(100).collect::<String>());
-    let search = search.filter(|text| !text.is_empty());
+    // What was searched for stands sealed in the address, and goes on so in
+    // the page's links.
+    let opened_words = |sealed: &String| mail_box::open_search(config, account.id, sealed);
+    let (sealed, search) = query(cx, "q").and_then(|sealed| opened_words(&sealed).map(|words| (sealed, words))).unzip();
     let before = query(cx, "before").as_deref().and_then(read_cursor);
     let mut place = Place {
         path: if lost.is_some() { "/mail".to_owned() } else { uri(cx).path().to_owned() },
         branch: branch.map(|branch| branch.code.clone()),
-        search: search.clone(),
+        search: sealed.clone(),
         before: before.map(cursor),
         waiting: false,
     };
@@ -640,7 +643,7 @@ async fn mail_view(cx: &Cx, id: Option<Uuid>) -> Result<impl View> {
         copy: here.filter(|tin| tin.locked.is_none()).map(|tin| tin.address.clone()),
         lost: lost.map(|lost| (lost, place.with(&[]))),
         search: search.clone().map(|search| (search, clear.clone())),
-        branches: branch_links(here, branch, &place.path, search.as_deref()),
+        branches: branch_links(here, branch, &place.path, sealed.as_deref()),
         waiting: if before.is_none() { waiting } else { Vec::new() },
         only_waiting,
         strip,
@@ -650,7 +653,7 @@ async fn mail_view(cx: &Cx, id: Option<Uuid>) -> Result<impl View> {
     };
 
     let here_id = here.map(|tin| tin.id);
-    let look_for = query(cx, "find").map(|text| text.trim().to_lowercase()).filter(|text| !text.is_empty());
+    let look_for = query(cx, "find").as_ref().and_then(opened_words).map(|text| text.to_lowercase());
     let links: Vec<BoxLink> = tins
         .iter()
         .filter(|tin| {
@@ -672,13 +675,13 @@ async fn mail_view(cx: &Cx, id: Option<Uuid>) -> Result<impl View> {
         .collect();
     let new = mail.unread.len();
     let shelf = Shelf {
-        action: place.path.clone(),
+        at: place.path.clone(),
         find: look_for,
         field: tins.len() > FEW_TINS,
         all: (tins.len() > 1).then_some((all, new)),
         links,
     };
-    let cards = cards(&tins, here_id, all, search.as_deref(), &mail_boxes, new);
+    let cards = cards(&tins, here_id, all, sealed.as_deref(), &mail_boxes, new);
     let rank = cards.iter().find(|card| card.here).map(|card| card.rank.clone()).unwrap_or_default();
     let many = cards.len() >= MANY_CARDS;
     let folded = tins.len() > 1 || !branches.is_empty();
@@ -705,7 +708,8 @@ async fn mail_view(cx: &Cx, id: Option<Uuid>) -> Result<impl View> {
                             <span class="mail-find-open">icon(name: "search") <span class="visually-hidden">"Search"</span></span>
                             <span class="mail-find-close">icon(name: "close") <span class="visually-hidden">"Close search"</span></span>
                         </summary>
-                        <form action=(place.path.clone()) role="search">
+                        <form method="post" action="/mail/search" role="search">
+                            <input type="hidden" name="at" value=(place.path.clone())>
                             if let Some(code) = branch_code {
                                 <input type="hidden" name="branch" value=(code)>
                             }
@@ -892,7 +896,7 @@ pub(super) async fn new_count(new: usize, of: String) -> Result<impl View> {
 /// on a smaller screen (`sheet`).
 #[derive(Clone)]
 struct Shelf {
-    action: String,
+    at: String,
     find: Option<String>,
     field: bool,
     /// The row "All mail" of more than one TIN: whether it is open, and its
@@ -911,7 +915,8 @@ async fn box_shelf(shelf: Shelf, sheet: bool) -> Result<impl View> {
     Ok(view! {
         <div class="mail-shelf" data-shelf="">
             if shelf.field {
-                <form class="mail-shelf-find" action=(shelf.action) role="search">
+                <form class="mail-shelf-find" method="post" action="/mail/search" role="search">
+                    <input type="hidden" name="at" value=(shelf.at)>
                     <input type="search" name="find" value=(shelf.find.unwrap_or_default()) maxlength="100" placeholder=(field) aria-label=(field) autocomplete="off">
                 </form>
             }

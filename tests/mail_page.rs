@@ -108,6 +108,13 @@ async fn page(site: &Site, path: &str, cookie: &str) -> String {
     text(response).await
 }
 
+/// Where the search form at `at` leads: `typed` is the form's own fields.
+async fn searched(site: &Site, at: &str, typed: &str, cookie: &str) -> String {
+    let response = site.post("/mail/search", cookie, &format!("at={at}&{typed}")).await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER, "{typed}");
+    header_of(&response, "location").to_owned()
+}
+
 /// How a letter's row begins in the list.
 fn row(id: Uuid) -> String {
     format!(r#"id="letter-{id}""#)
@@ -193,9 +200,10 @@ async fn another_persons_box_and_letter_are_not_there(db: PgPool) {
     let said = |here: &str, line: &str| format!(r#"<p class="mail-lost" data-here="{here}">{line}</p>"#);
     let (no_letter, no_box) = ("This letter is no longer here.", "This mail box is no longer here.");
     let own_box = format!("/mail/{own}");
+    let search = searched(&site, &own_box, "q=1601c", &cookie).await;
     for (path, line) in [
         (format!("/mail?letter={hers}"), said("/mail", no_letter)),
-        (format!("{own_box}?q=1601c&letter={hers}"), said(&format!("{own_box}?q=1601c"), no_letter)),
+        (format!("{search}&letter={hers}"), said(&search, no_letter)),
         (format!("/mail/{claim}"), said("/mail", no_box)),
         (format!("/mail/{claim}?letter={hers}"), said("/mail", no_box)),
         ("/mail/nothing".to_owned(), said("/mail", no_box)),
@@ -391,22 +399,25 @@ async fn a_branch_lists_its_own_letters_and_keeps_the_search(db: PgPool) {
     let (ana, cookie) = site.person("ana@example.test").await;
     let (head, cebu) = (add_branch(&db, ana, ROOT, "00000").await, add_branch(&db, ana, ROOT, "00003").await);
     let (newest, older) = (letter(&db, head, 1, TEXT).await, letter(&db, cebu, 2, TEXT).await);
-    for (query, letters) in [
-        ("", vec![newest, older]),
-        ("?branch=00000", vec![newest]),
-        ("?branch=00003", vec![older]),
-        ("?branch=00003&q=1601c", vec![older]),
-        ("?q=branch+00003", vec![older]),
-        ("?q=000-123-453-00003", vec![older]),
-    ] {
+    for (query, letters) in [("", vec![newest, older]), ("?branch=00000", vec![newest]), ("?branch=00003", vec![older])]
+    {
         assert_eq!(listed(&page(&site, &format!("/mail{query}"), &cookie).await), letters, "{query}");
     }
-    let html = page(&site, "/mail?q=1601c", &cookie).await;
+    for typed in ["branch=00003&q=1601c", "q=branch+00003", "q=000-123-453-00003"] {
+        let found = searched(&site, "/mail", typed, &cookie).await;
+        assert_eq!(listed(&page(&site, &found, &cookie).await), [older], "{typed}");
+    }
+    let found = searched(&site, "/mail", "q=1601c", &cookie).await;
+    let sealed = found.strip_prefix("/mail?q=").unwrap();
+    let html = page(&site, &found, &cookie).await;
     // The filter over the letters keeps the search; the list of boxes, where
     // a person starts anew, does not.
-    for link in [r#"href="/mail?q=1601c""#, r#"href="/mail?branch=00003&amp;q=1601c""#, r#"href="/mail?branch=00003""#]
-    {
-        assert!(html.contains(link), "{link}");
+    for link in [
+        format!(r#"href="/mail?q={sealed}""#),
+        format!(r#"href="/mail?branch=00003&amp;q={sealed}""#),
+        r#"href="/mail?branch=00003""#.to_owned(),
+    ] {
+        assert!(html.contains(&link), "{link}");
     }
 }
 
@@ -427,9 +438,11 @@ async fn a_letter_for_a_branch_on_no_account_says_that_branch(db: PgPool) {
     assert!(html.contains("Branch 00007") && html.contains("000-123-453-00007"));
     assert!(!html.contains("000-123-453-00000"));
     for search in ["branch+00007", "000-123-453-00007", "00012345300007"] {
-        assert_eq!(listed(&page(&site, &format!("/mail?q={search}"), &cookie).await), [id], "{search}");
+        let found = searched(&site, "/mail", &format!("q={search}"), &cookie).await;
+        assert_eq!(listed(&page(&site, &found, &cookie).await), [id], "{search}");
     }
-    assert_eq!(listed(&page(&site, "/mail?q=head+office", &cookie).await), [other]);
+    let found = searched(&site, "/mail", "q=head+office", &cookie).await;
+    assert_eq!(listed(&page(&site, &found, &cookie).await), [other]);
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -445,8 +458,8 @@ async fn a_return_without_a_letter_is_named_in_its_own_box(db: PgPool) {
         ("/mail".to_owned(), true),
         (format!("/mail/{waits}"), true),
         (format!("/mail/{other}"), false),
-        ("/mail?q=000-123-453-00000".to_owned(), true),
-        ("/mail?q=2550q".to_owned(), false),
+        (searched(&site, "/mail", "q=000-123-453-00000", &cookie).await, true),
+        (searched(&site, "/mail", "q=2550q", &cookie).await, false),
     ] {
         assert_eq!(page(&site, &path, &cookie).await.contains(strip), there, "{path}");
     }
@@ -463,9 +476,10 @@ async fn a_search_finds_a_name_a_form_and_a_time(db: PgPool) {
     let claim = add_claim(&db, ana, ROOT, "approved").await;
     let row = row(letter(&db, claim, 1, TEXT).await);
     for search in ["juan", "000-123", "000-123-453-00000", "00012345300000", "1601c", "november+2026"] {
-        assert!(page(&site, &format!("/mail?q={search}"), &cookie).await.contains(&row), "{search}");
+        let found = searched(&site, "/mail", &format!("q={search}"), &cookie).await;
+        assert!(page(&site, &found, &cookie).await.contains(&row), "{search}");
     }
-    let html = page(&site, "/mail?q=2550Q", &cookie).await;
+    let html = page(&site, &searched(&site, "/mail", "q=2550Q", &cookie).await, &cookie).await;
     assert!(html.contains("Nothing found") && !html.contains(&row));
     // A computer has no field for the search: a line says it, and ends it.
     assert!(html.contains("Letters with “2550Q”") && html.contains(r#"<a href="/mail">Show all</a>"#));
@@ -483,5 +497,39 @@ async fn a_tin_searched_for_without_a_script_is_on_the_screen(db: PgPool) {
         rest[..rest.find('>').unwrap()].contains(" open")
     };
     assert!(!opened(&page(&site, "/mail", &cookie).await));
-    assert!(opened(&page(&site, "/mail?find=000-222", &cookie).await));
+    let found = searched(&site, "/mail", "find=000-222", &cookie).await;
+    assert!(!found.contains("222"), "{found}");
+    assert!(opened(&page(&site, &found, &cookie).await));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn what_is_searched_for_never_stands_in_an_address(db: PgPool) {
+    let site = site_with(&db, TinMail::On);
+    let (ana, cookie) = site.person("ana@example.test").await;
+    let (_, stranger) = site.person("ben@example.test").await;
+    let claim = add_claim(&db, ana, ROOT, "approved").await;
+    letter(&db, claim, 1, TEXT).await;
+    let found = searched(&site, &format!("/mail/{claim}"), "q=000-123-453", &cookie).await;
+    assert!(found.starts_with(&format!("/mail/{claim}?q=")), "{found}");
+    let html = page(&site, &found, &cookie).await;
+    assert!(html.contains(r#"value="000-123-453""#), "the field still says it");
+    for address in html.split("href=\"").skip(1).map(|rest| rest.split('"').next().unwrap()) {
+        assert!(!address.contains("123-453") && !address.contains(ROOT), "{address}");
+    }
+    // Typed into an address by hand, or sealed for somebody else, it is no search.
+    for (path, cookie) in [("/mail?q=000-123-453", &cookie), (found.as_str(), &stranger)] {
+        assert!(!text(site.get(path, cookie).await).await.contains("Letters with"), "{path}");
+    }
+    // Nothing typed is no search, and a form leads nowhere but to Mail.
+    assert_eq!(searched(&site, "/mail", "q=+", &cookie).await, "/mail");
+    for at in ["https://example.test/", "/tins", "/mail/../tins"] {
+        assert_eq!(searched(&site, at, "q=", &cookie).await, "/mail", "{at}");
+    }
+    let foreign = Request::post("/mail/search")
+        .header(header::COOKIE, &cookie)
+        .header(header::ORIGIN, "https://example.test")
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::from("at=/mail&q=1601c"))
+        .unwrap();
+    assert_eq!(site.send(foreign).await.status(), StatusCode::FORBIDDEN);
 }

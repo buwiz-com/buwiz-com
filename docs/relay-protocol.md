@@ -1509,7 +1509,8 @@ constant time, and the body is read only up to the limit.
 
 **A branch that is on no account** (design D54). The letter is stored on
 the row of the TIN's head office, `201` as any other. It keeps the branch
-of its file name and names no return.
+of its file name and names no return. A branch that is on an account, but
+was approved only after the mail came, is not one of these: `404 no_owner`.
 
 **A test TIN** (design D53). Its address takes the mail of
 `TIN_TEST_SENDER` and no other: the BIR's own mail is `422 not_bir`
@@ -1756,8 +1757,8 @@ Every POST is same-origin. Then, in order:
    counted towards the address's five an hour with `CODE_TTL` and
    `CODE_ATTEMPTS` as a sign-in code. The form has limits of its own, which
    count every address alike, so that no answer tells which address has an
-   account. Of codes nobody typed in: 5 an hour for one account, and 20 an
-   hour and 60 a day for all accounts together. Of all its codes, typed in
+   account. Of codes nobody typed in: 5 an hour and 10 a day for one
+   account, and 20 an hour and 60 a day for all accounts together. Of all its codes, typed in
    or not: 60 a day for one account. Over a limit, no code goes and the
    page says so. The sign-in form's mail to new addresses
    (`NewAddressBudget`) does not count these codes, nor do they count its.

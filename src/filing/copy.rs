@@ -300,14 +300,15 @@ pub async fn confirm(db: &PgPool, key: &[u8; 32], claim_id: Uuid, account_id: Uu
 }
 
 /// Whether the copy's form may mail another code. Codes that nobody typed in
-/// count: 5 an hour for one account, and 20 an hour and 60 a day for all of
-/// them together. One account gets 60 a day in all, typed in or not. Every
-/// address counts alike, so the answer tells nobody which address has an
+/// count: 5 an hour and 10 a day for one account, and 20 an hour and 60 a day
+/// for all of them together, so one account alone never uses up what all
+/// share. One account gets 60 a day in all, typed in or not. Every address counts alike, so the answer tells nobody which address has an
 /// account.
 async fn may_mail_a_code(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, claim_id: Uuid) -> sqlx::Result<bool> {
     sqlx::query("SELECT pg_advisory_xact_lock($1)").bind(CODES_LOCK).execute(&mut **tx).await?;
-    let (own_hour, own_day, hour, day): (i64, i64, i64, i64) = sqlx::query_as(
+    let (own_hour, own_open, own_day, hour, day): (i64, i64, i64, i64, i64) = sqlx::query_as(
         "SELECT count(*) FILTER (WHERE own AND open AND recent),
+                count(*) FILTER (WHERE own AND open),
                 count(*) FILTER (WHERE own),
                 count(*) FILTER (WHERE open AND recent),
                 count(*) FILTER (WHERE open)
@@ -319,7 +320,7 @@ async fn may_mail_a_code(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, claim_i
     .bind(claim_id)
     .fetch_one(&mut **tx)
     .await?;
-    Ok(own_hour < 5 && own_day < 60 && hour < 20 && day < 60)
+    Ok(own_hour < 5 && own_open < 10 && own_day < 60 && hour < 20 && day < 60)
 }
 
 /// Stores a code for turning the copy on or changing its address and returns

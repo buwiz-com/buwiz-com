@@ -504,11 +504,25 @@ async fn store(
 
     // 2. The row: the file name's branch when it gives one, else the head
     // office, else the one account's lowest branch. A branch that is on no
-    // account goes to the head office (D54), which files for it.
+    // account goes to the head office (D54), which files for it; one that an
+    // account was approved for only after the mail came does not.
     let head_office = || rows.iter().find(|row| row.branch_code == "00000");
     let own_branch = |name: &bir_mail::FileName| rows.iter().find(|row| row.branch_code == name.tin.branch());
     let row = match &accepted.lines.name {
-        Some(name) => own_branch(name).or_else(head_office),
+        Some(name) => match own_branch(name) {
+            Some(row) => Some(row),
+            None => {
+                let held: bool = sqlx::query_scalar(
+                    "SELECT EXISTS (SELECT 1 FROM tin_claims
+                     WHERE tin_root = $1 AND branch_code = $2 AND status = 'approved')",
+                )
+                .bind(root)
+                .bind(name.tin.branch())
+                .fetch_one(&mut *tx)
+                .await?;
+                if held { None } else { head_office() }
+            }
+        },
         None => head_office().or_else(|| {
             let one_account = rows.iter().all(|row| row.account_id == rows[0].account_id);
             one_account.then(|| rows.iter().min_by(|a, b| a.branch_code.cmp(&b.branch_code))).flatten()

@@ -9,6 +9,8 @@ use axum::extract::State;
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse as _, Response};
 use axum::{Json, http};
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::{PgExecutor, PgPool};
@@ -505,6 +507,31 @@ pub async fn waiting(db: &PgPool, config: &Config, account_id: Uuid) -> sqlx::Re
     .bind(&config.admin_emails)
     .fetch_all(db)
     .await
+}
+
+/// What a sealed search is bound to: it opens for the account that typed it.
+fn search_context(account_id: Uuid) -> Vec<u8> {
+    format!("mail-search:{account_id}").into_bytes()
+}
+
+/// What a person typed in a search of Mail, 100 characters at most, as a
+/// page's address carries it: sealed, since it can be a TIN. `None` for
+/// nothing typed.
+pub fn seal_search(config: &Config, account_id: Uuid, typed: &str) -> anyhow::Result<Option<String>> {
+    let typed: String = typed.trim().chars().take(100).collect();
+    if typed.is_empty() {
+        return Ok(None);
+    }
+    let (nonce, words) = crypto::seal(&config.document_key, &search_context(account_id), typed.as_bytes())?;
+    Ok(Some(URL_SAFE_NO_PAD.encode([nonce, words].concat())))
+}
+
+/// What [`seal_search`] sealed for this account; anything else is no search.
+pub fn open_search(config: &Config, account_id: Uuid, sealed: &str) -> Option<String> {
+    let sealed = URL_SAFE_NO_PAD.decode(sealed).ok()?;
+    let (nonce, words) = sealed.split_at_checked(12)?;
+    let words = crypto::open(&config.document_key, &search_context(account_id), nonce, words).ok()?;
+    String::from_utf8(words).ok()
 }
 
 /// Marks letters as read by this account (D56). One it does not read, or

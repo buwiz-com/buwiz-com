@@ -281,6 +281,26 @@ async fn typed_in_copy_codes_count_alike_for_every_address(db: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn one_account_has_ten_open_copy_codes_a_day_and_leaves_the_others_theirs(db: PgPool) {
+    let site = site_on(&db);
+    let (ana, ana_cookie) = site.person("ana@example.com").await;
+    let (bea, bea_cookie) = site.person("bea@example.com").await;
+    let claim = add_claim(&db, ana, ROOT, "approved").await;
+    let other = add_claim(&db, bea, "555666777", "approved").await;
+    for round in 0..2 {
+        for number in 0..5 {
+            let answer = ask_code(&site, &ana_cookie, claim, &format!("copy{round}{number}@example.net")).await;
+            assert!(answer.contains("copy_code_sent"), "{round} {number}: {answer}");
+        }
+        sqlx::query("UPDATE email_codes SET created_at = created_at - interval '2 hours'").execute(&db).await.unwrap();
+    }
+    let answer = ask_code(&site, &ana_cookie, claim, "copy@example.net").await;
+    assert!(answer.contains("copy_code_busy"), "the 11th of the day: {answer}");
+    let answer = ask_code(&site, &bea_cookie, other, "copy@example.net").await;
+    assert!(answer.contains("copy_code_sent"), "another account: {answer}");
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn all_accounts_together_have_20_open_copy_codes_an_hour_and_60_a_day(db: PgPool) {
     let site = site_on(&db);
     site.person("known@example.net").await;

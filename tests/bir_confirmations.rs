@@ -715,6 +715,24 @@ async fn a_letter_for_a_branch_on_no_account_goes_to_the_head_office_without_a_t
     assert_eq!(item["sent_through_share"], false);
 }
 
+#[sqlx::test(migrations = "./migrations")]
+async fn a_letter_for_a_branch_approved_after_it_came_never_goes_to_another_accounts_head_office(db: PgPool) {
+    let site = Site::with_bir_mail(db.clone(), key_source());
+    let (ana, _) = site.person("ana@example.test").await;
+    let (bea, _) = site.person("bea@example.test").await;
+    add_branch(&site.db, ana, ROOT, "00000").await;
+    let branch = add_branch(&site.db, bea, ROOT, "00001").await;
+    sqlx::query("UPDATE tin_claims SET decided_at = now() + interval '1 hour' WHERE id = $1")
+        .bind(branch)
+        .execute(&site.db)
+        .await
+        .unwrap();
+    let (status, code) = error_code(push_mail(&site, "later-branch", &good_mail()).await).await;
+    assert_eq!((status, code.as_str()), (StatusCode::NOT_FOUND, "no_owner"));
+    let stored: i64 = sqlx::query_scalar("SELECT count(*) FROM tin_confirmations").fetch_one(&site.db).await.unwrap();
+    assert_eq!(stored, 0);
+}
+
 // The test TINs' letters
 
 const TEST_ROOT: &str = "000000000";

@@ -861,6 +861,7 @@
 .device-text { display: flex; flex-direction: column; gap: 2px; flex: 1 1 220px; min-width: 0; font-size: 13px; color: var(--muted); }
 .device-text strong { font-size: 15px; color: var(--text); overflow-wrap: anywhere; }
 .device-row form { margin: 0; }
+.share-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .home .btn.device-remove { height: 36px; padding: 0 14px; font-size: 13px; }
 /* "Can read mail" under a person on My TINs: a line of its own, in step with the text. */
 .mail-switch { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; flex: 1 1 100%; min-width: 0; padding-left: 52px; }

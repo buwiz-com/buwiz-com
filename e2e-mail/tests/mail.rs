@@ -479,9 +479,11 @@ fn birs_letter() -> Vec<u8> {
 /// A mail that `from` typed to the test TIN's address.
 fn typed_mail(from: &str) -> Vec<u8> {
     let date = OffsetDateTime::now_utc().format(&Rfc2822).unwrap();
+    let id = Uuid::new_v4().simple();
     let raw = format!(
         "From: Tess Santos <{from}>\r\nTo: {TEST_ROOT}@buwiz.com\r\nDate: {date}\r\nSubject: Hello box\r\n\
-         Content-Type: text/plain; charset=utf-8\r\n\r\nDoes this letter arrive?\r\n"
+         Message-ID: <{id}@example.test>\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n\
+         Does this letter arrive?\r\n"
     );
     [seal(&raw, "example.test", &["From", "To", "Date", "Subject"]), raw].concat().into_bytes()
 }

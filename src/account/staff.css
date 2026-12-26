@@ -555,6 +555,12 @@ body.sx {
 .sx-cmp .mk.good { color: var(--color-ok); }
 .sx-cmp .mk.warn { color: var(--color-warn); }
 .sx-cmp .mk.bad { color: var(--color-bad); }
+.sx-bir {
+  display: grid; grid-template-columns: minmax(0, 0.8fr) minmax(0, 2fr) auto;
+  gap: var(--space-3) var(--space-4); align-items: center; font-size: var(--text-sm);
+}
+.sx-bir > span { overflow-wrap: anywhere; min-width: 0; }
+.sx-bir .l { color: var(--color-muted); }
 .sx-checks { display: flex; flex-direction: column; gap: var(--space-3); }
 .sx-check { display: flex; gap: var(--space-3); align-items: flex-start; font-size: var(--text-sm); }
 .sx-check .ic { margin-top: 2px; }

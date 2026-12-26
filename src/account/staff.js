@@ -388,7 +388,26 @@ document.documentElement.classList.add("js");
     }
   }
 
+  // A Copy button beside text to copy, shown only where the clipboard can be
+  // written. The group's status line says what happened, aloud too.
+  function copier(button) {
+    if (!navigator.clipboard) return;
+    button.hidden = false;
+    const status = button.closest("[data-copy-group]").querySelector('[role="status"]');
+    button.addEventListener("click", () => {
+      navigator.clipboard.writeText(button.dataset.copy).then(
+        () => {
+          status.textContent = button.dataset.copied;
+        },
+        () => {
+          status.textContent = "Could not copy; select the text instead";
+        },
+      );
+    });
+  }
+
   function enhance(root) {
+    for (const button of root.querySelectorAll("button[data-copy]")) copier(button);
     for (const details of root.querySelectorAll("details.sx-act")) actDialog(details);
     for (const viewer of root.querySelectorAll(".sx-viewer")) documentViewer(viewer);
     for (const list of root.querySelectorAll('[role="tablist"][data-tabs]')) tabs(list);

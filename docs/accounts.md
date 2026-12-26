@@ -502,6 +502,16 @@ An Admin can also:
   paused TIN. A "Paused before" card shows every pause of the TIN, on any
   account, to whoever reviews it next.
 
+**Checking with the BIR.** While a claim is still to decide, its page has
+"Check with the BIR": the TIN and the personal details the person typed (for a
+business, or a claim without them, the registered name), each with a Copy
+button, and two buttons that say what the BIR's own TIN verification answered.
+The answer is a line in the claim's history (`bir_matched`, `bir_differs`) with
+who and when; the page shows every one, and marks those from before the person
+last sent or typed something. It decides nothing and is not needed to approve.
+Support do not record one on their own claim. The typed birth date also stands
+beside the one read from the TIN ID.
+
 ### The TIN check helper
 
 A small program on a staff member's own computer that helps them check a

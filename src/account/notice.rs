@@ -90,6 +90,7 @@ notices! {
     FixNeedsNewFile = "fix_needs_new_file" => error "A photo or document was flagged: upload a new file before sending it again.",
     ClaimMissing = "claim_missing" => error "That claim does not exist.",
     OwnClaim = "own_claim" => error "You cannot decide your own claim.",
+    BirCheckSaved = "bir_check_saved" => info "Saved in the claim's history. The claim still waits for a decision.",
     AlreadyDecided = "already_decided" => error "This claim was already decided.",
     RejectNeedsNote = "reject_needs_note" => error "Say why the claim is rejected; the claimant sees this note.",
     TinOwnedElsewhere = "tin_owned_elsewhere" => error "Another account already owns this TIN. Reject this claim, or end the other ownership first.",

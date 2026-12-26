@@ -1499,6 +1499,68 @@ pub(crate) async fn audit_tin_check(
     }
 }
 
+/// What a check of a claim with the BIR found, as the history keeps it.
+fn bir_check_action(matched: bool) -> &'static str {
+    if matched { "bir_matched" } else { "bir_differs" }
+}
+
+/// Staff checked a claim still to decide with the BIR and say what they
+/// found. It changes nothing on the claim: the decision is a step of its
+/// own. As with that one, Support leave their own claim to someone else.
+pub async fn record_bir_check(
+    db: &PgPool,
+    config: &Config,
+    claim_id: Uuid,
+    actor: &Account,
+    matched: bool,
+) -> Result<Notice, DecideError> {
+    let mut tx = db.begin().await?;
+    let Some(claim) = lock_claim(&mut tx, claim_id).await? else {
+        return Err(DecideError::Refused(Notice::ClaimMissing));
+    };
+    let role = roles::recheck(&mut tx, config, actor.id).await?;
+    if !role.is_some_and(|role| role.can(Power::Review)) {
+        return Err(DecideError::Refused(Notice::AdminOnly));
+    }
+    if claim.account_id == actor.id && role != Some(Role::Admin) {
+        return Err(DecideError::Refused(Notice::OwnClaim));
+    }
+    if !matches!(claim.status.as_str(), "pending" | "needs_fix") {
+        return Err(DecideError::Refused(Notice::AlreadyDecided));
+    }
+    audit(&mut tx, &claim, actor, bir_check_action(matched), None, None, "web").await?;
+    tx.commit().await?;
+    tracing::info!(%claim_id, actor = %actor.id, "claim checked with the BIR");
+    Ok(Notice::BirCheckSaved)
+}
+
+/// A line of [`record_bir_check`].
+#[derive(Clone, Debug, sqlx::FromRow)]
+pub struct BirCheckLine {
+    pub matched: bool,
+    pub actor_email: String,
+    pub created_at: OffsetDateTime,
+    /// The claim was sent again, or its personal details were typed again,
+    /// after this check.
+    pub outdated: bool,
+}
+
+/// The checks of a claim with the BIR, oldest first.
+pub async fn bir_checks(db: &PgPool, claim_id: Uuid) -> sqlx::Result<Vec<BirCheckLine>> {
+    sqlx::query_as(
+        "SELECT a.action = 'bir_matched' AS matched, a.actor_email, a.created_at,
+                a.created_at < greatest(coalesce(c.resent_at, c.submitted_at, c.created_at), p.typed_at) AS outdated
+         FROM claim_audit a
+         JOIN tin_claims c ON c.id = a.claim_id
+         LEFT JOIN claim_people p ON p.claim_id = c.id
+         WHERE a.claim_id = $1 AND a.action IN ('bir_matched', 'bir_differs')
+         ORDER BY a.created_at, a.id",
+    )
+    .bind(claim_id)
+    .fetch_all(db)
+    .await
+}
+
 /// Deletes a claim that never became an active TIN: its row, its document
 /// rows and their stored objects. Only the audit line is left.
 pub async fn delete(

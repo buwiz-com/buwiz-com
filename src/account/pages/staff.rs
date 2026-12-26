@@ -8,6 +8,7 @@
 
 use super::*;
 use crate::account::claims::FIX_REASONS;
+use crate::account::person::{self, Person};
 use crate::account::roles::Role;
 use crate::account::staff::{
     self as queries, AccountAuditRow, AppRow, AuditRow, IdStatus, QueueFilter, QueueRow, UserFilter,
@@ -380,7 +381,7 @@ struct Comparison {
 
 /// What the person typed beside what OCR read from the claim's TIN ID or
 /// 2303, with a mark per row. The marks help look; staff still decide.
-fn comparison(claim: &ClaimRow, kind: ClaimKind, reading: Option<&Reading>) -> Comparison {
+fn comparison(claim: &ClaimRow, kind: ClaimKind, reading: Option<&Reading>, person: Option<&Person>) -> Comparison {
     let status = reading.map(|reading| reading.status.as_str());
     let waiting = match status {
         None => Some("Not read yet"),
@@ -425,13 +426,20 @@ fn comparison(claim: &ClaimRow, kind: ClaimKind, reading: Option<&Reading>) -> C
         confidence: sure.name,
     });
     match kind {
-        ClaimKind::Personal => rows.push(CompareRow {
-            label: "Birth date",
-            typed: None,
-            read: get(|fields| &fields.birth_date),
-            confidence: sure.birth_date,
-            verdict: None,
-        }),
+        ClaimKind::Personal => {
+            let typed = person.map(|person| person.birth_date.clone());
+            let read_date = get(|fields| &fields.birth_date);
+            rows.push(CompareRow {
+                label: "Birth date",
+                verdict: typed
+                    .as_ref()
+                    .zip(read_date.as_ref())
+                    .map(|(typed, read)| if typed == read { Verdict::Match } else { Verdict::Mismatch }),
+                typed,
+                read: read_date,
+                confidence: sure.birth_date,
+            });
+        }
         ClaimKind::Business => {
             let read_trade = get(|fields| &fields.trade_name);
             if claim.trade_name.is_some() || read_trade.is_some() {
@@ -510,6 +518,98 @@ async fn typed_vs_document(comparison: Comparison) -> Result<impl View> {
     })
 }
 
+/// What staff type on the BIR's TIN verification for a claim still to
+/// decide, and what the checks so far found.
+struct BirCheckView {
+    /// (label, as shown, what its Copy button copies)
+    rows: Vec<(&'static str, String, Option<String>)>,
+    /// A personal claim whose person has not typed the details.
+    details_missing: bool,
+    /// (matched, "who · when", outdated)
+    lines: Vec<(bool, String, bool)>,
+}
+
+fn bir_check_view(
+    claim: &ClaimRow,
+    kind: ClaimKind,
+    person: Option<&Person>,
+    lines: Vec<claims::BirCheckLine>,
+) -> BirCheckView {
+    let same = |label, value: &str| (label, value.to_owned(), Some(value.to_owned()));
+    let tin = claim.tin();
+    // The BIR asks for the nine digits alone.
+    let mut rows = vec![("TIN", tin.to_string(), Some(tin.root().to_owned()))];
+    match person {
+        Some(person) => {
+            rows.push(same("First name", &person.first_name));
+            rows.push(match &person.middle_name {
+                Some(name) => same("Middle name", name),
+                None => ("Middle name", "No middle name".to_owned(), None),
+            });
+            rows.push(same("Last name", &person.last_name));
+            rows.push(("Suffix", person::choice_label(person::SUFFIXES, &person.name_suffix).to_owned(), None));
+            rows.push(("Gender", person::choice_label(person::GENDERS, &person.gender).to_owned(), None));
+            rows.push(same("Birth date", &person.birth_date));
+        }
+        None => rows.push(same("Registered name", &claim.registered_name)),
+    }
+    BirCheckView {
+        rows,
+        details_missing: kind == ClaimKind::Personal && person.is_none(),
+        lines: lines
+            .into_iter()
+            .map(|line| (line.matched, format!("{} · {}", line.actor_email, date_time(line.created_at)), line.outdated))
+            .collect(),
+    }
+}
+
+/// "Check with the BIR": the details to type there, a Copy button each, the
+/// checks so far, and the two buttons that record a new one (`record`: the
+/// claim is this reviewer's to check). staff.js shows the Copy buttons.
+#[component]
+async fn check_with_bir(claim_id: Uuid, check: BirCheckView, record: bool) -> Result<impl View> {
+    let BirCheckView { rows, details_missing, lines } = check;
+    Ok(view! {
+        <section class="sx-sub" aria-labelledby="sx-bir" data-copy-group="">
+            <div class="sx-subh">
+                <h3 id="sx-bir">"Check with the BIR"</h3>
+                <span class="sx-fine" role="status"></span>
+            </div>
+            <div class="sx-bir">
+                for (label, shown, copy) in rows {
+                    <span class="l">(label)</span>
+                    <span>(shown)</span>
+                    if let Some(copy) = copy {
+                        <button class="sx-btn sm" type="button" data-copy=(copy) data-copied=(format!("{label} copied")) aria-label=(format!("Copy: {label}")) hidden=(true)>"Copy"</button>
+                    } else {
+                        <span></span>
+                    }
+                }
+            </div>
+            if details_missing {
+                <p class="sx-text">"The person has not typed their personal details. Read them from the papers, or ask for a fix."</p>
+            }
+            for (matched, by, outdated) in lines {
+                <p class=(if matched { "sx-check good" } else { "sx-check bad" })>
+                    (ic(if matched { "check-circle" } else { "warning" }))
+                    <span>
+                        (if matched { "Matches at the BIR" } else { "Does not match at the BIR" }) " · " (by)
+                        if outdated {
+                            " · before the person's last change: check again"
+                        }
+                    </span>
+                </p>
+            }
+            if record {
+                <form class="sx-acts" method="post" action=(format!("/staff/claims/{claim_id}/bir-check"))>
+                    <button class="sx-btn" type="submit" name="result" value="match">(ic("check")) "The BIR says it matches"</button>
+                    <button class="sx-btn" type="submit" name="result" value="differs">"It does not match"</button>
+                </form>
+            }
+        </section>
+    })
+}
+
 /// Everything a claim's review shows and may offer, read once for the
 /// inspector or the claim's own page.
 struct ClaimView {
@@ -522,6 +622,8 @@ struct ClaimView {
     claimant_banned: bool,
     checks: Vec<Flag>,
     compare: Comparison,
+    /// Only while the claim is still to decide.
+    bir_check: Option<BirCheckView>,
     status: (&'static str, &'static str, &'static str),
     age: Option<String>,
     late: bool,
@@ -613,7 +715,13 @@ async fn load_claim(cx: &Cx, reviewer: &Staff, claim_id: Uuid) -> Result<Option<
     }
 
     let reading = ocr::for_claim(db, claim_id).await?;
-    let compare = comparison(&claim, kind, reading.as_ref());
+    let person = person::of_claim(db, &state(cx).config.document_key, claim_id).await.map_err(fail)?;
+    let compare = comparison(&claim, kind, reading.as_ref(), person.as_ref());
+    let bir_check = if claim.is_open() {
+        Some(bir_check_view(&claim, kind, person.as_ref(), claims::bir_checks(db, claim_id).await?))
+    } else {
+        None
+    };
     let status = status_look(claim.shown_status());
     let pauses = claims::pauses(db, &claim.tin()).await?;
     // Opening sending again on a TIN that was paused is an Admin's call.
@@ -669,6 +777,7 @@ async fn load_claim(cx: &Cx, reviewer: &Staff, claim_id: Uuid) -> Result<Option<
         claimant_banned,
         checks,
         compare,
+        bir_check,
         status,
         age,
         late,
@@ -714,6 +823,7 @@ async fn claim_body(view: ClaimView, wide: bool, #[default] review: Option<Strin
         claimant_banned,
         checks,
         compare,
+        bir_check,
         status,
         age,
         late,
@@ -803,6 +913,9 @@ async fn claim_body(view: ClaimView, wide: bool, #[default] review: Option<Strin
     let sections = view! {
         if !unverified {
             typed_vs_document(comparison: compare)
+        }
+        if let Some(check) = bir_check {
+            check_with_bir(claim_id: claim_id, check: check, record: decides)
         }
         if !checks.is_empty() {
             <section class="sx-sub" aria-labelledby="sx-checks">
@@ -2505,7 +2618,8 @@ fn audit_icon(action: &str) -> &'static str {
         "approved" => "verified",
         "rejected" => "cancel",
         "sent_back" => "assignment_return",
-        "activated" | "auto_activated" | "auto_confirmed" => "verified",
+        "activated" | "auto_activated" | "auto_confirmed" | "bir_matched" => "verified",
+        "bir_differs" => "warning",
         "paused" => "pause_circle",
         "resumed" => "play_circle",
         _ => "draft",
@@ -2554,6 +2668,8 @@ fn audit_text(line: &AuditRow, account_id: Uuid) -> String {
         "auto_confirmed" => format!("confirmed the automatic activation of {tin}"),
         "paused" => format!("paused {tin}"),
         "resumed" => format!("resumed {tin}"),
+        "bir_matched" => format!("checked {tin} with the BIR: it matches"),
+        "bir_differs" => format!("checked {tin} with the BIR: it does not match"),
         "tin_check_read" => format!("read the claim on {tin} with the TIN check helper"),
         _ => format!("removed the {file} from {tin}"),
     };
@@ -2568,6 +2684,8 @@ fn audit_text(line: &AuditRow, account_id: Uuid) -> String {
         "paused" => Some(format!("paused their own TIN {tin}")),
         "resumed" => Some(format!("resumed their own TIN {tin}")),
         "revoked" => Some(format!("revoked their own ownership of {tin}")),
+        "bir_matched" => Some(format!("checked their own TIN {tin} with the BIR: it matches")),
+        "bir_differs" => Some(format!("checked their own TIN {tin} with the BIR: it does not match")),
         "tin_check_read" => Some(format!("read their own claim on {tin} with the TIN check helper")),
         "auto_confirmed" => Some(format!("confirmed the automatic activation of their own TIN {tin}")),
         _ => None,

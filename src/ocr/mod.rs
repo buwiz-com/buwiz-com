@@ -334,7 +334,7 @@ pub const PDF_TEXT: &str = "pdf-text";
 
 /// The reading of the claim's TIN ID or 2303 still stored, newest file
 /// first.
-pub async fn for_claim(db: &PgPool, claim_id: Uuid) -> sqlx::Result<Option<Reading>> {
+pub async fn for_claim(db: impl sqlx::PgExecutor<'_>, claim_id: Uuid) -> sqlx::Result<Option<Reading>> {
     sqlx::query_as(
         "SELECT d.kind AS document_kind, r.status, r.engine, r.fields, r.confidence, r.error, r.read_at
          FROM claim_documents d JOIN document_readings r ON r.document_id = d.id

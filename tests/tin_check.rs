@@ -1,0 +1,210 @@
+//! The staff's TIN check helper (docs/accounts.md, "The TIN check helper"):
+//! staff let it in on a page of its own, it reads one waiting claim a call
+//! and nothing else, and its sign-in ends after 15 minutes.
+
+mod common;
+
+use axum::body::Body;
+use axum::http::{Request, header};
+use serde_json::{Value, json};
+use sqlx::PgPool;
+use uuid::Uuid;
+
+use common::Part::{File, Text};
+use common::*;
+
+const CLIENT: &str = "buwiz-tin-check";
+const WAITING: &str = "/api/staff/claims/waiting";
+
+async fn json_of(response: axum::http::Response<Body>) -> (u16, Value) {
+    let status = response.status().as_u16();
+    let text = text(response).await;
+    (status, serde_json::from_str(&text).unwrap_or(json!({ "raw": text })))
+}
+
+async fn post_json(site: &Site, path: &str, body: Value) -> (u16, Value) {
+    let request = Request::post(path)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    json_of(site.send(request).await).await
+}
+
+async fn read(site: &Site, token: &str, path: &str) -> (u16, Value) {
+    json_of(app_get(site, token, path).await).await
+}
+
+/// A helper's token, approved by `staff`.
+async fn helper(db: &PgPool, staff: Uuid) -> String {
+    token(db, staff, CLIENT, "tin_check").await
+}
+
+/// A personal claim sent with its papers and details, waiting.
+async fn send_claim(site: &Site, cookie: &str, account: Uuid, tin: &'static str) -> Uuid {
+    let parts = [
+        ("kind", Text("personal")),
+        ("tin", Text(tin)),
+        ("registered_name", Text("SANTOS, ANA MARIE")),
+        ("tin_id", File("id.png", PNG)),
+        ("selfie", File("me.png", PNG)),
+    ];
+    site.upload("/tins", cookie, &parts).await;
+    let claim = site.newest_claim(account).await;
+    assert_eq!(site.claim_status(claim).await, "pending");
+    claim
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn staff_let_the_helper_in_on_its_own_page(db: PgPool) {
+    let site = Site::new(db);
+    let (_, staff) = site.staff_with_role("support@example.test", "support").await;
+    let (_, ana) = site.person("ana@example.test").await;
+    let (status, started) = post_json(&site, "/auth/device/start", json!({ "client_id": CLIENT })).await;
+    assert_eq!(status, 200, "{started}");
+    assert!(started["verification_uri"].as_str().unwrap().ends_with("/device/tin-check"), "{started}");
+    let form = format!("user_code={}&decision=approve", started["user_code"].as_str().unwrap());
+
+    // Not on the apps' page, and not by anyone who does not review.
+    let response = site.post("/device/decision", &staff, &form).await;
+    assert_eq!(location(&response), "/device?notice=device_invalid");
+    assert_eq!(site.post("/device/tin-check/decision", &ana, &form).await.status(), 404);
+    assert_eq!(site.get("/device/tin-check", &ana).await.status(), 404);
+    let page = text(site.get("/device/tin-check", &staff).await).await;
+    assert!(page.contains("Let the TIN check helper in") && page.contains("support@example.test"), "{page}");
+
+    let response = site.post("/device/tin-check/decision", &staff, &form).await;
+    assert_eq!(location(&response), "/device/tin-check?notice=tin_check_approved");
+    let poll = json!({ "client_id": CLIENT, "device_code": started["device_code"] });
+    let (status, tokens) = post_json(&site, "/auth/device/poll", poll).await;
+    assert_eq!((status, &tokens["scope"], &tokens["expires_in"]), (200, &json!("tin_check"), &json!(900)), "{tokens}");
+    assert!(tokens.get("refresh_token").is_none(), "nothing renews it: {tokens}");
+    let refreshable: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM oauth_refresh_tokens").fetch_one(&site.db).await.unwrap();
+    assert_eq!(refreshable, 0);
+    let token = tokens["access_token"].as_str().unwrap();
+    assert_eq!(read(&site, token, WAITING).await, (200, json!({ "waiting": 0, "claim": null })));
+
+    // An app's code is not approved on the helper's page.
+    let (_, started) = post_json(&site, "/auth/device/start", json!({ "client_id": "buwiz-desktop" })).await;
+    let form = format!("user_code={}&decision=approve", started["user_code"].as_str().unwrap());
+    let response = site.post("/device/tin-check/decision", &staff, &form).await;
+    assert_eq!(location(&response), "/device/tin-check?notice=device_invalid");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_new_sign_in_ends_the_last_one(db: PgPool) {
+    let site = Site::new(db);
+    let (id, staff) = site.staff_with_role("support@example.test", "support").await;
+    let before = helper(&site.db, id).await;
+    let (_, started) = post_json(&site, "/auth/device/start", json!({ "client_id": CLIENT })).await;
+    let form = format!("user_code={}&decision=approve", started["user_code"].as_str().unwrap());
+    site.post("/device/tin-check/decision", &staff, &form).await;
+    let poll = json!({ "client_id": CLIENT, "device_code": started["device_code"] });
+    let (_, tokens) = post_json(&site, "/auth/device/poll", poll).await;
+    assert_eq!(read(&site, &before, WAITING).await.0, 401);
+    assert_eq!(read(&site, tokens["access_token"].as_str().unwrap(), WAITING).await.0, 200);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn the_oldest_waiting_claim_is_given_with_what_the_check_asks(db: PgPool) {
+    let site = Site::new(db);
+    let (staff, _) = site.staff_with_role("support@example.test", "support").await;
+    let (ana, cookie) = site.person("ana@example.test").await;
+    let first = send_claim(&site, &cookie, ana, "123456789").await;
+    let second = add_claim(&site.db, ana, "223456789", "pending").await;
+    add_claim(&site.db, ana, "323456789", "approved").await;
+    site.readings(first).await;
+    sqlx::query(
+        "UPDATE document_readings SET status = 'read', error = NULL, fields = $1
+         WHERE document_id IN (SELECT id FROM claim_documents WHERE claim_id = $2)",
+    )
+    .bind(json!({ "kind": "tin_id", "tin": "123-456-789", "name": "SANTOS ANA MARIE", "trade_name": null,
+                  "birth_date": null, "rdo": null }))
+    .bind(first)
+    .execute(&site.db)
+    .await
+    .unwrap();
+    let token = helper(&site.db, staff).await;
+
+    let (status, answer) = read(&site, &token, WAITING).await;
+    assert_eq!((status, &answer["waiting"]), (200, &json!(2)), "{answer}");
+    let claim = &answer["claim"];
+    assert_eq!(claim["id"], json!(first));
+    assert_eq!((&claim["kind"], &claim["tin"]), (&json!("personal"), &json!("123-456-789-00000")));
+    assert_eq!(claim["registered_name"], json!("SANTOS, ANA MARIE"));
+    assert_eq!(claim["test_account"], json!(false));
+    for field in ["first_name", "middle_name", "no_middle_name", "last_name", "name_suffix", "gender", "birth_date"] {
+        assert!(!claim["person"][field].is_null(), "{field}: {claim}");
+    }
+    assert_eq!(
+        claim["read"],
+        json!({ "document": "tin_id", "tin": "123-456-789", "name": "SANTOS ANA MARIE", "birth_date": null })
+    );
+    assert!(claim["page"].as_str().unwrap().ends_with(&format!("/staff/claims/{first}")), "{claim}");
+
+    // The next one: a business, without a person or a reading.
+    let (_, answer) = read(&site, &token, &format!("{WAITING}?after={first}")).await;
+    let claim = &answer["claim"];
+    assert_eq!((&claim["id"], &claim["kind"]), (&json!(second), &json!("business")));
+    assert!(claim["person"].is_null() && claim["read"].is_null(), "{claim}");
+    let (_, answer) = read(&site, &token, &format!("{WAITING}?after={second}")).await;
+    assert_eq!(answer, json!({ "waiting": 2, "claim": null }));
+
+    // One line for each claim given out, under who let the helper in; the
+    // claims are as they were.
+    let lines: Vec<_> = claim_audit_lines(&site.db, ana)
+        .await
+        .into_iter()
+        .filter(|line| line.0 == "tin_check_read")
+        .map(|line| (line.1, line.2, line.3))
+        .collect();
+    let line = ("pending".to_owned(), "support@example.test".to_owned(), "app".to_owned());
+    assert_eq!(lines, [line.clone(), line]);
+    for claim in [first, second] {
+        assert_eq!(site.claim_status(claim).await, "pending");
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn the_helper_reads_only_that_and_only_while_its_person_is_staff(db: PgPool) {
+    let site = Site::new(db);
+    let (staff, _) = site.staff_with_role("support@example.test", "support").await;
+    let (ana, _) = site.person("ana@example.test").await;
+    let claim = add_claim(&site.db, ana, "123456789", "pending").await;
+    let token = helper(&site.db, staff).await;
+    for path in ["/me", "/api/tax-profiles?include=all", "/api/devices", "/api/submissions"] {
+        let (status, answer) = read(&site, &token, path).await;
+        assert_eq!((status, &answer["error"]["code"]), (403, &json!("insufficient_scope")), "{path}: {answer}");
+    }
+
+    // No other sign-in reads it, a staff member's own app included, nor a
+    // helper let in by somebody who is not staff.
+    let app = app_token(&site.db, staff).await;
+    assert_eq!(read(&site, &app, WAITING).await.1["error"]["code"], json!("insufficient_scope"));
+    let not_staff = helper(&site.db, ana).await;
+    assert_eq!(read(&site, &not_staff, WAITING).await.1["error"]["code"], json!("not_staff"));
+    assert_eq!(json_of(site.get(WAITING, "").await).await.0, 401);
+
+    assert_eq!(read(&site, &token, WAITING).await.1["claim"]["id"], json!(claim));
+    sqlx::query("UPDATE accounts SET role = NULL WHERE id = $1").bind(staff).execute(&site.db).await.unwrap();
+    assert_eq!(read(&site, &token, WAITING).await.1["error"]["code"], json!("not_staff"));
+    assert_eq!(claim_audit_lines(&site.db, ana).await.len(), 1, "a refused read gives nothing out");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn the_helpers_codes_are_limited(db: PgPool) {
+    let site = Site::new(db);
+    sqlx::query(
+        "INSERT INTO device_authorizations (client_id, device_code_hash, user_code, interval_seconds, expires_at)
+         SELECT $1, decode(md5(n::text), 'hex'), 'CODE-' || n, 5, now() + interval '15 minutes'
+         FROM generate_series(1, 60) n",
+    )
+    .bind(CLIENT)
+    .execute(&site.db)
+    .await
+    .unwrap();
+    let (status, answer) = post_json(&site, "/auth/device/start", json!({ "client_id": CLIENT })).await;
+    assert_eq!((status, &answer["error"]), (429, &json!("too_many_requests")), "{answer}");
+    let (status, _) = post_json(&site, "/auth/device/start", json!({ "client_id": "buwiz-desktop" })).await;
+    assert_eq!(status, 200, "the apps' own sign-in is not held back by it");
+}

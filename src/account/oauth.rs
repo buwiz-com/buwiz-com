@@ -25,7 +25,14 @@ pub const CLIENTS: &[(&str, &str, &str)] = &[
     ("buwiz-desktop", "Buwiz Forms", SCOPE_APP),
     ("buwiz-ebirforms", "Buwiz Forms in Buwiz Bot", SCOPE_APP),
     ("buwiz-books", "Buwiz Books", SCOPE_BOOKS),
+    (TIN_CHECK_CLIENT, "TIN check helper", SCOPE_TIN_CHECK),
 ];
+
+/// The staff's helper for checking a waiting TIN with the BIR
+/// ([`crate::account::tin_check`]). Staff approve it on a page of its own.
+pub const TIN_CHECK_CLIENT: &str = "buwiz-tin-check";
+/// How many codes the helper may be given in an hour, everyone together.
+const TIN_CHECK_CODES_PER_HOUR: i64 = 60;
 
 const DEVICE_TTL: Duration = Duration::minutes(15);
 const DEVICE_INTERVAL: i32 = 5;
@@ -89,9 +96,14 @@ pub struct DeviceStart {
 /// `POST /auth/device/start` (also `/oauth/device/code`).
 pub async fn device_start(
     State(state): State<AppState>,
+    headers: http::HeaderMap,
     Json(request): Json<DeviceStart>,
 ) -> Result<Json<Value>, OAuthFailure> {
     known_client(&request.client_id)?;
+    let tin_check = request.client_id == TIN_CHECK_CLIENT;
+    if tin_check {
+        tin_check_code_allowed(&state, &headers).await?;
+    }
     if request.install_id.as_deref().is_some_and(|id| !crate::account::app_sign_in::is_install_id(id)) {
         return Err(OAuthError::new(
             "bad_install_id",
@@ -118,7 +130,8 @@ pub async fn device_start(
     // so a link sent by someone else cannot be approved with one click.
     // `verification_uri_complete` stays, without the code, for clients
     // that expect it.
-    let verification_uri = format!("{}/device", state.config.account_origin);
+    let page = if tin_check { crate::account::tin_check::APPROVE_PAGE } else { "/device" };
+    let verification_uri = format!("{}{page}", state.config.account_origin);
     Ok(Json(json!({
         "device_code": device_code,
         "user_code": user_code,
@@ -127,6 +140,27 @@ pub async fn device_start(
         "expires_in": DEVICE_TTL.whole_seconds(),
         "interval": DEVICE_INTERVAL,
     })))
+}
+
+/// The TIN check helper's codes have limits of their own: its network's hour,
+/// counted with the apps' tries at a sign-in, and
+/// [`TIN_CHECK_CODES_PER_HOUR`]. `429` past either.
+async fn tin_check_code_allowed(state: &AppState, headers: &http::HeaderMap) -> Result<(), OAuthFailure> {
+    let too_many = || OAuthError {
+        status: http::StatusCode::TOO_MANY_REQUESTS,
+        error: "too_many_requests",
+        description: "too many sign-in codes were asked for; try again in an hour",
+    };
+    if state.sign_in_guard.count_app_attempt(headers).is_err() {
+        return Err(too_many().into());
+    }
+    let given: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM device_authorizations WHERE client_id = $1 AND created_at > now() - interval '1 hour'",
+    )
+    .bind(TIN_CHECK_CLIENT)
+    .fetch_one(&state.db)
+    .await?;
+    if given >= TIN_CHECK_CODES_PER_HOUR { Err(too_many().into()) } else { Ok(()) }
 }
 
 #[derive(Deserialize)]
@@ -229,6 +263,17 @@ async fn redeem_device_code(
             }
             let from = GrantFrom { install_id: row.install_id.as_deref(), platform: None };
             let scope = client_scope(client_id);
+            if scope == SCOPE_TIN_CHECK {
+                // One at a time: a new one ends the last.
+                sqlx::query(
+                    "UPDATE oauth_grants SET revoked_at = now(), revoke_reason = 'replaced'
+                     WHERE account_id = $1 AND scope = $2 AND revoked_at IS NULL",
+                )
+                .bind(account_id)
+                .bind(scope)
+                .execute(&mut *tx)
+                .await?;
+            }
             let (grant_id, tokens) = issue_grant_with_id(&mut tx, account_id, client_id, scope, from).await?;
             let app = match (scope, row.install_id.as_deref()) {
                 (SCOPE_APP, Some(install_id)) => Some(crate::account::agents::SignedInApp {
@@ -297,11 +342,14 @@ pub enum DeviceDecided {
 /// The person on the account site approves or declines a code. The account
 /// is locked and checked at the moment of writing, so a ban that commits
 /// meanwhile wins (and a ban after this ends the sign-in it approved).
+/// `tin_check` says which page asks: a code of the TIN check helper is
+/// decided on its own page only, and every other code on `/device` only.
 pub async fn decide_device(
     db: &PgPool,
     user_code: &str,
     account_id: Uuid,
     approve: bool,
+    tin_check: bool,
 ) -> sqlx::Result<DeviceDecided> {
     let mut tx = db.begin().await?;
     if banned_now(&mut tx, account_id).await? {
@@ -310,11 +358,14 @@ pub async fn decide_device(
     let decision = if approve { "approved" } else { "denied" };
     let updated = sqlx::query(
         "UPDATE device_authorizations SET decision = $1, account_id = $2
-         WHERE user_code = $3 AND decision IS NULL AND consumed_at IS NULL AND expires_at > now()",
+         WHERE user_code = $3 AND decision IS NULL AND consumed_at IS NULL AND expires_at > now()
+           AND (client_id = $4) = $5",
     )
     .bind(decision)
     .bind(account_id)
     .bind(user_code)
+    .bind(TIN_CHECK_CLIENT)
+    .bind(tin_check)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -337,13 +388,18 @@ pub const SCOPE_APP: &str = "app";
 pub const SCOPE_MCP: &str = "mcp";
 /// Buwiz Books: reads profiles by opaque id; never files or sees TINs.
 pub const SCOPE_BOOKS: &str = "books";
+/// The staff's TIN check helper: reads one waiting claim a call
+/// ([`crate::account::tin_check`]) and nothing else, for 15 minutes.
+pub const SCOPE_TIN_CHECK: &str = "tin_check";
 
 #[derive(Serialize)]
 pub struct TokenResponse {
     access_token: String,
     token_type: &'static str,
     expires_in: i64,
-    refresh_token: String,
+    /// None for the TIN check helper, whose sign-in ends with its token.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    refresh_token: Option<String>,
     scope: String,
 }
 
@@ -397,19 +453,21 @@ async fn issue_tokens(
 ) -> sqlx::Result<TokenResponse> {
     let now = OffsetDateTime::now_utc();
     let access_token = crypto::new_token("bwa_");
-    let refresh_token = crypto::new_token("bwr_");
+    let refresh_token = (scope != SCOPE_TIN_CHECK).then(|| crypto::new_token("bwr_"));
     sqlx::query("INSERT INTO oauth_access_tokens (grant_id, token_hash, expires_at) VALUES ($1, $2, $3)")
         .bind(grant_id)
         .bind(crypto::hash(&access_token))
         .bind(now + ACCESS_TTL)
         .execute(&mut **tx)
         .await?;
-    sqlx::query("INSERT INTO oauth_refresh_tokens (grant_id, token_hash, expires_at) VALUES ($1, $2, $3)")
-        .bind(grant_id)
-        .bind(crypto::hash(&refresh_token))
-        .bind(now + REFRESH_TTL)
-        .execute(&mut **tx)
-        .await?;
+    if let Some(refresh_token) = &refresh_token {
+        sqlx::query("INSERT INTO oauth_refresh_tokens (grant_id, token_hash, expires_at) VALUES ($1, $2, $3)")
+            .bind(grant_id)
+            .bind(crypto::hash(refresh_token))
+            .bind(now + REFRESH_TTL)
+            .execute(&mut **tx)
+            .await?;
+    }
     Ok(TokenResponse {
         access_token,
         token_type: "Bearer",
@@ -613,12 +671,19 @@ impl FromRequestParts<AppState> for Bearer {
         if banned {
             return Err(ApiError::forbidden("account_banned", BANNED_MESSAGE));
         }
+        // Its one read takes the token itself (`tin_check::waiting`).
+        if bearer.scope == SCOPE_TIN_CHECK {
+            return Err(ApiError::forbidden(
+                "insufficient_scope",
+                "This sign-in only reads the TINs waiting for review.",
+            ));
+        }
         Ok(bearer)
     }
 }
 
-/// The bearer of a valid token, banned or not: only for `POST
-/// /api/auth/logout`.
+/// The bearer of a valid token, banned or not, of any scope: only for
+/// signing out, and for the TIN check helper's read, which checks both.
 pub struct SigningOut {
     pub bearer: Bearer,
     pub banned: bool,

@@ -210,6 +210,7 @@ pub fn router(state: AppState, pages: topcoat::router::Router) -> Router {
         .route("/api/submissions/{id}/relay", starts_send(&state, get(submissions::relay)))
         .route("/.well-known/jwks.json", get(submissions::jwks))
         // Submission v2: device keys, tickets, sealed returns.
+        .route("/api/staff/claims/waiting", get(crate::account::tin_check::waiting))
         .route("/api/devices", post(devices::register).get(devices::list))
         .route("/api/devices/{id}/revoke", post(devices::revoke_api))
         .route("/api/sign-ins/{grant_id}/sign-out", post(devices::sign_out_api))
@@ -246,6 +247,7 @@ pub fn router(state: AppState, pages: topcoat::router::Router) -> Router {
         .route("/delete/code", post(deletion_code))
         .route("/delete/confirm", post(delete_account))
         .route("/device/decision", post(device_decision))
+        .route("/device/tin-check/decision", post(tin_check_decision))
         .route("/account", get(moved_to_tins))
         .route("/tins/claims", post(submit_claim).layer(DefaultBodyLimit::max(CLAIM_BODY_LIMIT)))
         .route("/tins/claims/{claim_id}/withdraw", post(withdraw_claim))
@@ -1335,7 +1337,7 @@ async fn device_decision(
         return see_other(link("/device", Some(Notice::DeviceInvalid), &[]));
     };
     let approve = form.decision == "approve";
-    match oauth::decide_device(&state.db, &user_code, account.id, approve).await {
+    match oauth::decide_device(&state.db, &user_code, account.id, approve, false).await {
         Ok(oauth::DeviceDecided::Done) => {
             let notice = if approve { Notice::DeviceApproved } else { Notice::DeviceDenied };
             see_other(link("/device", Some(notice), &[]))
@@ -1344,6 +1346,34 @@ async fn device_decision(
         Ok(oauth::DeviceDecided::Banned) => see_other(link("/device", Some(Notice::AccountBanned), &[])),
         Err(error) => internal(error),
     }
+}
+
+/// Staff approve or decline the TIN check helper's code.
+async fn tin_check_decision(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Form(form): Form<DeviceDecision>,
+) -> Response {
+    if let Err(refused) = same_origin(&state, &headers) {
+        return refused;
+    }
+    let page = crate::account::tin_check::APPROVE_PAGE;
+    let staff = match require_staff(&state, &headers, page, Power::Review).await {
+        Ok(staff) => staff,
+        Err(response) => return response,
+    };
+    let Some(user_code) = oauth::normalize_user_code(&form.user_code) else {
+        return see_other(link(page, Some(Notice::DeviceInvalid), &[]));
+    };
+    let approve = form.decision == "approve";
+    let notice = match oauth::decide_device(&state.db, &user_code, staff.account.id, approve, true).await {
+        Ok(oauth::DeviceDecided::Done) if approve => Notice::TinCheckApproved,
+        Ok(oauth::DeviceDecided::Done) => Notice::DeviceDenied,
+        Ok(oauth::DeviceDecided::Gone) => Notice::DeviceInvalid,
+        Ok(oauth::DeviceDecided::Banned) => Notice::AccountBanned,
+        Err(error) => return internal(error),
+    };
+    see_other(link(page, Some(notice), &[]))
 }
 
 #[derive(Deserialize)]

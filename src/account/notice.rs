@@ -57,6 +57,7 @@ notices! {
     SignInFirst = "sign_in_first" => info "Sign in to continue.",
     DeviceInvalid = "device_invalid" => error "That code is wrong or has expired. Start the sign-in again in the app.",
     DeviceApproved = "device_approved" => info "Done. Go back to the app; it is signing you in.",
+    TinCheckApproved = "tin_check_approved" => info "Done. Go back to the helper; it can read the waiting TINs for 15 minutes.",
     DeviceDenied = "device_denied" => info "Sign-in declined. The app was not signed in.",
     DeviceRevoked = "device_revoked" => info "Device removed. It can no longer send returns; sign in again on it to use it.",
     TinDigits = "tin_digits" => error "The TIN must have 9 digits.",

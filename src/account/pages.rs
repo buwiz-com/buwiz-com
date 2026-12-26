@@ -719,6 +719,52 @@ async fn device_page(cx: &Cx) -> Result<impl View> {
     })
 }
 
+/// Staff let the TIN check helper read the claims waiting for review
+/// ([`crate::account::tin_check`]): a page of its own, so nobody approves the
+/// helper while thinking of an app. Not found for anyone who does not review.
+#[page("/device/tin-check")]
+async fn tin_check_page(cx: &Cx) -> Result<impl View> {
+    let account = signed_in(cx).await?;
+    let staff = roles::staff(&state(cx).db, &state(cx).config, &account).await.map_err(fail)?;
+    if !staff.is_some_and(|staff| staff.can(Power::Review)) {
+        return Err(topcoat::router::error::not_found().into());
+    }
+    let shown = notice(cx);
+    let finished = matches!(shown, Some(Notice::TinCheckApproved | Notice::DeviceDenied));
+    Ok(view! {
+        <main class="home auth">
+            <section class="auth-card">
+                auth_brand()
+                <span class="auth-badge">icon(name: "shield_person")</span>
+                <h1>"Let the TIN check helper in"</h1>
+                auth_notice(notice: shown)
+                if !finished {
+                    <p class="auth-lead">"Type the code the helper shows you. For 15 minutes it can read the TINs waiting for review, one at a time, with the person's details."</p>
+                    <form class="auth-form" method="post" action="/device/tin-check/decision">
+                        <label class="auth-label" for="user_code">"Code shown by the helper"</label>
+                        <input
+                            id="user_code"
+                            class="auth-code auth-code-letters"
+                            type="text"
+                            name="user_code"
+                            placeholder="ABCD-EFGH"
+                            autocomplete="off"
+                            required=(true)
+                            autofocus=(true)
+                        >
+                        <p class="auth-hint">icon(name: "shield_person") "Approve only if you started the helper yourself, on your own computer. Never type a code someone sent you. The history names you, " (account.email) ", for every TIN it reads."</p>
+                        <div class="auth-actions">
+                            <button class="btn btn-solid" type="submit" name="decision" value="approve">icon(name: "check") "Approve"</button>
+                            <button class="btn btn-ghost" type="submit" name="decision" value="deny">"Decline"</button>
+                        </div>
+                    </form>
+                }
+            </section>
+            <p class="auth-foot"><a href="/staff/queue">"Back to the queue"</a></p>
+        </main>
+    })
+}
+
 /// An AI agent asks to read the account (OAuth consent), or a Buwiz Forms
 /// app asks to sign in ("Sign in with Buwiz", [`app_authorize`]).
 #[page("/oauth/authorize")]

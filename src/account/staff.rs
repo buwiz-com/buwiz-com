@@ -376,8 +376,8 @@ pub struct Activity {
 /// acting on their own TIN as staff still counts) or accounts (the
 /// `deleted` line of an account its owner deleted, a PIN reset from the
 /// app); and every TIN the BIR app added (source `app` on a claim line), a
-/// JSON call any app signed in can make. Admins only read it (the
-/// Overview).
+/// JSON call any app signed in can make. What the TIN check helper read
+/// is in the account's history only. Admins only read it (the Overview).
 ///
 /// Bounded: each audit table gives its newest `limit` lines by
 /// `created_at` alone, the two are merged and cut to `limit`, and only
@@ -399,7 +399,7 @@ pub async fn recent_activity(db: &PgPool, limit: i64) -> sqlx::Result<Vec<Activi
                      AND (l.actor_id <> l.account_id
                           OR l.action IN ('approved', 'rejected', 'sent_back', 'activated', 'paused', 'resumed',
                                           'revoked', 'auto_confirmed')))
-                 OR l.source = 'app'
+                 OR (l.source = 'app' AND l.action <> 'tin_check_read')
               ORDER BY l.created_at DESC LIMIT $1)
              UNION ALL
              (SELECT 'account', l.action, NULL, l.old_value, l.new_value, l.account_id, l.actor_email, l.source,

@@ -1486,6 +1486,19 @@ async fn audit(
     Ok(())
 }
 
+/// The line for a waiting claim given to the staff's TIN check helper
+/// ([`crate::account::tin_check`]), under the staff member who let it in.
+pub(crate) async fn audit_tin_check(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    claim_id: Uuid,
+    actor: &Account,
+) -> sqlx::Result<()> {
+    match lock_claim(tx, claim_id).await? {
+        Some(claim) => audit(tx, &claim, actor, "tin_check_read", None, None, "app").await,
+        None => Ok(()),
+    }
+}
+
 /// Deletes a claim that never became an active TIN: its row, its document
 /// rows and their stored objects. Only the audit line is left.
 pub async fn delete(

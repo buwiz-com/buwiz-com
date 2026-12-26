@@ -626,6 +626,15 @@ pub async fn upkeep(db: &PgPool) -> sqlx::Result<()> {
             .execute(db)
             .await?;
     }
+    // The TIN check helper's sign-in is over with its token, which lasts 15
+    // minutes: the lists of sign-ins say so.
+    sqlx::query(
+        "UPDATE oauth_grants SET revoked_at = now(), revoke_reason = 'expired'
+         WHERE scope = $1 AND revoked_at IS NULL AND created_at < now() - interval '1 hour'",
+    )
+    .bind(crate::account::oauth::SCOPE_TIN_CHECK)
+    .execute(db)
+    .await?;
     for table in ["app_sign_in_alerts", "new_device_mails"] {
         sqlx::query(&format!("DELETE FROM {table} WHERE sent_at < now() - make_interval(days => $1)"))
             .bind(SIGN_IN_RECORDS_DAYS)

@@ -418,6 +418,15 @@ def ensure_file_slot_available(files: list[dict[str, Any]], entry: dict[str, Any
             )
 
 
+def replace_file_slot(files: list[dict[str, Any]], entry: dict[str, Any]) -> list[dict[str, Any]]:
+    """`files` with `entry` in the place of the one file of its platform, kind and arch."""
+    if any(existing["file"] == entry["file"] for existing in files):
+        raise PublishError(f"refusing to replace {entry['file']} with a file of the same name")
+    if not any(file_slot(existing) == file_slot(entry) for existing in files):
+        raise PublishError("nothing to replace: the version has no " + "/".join(file_slot(entry)) + " file")
+    return [entry if file_slot(existing) == file_slot(entry) else existing for existing in files]
+
+
 def stored_manifest_files(data: bytes, key: str) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
     """The stored manifest's file entries, or a refusal when they are not usable."""
     try:
@@ -482,9 +491,12 @@ def publish_downloads(
     dry_run: bool = False,
     require: str = "",
     extra_file: str = "",
+    replace_in_latest: bool = False,
 ) -> dict[str, Any]:
     version = validate_tag(tag)
     extra = parse_extra_file(extra_file)
+    if replace_in_latest and not (extra and make_latest):
+        raise PublishError("--replace-in-latest needs --extra-file and --make-latest")
     try:
         endpoint = require_r2_environment()
     except PublishError:
@@ -524,6 +536,8 @@ def publish_downloads(
             if stored_bytes is not None:
                 stored_files, stored_by_file = stored_manifest_files(stored_bytes, manifest_key)
         already_published = stored_bytes is not None
+        if replace_in_latest and not already_published:
+            raise PublishError(f"--replace-in-latest needs the stored manifest of v{version}")
         if already_published:
             for installer in selected:
                 name = installer["file"]
@@ -534,6 +548,7 @@ def publish_downloads(
 
         checksums = load_release_checksums(tag, repo, assets, root / "checksums")
         files: list[dict[str, Any]] = list(stored_files)
+        latest_files = None
         local_files: list[dict[str, Any]] = []
         for installer in selected:
             name = installer["file"]
@@ -578,7 +593,10 @@ def publish_downloads(
             if "version" in extra:
                 extra_entry["version"] = extra["version"]
             stored_entry = stored_by_file.get(extra["file"])
-            if stored_entry is None:
+            if replace_in_latest:
+                # The version's own manifest keeps its file; only latest.json names this one.
+                latest_files = replace_file_slot(files, extra_entry)
+            elif stored_entry is None:
                 ensure_file_slot_available(files, extra_entry)
                 files.append(extra_entry)
             elif not json_identical(extra_entry, stored_entry):
@@ -595,6 +613,12 @@ def publish_downloads(
         manifest_path = root / "manifest.json"
         manifest_bytes = (json.dumps(manifest, indent=2) + "\n").encode("utf-8")
         manifest_path.write_bytes(manifest_bytes)
+        latest_path = manifest_path
+        latest_bytes = manifest_bytes
+        if latest_files is not None:
+            latest_path = root / "latest.json"
+            latest_bytes = (json.dumps({**manifest, "files": latest_files}, indent=2) + "\n").encode("utf-8")
+            latest_path.write_bytes(latest_bytes)
         upload_plan: list[dict[str, Any]] = []
         for item in local_files:
             entry = item["entry"]
@@ -627,6 +651,8 @@ def publish_downloads(
             "uploaded_keys": [],
             "skipped_keys": [],
         }
+        if latest_files is not None:
+            result["latest_manifest"] = json.loads(latest_bytes)
         if dry_run:
             result["stored_manifest_read"] = endpoint is not None
             if endpoint is None:
@@ -676,9 +702,9 @@ def publish_downloads(
             put_object(
                 endpoint,
                 "ebirforms/latest.json",
-                manifest_path,
+                latest_path,
                 "application/json",
-                hashlib.sha256(manifest_bytes).hexdigest(),
+                hashlib.sha256(latest_bytes).hexdigest(),
                 cache_control="max-age=60",
             )
             result["uploaded_keys"].append("ebirforms/latest.json")
@@ -698,15 +724,30 @@ def main(argv: list[str] | None = None) -> int:
         help="JSON object: one extra file for the version's folder, copied from a named release asset "
         "(keys repo, tag, asset, file, platform, arch, kind, size, sha256, optional version)",
     )
+    parser.add_argument(
+        "--replace-in-latest",
+        action="store_true",
+        help="latest.json names the extra file in place of the version's file of the same platform, kind and arch; "
+        "the version's manifest and its files stay as they are",
+    )
     args = parser.parse_args(argv)
     try:
         result = publish_downloads(
-            args.tag, args.repo, make_latest=args.make_latest, dry_run=args.dry_run, require=args.require, extra_file=args.extra_file
+            args.tag,
+            args.repo,
+            make_latest=args.make_latest,
+            dry_run=args.dry_run,
+            require=args.require,
+            extra_file=args.extra_file,
+            replace_in_latest=args.replace_in_latest,
         )
     except PublishError as error:
         print(str(error), file=sys.stderr)
         return 1
     print(json.dumps(result["manifest"], indent=2))
+    if "latest_manifest" in result:
+        print("latest.json:")
+        print(json.dumps(result["latest_manifest"], indent=2))
     print("planned keys:")
     for key in result["planned_keys"]:
         print(key)

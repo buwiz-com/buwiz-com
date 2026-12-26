@@ -998,7 +998,8 @@ Answer `201`:
 - The phone sees the masked TIN and the kinds the link was made for —
   never a name, never a stored paper. It can add or retake those kinds
   only; it cannot remove or download anything. Its pages carry
-  `Referrer-Policy: no-referrer`, `Cache-Control: no-store` and
+  `Referrer-Policy: strict-origin` (a post names its origin, and no
+  referrer holds the token), `Cache-Control: no-store` and
   `X-Robots-Tag: noindex`; every post checks the same origin. Per-network
   limits on `/handoff/` stand besides the per-sign-in one: 30 opens and
   60 posts in 10 minutes, and past them the same dead-link page answers —

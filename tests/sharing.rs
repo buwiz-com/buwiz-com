@@ -961,6 +961,24 @@ async fn put_owner_details(site: &Site, bob: Uuid, owner_row: Uuid) {
     assert_eq!(response.status().as_u16(), 200, "{}", text(response).await);
 }
 
+/// The owner's gender stays the owner's; the name in parts goes along.
+#[sqlx::test(migrations = "./migrations")]
+async fn owner_details_leave_the_gender_out(db: PgPool) {
+    let site = Site::new(db);
+    let (ana, bob, ana_row, owner_row) = sharing_accounts(&site, "000222029").await;
+    let bob_token = app_token(&site.db, bob).await;
+    let details = json!({ "taxpayer_type": "individual", "first_name": "Juan", "gender": "male" });
+    let path = format!("/api/tax-profiles/{owner_row}/details");
+    let body = json!({ "version": 0, "details": details });
+    assert_eq!(api_json(api(&site, &bob_token, "PUT", &path, Some(body)).await).await.0, 200);
+    ask_and_answer(&site, ana, bob, ana_row, "view").await;
+    let ana_token = app_token(&site.db, ana).await;
+    let (status, body) = owner_details(&site, &ana_token, ana_row).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["details"]["first_name"], "Juan", "{body}");
+    assert!(body["details"].get("gender").is_none(), "{body}");
+}
+
 async fn owner_details(site: &Site, token: &str, row: Uuid) -> (u16, Value) {
     api_json(api(site, token, "GET", &format!("/api/tax-profiles/{row}/owner-details"), None).await).await
 }

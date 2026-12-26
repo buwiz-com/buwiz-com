@@ -25,6 +25,15 @@ use zeroize::Zeroizing;
 pub const ORIGIN: &str = "http://localhost:3008";
 pub const STAFF: &str = "staff@example.test";
 pub const PNG: &[u8] = b"\x89PNG\r\n\x1a\nphoto";
+/// The details of the person behind a personal TIN, as the forms send them.
+pub const PERSON: [(&str, &str); 6] = [
+    ("first_name", "Ana Marie"),
+    ("middle_name", "Reyes"),
+    ("last_name", "Santos"),
+    ("name_suffix", "none"),
+    ("gender", "female"),
+    ("birth_date", "1990-01-15"),
+];
 pub const PDF: &[u8] = b"%PDF-1.7\nscan";
 /// Nothing listens on the discard port: the downloads bucket is unreachable,
 /// so nothing is released.
@@ -304,7 +313,21 @@ impl Site {
         self.send(request).await
     }
 
+    /// Posts a form with files. A claim's form that names no part of the
+    /// person gets [`PERSON`], as the site asks for it on a personal TIN;
+    /// [`Site::upload_as_is`] adds nothing.
     pub async fn upload(&self, path: &str, cookie: &str, parts: &[(&str, Part)]) -> Response {
+        let typed = parts.iter().any(|(name, _)| PERSON.iter().any(|(field, _)| field == name));
+        let claim_form = path.starts_with("/tins/claims") && !path.ends_with("/replace");
+        if typed || !claim_form {
+            return self.upload_as_is(path, cookie, parts).await;
+        }
+        let person = PERSON.iter().map(|(name, value)| (*name, Part::Text(value)));
+        let all: Vec<(&str, Part)> = parts.iter().map(|(name, part)| (*name, *part)).chain(person).collect();
+        self.upload_as_is(path, cookie, &all).await
+    }
+
+    pub async fn upload_as_is(&self, path: &str, cookie: &str, parts: &[(&str, Part)]) -> Response {
         let boundary = "buwiz-test-boundary";
         let mut body = Vec::new();
         for (name, part) in parts {
@@ -499,6 +522,7 @@ pub const APP_AGENT: &str = "buwiz-forms/1.0.3 (macos)";
 /// The shared secret of a test site's push (`TIN_PUSH_SECRET`).
 pub const PUSH_SECRET: &str = "a test push secret, 32 characters long at least";
 
+#[derive(Clone, Copy)]
 pub enum Part {
     Text(&'static str),
     File(&'static str, &'static [u8]),

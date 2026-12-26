@@ -66,6 +66,8 @@ notices! {
     KindMissing = "kind_missing" => error "Choose whether this is a personal or a business TIN.",
     NameMissing = "name_missing" => error "Enter the registered name exactly as it appears on your document.",
     NameTooLong = "name_too_long" => error "That name is too long: it can have at most 200 bytes, so fewer than 200 letters when it has accents like ñ.",
+    PersonMissing = "person_details_missing" => error "Fill in the first, middle and last name, the suffix, the gender and the birth date. If there is no middle name, tick that box.",
+    PersonNotAsked = "person_not_asked" => error "These details are only for a personal TIN.",
     Need2303 = "need_2303" => error "Attach a scan or photo of your BIR Form 2303.",
     NeedId = "need_id" => error "Attach a scan or photo of a government ID.",
     NeedTinId = "need_tin_id" => error "Attach a photo of your TIN ID, or the digital TIN ID file from ORUS.",

@@ -283,8 +283,13 @@ on the device until the person asks to activate it.
 { "kind": "personal" | "business",
   "tin": "123-456-789-00000",
   "registered_name": "Dela Cruz Juan",
-  "trade_name": "optional, for either kind, may be omitted or empty" }
+  "trade_name": "optional, for either kind, may be omitted or empty",
+  "person": { "first_name": "Juan", "middle_name": "Reyes", "last_name": "Dela Cruz",
+              "name_suffix": "none", "gender": "male", "birth_date": "1990-01-15" } }
 ```
+
+`person` is optional and for a personal TIN only: the details of
+[section 8.1](#81-read-one-row), whole or left out.
 
 `tin` follows the site's rules: 9 digits for the head office (branch
 `00000`), 14 with the branch (12, with a 3-digit branch, too); dashes and
@@ -305,6 +310,8 @@ reason "added from the app").
 | 400 | `name_missing` | No `registered_name` (empty after trimming) |
 | 400 | `name_too_long` | `registered_name` or `trade_name` over 200 bytes after trimming |
 | 400 | `test_tin` | A reserved root (`000-000-000`, `111-111-114`): staff add test TINs |
+| 400 | `bad_field` | A part of `person` is missing or wrong; the answer has a top-level `field` |
+| 400 | `person_not_asked` | `person` on a business TIN |
 | 409 | `tin_already_active` | This account already has it active |
 | 409 | `tin_already_added` | This account already has it as not verified |
 | 409 | `claim_already_pending` | This account already has it in review or sent back |
@@ -864,7 +871,11 @@ plus a `verification` object:
     ],
     "fix": {"reasons": [{"code": "blurry", "label": "Blurry photo",
                          "message": "A photo is too blurry to read."}],
-            "note": "Retake it in daylight."}
+            "note": "Retake it in daylight."},
+    "person": {"first_name": "Ana Marie", "middle_name": "Reyes",
+               "no_middle_name": false, "last_name": "Santos",
+               "name_suffix": "none", "gender": "female",
+               "birth_date": "1990-01-15"}
   }
 }}
 ```
@@ -881,8 +892,17 @@ plus a `verification` object:
   sees them, though it cannot add one.
 - `fix` is null unless the row is `needs_fix`; then the reason codes are
   `blurry`, `name_mismatch`, `wrong_document`, `tin_mismatch`,
-  `authority_missing`, each with the label and message staff picked, and
+  `authority_missing`, `person_details_missing`, each with the label and message staff picked, and
   `note` their own words (may be empty).
+- `person` is what the claim carries about the person behind a personal
+  TIN, or null: none was sent, it is a business TIN, or the claim was
+  decided (the details go with the papers).
+  - `first_name`, `last_name`: up to 200 bytes each. `middle_name` the
+    same, or `no_middle_name` `true`: one of the two, never both.
+  - `name_suffix`: `none`, `jr`, `sr`, `i`, `ii` or `iii`.
+  - `gender`: `male` or `female`. `birth_date`: `YYYY-MM-DD`.
+  - It is apart from the synced details of section 9: sending one never
+    changes the other.
 - A row that ended answers too, as `rejected`, `withdrawn`, `removed` or
   `revoked` (`can_send` false, `next` `wait`).
 - Reads count toward the TIN list's limit per sign-in: 120 in 10 minutes.
@@ -955,6 +975,10 @@ back for `name_mismatch` or `tin_mismatch`).
   changed: `409 fix_needs_change`. Sent back for `blurry` or
   `wrong_document`, a paper must have been added or replaced since: a
   name alone answers `409 fix_needs_change` too, with its own message.
+- `person` in the body replaces the claim's (section 8.1), whole or left
+  out; a different one counts as a change on a `needs_fix` row. Sent back
+  for `person_details_missing`, a row that has none answers `409
+  person_details_missing` until one is sent.
 - Names: a name left out of the body is unchanged; `trade_name` null or
   empty means none (the same rule S2's details keep).
 - On a `pending` row: `409 claim_already_pending`; on any other status
@@ -1039,11 +1063,12 @@ works on the row it makes.
 ### 8.7 The error codes
 
 `400`: `bad_request`, `bad_tin`, `name_missing`, `name_too_long`,
-`test_tin`, `wrong_documents`, `file_type`. `403`: `insufficient_scope`,
+`test_tin`, `wrong_documents`, `file_type`, `bad_field`,
+`person_not_asked`. `403`: `insufficient_scope`,
 `account_practice`, `account_banned`. `404`: `not_found` (any id or kind
 not the caller's own). `409`: `tin_already_active`, `tin_already_added`,
 `claim_already_pending`, `too_many_unverified`, `files_locked`,
-`file_required`, `fix_needs_change`, `need_tin_id`, `need_selfie`,
+`file_required`, `fix_needs_change`, `person_details_missing`, `need_tin_id`, `need_selfie`,
 `need_2303`, `need_id`, `claim_not_deletable`. `413`: `file_too_big`
 (in the same shape, never plain text). `429`: `rate_limited` with
 `Retry-After`, per sign-in: creates 10/hour, writes 60/hour, sends
@@ -1088,6 +1113,10 @@ list of fields:
 | `email` | `name@host.domain` shape, at most 254 bytes |
 | `line_of_business` | at most 200 bytes |
 | `birth_date` | `YYYY-MM-DD`, a real date not in the future; only for `individual` |
+| `first_name`, `middle_name`, `last_name` | at most 200 bytes each; only for `individual` |
+| `no_middle_name` | `true`, never beside `middle_name`; `false` is the same as `null`; only for `individual` |
+| `name_suffix` | one of `none`, `jr`, `sr`, `i`, `ii`, `iii`; absent means not answered; only for `individual` |
+| `gender` | `male` or `female`; only for `individual`; not in an owner's details as shared with others |
 
 Any other field is refused, including PINs, authenticator secrets, keys,
 mail passwords and OAuth tokens: those never leave the device. Text is
@@ -1153,7 +1182,12 @@ sends exactly one version carrier, the body:
 `version` is the version last read, or 0 when there is none. Because the
 write is a replacement, a field omitted from `details` is removed. A
 matching write answers `200` in the GET shape with the version raised by
-one. A stale version answers `409` with `current` carrying the stored
+one. The six person fields (`first_name`, `middle_name`,
+`no_middle_name`, `last_name`, `name_suffix`, `gender`) differ: one left
+out keeps its value, and `null` or an empty string clears it, so an app
+that does not know them never removes them. A middle name sent ends a kept
+`no_middle_name`, and the other way round. When `taxpayer_type` is not
+`individual`, the kept ones are dropped. A stale version answers `409` with `current` carrying the stored
 details and version:
 
 ```json

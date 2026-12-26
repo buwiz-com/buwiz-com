@@ -11,6 +11,7 @@ document.documentElement.classList.add("js");
   function ready() {
     for (const input of document.querySelectorAll("input[data-code]")) codeBoxes(input);
     for (const timer of document.querySelectorAll("[data-expires-at]")) codeTimer(timer);
+    for (const person of document.querySelectorAll("[data-person]")) personBoxes(person);
     for (const form of document.querySelectorAll("form[data-addtin]")) addTin(form);
     for (const button of document.querySelectorAll("button[data-copy]")) copier(button);
     for (const widget of document.querySelectorAll("form .cf-turnstile")) humanCheck(widget.closest("form"));
@@ -215,6 +216,20 @@ document.documentElement.classList.add("js");
     tick();
   }
 
+  // The person's details: a middle name is needed until "no middle name" is
+  // ticked, which switches its box off.
+  function personBoxes(person) {
+    const middle = person.querySelector("#middle_name");
+    const none = person.querySelector('input[name="no_middle_name"]');
+    const update = () => {
+      middle.disabled = none.checked;
+    };
+    if (person.dataset.person === "needed" && !middle.dataset.required) middle.required = true;
+    none.addEventListener("change", update);
+    window.addEventListener("pageshow", update);
+    update();
+  }
+
   // Add a TIN: one step at a time, the TIN typed with dashes added, only the
   // picked kind's papers required, and a summary above the send button.
   function addTin(form) {
@@ -237,7 +252,7 @@ document.documentElement.classList.add("js");
     };
     // Only fields that show count, so the other kind's papers never block.
     const stepIsValid = (step) => {
-      for (const input of step.querySelectorAll("input, textarea")) {
+      for (const input of step.querySelectorAll("input, select, textarea")) {
         if (input.type === "hidden" || input.closest("[hidden]")) continue;
         if (getComputedStyle(input.closest(".for-personal, .for-business") || input).display === "none") continue;
         if (!input.checkValidity()) {
@@ -274,7 +289,7 @@ document.documentElement.classList.add("js");
     };
 
     const update = () => {
-      for (const input of form.querySelectorAll("input[data-required]")) {
+      for (const input of form.querySelectorAll("[data-required]")) {
         const only = input.closest(".for-personal, .for-business");
         input.required = !only || only.classList.contains(`for-${kind()}`);
       }

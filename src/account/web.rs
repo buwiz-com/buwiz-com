@@ -29,6 +29,7 @@ use crate::account::handoff;
 use crate::account::mcp;
 use crate::account::notice::Notice;
 use crate::account::oauth;
+use crate::account::person::Typed;
 use crate::account::pin_reset;
 use crate::account::profile_details;
 use crate::account::roles::{self, Power, Role, Staff};
@@ -1380,11 +1381,20 @@ async fn submit_claim(
         Err(notice) => return back(notice),
     };
     let papers_later = skip_files || form.skip;
+    // Saved for later, half-typed details are left out: they are asked for
+    // with the papers.
+    let person = match (kind, form.person.check()) {
+        (ClaimKind::Business, _) => None,
+        (ClaimKind::Personal, Ok(person)) => Some(person),
+        (ClaimKind::Personal, Err(_)) if papers_later => None,
+        (ClaimKind::Personal, Err(_)) => return back(Notice::PersonMissing),
+    };
     let claim = NewClaim {
         kind,
         tin,
         registered_name: form.registered_name,
         trade_name: form.trade_name,
+        person,
         uploads: form.uploads,
         papers_later,
     };
@@ -1418,7 +1428,12 @@ async fn resend_claim(
         Ok(form) => form,
         Err(notice) => return back(notice),
     };
-    let fix = Resend { registered_name: form.registered_name, trade_name: form.trade_name, uploads: form.uploads };
+    let fix = Resend {
+        registered_name: form.registered_name,
+        trade_name: form.trade_name,
+        person: form.person,
+        uploads: form.uploads,
+    };
     match claims::resend(&state.db, &state.documents, &state.config.document_key, account.id, claim_id, fix).await {
         Ok(()) => {
             ocr::queue_claim(&state, claim_id).await;
@@ -1453,7 +1468,12 @@ async fn send_papers(
         Ok(form) => form,
         Err(notice) => return back(notice),
     };
-    let papers = Papers { registered_name: form.registered_name, trade_name: form.trade_name, uploads: form.uploads };
+    let papers = Papers {
+        registered_name: form.registered_name,
+        trade_name: form.trade_name,
+        person: form.person,
+        uploads: form.uploads,
+    };
     let key = &state.config.document_key;
     match claims::send_papers(&state.db, &state.documents, key, account.id, claim_id, papers).await {
         Ok(()) => {
@@ -1478,6 +1498,7 @@ struct ClaimForm {
     branch: String,
     registered_name: String,
     trade_name: String,
+    person: Typed,
     uploads: Vec<Upload>,
     skip: bool,
 }
@@ -1499,10 +1520,20 @@ async fn read_form(mut multipart: Multipart, skip_files: bool) -> Result<ClaimFo
             "branch" => Some(&mut form.branch),
             "registered_name" => Some(&mut form.registered_name),
             "trade_name" => Some(&mut form.trade_name),
+            "first_name" => Some(form.person.first_name.get_or_insert_default()),
+            "middle_name" => Some(form.person.middle_name.get_or_insert_default()),
+            "last_name" => Some(form.person.last_name.get_or_insert_default()),
+            "name_suffix" => Some(form.person.name_suffix.get_or_insert_default()),
+            "gender" => Some(form.person.gender.get_or_insert_default()),
+            "birth_date" => Some(form.person.birth_date.get_or_insert_default()),
             _ => None,
         };
         if let Some(text) = text {
             *text = field.text().await.map_err(|_| Notice::BadUpload)?;
+            continue;
+        }
+        if name == "no_middle_name" {
+            form.person.no_middle_name = Some(field.text().await.map_err(|_| Notice::BadUpload)? == "1");
             continue;
         }
         if name == "skip" {
@@ -1526,6 +1557,10 @@ async fn read_form(mut multipart: Multipart, skip_files: bool) -> Result<ClaimFo
             return Err(Notice::FileTooBig);
         }
         form.uploads.push(Upload { kind, filename, bytes: bytes.to_vec() });
+    }
+    // The ticked box wins over a name left in the other.
+    if form.person.no_middle_name == Some(true) {
+        form.person.middle_name = None;
     }
     Ok(form)
 }

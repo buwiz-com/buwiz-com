@@ -1,0 +1,235 @@
+//! The person behind a personal TIN (docs/accounts.md, "Personal details"):
+//! the boxes on the site's forms, the `person` of the app's calls, how the
+//! details are kept and when they go.
+
+mod common;
+
+use axum::body::Body;
+use axum::http::{Method, Request, header};
+use serde_json::{Value, json};
+use sqlx::PgPool;
+use uuid::Uuid;
+
+use common::Part::{File, Text};
+use common::*;
+
+const PERSONAL: [(&str, Part); 5] = [
+    ("kind", Text("personal")),
+    ("tin", Text("123456789")),
+    ("registered_name", Text("SANTOS, ANA MARIE")),
+    ("tin_id", File("id.png", PNG)),
+    ("selfie", File("me.png", PNG)),
+];
+
+/// [`PERSON`] with `field` left out, or changed.
+fn person_but(field: &str, value: Option<&'static str>) -> Vec<(&'static str, Part)> {
+    PERSON
+        .iter()
+        .filter_map(|(name, usual)| {
+            let kept = if *name == field { value } else { Some(*usual) };
+            kept.map(|kept| (*name, Text(kept)))
+        })
+        .collect()
+}
+
+fn with(base: &[(&'static str, Part)], more: Vec<(&'static str, Part)>) -> Vec<(&'static str, Part)> {
+    base.iter().copied().chain(more).collect()
+}
+
+async fn api(site: &Site, method: Method, path: &str, token: &str, body: Value) -> (u16, Value) {
+    let request = Request::builder()
+        .method(method)
+        .uri(path)
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    let response = site.send(request).await;
+    let status = response.status().as_u16();
+    let text = text(response).await;
+    (status, serde_json::from_str(&text).unwrap_or(json!({ "raw": text })))
+}
+
+async fn put_paper(site: &Site, token: &str, claim: Uuid, kind: &str) {
+    let request = Request::put(format!("/api/tax-profiles/{claim}/documents/{kind}"))
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .body(Body::from(PNG))
+        .unwrap();
+    assert_eq!(site.send(request).await.status(), 200);
+}
+
+/// The details as the app reads them on the claim.
+async fn person(site: &Site, token: &str, claim: Uuid) -> Value {
+    let (status, answer) = api(site, Method::GET, &format!("/api/tax-profiles/{claim}"), token, json!({})).await;
+    assert_eq!(status, 200, "{answer}");
+    answer["profile"]["verification"]["person"].clone()
+}
+
+async fn kept(db: &PgPool) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM claim_people").fetch_one(db).await.unwrap()
+}
+
+fn ana() -> Value {
+    json!({
+        "first_name": "Ana Marie", "middle_name": "Reyes", "no_middle_name": false, "last_name": "Santos",
+        "name_suffix": "none", "gender": "female", "birth_date": "1990-01-15"
+    })
+}
+
+/// The site asks for every detail of a personal TIN, keeps them sealed, and
+/// drops them once the claim is decided.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_personal_claim_needs_every_detail_and_drops_them_when_decided(db: PgPool) {
+    let site = Site::new(db.clone());
+    let (owner, cookie) = site.person("ana@example.test").await;
+    let (_, staff) = site.person(STAFF).await;
+    let page = text(site.get("/tins/new", &cookie).await).await;
+    for (name, _) in PERSON {
+        assert!(page.contains(&format!("name=\"{name}\"")), "{name} has no box");
+    }
+    assert!(page.contains("name=\"no_middle_name\""));
+
+    let refused = site.upload_as_is("/tins/claims", &cookie, &PERSONAL).await;
+    assert_eq!(location(&refused), "/tins/new?notice=person_details_missing");
+    for (name, _) in PERSON {
+        let parts = with(&PERSONAL, person_but(name, None));
+        let refused = site.upload_as_is("/tins/claims", &cookie, &parts).await;
+        assert_eq!(location(&refused), "/tins/new?notice=person_details_missing", "{name}");
+    }
+    let future = with(&PERSONAL, person_but("birth_date", Some("2999-01-01")));
+    let refused = site.upload_as_is("/tins/claims", &cookie, &future).await;
+    assert_eq!(location(&refused), "/tins/new?notice=person_details_missing");
+    assert_eq!(kept(&db).await, 0);
+
+    // The ticked box wins over a name left in the other.
+    let mut parts = with(&PERSONAL, person_but("name_suffix", Some("jr")));
+    parts.push(("no_middle_name", Text("1")));
+    assert_eq!(location(&site.upload_as_is("/tins/claims", &cookie, &parts).await), "/tins?notice=claim_submitted");
+    let claim = site.newest_claim(owner).await;
+    let token = app_token(&db, owner).await;
+    let read = person(&site, &token, claim).await;
+    assert_eq!((&read["middle_name"], &read["no_middle_name"]), (&Value::Null, &json!(true)));
+    assert_eq!(read["name_suffix"], "jr");
+    let sealed: Vec<u8> = sqlx::query_scalar("SELECT ciphertext FROM claim_people").fetch_one(&db).await.unwrap();
+    assert!(!sealed.windows(6).any(|bytes| bytes == b"Santos"), "the details are sealed");
+
+    site.post(&format!("/staff/claims/{claim}/decision"), &staff, "decision=approve").await;
+    assert_eq!(site.claim_status(claim).await, "approved");
+    assert_eq!(kept(&db).await, 0);
+    assert_eq!(person(&site, &token, claim).await, Value::Null);
+}
+
+/// A business TIN has no such details, and "Skip for now" keeps them only
+/// when they are whole; the verify page asks for them with the papers.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_business_tin_has_none_and_a_skipped_one_is_asked_later(db: PgPool) {
+    let site = Site::new(db.clone());
+    let (owner, cookie) = site.person("ana@example.test").await;
+    let business = [
+        ("kind", Text("business")),
+        ("tin", Text("987654321")),
+        ("registered_name", Text("CORA TRADING INC.")),
+        ("form_2303", File("2303.pdf", PDF)),
+        ("government_id", File("id.png", PNG)),
+    ];
+    assert_eq!(location(&site.upload("/tins/claims", &cookie, &business).await), "/tins?notice=claim_submitted");
+    assert_eq!(kept(&db).await, 0);
+
+    let half = with(&PERSONAL, person_but("gender", None));
+    assert_eq!(location(&site.upload_as_is("/tins/claims?skip=1", &cookie, &half).await), "/tins?notice=tin_saved");
+    let claim: Uuid = sqlx::query_scalar("SELECT id FROM tin_claims WHERE account_id = $1 AND status = 'unverified'")
+        .bind(owner)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(kept(&db).await, 0);
+
+    let papers = format!("/tins/claims/{claim}/papers");
+    let refused = site.upload_as_is(&papers, &cookie, &PERSONAL[2..]).await;
+    assert_eq!(location(&refused), format!("/tins/claims/{claim}/verify?notice=person_details_missing"));
+    let whole = with(&PERSONAL[2..], person_but("", None));
+    assert_eq!(location(&site.upload_as_is(&papers, &cookie, &whole).await), "/tins?notice=claim_submitted");
+    let token = app_token(&db, owner).await;
+    assert_eq!(person(&site, &token, claim).await, ana());
+}
+
+/// The app may leave `person` out. Staff can send such a claim back for the
+/// details, and it comes back only with them, from the app or the site.
+#[sqlx::test(migrations = "./migrations")]
+async fn staff_can_ask_an_apps_claim_for_the_details(db: PgPool) {
+    let site = Site::new(db.clone());
+    let (owner, cookie) = site.person("ana@example.test").await;
+    let (_, staff) = site.person(STAFF).await;
+    let token = app_token(&db, owner).await;
+    let add = json!({"kind": "personal", "tin": "123456789", "registered_name": "SANTOS, ANA MARIE"});
+    let (status, answer) = api(&site, Method::POST, "/api/tax-profiles", &token, add).await;
+    assert_eq!(status, 201, "{answer}");
+    let claim: Uuid = answer["profile"]["id"].as_str().unwrap().parse().unwrap();
+    put_paper(&site, &token, claim, "tin_id").await;
+    put_paper(&site, &token, claim, "selfie").await;
+    let send = format!("/api/tax-profiles/{claim}/send-for-review");
+    assert_eq!(api(&site, Method::POST, &send, &token, json!({})).await.0, 200);
+    assert_eq!(person(&site, &token, claim).await, Value::Null);
+
+    let decide = format!("/staff/claims/{claim}/decision");
+    site.post(&decide, &staff, "decision=fix&reasons=person_details_missing").await;
+    let (_, answer) = api(&site, Method::GET, &format!("/api/tax-profiles/{claim}"), &token, json!({})).await;
+    let reason = &answer["profile"]["verification"]["fix"]["reasons"][0];
+    assert_eq!(reason["code"], "person_details_missing");
+    assert!(reason["message"].as_str().unwrap().contains("Buwiz website or in the newest Buwiz Forms app"));
+
+    // Another change does not stand in for them.
+    let renamed = json!({"registered_name": "SANTOS, ANA"});
+    let (status, answer) = api(&site, Method::POST, &send, &token, renamed).await;
+    assert_eq!((status, &answer["error"]["code"]), (409, &json!("person_details_missing")));
+    let resend = format!("/tins/claims/{claim}/resend");
+    let name = [("registered_name", Text("SANTOS, ANA"))];
+    let back = format!("/tins/claims/{claim}/fix?notice=person_details_missing");
+    assert_eq!(location(&site.upload_as_is(&resend, &cookie, &name).await), back);
+
+    let mut bad = ana();
+    bad["gender"] = json!("x");
+    let (status, answer) = api(&site, Method::POST, &send, &token, json!({ "person": bad })).await;
+    assert_eq!((status, &answer["error"]["code"], &answer["field"]), (400, &json!("bad_field"), &json!("gender")));
+    let (status, answer) = api(&site, Method::POST, &send, &token, json!({ "person": ana() })).await;
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(person(&site, &token, claim).await, ana());
+
+    // Sent back once more: the same details are no change, new ones are, on
+    // the site too, and its form shows what the claim has.
+    site.post(&decide, &staff, "decision=fix&reasons=person_details_missing").await;
+    let (status, answer) = api(&site, Method::POST, &send, &token, json!({ "person": ana() })).await;
+    assert_eq!((status, &answer["error"]["code"]), (409, &json!("fix_needs_change")));
+    let page = text(site.get(&format!("/tins/claims/{claim}/fix"), &cookie).await).await;
+    assert!(page.contains("value=\"Ana Marie\""), "{page}");
+    let same_name = [("registered_name", Text("SANTOS, ANA MARIE"))];
+    let changed = with(&same_name, person_but("last_name", Some("Santos-Cruz")));
+    assert_eq!(location(&site.upload_as_is(&resend, &cookie, &changed).await), "/tins?notice=claim_resent");
+    assert_eq!(person(&site, &token, claim).await["last_name"], "Santos-Cruz");
+}
+
+/// `person` on adding a TIN: kept for a personal one, refused for a
+/// business one or when a part is wrong, and a draft goes after 30 days.
+#[sqlx::test(migrations = "./migrations")]
+async fn the_app_can_add_a_tin_with_its_person(db: PgPool) {
+    let site = Site::new(db.clone());
+    let (owner, _) = site.person("ana@example.test").await;
+    let token = app_token(&db, owner).await;
+    let add = |kind: &str, person: Value| json!({"kind": kind, "tin": "123456789", "registered_name": "SANTOS, ANA MARIE", "person": person});
+    let (status, answer) = api(&site, Method::POST, "/api/tax-profiles", &token, add("business", ana())).await;
+    assert_eq!((status, &answer["error"]["code"]), (400, &json!("person_not_asked")));
+    let mut both = ana();
+    both["no_middle_name"] = json!(true);
+    let (status, answer) = api(&site, Method::POST, "/api/tax-profiles", &token, add("personal", both)).await;
+    assert_eq!((status, &answer["field"]), (400, &json!("no_middle_name")));
+    let (status, answer) = api(&site, Method::POST, "/api/tax-profiles", &token, add("personal", ana())).await;
+    assert_eq!(status, 201, "{answer}");
+    let claim: Uuid = answer["profile"]["id"].as_str().unwrap().parse().unwrap();
+    assert_eq!(person(&site, &token, claim).await, ana());
+
+    buwiz_cloud::account::person::upkeep(&db).await.unwrap();
+    assert_eq!(kept(&db).await, 1);
+    sqlx::query("UPDATE claim_people SET typed_at = now() - interval '31 days'").execute(&db).await.unwrap();
+    buwiz_cloud::account::person::upkeep(&db).await.unwrap();
+    assert_eq!(kept(&db).await, 0);
+}

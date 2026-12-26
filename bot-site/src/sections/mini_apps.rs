@@ -8,8 +8,6 @@ use crate::components::demo_player::{
 /// A Buwiz mini app: a signed plugin that runs inside Buwiz Bot, in a chat or full screen.
 pub struct MiniApp {
     pub name: &'static str,
-    /// The plugin id.
-    pub id: &'static str,
     /// One line on what it does.
     pub line: &'static str,
     /// A Material Symbols name.
@@ -20,33 +18,14 @@ pub struct MiniApp {
 
 pub const APPS: [MiniApp; 4] = [
     MiniApp {
-        name: "eBIRForms",
-        id: "app.buwiz.ebirforms",
+        name: "Buwiz Forms",
         line: "Fill, check and print BIR returns.",
         icon: "assignment",
         tint: "bg-[#0f766e]",
     },
-    MiniApp {
-        name: "Books",
-        id: "app.buwiz.books",
-        line: "Bookkeeping and books of accounts.",
-        icon: "menu_book",
-        tint: "bg-[#b45309]",
-    },
-    MiniApp {
-        name: "Word",
-        id: "app.buwiz.word",
-        line: "Native, offline .docx editing.",
-        icon: "article",
-        tint: "bg-[#3b5bdb]",
-    },
-    MiniApp {
-        name: "Spreadsheet",
-        id: "app.buwiz.spreadsheet",
-        line: "Native, offline .xlsx editing.",
-        icon: "table_chart",
-        tint: "bg-[#2f9e44]",
-    },
+    MiniApp { name: "Books", line: "Bookkeeping and books of accounts.", icon: "menu_book", tint: "bg-[#b45309]" },
+    MiniApp { name: "Word", line: "Native, offline .docx editing.", icon: "article", tint: "bg-[#3b5bdb]" },
+    MiniApp { name: "Spreadsheet", line: "Native, offline .xlsx editing.", icon: "table_chart", tint: "bg-[#2f9e44]" },
 ];
 
 // The Mini apps demo, played in a chat with Finance. Each tab is one app: the visitor asks in
@@ -55,7 +34,7 @@ pub const APPS: [MiniApp; 4] = [
 // a click on a tab plays from that app, a click on a card's button takes over.
 //
 // Every control is a drawn box, never a real input.
-const FORMS: usize = 0;
+pub const FORMS: usize = 0;
 const BOOKS: usize = 1;
 const WORD: usize = 2;
 
@@ -66,13 +45,13 @@ const ASKS: [&str; 4] = [
     "Sum October sales by client",
 ];
 const REPLIES: [&str; 4] = [
-    "Filled from your October payroll and checked against the eBIRForms rules. 0 errors.",
+    "Filled from your October payroll and checked against the Buwiz Forms rules. 0 errors.",
     "Recorded in your cash disbursements journal.",
     "Here's a draft. Edit it here, or open it full screen.",
     "Summed by client, with a total row.",
 ];
 const CAPTIONS: [&str; 4] = [
-    "eBIRForms fills the return from your own data, checks it, then queues or prints it.",
+    "Buwiz Forms fills the return from your own data, checks it, then queues or prints it.",
     "Books keeps your books of accounts, the same books your BIR forms are filled from.",
     "Word edits .docx natively, offline. Open it full screen and keep typing.",
     "Spreadsheet edits .xlsx natively, offline.",
@@ -351,7 +330,7 @@ fn app_card(d: Demo, app: usize) -> impl IntoView {
                 {app_icon(a, "h-7 w-7", "text-[17px]")}
                 <span class="text-[13.5px] font-semibold text-gc-text">{a.name}</span>
                 <span class=BADGE>"signed"</span>
-                <span class="ml-auto font-mono text-[11px] text-gc-text-faint">{a.id}</span>
+                <span class="ml-auto text-[11px] text-gc-text-faint">"by Buwiz"</span>
             </div>
             {preview(app)}
             <div class="flex flex-wrap items-center gap-2">
@@ -417,7 +396,7 @@ fn full_screen(d: Demo) -> impl IntoView {
                     {app_icon(a, "h-7 w-7", "text-[17px]")}
                     <span class="font-semibold">{a.name}</span>
                     <span class="truncate text-[#6b7280]">{TITLES[app]}</span>
-                    <span class="ml-auto hidden shrink-0 font-mono text-[11px] text-[#9aa0a6] sm:inline">{a.id}" · signed"</span>
+                    <span class="ml-auto hidden shrink-0 text-[11px] text-[#9aa0a6] sm:inline">"by Buwiz · signed"</span>
                     <div
                         role="button"
                         tabindex="0"
@@ -498,7 +477,7 @@ fn full_body(d: Demo, app: usize) -> AnyView {
                     <div class="mt-auto flex flex-wrap items-center gap-2 rounded-lg border border-[#cfe9df] bg-[#effaf5] px-4 py-2.5">
                         <span class="material-symbols-outlined text-[18px] text-[#0f7b5a]">"check_circle"</span>
                         <span class="font-semibold text-[#0f7b5a]">"0 errors"</span>
-                        <span class="hidden text-[#4b5563] sm:inline">"Checked against the eBIRForms rules"</span>
+                        <span class="hidden text-[#4b5563] sm:inline">"Checked against the Buwiz Forms rules"</span>
                         <span class="ml-auto rounded-full border border-[#d0d4d9] bg-white px-3 py-1 font-semibold">"Print"</span>
                         <span class="rounded-full bg-[#1f2328] px-3 py-1 font-semibold text-white">
                             {move || if d.queued.get() { "✓ Queued" } else { "Queue to send" }}

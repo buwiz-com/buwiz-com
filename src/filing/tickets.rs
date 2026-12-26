@@ -117,7 +117,7 @@ pub async fn issue(State(state): State<AppState>, signed: Signed<TicketRequest>)
     let tin_digits = format!("{}{}", tin.root(), tin.branch());
     let filename = format!("{tin_digits}-{}-{}#{}#.xml", request.form, request.period, request.email);
     parse_filename(&filename)
-        .map_err(|_| ApiError::bad_request("bad_return", "form, period or email is not valid for an eBIRForms file"))?;
+        .map_err(|_| ApiError::bad_request("bad_return", "form, period or email is not valid for a BIR return"))?;
     let sha = request.payload_sha256.to_ascii_lowercase();
     let digest = (sha.len() == 64 && sha.bytes().all(|byte| byte.is_ascii_hexdigit()))
         .then(|| (0..32).map(|i| u8::from_str_radix(&sha[2 * i..2 * i + 2], 16).expect("hex")).collect::<Vec<u8>>())

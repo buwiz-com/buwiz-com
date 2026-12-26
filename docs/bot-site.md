@@ -3,7 +3,7 @@
 The bare domain serves the Buwiz Bot site. It has two pages:
 
 - `/`: Buwiz Bot, free and open-source AI coworkers.
-- `/mini-apps`: eBIRForms, Books, Word and Spreadsheet.
+- `/mini-apps`: Buwiz Forms, Books, Word and Spreadsheet.
 
 Every other path on this host either:
 
@@ -57,7 +57,7 @@ would see an empty `<body>`. So each page is served already drawn:
 unknown:
 
 - `buwiz-bot-download`: Buwiz Bot's release, from `bot/latest.json` in the
-  downloads bucket (`AppState::bot_downloads`; unlike eBIRForms it never reads
+  downloads bucket (`AppState::bot_downloads`; unlike Buwiz Forms it never reads
   the root `latest.json`). It is compact JSON with the `version` and, for
   each of `mac`, `windows` and `linux` that has a build, the default
   installer's `url`, `size`, `arch` and `sha256`, picked as the filing site's

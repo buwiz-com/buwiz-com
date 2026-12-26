@@ -270,6 +270,7 @@ async fn staff_are_told_when_a_notice_was_not_taken(db: PgPool) {
     let alerts = staff_alerts(&site, "PIN reset: the notice to the account was not mailed").await;
     assert_eq!(alerts.len(), 1);
     assert_eq!(alerts[0].to, STAFF);
+    assert!(alerts[0].text.contains("verified in the Buwiz Forms app"), "{}", alerts[0].text);
     assert!(alerts[0].text.contains(&format!("Account {ana}, request {request_id}")), "{}", alerts[0].text);
     assert!(!alerts[0].text.contains('@'), "{}", alerts[0].text);
 }

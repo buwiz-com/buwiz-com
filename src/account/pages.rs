@@ -567,15 +567,26 @@ async fn verify_page(cx: &Cx) -> Result<impl View> {
     // When the code runs out, in ms since 1970 (for `Date` in account.js),
     // as /auth/email/start put it in the link. It comes from the link, not
     // the database, so the page tells nothing about codes sent to an email
-    // someone typed in; editing it only changes this countdown.
+    // someone typed in; editing it only changes this countdown. Without one
+    // (the unused codes were at their limit) nobody knows whether a code was
+    // sent, so nothing counts down, after a try at a code too.
     let now = OffsetDateTime::now_utc();
     let expires = query(cx, "expires")
         .and_then(|ms| ms.parse::<i128>().ok())
         .and_then(|ms| OffsetDateTime::from_unix_timestamp_nanos(ms * 1_000_000).ok())
         .map(|at| at.min(now + accounts::CODE_TTL));
     let left = expires.map_or(Duration::ZERO, |at| at - now);
-    let expired = left.whole_seconds() <= 0;
+    let expired = expires.is_some() && left.whole_seconds() <= 0;
     let expires_at = expires.map(|at| (at.unix_timestamp_nanos() / 1_000_000).to_string()).unwrap_or_default();
+    let shown = notice(cx);
+    // The unused codes are at their limit, so an address without an account
+    // gets none: the page promises a mail only to someone who has one,
+    // whoever reads it.
+    let accounts_only = shown == Some(Notice::CodeForAccounts);
+    let counting = expires.is_some() && !accounts_only;
+    // Back here after a try, the page does not know which of the two it
+    // said first, so it says neither.
+    let sent = matches!(shown, None | Some(Notice::CodeSent));
     Ok(view! {
         <main class="home auth">
             <section class="auth-card">
@@ -584,8 +595,14 @@ async fn verify_page(cx: &Cx) -> Result<impl View> {
                     <span class="auth-badge">icon(name: "mark_email_unread")</span>
                     <h1>"Check your email"</h1>
                 </div>
-                <p class="auth-lead">"We sent a 6-digit code to " <strong>(email.clone())</strong> "."</p>
-                auth_notice(notice: notice(cx))
+                if accounts_only {
+                    <p class="auth-lead">"If " <strong>(email.clone())</strong> " has a Buwiz account, we sent it a 6-digit code."</p>
+                } else if sent {
+                    <p class="auth-lead">"We sent a 6-digit code to " <strong>(email.clone())</strong> "."</p>
+                } else {
+                    <p class="auth-lead">"Enter the 6-digit code for " <strong>(email.clone())</strong> "."</p>
+                }
+                auth_notice(notice: shown)
                 <form class="auth-form" method="post" action="/auth/email/verify" data-code-form="">
                     <input type="hidden" name="next" value=(next.clone())>
                     <input type="hidden" name="email" value=(email.clone())>
@@ -606,21 +623,25 @@ async fn verify_page(cx: &Cx) -> Result<impl View> {
                         autofocus=(true)
                         data-code=""
                     >
-                    // The time the code has left, from when it was sent;
-                    // account.js counts it down. Only its running out is
-                    // announced, by the status line after it.
-                    <p class=(if expired { "auth-hint code-timer expired" } else { "auth-hint code-timer" }) data-expires-at=(expires_at)>
-                        icon(name: "timer")
-                        <span data-timer-text="">(code_timer_text(left))</span>
-                    </p>
-                    <p class="visually-hidden" role="status" data-timer-status=""></p>
+                    if counting {
+                        // The time the code has left, from when it was sent;
+                        // account.js counts it down. Only its running out is
+                        // announced, by the status line after it.
+                        <p class=(if expired { "auth-hint code-timer expired" } else { "auth-hint code-timer" }) data-expires-at=(expires_at.clone())>
+                            icon(name: "timer")
+                            <span data-timer-text="">(code_timer_text(left))</span>
+                        </p>
+                        <p class="visually-hidden" role="status" data-timer-status=""></p>
+                    } else {
+                        <p class="auth-hint">icon(name: "timer") "A code works for 10 minutes."</p>
+                    }
                     <button class="btn btn-solid auth-submit" type="submit">"Sign in" icon(name: "arrow_forward")</button>
                 </form>
                 <form class=(if expired { "auth-resend due" } else { "auth-resend" }) method="post" action="/auth/email/start">
                     <input type="hidden" name="next" value=(next)>
                     <input type="hidden" name="email" value=(email)>
                     human_check()
-                    <span>"No code? Check spam, or"</span>
+                    <span>(if counting { "No code? Check spam, or" } else { "Have an account and no code? Check spam, or" })</span>
                     <button class="auth-link" type="submit">"send a new one"</button>
                 </form>
                 <p class="auth-switch"><a href=(restart)>"Use a different email"</a></p>
@@ -743,9 +764,10 @@ async fn authorize_page(cx: &Cx) -> Result<impl View> {
                         <div class="consent-can">
                             <p class="consent-head">icon(name: "visibility") "It can see"</p>
                             <ul>
-                                <li>"Your active TINs, with the middle digits hidden"</li>
-                                <li>"Your TIN claims and their review status"</li>
-                                <li>"Returns you sent through Buwiz, and their receipts"</li>
+                                <li>"Your account's email address, and the list of your devices and sign-ins"</li>
+                                <li>"Your active TINs, with only the last three digits and the branch code shown"</li>
+                                <li>"Your TIN claims: the registered name, the review status and the reason one was sent back or rejected"</li>
+                                <li>"Returns you sent through Buwiz, without their receipts"</li>
                             </ul>
                         </div>
                         <div class="consent-cannot">
@@ -757,7 +779,7 @@ async fn authorize_page(cx: &Cx) -> Result<impl View> {
                             </ul>
                         </div>
                     </div>
-                    <p class="auth-hint">icon(name: "desktop_windows") "Returns are filed only from the Buwiz app on your computer, after you confirm them there."</p>
+                    <p class="auth-hint">icon(name: "desktop_windows") "Returns are filed only from the Buwiz app, after you confirm them there."</p>
                     <form class="auth-form" method="post" action="/oauth/authorize/decision">
                         for (name, value) in fields {
                             <input type="hidden" name=(name) value=(value)>

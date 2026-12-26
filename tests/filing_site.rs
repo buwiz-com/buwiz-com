@@ -988,6 +988,7 @@ async fn answers(site: &Site, host: &str) -> Vec<(&'static str, StatusCode, Stri
 async fn the_filing_site_answers_on_its_own_host(db: PgPool) {
     let site = Site::new(db);
     let ok = |path| (path, StatusCode::OK, String::new());
+    let moved = |path| (path, StatusCode::MOVED_PERMANENTLY, format!("{ORIGIN}{path}"));
     let expected = vec![
         ok("/"),
         ok("/download"),
@@ -997,10 +998,10 @@ async fn the_filing_site_answers_on_its_own_host(db: PgPool) {
         ok("/assets/demo.js"),
         ok("/assets/screens/palette_dark.webp"),
         ok("/assets/site.css"),
-        ok("/login"),
-        ok("/signup"),
-        ("/tins", StatusCode::TEMPORARY_REDIRECT, "/login?next=%2Ftins&notice=sign_in_first".to_owned()),
-        ("/account", StatusCode::PERMANENT_REDIRECT, "/tins".to_owned()),
+        moved("/login"),
+        moved("/signup"),
+        moved("/tins"),
+        moved("/account"),
         ok("/robots.txt"),
         ok("/sitemap.xml"),
         ok("/site.webmanifest"),
@@ -1024,6 +1025,52 @@ async fn the_filing_site_answers_on_its_own_host(db: PgPool) {
     assert_eq!(location(&site.on_host("account.buwiz.com", "/").await), "/account");
     assert_eq!(site.on_host("account.buwiz.com", "/login").await.status(), StatusCode::OK);
     assert_eq!(site.on_host("api.buwiz.com", "/").await.status(), StatusCode::OK);
+}
+
+/// The account's pages are the account host's: their forms are taken there
+/// only, and a sign-in's cookie is that host's. Both filing hosts send a person
+/// on to the same address there, and answer everything else as before.
+#[sqlx::test(migrations = "./migrations")]
+async fn the_filing_site_sends_the_accounts_pages_to_the_account_host(db: PgPool) {
+    let site = Site::new(db);
+    for host in ["forms.buwiz.com", "ebirforms.buwiz.com"] {
+        for path in [
+            "/login?next=%2Fdevice%3Fuser_code%3DABCD-EFGH",
+            "/login/verify?email=ana%40example.test",
+            "/signup",
+            "/account",
+            "/tins/new?tin=000-000-000-00000",
+            "/tins/claims/7f3a/files",
+            "/delete",
+            "/device?user_code=ABCD-EFGH",
+            "/oauth/authorize?client_id=one&state=two",
+            "/handoff/bwh_0000",
+            "/handoff-done",
+            "/staff",
+            "/staff/users?filter=staff",
+            "/admin/claims",
+        ] {
+            for method in [Method::GET, Method::HEAD] {
+                let request =
+                    Request::builder().method(method.clone()).uri(path).header(header::HOST, host).body(Body::empty());
+                let response = site.send(request.unwrap()).await;
+                assert_eq!(response.status(), StatusCode::MOVED_PERMANENTLY, "{method} {host}{path}");
+                assert_eq!(location(&response), format!("{ORIGIN}{path}"), "{method} {host}{path}");
+                let unstored = response.headers().get(header::CACHE_CONTROL).is_some_and(|value| value == "no-store");
+                assert_eq!(unstored, path.starts_with("/handoff"), "{method} {host}{path}: a phone link's token");
+            }
+        }
+        for path in ["/", "/download", "/privacy", "/support", "/delete-account", "/healthz"] {
+            assert_eq!(site.on_host(host, path).await.status(), StatusCode::OK, "{host}{path}");
+        }
+        for path in ["/me", "/api/devices", "/.well-known/jwks.json", "/oauth/token", "/app-check", "/app-sign-in"] {
+            assert_ne!(site.on_host(host, path).await.status(), StatusCode::MOVED_PERMANENTLY, "{host}{path}");
+        }
+        // No page of the filing site has a form of its own.
+        for path in ["/", "/download", "/privacy", "/support", "/delete-account"] {
+            assert!(!text(site.on_host(host, path).await).await.contains("<form"), "{host}{path}");
+        }
+    }
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -1227,7 +1274,7 @@ async fn the_privacy_page_is_the_apps_policy(db: PgPool) {
         "are in the app from version 1.0.2, and not in versions 1.0.0 and 1.0.1:",
         "You need a Buwiz account to use the app.",
         "that request contains the first nine digits of the TIN and the form number",
-        "and uses HTTPS, falling back to plain HTTP if the BIR",
+        "and goes over HTTPS only",
         "contains the TIN and the confirmation email address, as the BIR requires",
         "It writes the return to no disk, no database and no log, and its memory is never swapped to disk.",
         "are kept for 30 days",

@@ -91,6 +91,70 @@ async fn staff_let_the_helper_in_on_its_own_page(db: PgPool) {
     assert_eq!(location(&response), "/device/tin-check?notice=device_invalid");
 }
 
+/// A post by a browser or a helper at `address`.
+async fn post_from(
+    site: &Site,
+    address: &str,
+    path: &str,
+    kind: &str,
+    cookie: &str,
+    body: String,
+) -> axum::http::Response<Body> {
+    let request = Request::post(path)
+        .header("cf-connecting-ip", address)
+        .header(header::CONTENT_TYPE, kind)
+        .header(header::ORIGIN, ORIGIN)
+        .header(header::COOKIE, cookie)
+        .body(Body::from(body))
+        .unwrap();
+    site.send(request).await
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_code_is_approved_only_from_where_the_helper_runs(db: PgPool) {
+    const JSON: &str = "application/json";
+    const FORM: &str = "application/x-www-form-urlencoded";
+    let site = Site::new(db);
+    let (_, staff) = site.staff_with_role("support@example.test", "support").await;
+    let start = async |address: &str| {
+        let body = json!({ "client_id": CLIENT }).to_string();
+        json_of(post_from(&site, address, "/auth/device/start", JSON, "", body).await).await.1
+    };
+    let poll = async |address: &str, started: &Value| {
+        let body = json!({ "client_id": CLIENT, "device_code": started["device_code"] }).to_string();
+        json_of(post_from(&site, address, "/auth/device/poll", JSON, "", body).await).await.1
+    };
+    let approve = async |address: &str, started: &Value| {
+        let form = format!("user_code={}&decision=approve", started["user_code"].as_str().unwrap());
+        location(&post_from(&site, address, "/device/tin-check/decision", FORM, &staff, form).await)
+    };
+    let (elsewhere, approved) =
+        ("/device/tin-check?notice=tin_check_elsewhere", "/device/tin-check?notice=tin_check_approved");
+
+    // A stranger's code, typed by staff: refused, a neighbour's too, and the
+    // stranger waits for nothing.
+    let sent = start("203.0.113.7").await;
+    for staff_at in ["198.51.100.4", "203.0.113.8", "2001:db8:1:2::9"] {
+        assert_eq!(approve(staff_at, &sent).await, elsewhere, "{staff_at}");
+    }
+    assert_eq!(poll("203.0.113.7", &sent).await["error"], json!("authorization_pending"));
+    let page = text(site.get("/device/tin-check?notice=tin_check_elsewhere", &staff).await).await;
+    assert!(page.contains("Start the helper on this computer"), "{page}");
+
+    // The same address; for IPv6 the same /64.
+    assert_eq!(approve("198.51.100.4", &start("198.51.100.4").await).await, approved);
+    let own = start("2001:db8:1:2::9").await;
+    assert_eq!(approve("2001:db8:1:3::9", &own).await, elsewhere);
+    assert_eq!(approve("2001:db8:1:2:aaaa::1", &own).await, approved);
+
+    // Started over IPv4, the browser over IPv6: once the helper asked over
+    // IPv6 too, it is the same computer.
+    let own = start("198.51.100.4").await;
+    assert_eq!(approve("2001:db8:1:2::9", &own).await, elsewhere);
+    poll("2001:db8:1:2::1", &own).await;
+    assert_eq!(approve("2001:db8:1:2::9", &own).await, approved);
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn a_new_sign_in_ends_the_last_one(db: PgPool) {
     let site = Site::new(db);
@@ -149,6 +213,8 @@ async fn the_oldest_waiting_claim_is_given_with_what_the_check_asks(db: PgPool) 
     assert!(claim["person"].is_null() && claim["read"].is_null(), "{claim}");
     let (_, answer) = read(&site, &token, &format!("{WAITING}?after={second}")).await;
     assert_eq!(answer, json!({ "waiting": 2, "claim": null }));
+    let (status, answer) = read(&site, &token, &format!("{WAITING}?after={}", Uuid::new_v4())).await;
+    assert_eq!((status, &answer["error"]["code"]), (404, &json!("claim_not_found")), "{answer}");
 
     // One line for each claim given out, under who let the helper in; the
     // claims are as they were.

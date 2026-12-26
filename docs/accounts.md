@@ -513,7 +513,17 @@ client `buwiz-tin-check`. Its code is approved on a page of its own,
 `/device/tin-check`, by Support or an Admin; `/device` does not take it, and
 that page takes no app's code. The token has the scope `tin_check`, lasts 15
 minutes and comes without a refresh token. A new sign-in by the same person
-ends the last one. Asking for a code counts towards the network's hour of
+ends the last one.
+
+A code is approved only from the connection the helper itself asks from: the
+same IPv4 address, or the same IPv6 /64. Otherwise the page says to start the
+helper on this computer, and the code stays unapproved, so a code sent by
+somebody else lets nobody in. A computer may use IPv4 for one call and IPv6
+for the next, so the helper asks `/auth/device/poll` over both in turn while
+it waits; each place it asks from counts. The places are kept in memory only,
+as hashes, until the code expires; after a restart the helper starts again.
+
+Asking for a code counts towards the network's hour of
 app sign-in tries, and 60 an hour are given in all (`429
 too_many_requests`).
 
@@ -533,6 +543,8 @@ signing out). One claim a call, the oldest first, in the queue's order;
    "page": "https://account.buwiz.com/staff/claims/…"}}
 ```
 - `claim` is `null` when none is left. `waiting` counts every waiting claim.
+- `404 claim_not_found` when `after` names no claim (it was deleted
+  meanwhile): ask again without it.
 - `person` is what the claimant typed ([Personal details](#personal-details)),
   `null` for a business and for a claim without them. `read` is what our
   server read from the TIN ID or form 2303, `null` when nothing was read.

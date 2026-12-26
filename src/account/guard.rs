@@ -296,6 +296,10 @@ pub struct SignInGuard {
     /// anywhere.
     asked: Mutex<HashMap<u64, Vec<AskedCode>>>,
     network_key: RandomState,
+    /// The TIN check helper's codes still open, by their device code
+    /// ([`Self::note_helper`]). In memory only: after a restart the helper
+    /// asks for a new one.
+    helper_codes: Mutex<HashMap<u64, HelperCode>>,
     /// Turnstile's answers without a hostname or action, for the staff alert.
     unbound: StaffAlert,
     /// An in-app request that could be neither taken back nor ended after
@@ -317,6 +321,41 @@ pub struct SignInGuard {
 struct AskedCode {
     id: Uuid,
     at: OffsetDateTime,
+}
+
+/// A code of the TIN check helper and the places it asked from.
+struct HelperCode {
+    user_code: String,
+    /// Each as a hash with `network_key`, at most [`HELPER_PLACES`].
+    from: Vec<u64>,
+    until: OffsetDateTime,
+}
+
+/// The places kept for one helper: its IPv4 and IPv6 address, and a few more
+/// for a connection that changes while it waits.
+const HELPER_PLACES: usize = 8;
+
+/// Where a request came from, close enough to say "this computer's own
+/// connection": the whole IPv4 address, or the first eight bytes of an IPv6
+/// address (/64), which one connection shares. Narrower than [`Network`],
+/// which counts and may hold a neighbourhood. `None` without
+/// `CF-Connecting-IP`.
+fn place(headers: &HeaderMap) -> Option<[u8; 8]> {
+    let v4 = |octets: [u8; 4]| {
+        // 0::/8 is no public IPv6 address, so the two never meet.
+        let [a, b, c, d] = octets;
+        [0, 0, 0, 4, a, b, c, d]
+    };
+    Some(match client_ip(headers)? {
+        IpAddr::V4(address) => v4(address.octets()),
+        IpAddr::V6(address) => match address.to_ipv4_mapped() {
+            Some(address) => v4(address.octets()),
+            None => {
+                let [a, b, c, d, e, f, g, h, ..] = address.octets();
+                [a, b, c, d, e, f, g, h]
+            }
+        },
+    })
 }
 
 /// How long a network's codes are kept: an hour longer than the day they
@@ -461,6 +500,7 @@ impl SignInGuard {
             ),
             asked: Mutex::default(),
             network_key: RandomState::new(),
+            helper_codes: Mutex::default(),
             unbound: StaffAlert::default(),
             stuck: StaffAlert::default(),
             refusals: Mutex::new(RefusalHour::default()),
@@ -549,6 +589,45 @@ impl SignInGuard {
         asked
             .get(&self.network_key.hash_one(Network::of(address)))
             .map_or_else(Vec::new, |codes| codes.iter().map(|code| code.id).collect())
+    }
+
+    /// Keeps a new code of the TIN check helper with the place it was asked
+    /// from, until it expires.
+    pub fn note_helper(&self, headers: &HeaderMap, device_code: &str, user_code: &str, until: OffsetDateTime) {
+        let from = vec![self.network_key.hash_one(place(headers))];
+        let mut codes = self.helper_codes.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let now = OffsetDateTime::now_utc();
+        codes.retain(|_, code| code.until > now);
+        codes.insert(
+            self.network_key.hash_one(device_code),
+            HelperCode { user_code: user_code.to_owned(), from, until },
+        );
+    }
+
+    /// Adds the place a waiting helper asks from: a computer may start over
+    /// IPv4 and open the page over IPv6, so the helper asks over both. Only
+    /// who holds the device code adds one. Any other device code is passed
+    /// over.
+    pub fn note_helper_poll(&self, headers: &HeaderMap, device_code: &str) {
+        let here = self.network_key.hash_one(place(headers));
+        let mut codes = self.helper_codes.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(code) = codes.get_mut(&self.network_key.hash_one(device_code))
+            && code.from.len() < HELPER_PLACES
+            && !code.from.contains(&here)
+        {
+            code.from.push(here);
+        }
+    }
+
+    /// Whether the helper with `user_code` asked from the place of
+    /// `headers`, the browser that approves it. `None` when no such code is
+    /// open here.
+    pub fn helper_is_here(&self, headers: &HeaderMap, user_code: &str) -> Option<bool> {
+        let here = self.network_key.hash_one(place(headers));
+        let codes = self.helper_codes.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let now = OffsetDateTime::now_utc();
+        let code = codes.values().find(|code| code.user_code == user_code && code.until > now)?;
+        Some(code.from.contains(&here))
     }
 
     /// Notes a code refused because its network had its share, among the

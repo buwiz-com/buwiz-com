@@ -113,6 +113,7 @@ pub async fn device_start(
     }
     let device_code = crypto::new_token("bwd_");
     let user_code = new_user_code();
+    let expires_at = OffsetDateTime::now_utc() + DEVICE_TTL;
     sqlx::query(
         "INSERT INTO device_authorizations
              (client_id, device_code_hash, user_code, interval_seconds, expires_at, install_id)
@@ -122,10 +123,13 @@ pub async fn device_start(
     .bind(crypto::hash(&device_code))
     .bind(&user_code)
     .bind(DEVICE_INTERVAL)
-    .bind(OffsetDateTime::now_utc() + DEVICE_TTL)
+    .bind(expires_at)
     .bind(request.install_id.as_deref())
     .execute(&state.db)
     .await?;
+    if tin_check {
+        state.sign_in_guard.note_helper(&headers, &device_code, &user_code, expires_at);
+    }
     // No link carries the code: the person types the one the app shows,
     // so a link sent by someone else cannot be approved with one click.
     // `verification_uri_complete` stays, without the code, for clients
@@ -176,6 +180,9 @@ pub async fn device_poll(
     headers: http::HeaderMap,
     Json(request): Json<DevicePoll>,
 ) -> Result<Json<TokenResponse>, OAuthFailure> {
+    if request.client_id == TIN_CHECK_CLIENT {
+        state.sign_in_guard.note_helper_poll(&headers, &request.device_code);
+    }
     counted(&state, &headers, redeem_device_code(&state, &request.client_id, &request.device_code)).await.map(Json)
 }
 

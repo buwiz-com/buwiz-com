@@ -2120,8 +2120,11 @@ widens the check of `tin_claims.fix_reasons` by `person_details_missing`
 transaction under the 10-second lock timeout. The release before keeps
 working beside it, and does not start again on a database at 34.
 
-**Before you deploy.** The privacy policy that names these details is live,
-or goes live with this release.
+**Before you deploy.** The boxes ask for gender and birth date from the
+minute they show, so this release never goes live without two others in the
+same deploy: the privacy policy that names these details (`/privacy`,
+`/delete-account`), and the staff claim page that shows them. Set the date of
+both pages, and of the sitemap, to that day.
 
 **Rolling back.** The down file refuses, changing nothing, while a claim's
 details are kept or a claim was sent back for them. Read-only, the count:

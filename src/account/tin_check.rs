@@ -62,6 +62,15 @@ pub async fn waiting(
     }
     let waiting: i64 =
         sqlx::query_scalar("SELECT count(*) FROM tin_claims WHERE status = 'pending'").fetch_one(&mut *tx).await?;
+    if let Some(after) = query.after {
+        let known: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM tin_claims WHERE id = $1)")
+            .bind(after)
+            .fetch_one(&mut *tx)
+            .await?;
+        if !known {
+            return Err(ApiError::not_found_msg("claim_not_found", "That claim is gone. Ask again without `after`."));
+        }
+    }
     // Locked, so a claim decided meanwhile is not given out.
     let next: Option<Next> = sqlx::query_as(&format!(
         "SELECT {CLAIM_COLUMNS}, a.test_account

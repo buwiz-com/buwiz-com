@@ -1348,7 +1348,11 @@ async fn device_decision(
     }
 }
 
-/// Staff approve or decline the TIN check helper's code.
+/// Staff approve or decline the TIN check helper's code. It is approved only
+/// from where the helper itself runs ([`SignInGuard::helper_is_here`]), so a
+/// code that somebody else sent lets nobody in.
+///
+/// [`SignInGuard::helper_is_here`]: crate::account::guard::SignInGuard::helper_is_here
 async fn tin_check_decision(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1366,6 +1370,16 @@ async fn tin_check_decision(
         return see_other(link(page, Some(Notice::DeviceInvalid), &[]));
     };
     let approve = form.decision == "approve";
+    if approve {
+        // Without the address there is nothing to compare: refused on a
+        // public deployment.
+        let known = !state.config.secure_cookies || crate::uptime::keys::client_ip(&headers).is_some();
+        match state.sign_in_guard.helper_is_here(&headers, &user_code) {
+            Some(true) if known => {}
+            Some(_) => return see_other(link(page, Some(Notice::TinCheckElsewhere), &[])),
+            None => return see_other(link(page, Some(Notice::DeviceInvalid), &[])),
+        }
+    }
     let notice = match oauth::decide_device(&state.db, &user_code, staff.account.id, approve, true).await {
         Ok(oauth::DeviceDecided::Done) if approve => Notice::TinCheckApproved,
         Ok(oauth::DeviceDecided::Done) => Notice::DeviceDenied,

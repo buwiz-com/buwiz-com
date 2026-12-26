@@ -1213,6 +1213,7 @@ fn staff_posts(t: &Target, user: &str) -> Vec<(String, String)> {
         (claim(t.active, "pause"), "reason=Check".into()),
         (claim(t.active, "resume"), "reason=Ok".into()),
         (claim(t.active, "confirm"), String::new()),
+        (claim(t.open, "bir-check"), "result=match".into()),
         (format!("{user}/sign-out"), "reason=Lost+laptop".into()),
         (format!("{user}/apps/{}/sign-out", t.grant), "reason=Lost+phone".into()),
         (format!("{user}/devices/{}/sign-out", t.device), "reason=Lost+phone".into()),

@@ -2488,14 +2488,15 @@ iPad, the Microsoft Store for Windows, Google Play for Android, and the Mac
 App Store for macOS once live. Without a live store, desktop platforms use
 the installer: by default the Mac's universal DMG, the Windows x64 EXE and
 the Linux x64 DEB. iOS is store-only; Android uses its released APK while
-Google Play is not live, and an explicit `?kind=apk` asks for that file
-rather than the store. `?kind=deb` and so on ask for a particular installer
-file. A platform with no file says "Coming soon". Each download is
-counted per app, version, file and Manila day in `download_counts` (`app` is
-`ebirforms`), under the file's own version label when the manifest carries
-one; store clicks use arch `store` and the store name as kind. A
-store redirect never waits for `latest.json`; its count uses the last version
-already in memory, or an empty version before one is known.
+Google Play is not live. Once it is live, the APK stays in the manifest but
+is not offered, and `?kind=apk` goes to the Android card on `/download`.
+`?kind=deb` and so on ask for a particular installer file. A platform with
+no file says "Coming soon". Each download is counted per app, version, file
+and Manila day in `download_counts` (`app` is `ebirforms`), under the file's
+own version label when the manifest carries one; store clicks use arch
+`store` and the store name as kind. A store redirect never waits for
+`latest.json`; its count uses the last version already in memory, or an empty
+version before one is known.
 
 If the bucket can't be reached or `latest.json` is broken, the server keeps
 the last good one, or says "Coming soon" if it never had one. File names

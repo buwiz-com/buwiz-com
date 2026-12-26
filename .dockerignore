@@ -7,3 +7,5 @@ scripts
 !scripts/ocr-models.sh
 ocr-models
 bot-site/target
+e2e-mail/target
+e2e-mail/client

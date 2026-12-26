@@ -1053,6 +1053,7 @@ async fn the_filing_site_sends_the_accounts_pages_to_the_account_host(db: PgPool
             "/oauth/authorize?client_id=one&state=two",
             "/handoff/bwh_0000",
             "/handoff-done",
+            "/mail/7f3a",
             "/staff",
             "/staff/users?filter=staff",
             "/admin/claims",

@@ -20,6 +20,8 @@ pub const EFFECTIVE_DELAY: time::Duration = time::Duration::hours(24);
 /// The idempotency key's window, counted from the first attempt with one
 /// hour of margin on the provider's 24 (§13.4).
 pub const KEY_WINDOW: time::Duration = time::Duration::hours(23);
+/// The advisory lock under which the form's codes are counted and added.
+const CODES_LOCK: i64 = 0x6275_7769_7a05;
 
 /// The sealing context of a row's copy addresses.
 fn context(claim_id: Uuid) -> Vec<u8> {
@@ -205,7 +207,7 @@ pub async fn queue_for(
     if !on {
         return Ok(());
     }
-    if !tin_mail::visible_tx(tx, config, account_id).await? {
+    if !tin_mail::visible(&mut **tx, config, account_id).await? {
         return Ok(());
     }
     sqlx::query("INSERT INTO tin_copy_sends (confirmation_id, claim_id) VALUES ($1, $2) ON CONFLICT DO NOTHING")
@@ -297,29 +299,46 @@ pub async fn confirm(db: &PgPool, key: &[u8; 32], claim_id: Uuid, account_id: Uu
     Ok(())
 }
 
-/// Mails the copy of a code for turning the copy on or changing its
-/// address: always random, of the copy's purpose, bound to the session
-/// that asked (§13.2). Counts towards the address's five an hour, and
-/// addresses without an account draw on the new-address budget.
-pub async fn issue_code(
-    db: &PgPool,
-    email: &str,
-    admin_emails: &[String],
-    session_id: Uuid,
-    claim_id: Uuid,
-) -> Result<String, CodeError> {
+/// Whether the copy's form may mail another code. Codes that nobody typed in
+/// count: 5 an hour and 10 a day for one account, and 20 an hour and 60 a day
+/// for all of them together, so one account alone never uses up what all
+/// share. One account gets 60 a day in all, typed in or not. Every address counts alike, so the answer tells nobody which address has an
+/// account.
+async fn may_mail_a_code(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, claim_id: Uuid) -> sqlx::Result<bool> {
+    sqlx::query("SELECT pg_advisory_xact_lock($1)").bind(CODES_LOCK).execute(&mut **tx).await?;
+    let (own_hour, own_open, own_day, hour, day): (i64, i64, i64, i64, i64) = sqlx::query_as(
+        "SELECT count(*) FILTER (WHERE own AND open AND recent),
+                count(*) FILTER (WHERE own AND open),
+                count(*) FILTER (WHERE own),
+                count(*) FILTER (WHERE open AND recent),
+                count(*) FILTER (WHERE open)
+         FROM (SELECT e.created_at > now() - interval '1 hour' AS recent, e.consumed_at IS NULL AS open,
+                      c.account_id = (SELECT account_id FROM tin_claims WHERE id = $1) AS own
+               FROM email_codes e LEFT JOIN tin_claims c ON c.id = e.copy_claim_id
+               WHERE e.purpose = 'copy_address' AND e.created_at > now() - interval '1 day') codes",
+    )
+    .bind(claim_id)
+    .fetch_one(&mut **tx)
+    .await?;
+    Ok(own_hour < 5 && own_open < 10 && own_day < 60 && hour < 20 && day < 60)
+}
+
+/// Stores a code for turning the copy on or changing its address and returns
+/// it, for mailing: always random, of the copy's purpose, bound to the session
+/// that asked (§13.2). Counts towards the address's five an hour and the
+/// form's own limits ([`may_mail_a_code`]), never towards the sign-in form's
+/// mail to new addresses.
+pub async fn issue_code(db: &PgPool, email: &str, session_id: Uuid, claim_id: Uuid) -> Result<String, CodeError> {
     let mut tx = db.begin().await?;
-    accounts::lock_address(&mut tx, email).await?;
-    // Only for the address's five an hour. The code is the copy's own, never
-    // a fixed one: whoever turns a copy on must read the new address's
-    // mailbox, as with a deletion code.
-    accounts::plan_code(&mut tx, email, admin_emails).await?;
-    if !accounts::has_account(&mut tx, email).await?
-        && accounts::budget_wait(&mut tx, accounts::NewAddressBudget::Copy).await?.is_some()
-    {
-        tracing::warn!("TIN copy: codes for addresses without an account are at their limit; nothing is mailed");
+    if !may_mail_a_code(&mut tx, claim_id).await? {
         return Err(CodeError::Busy);
     }
+    accounts::lock_address(&mut tx, email).await?;
+    if accounts::codes_this_hour(&mut tx, email).await? >= accounts::CODES_PER_HOUR {
+        return Err(CodeError::TooMany);
+    }
+    // Never a fixed code: whoever turns a copy on must read the new address's
+    // mailbox, as with a deletion code.
     let code = format!("{:06}", rand::rng().random_range(0..1_000_000));
     let id = accounts::add_code(
         &mut tx,
@@ -339,6 +358,23 @@ pub async fn issue_code(
         .await?;
     tx.commit().await?;
     Ok(code)
+}
+
+/// The rows whose newest copy code the session asked for and can still type
+/// in, each with the hint of the address it was mailed to.
+pub async fn open_codes(db: &PgPool, session_id: Uuid) -> sqlx::Result<std::collections::HashMap<Uuid, String>> {
+    let codes: Vec<(Uuid, String, bool)> = sqlx::query_as(
+        "SELECT DISTINCT ON (copy_claim_id) copy_claim_id, email,
+                consumed_at IS NULL AND expires_at > now() AND attempts < $2
+         FROM email_codes
+         WHERE web_session_id = $1 AND purpose = 'copy_address' AND copy_claim_id IS NOT NULL
+         ORDER BY copy_claim_id, created_at DESC",
+    )
+    .bind(session_id)
+    .bind(accounts::CODE_ATTEMPTS)
+    .fetch_all(db)
+    .await?;
+    Ok(codes.into_iter().filter(|(_, _, open)| *open).map(|(claim_id, email, _)| (claim_id, hint(&email))).collect())
 }
 
 /// Uses up the session's newest open copy code when `code` is it, as

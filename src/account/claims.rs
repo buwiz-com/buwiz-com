@@ -2442,8 +2442,7 @@ pub async fn tax_profiles(
     // Other scopes read the list as before, without the 1.0.1 details fields.
     let wants_details = include.contains(&"all") && include.contains(&"details") && full;
     if include.contains(&"all") {
-        let mail_visible =
-            full && crate::filing::tin_mail::visible(&state.db, &state.config, bearer.account.id).await?;
+        let mail_visible = full && crate::filing::tin_mail::address_visible(&state, &bearer).await?;
         let mut entries = all_profiles(
             &state.db,
             &state.config.document_key,
@@ -2489,6 +2488,10 @@ pub const PROFILE_ADDS_WINDOW: Duration = Duration::hours(1);
 /// writes, so a retry loop does not turn into unlimited database work.
 pub const PROFILE_WRITES_PER_SIGN_IN: u32 = 60;
 pub const PROFILE_WRITES_WINDOW: Duration = Duration::hours(1);
+/// Calls of `/api/mail/…` one sign-in may make in [`PROFILE_READS_WINDOW`].
+/// The app asks every 10 minutes and after a letter was opened.
+const MAIL_CALLS_PER_SIGN_IN: u32 = 60;
+
 /// Once a limiter's map of sign-ins is full (100,000 in one window), the
 /// sign-ins new in that window share this many times one sign-in's
 /// limit, not counted by sign-in. Each needs a signed-in token, so real
@@ -2507,6 +2510,9 @@ pub struct ProfileLimits {
     /// The confirmations feed (`GET /api/bir-confirmations` and under),
     /// 120 in 10 minutes across its paths (relay-protocol.md §12.3).
     pub confirmations: RateLimiter<Uuid>,
+    /// Mail's boxes and read marks (`/api/mail/…`), 60 in 10 minutes
+    /// (relay-protocol.md §14.5).
+    pub mail: RateLimiter<Uuid>,
 }
 
 impl Default for ProfileLimits {
@@ -2531,6 +2537,11 @@ impl Default for ProfileLimits {
                 PROFILE_READS_PER_SIGN_IN,
                 PROFILE_READS_WINDOW,
                 PROFILE_READS_PER_SIGN_IN * PAST_FULL_SIGN_INS,
+            ),
+            mail: RateLimiter::with_overflow_budget(
+                MAIL_CALLS_PER_SIGN_IN,
+                PROFILE_READS_WINDOW,
+                MAIL_CALLS_PER_SIGN_IN * PAST_FULL_SIGN_INS,
             ),
         }
     }
@@ -2603,7 +2614,7 @@ pub async fn add_tax_profile(State(state): State<AppState>, bearer: Bearer, body
         Err(SubmitError::Internal(error)) => return Err(ApiError::Internal(error)),
     };
     tracing::info!(%claim_id, account = %bearer.account.id, grant = %bearer.grant_id, "tin added from the app");
-    let mail_visible = crate::filing::tin_mail::visible(&state.db, &state.config, bearer.account.id).await?;
+    let mail_visible = crate::filing::tin_mail::address_visible(&state, &bearer).await?;
     let profile = listed_profile(
         &state.db,
         &state.config.document_key,

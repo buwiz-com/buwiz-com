@@ -13,6 +13,8 @@ pub async fn tins_page(cx: &Cx) -> Result<impl View> {
     let mut claims = claims::for_account(&state(cx).db, account.id).await?;
     let share_requests = sharing::web_requests(&state(cx).db, account.id).await?;
     let share_grants = sharing::web_grants(&state(cx).db, account.id).await?;
+    let mail_on = crate::filing::mail_box::is_on(&state(cx).db, &state(cx).config, account.id).await?;
+    let with_a_box = mail::rows_with_a_box(cx).await?;
     let devices = devices::for_account(&state(cx).db, account.id).await?;
     // Apps signed in that have not added this device yet: the same list
     // `GET /api/devices` gives as `pending`.
@@ -53,6 +55,14 @@ pub async fn tins_page(cx: &Cx) -> Result<impl View> {
             }
         }
     }
+    // The boxes that ask for a code: this session's own.
+    let mut codes = std::collections::HashMap::new();
+    if !copies.is_empty()
+        && let Some(token) = accounts::cookie(headers(cx), app_state.config.session_cookie())
+        && let Some(session) = accounts::session_details(&app_state.db, token).await?
+    {
+        codes = crate::filing::copy::open_codes(&app_state.db, session.session_id).await?;
+    }
     Ok(view! {
         <main class="home page">
             <div class="page-in">
@@ -67,8 +77,8 @@ pub async fn tins_page(cx: &Cx) -> Result<impl View> {
                 page_notice(notice: notice(cx))
                 <div class="tin-grid">
                     #[key(claim.id.as_u128())]
-                    for (claim, copy) in claims.into_iter().map(|claim| { let copy = copies.remove(&claim.id); (claim, copy) }).collect::<Vec<_>>() {
-                        tin_card(claim: claim, copy: copy)
+                    for (claim, copy) in claims.into_iter().map(|claim| { let copy = copies.remove(&claim.id).map(|copy| (copy, codes.remove(&claim.id))); (claim, copy) }).collect::<Vec<_>>() {
+                        tin_card(mail: with_a_box.contains(&claim.id), claim: claim, copy: copy)
                     }
                     <a class="tin-add" href="/tins/new">
                         <span class="tin-add-icon">icon(name: "add")</span>
@@ -94,7 +104,7 @@ pub async fn tins_page(cx: &Cx) -> Result<impl View> {
                         <ul class="device-list">
                             #[key(grant.id.as_u128())]
                             for grant in share_grants {
-                                share_grant_row(grant: grant)
+                                share_grant_row(grant: grant, mail_on: mail_on)
                             }
                         </ul>
                     </section>
@@ -201,69 +211,80 @@ async fn pending_row(sign_in: devices::PendingSignIn) -> Result<impl View> {
     })
 }
 
-/// The copy of BIR confirmations on one approved TIN (D49, §13): its
-/// state, the form that turns it on or changes the address, the box for
-/// the mailed code, and the button that turns it off. The fixed words
-/// name no TIN (D50) — the box sits on the TIN's own card.
+/// The copy of BIR confirmations on one approved TIN (D49, §13), folded to its
+/// state. Open, it has the form that turns the copy on or changes its address,
+/// the field for the code while this session has one to type in (mailed to
+/// `code_to`, a hint), and the button that turns the copy off. The fixed words
+/// name no TIN (D50): the box sits on the TIN's own card.
 #[component]
-async fn copy_box(claim_id: Uuid, state: crate::filing::copy::State) -> Result<impl View> {
+async fn copy_box(claim_id: Uuid, state: crate::filing::copy::State, code_to: Option<String>) -> Result<impl View> {
+    use crate::filing::copy::State;
+    let id = format!("copy-{claim_id}");
+    let (email_id, code_id) = (format!("{id}-email"), format!("{id}-code"));
     let start = format!("/tins/claims/{claim_id}/copy");
-    let confirm = format!("/tins/claims/{claim_id}/copy/confirm");
-    let off = format!("/tins/claims/{claim_id}/copy/off");
-    let state_json = state.json();
-    let state_name = state_json["state"].as_str().unwrap_or("off").to_owned();
-    let hint = state_json["hint"].as_str().unwrap_or("").to_owned();
-    let current_hint = state_json["current_hint"].as_str().unwrap_or("").to_owned();
-    let effective_at = state_json["effective_at"]
-        .as_i64()
-        .and_then(|unix| time::OffsetDateTime::from_unix_timestamp(unix).ok())
-        .map(date_time)
-        .unwrap_or_default();
-    let sentence = match state_name.as_str() {
-        "on" => format!("Copies go to {hint}. The attached mail is the BIR's own, as it arrived."),
-        "waiting" if current_hint.is_empty() => {
-            format!("Copies go to {hint} from {effective_at}. A new change before then starts the 24 hours again.")
+    let (confirm, off) = (format!("{start}/confirm"), format!("{start}/off"));
+    let is_off = state == State::Off;
+    let (short, sentence) = match state {
+        State::Off => (
+            "Off".to_owned(),
+            "No copy goes anywhere. Turn it on and every confirmation the BIR mails for this TIN is \
+             copied to an address of yours, with the BIR's mail attached as it arrived."
+                .to_owned(),
+        ),
+        State::On { hint } => {
+            (format!("To {hint}"), format!("Copies go to {hint}. The attached mail is the BIR's own, as it arrived."))
         }
-        "waiting" => format!("Copies go to {hint} from {effective_at}. Until then they go to {current_hint}."),
-        _ => "No copy goes anywhere. Turn it on and every confirmation the BIR mails for this TIN is \
-              copied to an address of yours, with the BIR's mail attached as it arrived."
-            .to_owned(),
+        State::Waiting { hint, effective_at, current_hint } => {
+            let from = date_time(effective_at);
+            let rest = match current_hint {
+                None => "A new change before then starts the 24 hours again.".to_owned(),
+                Some(current) => format!("Until then they go to {current}."),
+            };
+            (format!("To {hint} from {from}"), format!("Copies go to {hint} from {from}. {rest}"))
+        }
     };
-    let address_label = match state_name.as_str() {
-        "off" => "Copy to this email",
-        _ => "Change the copy to this email",
-    };
+    let address_label = if is_off { "Copy to this email" } else { "Change the copy to this email" };
+    let send_label = if code_to.is_some() { "Send a new code" } else { "Send the code" };
     Ok(view! {
-        <section class="tin-copy" aria-label="Copy of BIR confirmations">
-            <h4>"Copy of BIR confirmations"</h4>
-            <p class="tin-copy-state">(sentence)</p>
-            <form method="post" action=(start) class="tin-copy-form">
-                <label>
-                    (address_label)
-                    <input type="email" name="email" required=(true) maxlength="254" autocomplete="email">
-                </label>
-                <button class="btn btn-ghost btn-small" type="submit">"Send the code"</button>
-            </form>
-            <form method="post" action=(confirm) class="tin-copy-form">
-                <label>
-                    "Code from the mail"
-                    <input type="text" name="code" inputmode="numeric" pattern="[0-9]{6}" minlength="6" maxlength="6" autocomplete="one-time-code" placeholder="6 digits">
-                </label>
-                <button class="btn btn-solid btn-small" type="submit">"Confirm"</button>
-            </form>
-            if state_name != "off" {
-                <form method="post" action=(off) class="tin-copy-form" data-confirm="Turn the copy off?" data-confirm-detail="Copies already sent stay sent, and one already on its way may still arrive. A change that is still waiting is dropped." data-confirm-label="Turn off" data-confirm-tone="danger">
-                    <button class="btn btn-quiet btn-small" type="submit">"Turn off"</button>
+        <details class="tin-copy" id=(id) open=(code_to.is_some())>
+            <summary>
+                <span class="tin-copy-now"><b>"Copy of BIR confirmations"</b> <small>(short)</small></span>
+                icon(name: "expand_more")
+            </summary>
+            <div class="tin-copy-panel">
+                if let Some(code_to) = code_to {
+                    <p>(format!("We mailed a 6-digit code to {code_to}. It works for 10 minutes."))</p>
+                    <form method="post" action=(confirm) class="tin-copy-form">
+                        <label for=(code_id.clone())>"Code from the mail"</label>
+                        <input id=(code_id) type="text" name="code" inputmode="numeric" pattern="[0-9]{6}" minlength="6" maxlength="6" required=(true) autocomplete="one-time-code" placeholder="6 digits">
+                        <button class="btn btn-solid" type="submit">"Confirm"</button>
+                    </form>
+                } else {
+                    <p>(sentence)</p>
+                }
+                <form method="post" action=(start) class="tin-copy-form">
+                    <label for=(email_id.clone())>(address_label)</label>
+                    <input id=(email_id) type="email" name="email" required=(true) maxlength="254" autocomplete="email" placeholder="name@example.com">
+                    <button class="btn btn-ghost" type="submit">(send_label)</button>
                 </form>
-            }
-        </section>
+                if !is_off {
+                    <form method="post" action=(off) class="tin-copy-form" data-confirm="Turn the copy off?" data-confirm-detail="Copies already sent stay sent, and one already on its way may still arrive. A change that is still waiting is dropped." data-confirm-label="Turn off" data-confirm-tone="danger">
+                        <button class="btn btn-quiet" type="submit">"Turn the copy off"</button>
+                    </form>
+                }
+            </div>
+        </details>
     })
 }
 
 /// One claim on My TINs: its kind and status, where it is in the review,
 /// and what the person can do next.
 #[component]
-async fn tin_card(claim: ClaimRow, copy: Option<crate::filing::copy::State>) -> Result<impl View> {
+async fn tin_card(
+    claim: ClaimRow,
+    copy: Option<(crate::filing::copy::State, Option<String>)>,
+    mail: bool,
+) -> Result<impl View> {
     let (label, status_icon, tone) = status_look(claim.shown_status());
     let status = claim.shown_status().to_owned();
     let checked = match status.as_str() {
@@ -282,8 +303,11 @@ async fn tin_card(claim: ClaimRow, copy: Option<crate::filing::copy::State>) -> 
     let delete = format!("/tins/claims/{}/delete", claim.id);
     let remove = format!("/tins/claims/{}/remove", claim.id);
     let verify = format!("/tins/claims/{}/verify", claim.id);
+    let mail = mail.then(|| format!("/mail/{}", claim.id));
     let tin = claim.tin().to_string();
     let test_tin = claim.tin().is_test();
+    // A paused TIN's copies still go out, so it keeps the box.
+    let copy = copy.filter(|_| !test_tin && matches!(status.as_str(), "approved" | "paused"));
     Ok(view! {
         <article class="tin-card">
             <div class="tin-card-top">
@@ -359,6 +383,9 @@ async fn tin_card(claim: ClaimRow, copy: Option<crate::filing::copy::State>) -> 
                     </div>
                 },
             }
+            if let Some((state, code_to)) = copy {
+                copy_box(claim_id: claim.id, state: state, code_to: code_to)
+            }
             match status.as_str() {
                 "unverified" => {
                     <div class="tin-actions">
@@ -402,12 +429,10 @@ async fn tin_card(claim: ClaimRow, copy: Option<crate::filing::copy::State>) -> 
                     </div>
                 },
                 "approved" => {
-                    if !test_tin {
-                        if let Some(copy) = copy.clone() {
-                            copy_box(claim_id: claim.id, state: copy)
-                        }
-                    }
                     <div class="tin-actions">
+                        if let Some(mail) = mail {
+                            <a class="btn btn-ghost btn-small" href=(mail)>icon(name: "mail") "Mail"</a>
+                        }
                         confirm_form(
                             label: "Remove this TIN",
                             action: remove,
@@ -416,6 +441,13 @@ async fn tin_card(claim: ClaimRow, copy: Option<crate::filing::copy::State>) -> 
                             confirm: "Remove"
                         )
                     </div>
+                },
+                "paused" => {
+                    if let Some(mail) = mail {
+                        <div class="tin-actions">
+                            <a class="btn btn-ghost btn-small" href=(mail)>icon(name: "mail") "Mail"</a>
+                        </div>
+                    }
                 },
                 _ => "",
             }
@@ -1171,9 +1203,10 @@ async fn share_request_row(request: sharing::WebRequest) -> Result<impl View> {
 }
 
 /// One access in the People section: who, what they may do, since when,
-/// with the role change and the revoke.
+/// with the role change and the revoke, and whether they read the TIN's
+/// letters: a switch, there while the owner has Mail.
 #[component]
-async fn share_grant_row(grant: sharing::WebGrant) -> Result<impl View> {
+async fn share_grant_row(grant: sharing::WebGrant, mail_on: bool) -> Result<impl View> {
     let tin = crate::account::tin::Tin::parse_any(&grant.tin_root, &grant.branch_code)
         .expect("stored TINs have the shape of one");
     let role = format!("/tins/claims/{}/grants/{}/role", grant.owner_claim_id, grant.id);
@@ -1181,6 +1214,17 @@ async fn share_grant_row(grant: sharing::WebGrant) -> Result<impl View> {
     let other = if grant.role == "file" { "view" } else { "file" };
     let other_label = if grant.role == "file" { "Change to view only" } else { "Change to filing" };
     let role_label = if grant.role == "file" { "view and file" } else { "view only" };
+    let mail = format!("/tins/claims/{}/grants/{}/mail", grant.owner_claim_id, grant.id);
+    let mail_line_id = format!("mail-line-{}", grant.id);
+    let (checked, read, mail_line) = if grant.can_read_mail {
+        ("true", "off", "This person can read the BIR's letters for this TIN, the older ones too.")
+    } else {
+        (
+            "false",
+            "on",
+            "Off until you switch it on. Then this person can read the BIR's letters for this TIN, the older ones too.",
+        )
+    };
     Ok(view! {
         <li class="device-row share-row">
             <span class="device-icon">icon(name: "group")</span>
@@ -1198,6 +1242,16 @@ async fn share_grant_row(grant: sharing::WebGrant) -> Result<impl View> {
                     <button class="btn btn-ghost device-remove" type="submit">"Revoke"</button>
                 </form>
             </span>
+            if mail_on && !tin.is_test() {
+                <form class="mail-switch" method="post" action=(mail)>
+                    <input type="hidden" name="read" value=(read) />
+                    <button type="submit" role="switch" aria-checked=(checked) aria-describedby=(mail_line_id.clone())>
+                        <span class="mail-switch-track" aria-hidden="true"></span>
+                        "Can read mail"
+                    </button>
+                    <p id=(mail_line_id)>(mail_line)</p>
+                </form>
+            }
         </li>
     })
 }

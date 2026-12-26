@@ -127,7 +127,7 @@ fn moved(origin: &str, uri: &Uri) -> Response {
 /// off the account host these answer 404 themselves.
 fn is_account_page(path: &str) -> bool {
     let under = |page: &str| path.strip_prefix(page).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
-    ["/account", "/admin", "/delete", "/device", "/handoff", "/login", "/signup", "/staff", "/tins"]
+    ["/account", "/admin", "/delete", "/device", "/handoff", "/login", "/mail", "/signup", "/staff", "/tins"]
         .into_iter()
         .any(under)
         || ["/handoff-done", "/oauth/authorize"].contains(&path)
@@ -142,7 +142,7 @@ fn moved_to(path: &str) -> Option<Site> {
         || path.starts_with("/assets/screens/")
     {
         Some(Site::Forms)
-    } else if path == "/login" || path == "/signup" || path == "/login/verify" || under("/tins") {
+    } else if path == "/login" || path == "/signup" || path == "/login/verify" || under("/tins") || under("/mail") {
         Some(Site::Account)
     } else {
         None
@@ -244,7 +244,8 @@ mod tests {
         ] {
             assert_eq!(moved_to(path), Some(Site::Forms), "{path}");
         }
-        for path in ["/login", "/signup", "/login/verify", "/tins", "/tins/new", "/tins/claims"] {
+        for path in ["/login", "/signup", "/login/verify", "/tins", "/tins/new", "/tins/claims", "/mail", "/mail/7f3a"]
+        {
             assert_eq!(moved_to(path), Some(Site::Account), "{path}");
         }
         for path in [

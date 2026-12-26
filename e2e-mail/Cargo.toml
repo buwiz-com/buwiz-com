@@ -1,0 +1,32 @@
+# Mail as the app reads it: the real client of Buwiz Forms (`bir-submit`)
+# against this server, in tests/mail.rs. A workspace of its own, since the
+# client brings its own crates. The job `app-client` of
+# .github/workflows/ci.yml names the client's commit and puts it in
+# `client/`; docs/development.md says how to do that by hand.
+[package]
+name = "buwiz-e2e-mail"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+# The client has a workspace of its own.
+exclude = ["client"]
+
+[lib]
+path = "src/lib.rs"
+
+[dev-dependencies]
+axum = "0.8"
+base64 = "0.22"
+bir-submit = { path = "client/crates/bir-submit" }
+buwiz-cloud = { path = ".." }
+ed25519-dalek = "2"
+rand = "0.9"
+serde_json = "1"
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "postgres", "uuid", "time", "migrate", "macros"] }
+time = "0.3"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "time"] }
+tower = { version = "0.5", features = ["util"] }
+uuid = { version = "1", features = ["v4"] }
+zeroize = "1"

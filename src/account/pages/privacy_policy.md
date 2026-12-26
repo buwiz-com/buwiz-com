@@ -271,8 +271,9 @@ servers, and seals nothing unless the sending service's key is on a list signed 
 4. **Everything that goes to the BIR travels through connections your device opens.** The app connects only to the
    BIR servers named on our signed list and passes the bytes along without reading them, so the BIR sees your own
    network address, not ours. First the sending service asks the BIR's server where to upload; that request
-   contains the first nine digits of the TIN and the form number, and goes over HTTPS only. The upload itself is
-   encrypted between our sending service and the BIR.
+   contains the first nine digits of the TIN and the form number, and uses HTTPS, falling back to plain HTTP if the
+   BIR's server does not answer over HTTPS (those digits then cross your own network unencrypted). The upload
+   itself is encrypted between our sending service and the BIR.
    The file's name contains the TIN and the confirmation email address, as the BIR requires. The BIR then emails
    its confirmation to that address.
 5. **Our server gives the app a signed receipt.** The app checks its signature against the keys on our signed list

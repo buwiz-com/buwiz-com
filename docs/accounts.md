@@ -74,6 +74,7 @@ reads the list.
 |---|---|---|
 | See the queue, claims, their files, and every account | ✓ | ✓ |
 | Approve, reject, send back | ✓ (not one's own claim; approving a TIN that was ever paused is an Admin's) | ✓ (one's own too) |
+| Record what a check of a claim with the BIR found | ✓ (not one's own) | ✓ (one's own too) |
 | Confirm a TIN activated automatically | ✓ (not one's own, nor while it is paused) | ✓ (one's own too; lifting Buwiz's pause takes a reason) |
 | Sign an account out everywhere, or out of one app (never an Admin) | ✓ | ✓ |
 | Revoke an ownership, activate without papers, pause and resume (one's own TINs too) | – | ✓ |

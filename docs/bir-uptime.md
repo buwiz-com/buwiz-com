@@ -136,8 +136,8 @@ exact. Words (`words.*`) are English, in Manila time.
   },
   "queue": { "...": "section 9" },
   "links": {
-    "status_page": "https://ebirforms.buwiz.com/bir-status",
-    "manual_filing": "https://ebirforms.buwiz.com/bir-status#another-way"
+    "status_page": "https://forms.buwiz.com/bir-status",
+    "manual_filing": "https://forms.buwiz.com/bir-status#another-way"
   }
 }
 ```
@@ -276,7 +276,7 @@ Example:
  "last_success_at":"2026-11-11T07:00:00Z","last_state":null,"note":null,
  "words":{"title":"The BIR is offline",
           "line":"The BIR's mailbox is offline since Nov 11, 3:10 PM. Returns can't get in until it's back."},
- "links":{"status_page":"https://ebirforms.buwiz.com/bir-status"}}
+ "links":{"status_page":"https://forms.buwiz.com/bir-status"}}
 ```
 
 `note`, when one is in force: `{"kind":"outage","text":"…","set_at":"…"
@@ -382,7 +382,7 @@ mark, the quarter just past.
 
 | Address | Who |
 |---|---|
-| `https://ebirforms.buwiz.com/bir-status` | Public status page: the sign, the 24-hour bar and the month calendar (the same calendar view staff see, without counts), and "Another way to file" (§8). **Built** from `public`: the sign in large words with since when, both windows, a hand-set note, the last 24 hours, a calendar of the last 90 days (one link per day, `?day=YYYY-MM-DD`, so it works by keyboard and without script, each day named for screen readers; a word and a shape with every colour; "not watched" hatched and "no data" dashed), what each state means for a return and how Buwiz knows. Indexed; nothing personal. As at the last 5-minute mark, from the same sign and history in memory as the API (a view costs no query), up to 5 minutes behind; limited per address with the reads (120 a minute); `Cache-Control: public, max-age=60` when the request carries no cookie (nothing on it is the viewer's), else `no-store`. The site footer links it; the Bot host sends it there; the account host answers 404. "Another way to file" is planned. |
+| `https://forms.buwiz.com/bir-status` | Public status page: the sign, the 24-hour bar and the month calendar (the same calendar view staff see, without counts), and "Another way to file" (§8). **Built** from `public`: the sign in large words with since when, both windows, a hand-set note, the last 24 hours, a calendar of the last 90 days (one link per day, `?day=YYYY-MM-DD`, so it works by keyboard and without script, each day named for screen readers; a word and a shape with every colour; "not watched" hatched and "no data" dashed), what each state means for a return and how Buwiz knows. Indexed; nothing personal. As at the last 5-minute mark, from the same sign and history in memory as the API (a view costs no query), up to 5 minutes behind; limited per address with the reads (120 a minute); `Cache-Control: public, max-age=60` when the request carries no cookie (nothing on it is the viewer's), else `no-store`. The site footer links it; the Bot host sends it there; the account host answers 404. "Another way to file" is planned. |
 | `https://account.buwiz.com/tins` | A banner at the top of My TINs while the state is `busy` or `offline`, or a hand-set outage or maintenance note is in force. Not for `online` (a "declare Online" note too) or `no_recent_news`. Built, from `public`: the live sign's words (My TINs is signed in), what it means for queued returns, the note's text, and a link to the status page; the sign is read once per request, so the banner and its stylesheet always agree. |
 | `/staff/bir` | The staff "BIR status" page. |
 
@@ -688,7 +688,7 @@ page is a placeholder that says so.
   it is used only to find the return's records and is never stored in the
   proof record or any uptime table.
 - `201` with a signed record:
-  `{"id": "p_…", "url": "https://ebirforms.buwiz.com/bir-status/proof/p_…", "jws": "<compact JWS>"}`.
+  `{"id": "p_…", "url": "https://forms.buwiz.com/bir-status/proof/p_…", "jws": "<compact JWS>"}`.
 - The JWS (`alg: EdDSA`, `typ: buwiz-outage-proof+jwt`, header `kid`; keys
   at `GET /.well-known/buwiz-outage-keys.json`) carries `iss`, `jti`,
   `iat`, `day`, and:

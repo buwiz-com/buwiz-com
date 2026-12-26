@@ -39,7 +39,7 @@
   <link rel="canonical" href="https://buwiz.com/" />
   <meta name="theme-color" content="#0F172A" />
   <!-- The server fills this in with FORMS_ORIGIN (src/bot_site.rs). -->
-  <meta name="buwiz-forms-origin" content="https://ebirforms.buwiz.com" />
+  <meta name="buwiz-forms-origin" content="https://forms.buwiz.com" />
   <!-- The server fills these in (src/bot_site.rs): Buwiz Bot's released
        installers as JSON, and its GitHub star count. Empty while unknown. -->
   <meta name="buwiz-bot-download" content="" />
@@ -74,7 +74,7 @@
         "@type": "SoftwareApplication",
         "@id": "https://buwiz.com#bot",
         "name": "Buwiz Bot",
-        "description": "An AI coworker for your desktop. Its mini apps open right in the chat, for you and your AI agent: eBIRForms to prepare and file BIR tax returns, Books for bookkeeping, and Word and Spreadsheet for documents.",
+        "description": "An AI coworker for your desktop. Its mini apps open right in the chat, for you and your AI agent: Buwiz Forms to prepare and file BIR tax returns, Books for bookkeeping, and Word and Spreadsheet for documents.",
         "applicationCategory": "BusinessApplication",
         "url": "https://buwiz.com",
         "license": "https://www.apache.org/licenses/LICENSE-2.0",
@@ -115,8 +115,8 @@
   <!-- include support for `wasm-bindgen --weak-refs` - see: https://rustwasm.github.io/docs/wasm-bindgen/reference/weak-references.html -->
   
 <script type="module">
-import init, * as bindings from '/bot/buwiz-bot-site-7feac70591cc3ac4.js';
-const wasm = await init({ module_or_path: '/bot/buwiz-bot-site-7feac70591cc3ac4_bg.wasm' });
+import init, * as bindings from '/bot/buwiz-bot-site-33d2848cd3087926.js';
+const wasm = await init({ module_or_path: '/bot/buwiz-bot-site-33d2848cd3087926_bg.wasm' });
 
 
 window.wasmBindings = bindings;
@@ -126,7 +126,7 @@ dispatchEvent(new CustomEvent("TrunkApplicationStarted", {detail: {wasm}}));
 
 </script>
 
-<link rel="modulepreload" href="/bot/buwiz-bot-site-7feac70591cc3ac4.js" crossorigin="anonymous" integrity="sha384-xYJ3HGx/BFEc/vNK309Ph/UIVQhXFNTKbxGJg35SIjBYp+mbx3D9Af7Qgjn+zQvZ"><link rel="preload" href="/bot/buwiz-bot-site-7feac70591cc3ac4_bg.wasm" crossorigin="anonymous" integrity="sha384-Yj1lM2M1MyOofcNWB1w9KBSIRUnNf947Qhv26sNTtVuYFBVBFUbn2yLfDQrU1RFe" as="fetch" type="application/wasm"></head>
+<link rel="modulepreload" href="/bot/buwiz-bot-site-33d2848cd3087926.js" crossorigin="anonymous" integrity="sha384-ExI/DUsgmL/yclEmz2GBXa2Y6hoiwoqrutOidrQMEMh+Z/aCJ5vfcEwGfagYbxnb"><link rel="preload" href="/bot/buwiz-bot-site-33d2848cd3087926_bg.wasm" crossorigin="anonymous" integrity="sha384-8xKv9PjXQoj6u6MksdUcdlv506mmVX5gAq/fYyJXtjYPbFX1F4x4Obo2ilo+gVeR" as="fetch" type="application/wasm"></head>
 
 <body></body>
 

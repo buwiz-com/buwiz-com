@@ -29,13 +29,31 @@ lost, every stored claim document becomes unreadable.**
 | `TICKET_SIGNING_KEY` | `openssl rand -base64 32` |
 | `SENDER_URL`, `SENDER_SECRET` | The Sender's private address (`http://127.0.0.1:3009`) and a shared secret, `openssl rand -base64 32` |
 | `TIN_PUSH_SECRET` | The push's own shared secret, `openssl rand -base64 32`, the same value on the mail server; unset keeps `/hooks/bir-confirmations` dark. Set it only once the privacy policy's first change for the confirmations is live |
+| `TIN_TEST_SENDER` | The one address whose mail to a test TIN is kept, the same value on the mail server. It is a person's address, so it is kept as a secret: the server never logs it. Unset, a test TIN takes no mail |
 | `RESEND_API_KEY`, `MAIL_FROM` | Resend, with buwiz.com verified as the sending domain |
+| `SES_ACCESS_KEY_ID`, `SES_SECRET_ACCESS_KEY` | Amazon SES, with buwiz.com verified as the sending domain; `deploy/ec2/ses-setup.sh` makes the key and stores both. `SES_REGION` puts them to use ([below](#amazon-ses)) |
 | `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY` | A Cloudflare Turnstile widget (Managed) for the hostname `account.buwiz.com`; `deploy/ec2/turnstile-keys.sh` stores both and restarts the server. Without them the sign-in forms have no check against scripts, and the server says so in its log at start ([accounts.md](accounts.md#who-can-be-mailed-a-code)) |
 | `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | An R2 API token, "Object Read & Write", limited to the `buwiz` and `assets` buckets |
 
 Claim documents live in the R2 bucket `buwiz` as `claims/{claim}/{document}`.
 They are encrypted with `DOCUMENT_KEY` before upload. They are deleted when
 the claim is decided or withdrawn.
+
+`TIN_MAIL` is no secret but stands beside them, as `/buwiz/TIN_MAIL`. It
+says who has Mail, the TIN's Buwiz address and copies
+([relay-protocol.md](relay-protocol.md#14-mail)):
+
+| Position | Who |
+|---|---|
+| `off`, or unset | Nobody |
+| `test` | Practice accounts, with their test TIN's box. Nobody has an address or a copy |
+| `staff` | Also accounts with a staff role, with their own TINs |
+| `on` | Everybody |
+
+The server reads both settings once, when it starts, and does not start on
+a value that is not allowed. Letters are received in every position, so
+moving back to `off` hides Mail and loses no letter. No copies go out while
+it is `off`, and none later of the letters that came meanwhile.
 
 ## Releasing a build
 
@@ -70,7 +88,7 @@ Build one release at a time: the Docker build needs most of a 16 GB Mac.
 
 Smoke-test after each deploy (`deploy.sh` does the first four):
 - `buwiz.com/` and `/mini-apps`;
-- `ebirforms.buwiz.com/download`;
+- `forms.buwiz.com/download`;
 - `account.buwiz.com/login`;
 - `/healthz` on each host.
 
@@ -86,6 +104,9 @@ The rest of `deploy/ec2/` sets up a new instance:
   `ACCOUNT_ID` and `DEPLOY_BUCKET` before use.
 - `sender-keys.sh`: creates the Sender's keys in Parameter Store. It prints
   only names and versions, and refuses to replace a key that exists.
+- `ses-setup.sh`: makes Amazon SES ready for the server's mails
+  ([below](#amazon-ses)). `test-ses-setup.sh` tries it with the real AWS CLI
+  against a made-up Amazon on the same machine.
 
 ## Deploying the TIN release (migrations 11 and 12)
 
@@ -1001,7 +1022,7 @@ first, [below](#migration-17-in-app-sign-in)), then 15's and the others as
 
 ## Migration 17 (in-app sign-in)
 
-The release with in-app email sign-in for the eBIRForms apps
+The release with in-app email sign-in for the Buwiz Forms apps
 ([accounts.md](accounts.md#in-app-sign-in)) runs migration 17 when it
 starts. It adds two tables, `app_sign_ins` (each request) and
 `app_sign_in_alerts` (the days staff were alerted), the columns
@@ -1025,10 +1046,11 @@ Expected: `ParameterNotFound` (unset, so on), or `true`. Any other value,
 an empty one included: do not deploy; the owner decides whether to change
 it (`buwiz-env`), and only then deploy.
 
-One optional setting: `APP_SIGN_IN_MINUTES`, how long an in-app code
-works and so how long before a new one (1 to 30; 5 when unset). Any other
-value stops the server at start-up. The web's codes keep their ten
-minutes.
+Two optional settings: `APP_SIGN_IN_MINUTES`, how long an in-app code
+works (1 to 30; 10 when unset), and `APP_SIGN_IN_RESEND_SECONDS`, how long
+after it the app may ask for the next one (from 30 to the life of a code; 60
+when unset). Any other value stops the server at start-up. The web's codes
+last ten minutes whatever these say, and a code for a PIN reset five.
 
 In production `SECURE_COOKIES` must be on: leave it unset (an https
 `ACCOUNT_ORIGIN` turns it on) or set it to `true`. Off is what marks a
@@ -1037,9 +1059,9 @@ deployment as not public, and that lets a loopback host (`localhost`,
 https `ACCOUNT_ORIGIN`, any other value stops the server at start-up
 (`src/base/config.rs`, `secure_cookies`).
 
-Seven optional settings for the sign-in limits per network
+Twelve optional settings for the sign-in limits
 (`src/account/guard.rs`). Each is a whole number in its range; unset, it
-is today's value; any other value stops the server at start-up. Each is a
+is the default; any other value stops the server at start-up. Each is a
 parameter `/buwiz/<NAME>`, which `buwiz-env` writes to the Gatekeeper's
 settings at each start. They are read at start, so raising one needs a
 restart (`sudo systemctl restart buwiz.service`) and no release:
@@ -1052,15 +1074,25 @@ restart (`sudo systemctl restart buwiz.service`) and no release:
 | `SIGN_IN_VERIFIES_PAST_FULL` | 30,000 | 0 to 10,000,000 | The same for tries at a code |
 | `TOKEN_FAILURES_PER_NETWORK` | 300 | 1 to 1,000,000 | Failed tries at a token an hour per network (an unknown or wrong code, refresh token or device code on `/oauth/token` and `/auth/device/poll`) past which its tries are reported. Tries that do not fail are not counted. It sets an alert threshold only: nothing is ever refused by it |
 | `TOKEN_FAILURES_PAST_FULL` | 30,000 | 0 to 10,000,000 | The same for every new network together once 100,000 are counted |
-| `SIGN_IN_REFUSALS_ALERT_AT` | 100 | 1 to 10,000,000 | Refusals by the four sign-in limits above, plus tries at a token past the two counts above, in an hour at which staff are mailed (at most once an hour) |
+| `SIGN_IN_REFUSALS_ALERT_AT` | 100 | 1 to 10,000,000 | Refusals by the four sign-in limits above and by a network's share of the codes, plus tries at a token past the two counts above, in an hour at which staff are mailed (at most once an hour) |
+| `APP_SIGN_IN_CODES_PER_HOUR` | 20 | 1 to 1,000,000 | Codes mailed to the apps in an hour, every address together ([below](#how-many-codes-the-apps-may-have)) |
+| `APP_SIGN_IN_CODES_PER_DAY` | 50 | 1 to 1,000,000 | The same in 24 hours |
+| `APP_SIGN_IN_UNUSED_CODES_PER_HOUR` | 10 | 1 to 1,000,000 | Of those, the codes of an hour that are unused: nobody has signed in at their address since |
+| `APP_SIGN_IN_UNUSED_CODES_PER_DAY` | 30 | 1 to 1,000,000 | The same in 24 hours |
+| `APP_SIGN_IN_UNUSED_CODES_PER_NETWORK` | 10 | 1 to 1,000,000 | The unused codes one network may have asked for through the apps in an hour. It never gets more than half (at least one) of each of the four numbers above either ([accounts.md](accounts.md#the-caps)) |
 
 Every hour with refusals, the log has one line (`tries refused in the
 last hour`) with how many starts and tries at a code were refused by a
-network's limit and by the shared budget, and how many tries at a token
-came past the counts (served, never refused). Many refusals by a
+network's limit and by the shared budget, how many starts because their
+network had its share of the codes (`codes_by_network`), how many tries at
+a token came past the counts (served, never refused), and how many codes the
+caps on every address together stopped (`starts_by_cap` by the apps' caps,
+`web_by_cap` by the web's). Many refusals by a
 network's limit near a filing deadline can be a carrier's range being
-squeezed: raise the per-network settings and restart. The line is
-written at the first try after the hour ends.
+squeezed: raise the per-network settings and restart. For
+`codes_by_network` raise the four numbers for every address together too,
+because a network gets at most half of each. The line is written at the
+first try after the hour ends.
 
 The rest are constants in the code: 4 places for start's and resend's
 database work and 3 for verify's (`DATABASE_SLOTS`, `VERIFY_SLOTS`,
@@ -1070,10 +1102,29 @@ pool's 10 connections, each waiting at most 3 seconds for a lock and for
 a connection. An account gets at most 3 new-device mails in any 24
 hours (`NEW_DEVICE_MAILS_PER_DAY`).
 
-The cap on requests without an app check (20 an hour, 50 a day, one staff
-alert at 25) is for testing only. A platform's 1.0.0 needs the Turnstile
-token required (`turnstile_required`); do not ship one without it. The
-release before it (at 16) refuses to start on a database at 17.
+<a id="how-many-codes-the-apps-may-have"></a>
+**How many codes the apps may have.** The four `…CODES_PER_HOUR` and
+`…CODES_PER_DAY` settings bound every code the apps ask for without a
+Turnstile token ([accounts.md](accounts.md#the-caps)). While one is reached, the apps say
+that no code can be sent right now, and when to try again. What the mail
+service sends for us sets them. Every code is a mail, the website's too,
+and a sign-in on a further device mails a notice as well, so give the apps
+at most half of what it sends in a day:
+
+| The mail service sends | `…CODES_PER_HOUR` | `…CODES_PER_DAY` | `…UNUSED_CODES_PER_HOUR` | `…UNUSED_CODES_PER_DAY` |
+|---|---|---|---|---|
+| 100 a day | 20 | 50 | 10 | 30 |
+| 50,000 a month (about 1,600 a day), or more | 200 | 800 | 100 | 300 |
+
+The first line is the default. Amazon SES sends 50,000 a day for us, and the
+second line holds for it too, with `APP_SIGN_IN_UNUSED_CODES_PER_NETWORK` at
+20: codes for made-up addresses come back undelivered, and Amazon stops an
+account that has too many of those. Staff are mailed once a day when half of
+the day's codes are used, and once a day when a cap is reached (that one is
+remembered in memory: a restart starts it again). When those are people
+signing up, raise the settings, as far as the plan goes, and restart.
+
+The release before it (at 16) refuses to start on a database at 17.
 
 **Before you deploy.** The database is at 16 (a read-only check):
 ```sql
@@ -1212,7 +1263,7 @@ nothing is recorded in `_sqlx_migrations`. The next start then fails with
 
 ## Migrations 21 and 22 (Sign in with Buwiz)
 
-The release with Sign in with Buwiz for the eBIRForms apps
+The release with Sign in with Buwiz for the Buwiz Forms apps
 ([accounts.md](accounts.md#sign-in-with-buwiz)) runs migrations 21 and
 22 when it starts, each in a transaction of its own with its own
 `lock_timeout` (10 s), which bounds the wait for a lock.
@@ -1991,6 +2042,74 @@ purpose CHECK. With rows in the three tables, decide first. Then:
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/0032_tin_copy.down.sql
 ```
 
+## Migration 33 (mail boxes)
+
+The release with Mail (relay-protocol.md §14) runs migration 33 when it
+starts. It adds one table, two columns and an index, and widens one check:
+
+- `tin_mail_reads` holds which account has opened which letter, two ids
+  and no time. Deleting the letter or the account deletes the row.
+- `claim_grants.mail_since` is when the owner let the other account read
+  the TIN's mail; empty means no, and every share starts empty.
+- `tin_confirmations.test` marks a test letter, false on every letter
+  already stored; a check keeps a ticket off a test letter.
+- `tin_confirmations_stored` is the index a page of letters is read by.
+- `grant_audit` takes two more actions, `mail_on` and `mail_off`. The
+  wider check is added `NOT VALID`, validated, then the old one dropped
+  and the new one given its name, so the column is never without a check.
+
+It runs in one transaction. The tables are small, and the 10-second lock
+timeout bounds the wait: on a timeout start-up fails with `lock timeout`
+and nothing changed, as with every migration.
+
+**The release before keeps working beside it** while it still runs: both
+columns have a default, and it writes neither. It does not start again on
+a database at 33, as every release refuses a version it does not know. It
+does not know a test letter from the BIR's, so no test letter may be
+written while it runs: leave `TIN_MAIL` and `TIN_TEST_SENDER` as they are
+until this release is up.
+
+**Start order** as for every release. Then set `TIN_TEST_SENDER` and
+`TIN_MAIL` ([above](#secrets)) and restart the server. With `TIN_MAIL` at
+`test` it writes the test letters of each practice account that has a test
+TIN as it starts.
+
+**Rolling back.** To hide Mail no rollback is needed: `TIN_MAIL=off` and a
+restart hide it for everybody, and letters, switches and read marks stay.
+
+The down file refuses, changing nothing, once an owner has turned "Can read
+mail" on for anybody. The audit is the record of who could read a TIN's
+letters and is kept for good, so after one switch the refusal is for good
+too. Read-only, the count:
+```sql
+SELECT (SELECT count(*) FROM grant_audit WHERE action IN ('mail_on', 'mail_off'))
+     + (SELECT count(*) FROM claim_grants WHERE mail_since IS NOT NULL);   -- 0
+```
+If it is not 0, stop: do not delete or change those rows. Keep this
+release, or start it again, with `TIN_MAIL=off`, and bring the fix in a new
+release. If it is 0:
+
+1. Set `TIN_MAIL` to `off`. The release before does not start with `test`;
+   it does not read `TIN_TEST_SENDER`.
+2. `sudo systemctl stop buwiz.service`, then confirm it is stopped:
+   `systemctl is-active buwiz.service` prints `inactive`. The mail server
+   keeps what comes meanwhile and tries again for 28 days.
+3. Run the down file of every newer migration first, then this one, in the
+   root shell ([above](#running-psql-on-the-instance)):
+   ```sh
+   python3 /root/buwiz-psql.py down migrations/0033_mail_boxes.down.sql
+   python3 /root/buwiz-psql.py ro "SELECT max(version) FROM _sqlx_migrations"   # must be 32
+   ```
+   It deletes the test letters and the read marks, takes the columns and
+   the index away, puts the check of `grant_audit` back and deletes its own
+   `_sqlx_migrations` row. The BIR's letters stay. If it refuses (a switch
+   came in since the count), it has changed nothing: start this release
+   again and go on as for a count that is not 0.
+4. Put the previous binaries back and start them, as
+   [above](#putting-the-previous-binaries-back). If this release's binary
+   starts instead, it runs migration 33 again, and the rollback starts over
+   at 1.
+
 ## Cloudflare rules for sign-in
 
 Set in the Cloudflare dashboard on the buwiz.com zone, not by this
@@ -2038,6 +2157,95 @@ Move to a t4g.small (2 GB) when the server's own memory passes about
 350 MB, when the host starts to swap, or when claims queue faster than one
 every few seconds.
 
+## Amazon SES
+
+While `SES_REGION` is set, every mail of the server goes through Amazon SES
+in that region: codes, new-device mails, notices, staff alerts and the copies
+of the BIR's confirmations. While it is not set, Resend carries them. Nothing
+else decides it, and each start logs which one it is (`mail service`). Leave
+`MAIL_TRANSPORT` unset on the server: it would come before `SES_REGION`.
+When `SES_REGION` is set and its key is missing, Resend carries the mails and
+the log has an error line.
+
+**Once: the key, the alarm, the address check.** Signed in with
+`aws login --profile buwiz`:
+
+```sh
+bash deploy/ec2/ses-setup.sh you@example.com
+```
+
+- The key belongs to the user `buwiz-server-mail`, which may only send from
+  buwiz.com. It goes to Parameter Store and is not shown. (The instance's own
+  role would not do: the services cannot reach the metadata address.)
+- The alarm writes to that address, once the link in Amazon's first mail is
+  clicked: when 2 of 100 mails cannot be delivered, or 1 of 1,000 is reported
+  as spam.
+- With the address check (Amazon's "Auto Validation", "SES managed") Amazon
+  looks at each address before it delivers, and holds back a mail to one that
+  does not exist. Those mails do not count for the alarm. It costs 1 US cent
+  for 1,000 mails.
+
+Started again, it does only what is missing.
+
+**To Amazon**, on the day of the deploy whose privacy policy names it:
+
+1. On the instance, have the settings files written again, because the key may
+   be newer than the server's last start (this restarts nothing). Then hand
+   Amazon a code, a notice and a copy with those settings. They go to Amazon's
+   address for tries, so nobody gets them. Each must say `taken`:
+   ```sh
+   sudo systemctl start buwiz-env.service
+   sudo systemd-run --quiet --uid=buwiz --pipe --wait -p EnvironmentFile=/etc/buwiz/env \
+     -E SES_REGION=ap-southeast-1 -E RUST_LOG=off /opt/buwiz/buwiz-cloud mail-try
+   ```
+2. Set the parameter `/buwiz/SES_REGION` to `ap-southeast-1` and restart
+   (`sudo systemctl restart buwiz.service`). The start line must name SES.
+3. Sign in once with a real address: the code arrives.
+
+**Back to Resend:** delete the parameter `/buwiz/SES_REGION` and restart. The
+privacy policy then names the wrong service: deploy its former words on the
+same day.
+
+**A new key:** delete the parameter `/buwiz/SES_ACCESS_KEY_ID`, start
+`ses-setup.sh` again and restart the server at once. The old key ends when
+the new one is made, and until the restart no mail goes out.
+
+**When the alarm comes**, first look which addresses it is about. Amazon can
+stop every mail of ours over them, the codes too:
+
+```sh
+aws sesv2 list-suppressed-destinations --profile buwiz --region ap-southeast-1
+```
+
+If they are made up, lower `APP_SIGN_IN_UNUSED_CODES_PER_HOUR` and
+`APP_SIGN_IN_UNUSED_CODES_PER_DAY`.
+
+To see that the alarm arrives at all, set it off once by hand:
+
+```sh
+aws cloudwatch set-alarm-state --profile buwiz --region ap-southeast-1 \
+  --alarm-name buwiz-mail-not-delivered --state-reason "a try" --state-value ALARM
+```
+
+When its mail has come, start the same line with `--state-value OK`. Amazon
+writes only when the state changes, and an alarm without new figures keeps the
+state it has: left on, it would not write the next time.
+
+**When someone gets no mail:** Amazon says "taken" for a mail it holds back
+too, so nothing in our log shows it. Look the address up (both only read):
+
+- `aws sesv2 get-suppressed-destination --email-address …`: since when it is
+  on our list, and whether a mail came back or was reported as spam. Not
+  found means it is not on it. When the person says the address works,
+  `delete-suppressed-destination` takes it off.
+- `aws sesv2 get-email-address-insights --email-address …` (needs an AWS CLI
+  newer than 2.32): what the address check makes of it.
+
+Amazon has a list of its own as well, on which an address stays for up to 14
+days, and which nobody can read. If the address check holds back real people,
+switch it off: SES console, Auto Validation, untick "Enabled", "Save changes".
+`ses-setup.sh` switches it on again.
+
 ## Logs
 
 Both services log to the journal on the instance, and nowhere else: no
@@ -2054,7 +2262,7 @@ log shipping is set up. `install.sh` keeps them 30 days:
 The lines carry ids (account, submission, device, ticket, claim), never a
 TIN, a name or an email address; request lines name the path, never the
 query. A log line with any of those in it is a bug. The privacy policy at
-`ebirforms.buwiz.com/privacy` and the `/delete-account` page state the 30
+`forms.buwiz.com/privacy` and the `/delete-account` page state the 30
 days once the relay is switched on: a change to the 30 days must change
 them too.
 
@@ -2282,7 +2490,9 @@ cargo run --release --bin buwiz-trust-sign -- sign trust.key 365 sender-keys.jso
 ```
 
 The `host:port` list is every host the Sender opens through the pipe: BIR's
-dispatcher (HTTPS and HTTP, primary and backup) and its SFTP upload server.
+dispatcher (HTTPS, primary and backup) and its SFTP upload server. A list
+that also names the dispatcher's plain HTTP port still serves: the Sender
+never opens it.
 
 Keep `trust.key` offline (password manager or hardware). It is the only
 thing that exists only on the owner's Mac: everything else is in Parameter
@@ -2333,8 +2543,11 @@ file entry is carried forward unchanged and its object is checked against the
 stored SHA-256. Only `--extra-file` may add a file; a newly appearing
 installer asset is refused rather than riding along. There is one APK per
 platform/kind/arch per version; a second entry with the same combination is
-refused. A wrong extra cannot be replaced in that version; a corrected
-extra needs a new version.
+refused. An extra is never replaced in the version's manifest. To offer another
+one, run with `--make-latest --extra-file … --replace-in-latest`: its object is
+added to the version's folder, and only `latest.json` names it in place of the
+file with the same platform, kind and arch. Running `--make-latest` alone
+offers the version's own manifest again.
 
 Nothing is released until `ebirforms/latest.json` exists. To release a
 version, copy its `manifest.json` there (with `Cache-Control: max-age=60`);
@@ -2360,14 +2573,15 @@ iPad, the Microsoft Store for Windows, Google Play for Android, and the Mac
 App Store for macOS once live. Without a live store, desktop platforms use
 the installer: by default the Mac's universal DMG, the Windows x64 EXE and
 the Linux x64 DEB. iOS is store-only; Android uses its released APK while
-Google Play is not live, and an explicit `?kind=apk` asks for that file
-rather than the store. `?kind=deb` and so on ask for a particular installer
-file. A platform with no file says "Coming soon". Each download is
-counted per app, version, file and Manila day in `download_counts` (`app` is
-`ebirforms`), under the file's own version label when the manifest carries
-one; store clicks use arch `store` and the store name as kind. A
-store redirect never waits for `latest.json`; its count uses the last version
-already in memory, or an empty version before one is known.
+Google Play is not live. Once it is live, the APK stays in the manifest but
+is not offered, and `?kind=apk` goes to the Android card on `/download`.
+`?kind=deb` and so on ask for a particular installer file. A platform with
+no file says "Coming soon". Each download is counted per app, version, file
+and Manila day in `download_counts` (`app` is `ebirforms`), under the file's
+own version label when the manifest carries one; store clicks use arch
+`store` and the store name as kind. A store redirect never waits for
+`latest.json`; its count uses the last version already in memory, or an empty
+version before one is known.
 
 If the bucket can't be reached or `latest.json` is broken, the server keeps
 the last good one, or says "Coming soon" if it never had one. File names
@@ -2376,7 +2590,8 @@ names, and platforms or kinds the server doesn't know, are left out.
 
 ## Domains
 
-`buwiz.com`, `www.`, `account.`, `api.` and `ebirforms.buwiz.com` are
+`buwiz.com`, `www.`, `account.`, `api.`, `forms.` and `ebirforms.buwiz.com`
+(the filing site's earlier address, which serves the same pages) are
 proxied CNAMEs in Cloudflare that point to the tunnel. Cloudflare issues the
 certificates, and Always Use HTTPS is on. The app redirects any `www.` host
 to the bare domain with a permanent redirect. The MX, SPF, DKIM, DMARC and

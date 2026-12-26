@@ -32,6 +32,11 @@ use crate::account::tin::Tin;
 use crate::filing::submissions;
 use crate::uptime::keys::MANILA;
 
+/// How old a mail's `Date` may be when the mail server accepts the mail
+/// (D44): its sender tries again for some days when a mail does not get
+/// through.
+const MAX_AGE: Duration = Duration::days(7);
+
 /// What a push's raw mail reads as.
 pub enum Answer {
     /// D44 accepted it: a candidate signature verified.
@@ -184,13 +189,44 @@ impl DnsCache for Caches {
     }
 }
 
-/// A DKIM signature that can count for the BIR's mail (D44): `d=` is
-/// exactly `bir.gov.ph` as DNS names compare, the algorithm is
+/// Whose mail counts for an address: the BIR's, or for a test TIN the one
+/// tester's (D53). The receiver of the mail boxes has the same rule.
+#[derive(Clone, Copy)]
+pub struct Sender<'a> {
+    pub address: &'a str,
+    domain: &'a str,
+    /// Whether the signature must also cover the headers that say how the
+    /// text is to be read.
+    signs_content: bool,
+}
+
+impl<'a> Sender<'a> {
+    /// The BIR's address for its confirmations.
+    pub const BIR: Sender<'static> =
+        Sender { address: "ebirforms-noreply@bir.gov.ph", domain: "bir.gov.ph", signs_content: true };
+
+    /// The tester of the test TINs, or none when `address` is not one plain
+    /// address, or is the BIR's. Everyday mail services do not sign the
+    /// content headers, so a test letter need not have them signed.
+    pub fn tester(address: &'a str) -> Option<Self> {
+        let (local, domain) = address.split_once('@')?;
+        let made_of = |text: &str, also: &[u8]| {
+            !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_alphanumeric() || also.contains(&byte))
+        };
+        let whole = domain.contains('.') && !domain.starts_with(['.', '-']) && !domain.ends_with(['.', '-']);
+        (whole && made_of(local, b"._+-") && made_of(domain, b".-") && !domain.eq_ignore_ascii_case(Sender::BIR.domain))
+            .then_some(Self { address, domain, signs_content: false })
+    }
+}
+
+/// A DKIM signature that can count for `sender`'s mail (D44): `d=` is
+/// exactly the sender's domain as DNS names compare, the algorithm is
 /// `rsa-sha256` or `ed25519-sha256` (never `rsa-sha1`, RFC 8301), there
-/// is no `l=` tag, and `h=` covers `From`, `To` and `Date`, plus
-/// `Content-Type` and `Content-Transfer-Encoding` when the mail has them.
-pub fn candidate(signature: &Signature, has_content_type: bool, has_cte: bool) -> bool {
-    if !signature.d.eq_ignore_ascii_case("bir.gov.ph") {
+/// is no `l=` tag, and `h=` covers `From`, `To` and `Date`, plus, for the
+/// BIR, `Content-Type` and `Content-Transfer-Encoding` when the mail has
+/// them.
+pub fn candidate(signature: &Signature, sender: &Sender<'_>, has_content_type: bool, has_cte: bool) -> bool {
+    if !signature.d.eq_ignore_ascii_case(sender.domain) {
         return false;
     }
     if !matches!(signature.a, Algorithm::RsaSha256 | Algorithm::Ed25519Sha256) {
@@ -202,6 +238,9 @@ pub fn candidate(signature: &Signature, has_content_type: bool, has_cte: bool) -
     let has = |name: &str| signature.h.iter().any(|signed| signed.eq_ignore_ascii_case(name));
     if !has("from") || !has("to") || !has("date") {
         return false;
+    }
+    if !sender.signs_content {
+        return true;
     }
     if has_content_type && !has("content-type") {
         return false;
@@ -297,10 +336,10 @@ async fn lookup(checker: &Checker, name: &str) -> KeyAnswer {
 }
 
 /// The decoded `b=` of every DKIM-Signature the mail carries for
-/// `bir.gov.ph`, no key needed: a repeat's stored signature is one of
+/// `sender`'s domain, no key needed: a repeat's stored signature is one of
 /// these even when the mail can no longer verify (the key record gone,
 /// the signature's own `x=` passed).
-pub fn bir_signatures(raw: &[u8]) -> Vec<Vec<u8>> {
+pub fn signatures(raw: &[u8], sender: &Sender<'_>) -> Vec<Vec<u8>> {
     let Some(parsed) = mail_parser::MessageParser::default().parse(raw) else { return Vec::new() };
     let mut out = Vec::new();
     for header in parsed.root_part().headers().iter() {
@@ -314,13 +353,13 @@ pub fn bir_signatures(raw: &[u8]) -> Vec<Vec<u8>> {
             let tag = tag.trim();
             if let Some((name, content)) = tag.split_once('=') {
                 match name.trim().to_ascii_lowercase().as_str() {
-                    "d" => domain = Some(content.trim().to_ascii_lowercase()),
+                    "d" => domain = Some(content.trim().to_owned()),
                     "b" => b = Some(content.split_whitespace().collect::<String>()),
                     _ => {}
                 }
             }
         }
-        if domain.as_deref() == Some("bir.gov.ph")
+        if domain.is_some_and(|domain| domain.eq_ignore_ascii_case(sender.domain))
             && let Some(b) = b
             && let Ok(decoded) = encodify::base64::LENIENT.decode(b)
         {
@@ -333,7 +372,13 @@ pub fn bir_signatures(raw: &[u8]) -> Vec<Vec<u8>> {
 /// D44's check of the raw mail: the header checks and the candidate
 /// filter first, the keys after, the verification last. The BIR's lines
 /// are read only when a candidate verifies.
-pub async fn check(checker: &Checker, raw: &[u8], envelope_to: &str, received_at: OffsetDateTime) -> Answer {
+pub async fn check(
+    checker: &Checker,
+    raw: &[u8],
+    sender: &Sender<'_>,
+    envelope_to: &str,
+    received_at: OffsetDateTime,
+) -> Answer {
     let Some(parsed) = mail_parser::MessageParser::default().parse(raw) else { return Answer::NotBir };
     let mut message = AuthenticatedMessage::from_parsed(&parsed, raw, true);
 
@@ -359,13 +404,13 @@ pub async fn check(checker: &Checker, raw: &[u8], envelope_to: &str, received_at
                     .is_some_and(|address| address.eq_ignore_ascii_case(want))
         })
     };
-    if !one_address(parsed.from(), "ebirforms-noreply@bir.gov.ph") || !one_address(parsed.to(), envelope_to) {
+    if !one_address(parsed.from(), sender.address) || !one_address(parsed.to(), envelope_to) {
         return Answer::NotBir;
     }
     let Some(date) = parsed.date() else { return Answer::NotBir };
     let date = date.to_timestamp();
     let accepted = received_at.unix_timestamp();
-    if date < accepted - 2 * 86_400 || date > accepted + 3_600 {
+    if date < accepted - MAX_AGE.whole_seconds() || date > accepted + 3_600 {
         return Answer::NotBir;
     }
 
@@ -374,7 +419,7 @@ pub async fn check(checker: &Checker, raw: &[u8], envelope_to: &str, received_at
     let candidates: Vec<String> = message
         .dkim_signatures()
         .iter()
-        .filter(|header| candidate(&header.header, has_ct, has_cte))
+        .filter(|header| candidate(&header.header, sender, has_ct, has_cte))
         .map(|header| header.header.domain_key())
         .collect();
     if candidates.is_empty() {
@@ -415,7 +460,7 @@ pub async fn check(checker: &Checker, raw: &[u8], envelope_to: &str, received_at
     // inside the process on a test's no-server authenticator; the tests
     // use neither tag.
     message.retain_dkim_signatures(|signature| {
-        if candidate(signature, has_ct, has_cte) && caches.txt.get(signature.domain_key().as_str()).is_some() {
+        if candidate(signature, sender, has_ct, has_cte) && caches.txt.get(signature.domain_key().as_str()).is_some() {
             Ok(())
         } else {
             Err(DkimError::UnsupportedKeyType)
@@ -426,7 +471,7 @@ pub async fn check(checker: &Checker, raw: &[u8], envelope_to: &str, received_at
         .iter()
         .filter(|output| output.result() == &DkimResult::Pass)
         .filter_map(|output| output.signature())
-        .filter(|signature| candidate(signature, has_ct, has_cte))
+        .filter(|signature| candidate(signature, sender, has_ct, has_cte))
         .collect();
     if let Some(first) = passed.first() {
         // A signature header given twice verifies twice: its bytes count
@@ -451,7 +496,7 @@ pub async fn check(checker: &Checker, raw: &[u8], envelope_to: &str, received_at
 /// its first `text/plain` part, else its first `text/html` part read as
 /// text, each decoded as its `Content-Type` and `Content-Transfer-Encoding`
 /// say.
-fn body_text<'x>(parsed: &'x mail_parser::Message<'x>) -> Option<std::borrow::Cow<'x, str>> {
+pub(crate) fn body_text<'x>(parsed: &'x mail_parser::Message<'x>) -> Option<std::borrow::Cow<'x, str>> {
     // D44's order: the first text/plain part, else the first text/html
     // part read as text. mail-parser's text-body list skips non-text
     // parts and converts HTML as its own conversion does.
@@ -685,33 +730,78 @@ mod tests {
 
     #[test]
     fn the_candidate_filter() {
+        let counts = |signature: &Signature, has_ct, has_cte| candidate(signature, &Sender::BIR, has_ct, has_cte);
         let sha256 = Algorithm::RsaSha256;
         let ed25519 = Algorithm::Ed25519Sha256;
         let all = &["From", "To", "Date", "Content-Type", "Content-Transfer-Encoding"];
         // The BIR's own domain passes, either algorithm, case ignored.
-        assert!(candidate(&signature("bir.gov.ph", sha256, 0, all), true, true));
-        assert!(candidate(&signature("BIR.gov.PH", ed25519, 0, all), true, true));
+        assert!(counts(&signature("bir.gov.ph", sha256, 0, all), true, true));
+        assert!(counts(&signature("BIR.gov.PH", ed25519, 0, all), true, true));
         // Without Content-Type or CTE on the mail, h= need not name them.
-        assert!(candidate(&signature("bir.gov.ph", sha256, 0, &["From", "To", "Date"]), false, false));
+        assert!(counts(&signature("bir.gov.ph", sha256, 0, &["From", "To", "Date"]), false, false));
         // A subdomain does not count.
-        assert!(!candidate(&signature("mail.bir.gov.ph", sha256, 0, all), true, true));
+        assert!(!counts(&signature("mail.bir.gov.ph", sha256, 0, all), true, true));
         // rsa-sha1 never counts.
-        assert!(!candidate(&signature("bir.gov.ph", Algorithm::RsaSha1, 0, all), true, true));
+        assert!(!counts(&signature("bir.gov.ph", Algorithm::RsaSha1, 0, all), true, true));
         // An l= tag drops it.
-        assert!(!candidate(&signature("bir.gov.ph", sha256, 1, all), true, true));
+        assert!(!counts(&signature("bir.gov.ph", sha256, 1, all), true, true));
         // h= missing To, or a Content-Type the mail has.
-        assert!(!candidate(
+        assert!(!counts(
             &signature("bir.gov.ph", sha256, 0, &["From", "Date", "Content-Type", "Content-Transfer-Encoding"]),
             true,
             true
         ));
-        assert!(!candidate(
+        assert!(!counts(
             &signature("bir.gov.ph", sha256, 0, &["From", "To", "Date", "Content-Transfer-Encoding"]),
             true,
             true
         ));
-        assert!(!candidate(&signature("bir.gov.ph", sha256, 0, &["From", "To", "Date", "Content-Type"]), true, true));
-        assert!(candidate(&signature("bir.gov.ph", sha256, 0, &["From", "To", "Date", "Content-Type"]), true, false));
+        assert!(!counts(&signature("bir.gov.ph", sha256, 0, &["From", "To", "Date", "Content-Type"]), true, true));
+        assert!(counts(&signature("bir.gov.ph", sha256, 0, &["From", "To", "Date", "Content-Type"]), true, false));
+    }
+
+    #[test]
+    fn the_testers_signature_need_not_cover_the_content_headers() {
+        let tester = Sender::tester("ana@mail.example.test").unwrap();
+        let sha256 = Algorithm::RsaSha256;
+        let usual = &["To", "Subject", "Message-ID", "Date", "From", "MIME-Version"];
+        assert!(candidate(&signature("mail.example.test", sha256, 0, usual), &tester, true, true));
+        // The rest of the rule is the BIR's: the exact domain, From, To and
+        // Date signed, no l=, no rsa-sha1.
+        for refused in [
+            signature("example.test", sha256, 0, usual),
+            signature("bir.gov.ph", sha256, 0, usual),
+            signature("mail.example.test", Algorithm::RsaSha1, 0, usual),
+            signature("mail.example.test", sha256, 1, usual),
+            signature("mail.example.test", sha256, 0, &["From", "Date"]),
+        ] {
+            assert!(!candidate(&refused, &tester, true, true), "{refused:?}");
+        }
+    }
+
+    #[test]
+    fn the_tester_is_one_plain_address_and_never_the_bir() {
+        for address in ["ana@example.test", "ana.b+buwiz@mail.example.test", "a_1-2@x.co"] {
+            assert!(Sender::tester(address).is_some(), "{address}");
+        }
+        for address in [
+            "",
+            "ana",
+            "@example.test",
+            "ana@",
+            "ana@example",
+            "ana@.example.test",
+            "ana@example.test.",
+            "ana@example.test, ben@example.test",
+            "Ana <ana@example.test>",
+            "ana@ben@example.test",
+            "ana @example.test",
+            "*@example.test",
+            "ebirforms-noreply@bir.gov.ph",
+            "ana@BIR.gov.ph",
+        ] {
+            assert!(Sender::tester(address).is_none(), "{address}");
+        }
     }
 
     #[test]

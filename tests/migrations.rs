@@ -3336,3 +3336,117 @@ async fn migration_31_up_and_down(db: PgPool) {
     MIGRATOR.run(&db).await.unwrap();
     assert_eq!(versions(&db).await, embedded());
 }
+
+/// The migrations of the release before the mail boxes: 1 to 32.
+fn release_before_33() -> Migrator {
+    Migrator {
+        migrations: Cow::Owned(MIGRATOR.iter().filter(|migration| migration.version <= 32).cloned().collect()),
+        ..Migrator::DEFAULT
+    }
+}
+
+const MIGRATION_33_DOWN: &str = include_str!("../migrations/0033_mail_boxes.down.sql");
+
+/// Migration 33's down file, run by hand, refuses and changes nothing.
+async fn going_back_to_32_is_refused(db: &PgPool, why: &str) {
+    let mut tx = db.begin().await.unwrap();
+    let by_hand = sqlx::raw_sql(MIGRATION_33_DOWN).execute(&mut *tx).await.unwrap_err();
+    assert!(by_hand.to_string().contains("refusing to roll back"), "{why}: {by_hand}");
+    tx.rollback().await.unwrap();
+    assert_eq!(versions(db).await, embedded_through(33), "{why}");
+}
+
+/// Migration 33 (mail boxes) on a database with a share, its audit and a
+/// letter of the BIR's: up leaves each as it was, no mail lent and the
+/// letter no test, and the audit takes the two new actions. Mail that is
+/// lent, or an audit line that says it was, blocks the down file. Without
+/// them it restores migration 32's schema exactly, its own versions row
+/// with it: test letters and read marks go, the BIR's letters stay.
+#[sqlx::test(migrations = false)]
+async fn migration_33_up_and_down(db: PgPool) {
+    release_before_33().run(&db).await.unwrap();
+    let schema_before = schema(&db).await;
+    let ana = id(&db, "INSERT INTO accounts (email) VALUES ('ana@example.test') RETURNING id").await;
+    let bob = id(&db, "INSERT INTO accounts (email) VALUES ('bob@example.test') RETURNING id").await;
+    let row = |account: Uuid, status: &str, verified_by: &str| {
+        format!(
+            "INSERT INTO tin_claims (account_id, kind, tin_root, branch_code, registered_name, status, decided_at, verified_by)
+             VALUES ('{account}', 'business', '000777001', '00000', 'ANA CORP', '{status}', now(), {verified_by}) RETURNING id"
+        )
+    };
+    let owner_row = id(&db, &row(ana, "approved", "'staff'")).await;
+    let firm_row = id(&db, &row(bob, "unverified", "NULL")).await;
+    exec(
+        &db,
+        &format!(
+            "INSERT INTO claim_grants (owner_claim_id, grantee_claim_id, role) VALUES ('{owner_row}', '{firm_row}', 'file');
+             INSERT INTO grant_audit (action, owner_account_id) VALUES ('answered', '{ana}')"
+        ),
+    )
+    .await;
+    let letter = |delivery: &str, columns: &str, values: &str| {
+        format!(
+            "INSERT INTO tin_confirmations (id, claim_id, delivery_id, signature, raw_nonce, raw_ciphertext,
+                                           file_name, received_at, signing_domain, size_bytes{columns})
+             VALUES (gen_random_uuid(), '{owner_row}', '{delivery}', decode(md5('{delivery}'), 'hex'), '\\x02', '\\x03',
+                     'name', now(), 'bir.gov.ph', 10{values}) RETURNING id"
+        )
+    };
+    let from_the_bir = id(&db, &letter("push-1", "", "")).await;
+
+    MIGRATOR.run(&db).await.unwrap();
+    assert_eq!(versions(&db).await, embedded());
+    MIGRATOR.undo(&db, 33).await.unwrap();
+    assert_eq!(versions(&db).await, embedded_through(33));
+    let refused = release_before_33().run(&db).await.unwrap_err();
+    assert!(matches!(refused, sqlx::migrate::MigrateError::VersionMissing(33)), "{refused}");
+    let as_it_was: bool = sqlx::query_scalar(
+        "SELECT (SELECT bool_and(mail_since IS NULL) FROM claim_grants)
+            AND (SELECT bool_and(NOT test) FROM tin_confirmations)",
+    )
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert!(as_it_was, "no mail is lent, and the letter is no test");
+
+    // A test letter names no return, and the audit takes the new actions
+    // and still no unknown one.
+    fails_with(
+        &db,
+        "UPDATE tin_confirmations SET test = true, ticket_jti = gen_random_uuid(), form_type = '1601Cv2018',
+             period = '112026', bir_received_at = now()",
+        "tin_confirmations_test_check",
+    )
+    .await;
+    exec(&db, "INSERT INTO grant_audit (action) VALUES ('mail_on'), ('mail_off'), ('filed')").await;
+    fails_with(&db, "INSERT INTO grant_audit (action) VALUES ('mail_read')", "grant_audit_action_check").await;
+
+    going_back_to_32_is_refused(&db, "the audit says the mail was lent").await;
+    exec(&db, "DELETE FROM grant_audit WHERE action IN ('mail_on', 'mail_off')").await;
+    exec(&db, "UPDATE claim_grants SET mail_since = now()").await;
+    going_back_to_32_is_refused(&db, "the mail is lent").await;
+    exec(&db, "UPDATE claim_grants SET mail_since = NULL").await;
+
+    id(&db, &letter("typed-1", ", test", ", true")).await;
+    exec(
+        &db,
+        &format!("INSERT INTO tin_mail_reads (confirmation_id, account_id) SELECT id, '{ana}' FROM tin_confirmations"),
+    )
+    .await;
+    let mut tx = db.begin().await.unwrap();
+    sqlx::raw_sql(MIGRATION_33_DOWN).execute(&mut *tx).await.unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(versions(&db).await, embedded_through(32));
+    assert_eq!(schema(&db).await, schema_before, "the schema before 33 is restored exactly");
+    let letters: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM tin_confirmations").fetch_all(&db).await.unwrap();
+    assert_eq!(letters, [from_the_bir]);
+    let kept: (i64, i64) =
+        sqlx::query_as("SELECT (SELECT count(*) FROM claim_grants), (SELECT count(*) FROM grant_audit)")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    assert_eq!(kept, (1, 2), "the share and its audit stay");
+    release_before_33().run(&db).await.unwrap();
+    MIGRATOR.run(&db).await.unwrap();
+    assert_eq!(versions(&db).await, embedded());
+}

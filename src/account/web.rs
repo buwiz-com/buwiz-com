@@ -24,7 +24,7 @@ use crate::account::claims::{
     self, By, ClaimKind, DecideError, Decision, DocumentKind, NewClaim, Papers, Resend, SubmitError, Upload,
 };
 use crate::account::deletion::{self, DeleteError};
-use crate::account::guard::Refused;
+use crate::account::guard::{Capped, Refused};
 use crate::account::handoff;
 use crate::account::mcp;
 use crate::account::notice::Notice;
@@ -118,6 +118,7 @@ pub fn router(state: AppState, pages: topcoat::router::Router) -> Router {
         .route("/assets/bot-fonts.css", get(bot_fonts_stylesheet))
         .route("/assets/home.css", get(home_stylesheet))
         .route("/assets/account.css", get(account_stylesheet))
+        .route("/assets/mail.css", get(mail_stylesheet))
         .route("/assets/account.js", get(account_script))
         .route("/assets/app-check.js", get(app_check_script))
         .route("/assets/staff.css", get(staff_stylesheet))
@@ -165,6 +166,8 @@ pub fn router(state: AppState, pages: topcoat::router::Router) -> Router {
         .route("/api/bir-confirmations", signed(&state, get(crate::filing::confirmations_feed::feed)))
         .route("/api/bir-confirmations/{id}", signed(&state, get(crate::filing::confirmations_feed::one)))
         .route("/api/bir-confirmations/{id}/raw", signed(&state, get(crate::filing::confirmations_feed::raw)))
+        .route("/api/mail/boxes", signed(&state, get(crate::filing::mail_box::list)))
+        .route("/api/mail/read", signed(&state, post(crate::filing::mail_box::read)))
         // The phone hand-off: the link's page is a Topcoat page (the
         // fallback) with only a "Continue on this phone" button; its post
         // — the one phone-page post carrying the token, no cookie — binds
@@ -184,6 +187,7 @@ pub fn router(state: AppState, pages: topcoat::router::Router) -> Router {
         .route("/api/access-requests/{request_id}/answer", post(sharing::answer))
         .route("/api/tax-profiles/{id}/grants", get(sharing::list_grants))
         .route("/api/tax-profiles/{id}/grants/{grant_id}", put(sharing::change_grant).delete(sharing::revoke_grant))
+        .route("/api/tax-profiles/{id}/grants/{grant_id}/mail", put(sharing::change_mail))
         .route("/api/tax-profiles/{id}/grant", delete(sharing::leave_grant))
         .route("/api/tax-profiles/{id}/invites", post(sharing::create_invite).get(sharing::list_invites))
         .route("/api/tax-profiles/{id}/invites/{invite_id}", delete(sharing::revoke_invite))
@@ -251,6 +255,8 @@ pub fn router(state: AppState, pages: topcoat::router::Router) -> Router {
         .route("/tins/claims/{claim_id}/copy", post(copy_start))
         .route("/tins/claims/{claim_id}/copy/confirm", post(copy_confirm))
         .route("/tins/claims/{claim_id}/copy/off", post(copy_off))
+        .route("/mail/read", post(mail_read))
+        .route("/mail/search", post(mail_search))
         .route(
             "/tins/claims/{claim_id}/documents/{document_id}/replace",
             post(replace_document).layer(DefaultBodyLimit::max(CLAIM_BODY_LIMIT)),
@@ -285,6 +291,7 @@ pub fn router(state: AppState, pages: topcoat::router::Router) -> Router {
         .route("/tins/claims/{claim_id}/requests/{request_id}/answer", post(answer_request_web))
         .route("/tins/claims/{claim_id}/grants/{grant_id}/revoke", post(revoke_grant_web))
         .route("/tins/claims/{claim_id}/grants/{grant_id}/role", post(change_grant_web))
+        .route("/tins/claims/{claim_id}/grants/{grant_id}/mail", post(change_mail_web))
         .route("/apps/{grant_id}/sign-out", post(sign_out_own_app));
     // BIR uptime's reads exist from `public`; below it they are not routed,
     // so they answer the site's own 404 as before.
@@ -304,8 +311,10 @@ pub fn router(state: AppState, pages: topcoat::router::Router) -> Router {
             async move { render_page(&pages, &state, request).await }
         })
         .layer(DefaultBodyLimit::max(64 * 1024))
-        // The phone hand-off's pages tell no referrer (the server design,
-        // D22): the link's token must never travel in one.
+        // The phone hand-off's pages tell where a visitor comes from by the
+        // site's name alone (the server design, D22): the link's token must
+        // never travel in a referrer, and a form post must still name its
+        // origin, which `same_origin` asks for.
         .layer(axum::middleware::from_fn(|request: axum::extract::Request, next: axum::middleware::Next| async move {
             let handoff = request.uri().path().starts_with("/handoff");
             // The token and account answers outside /api carry the same:
@@ -324,7 +333,7 @@ pub fn router(state: AppState, pages: topcoat::router::Router) -> Router {
             let mut response = next.run(request).await;
             if handoff {
                 let headers = response.headers_mut();
-                headers.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+                headers.insert(header::REFERRER_POLICY, HeaderValue::from_static("strict-origin"));
                 headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
                 headers.insert("x-robots-tag", HeaderValue::from_static("noindex"));
             }
@@ -365,6 +374,10 @@ async fn home_stylesheet() -> Response {
 
 async fn account_stylesheet() -> Response {
     serve(&assets::ACCOUNT_CSS)
+}
+
+async fn mail_stylesheet() -> Response {
+    serve(&assets::MAIL_CSS)
 }
 
 async fn bir_status_stylesheet() -> Response {
@@ -593,6 +606,12 @@ const STATIC_PAGE_CSP: &str = "default-src 'none'; script-src 'self'; style-src 
      style-src-attr 'unsafe-inline'; img-src 'self'; font-src 'self'; manifest-src 'self'; form-action 'self'; \
      base-uri 'none'; frame-ancestors 'none'";
 
+/// [`STATIC_PAGE_CSP`] for Mail, whose script also reads the next box and
+/// marks a letter as read (`connect-src`).
+const MAIL_CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; \
+     style-src-attr 'unsafe-inline'; img-src 'self'; font-src 'self'; connect-src 'self'; manifest-src 'self'; \
+     form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
+
 /// How long a public BIR status page with nothing per viewer may be kept by
 /// any cache (the page itself changes only on 5-minute marks).
 const BIR_STATUS_CACHE: &str = "public, max-age=60";
@@ -631,6 +650,12 @@ async fn render_page(pages: &topcoat::router::Router, state: &AppState, request:
     }
     if (path == "/app-sign-in" || path == "/app-check/done") && response.status().is_success() {
         response.headers_mut().insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(STATIC_PAGE_CSP));
+    }
+    // Also the page that says a letter is gone, a 404.
+    if path == "/mail" || path.starts_with("/mail/") {
+        let headers = response.headers_mut();
+        headers.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(MAIL_CSP));
+        headers.insert("x-robots-tag", HeaderValue::from_static("noindex"));
     }
     if path == "/oauth/authorize" {
         no_frames(response.headers_mut());
@@ -798,21 +823,13 @@ async fn download(
         && let Some(store) = downloads::store_for(platform)
         && store.link(&state.config.stores).live
     {
-        // A phone's explicit file ask is answered from the manifest when the
-        // file exists (the Android APK beside Google Play). An explicit APK
-        // ask never becomes a store click; anything else on a live store goes
-        // to the store without waiting for `latest.json`.
-        if phone && installer_asked {
-            if let Some(release) = state.downloads.latest().await
-                && let Some(file) = asked_file(&release, platform, &query)
-            {
-                return hand_out(&state, &method, &headers, &release.version, file).await;
-            }
-            let asks_apk = platform == Platform::Android
-                && present(query.kind.as_ref()).and_then(Kind::from_name) == Some(Kind::Apk);
-            if asks_apk {
-                return found(&format!("/download#{}", platform.slug()));
-            }
+        // A phone's live store has the app, and no file is handed out beside
+        // it. An explicit APK ask never becomes a store click: it goes to the
+        // card, which has the store's badge.
+        let asks_apk =
+            platform == Platform::Android && present(query.kind.as_ref()).and_then(Kind::from_name) == Some(Kind::Apk);
+        if asks_apk {
+            return found(&format!("/download#{}", platform.slug()));
         }
         // A store redirect never waits for `latest.json`. Count it under
         // the version already in memory; before one is known the version
@@ -1058,7 +1075,7 @@ async fn unbound_alert(state: AppState) {
     let text = "Cloudflare Turnstile answered a sign-in form's check without the hostname or the action. \
                 The web form lets such answers through, as before these fields were checked, so web sign-in \
                 goes on; the apps' checks are refused until the fields are back.\n\n\
-                This is mailed at most once an hour. See docs/accounts.md, \"The app check and the testing cap\".";
+                This is mailed at most once an hour. See docs/accounts.md, \"The app check and the caps\".";
     app_sign_in::mail_staff(&state, subject, text).await;
 }
 
@@ -1095,33 +1112,44 @@ async fn email_start(State(state): State<AppState>, headers: HeaderMap, Form(for
             state.sign_in_guard.forgive(&counted);
             return see_other(link("/login", Some(Notice::CodeTooMany), &[("next", &next), ("email", &email)]));
         }
-        // The limit for addresses without an account: nothing is mailed,
-        // and the answer is the one a mailed code gets, so the page tells
-        // nothing about which addresses have an account.
+        // An address without an account, while the unused codes are at
+        // their limit: nothing is mailed. The post counts against its
+        // network all the same, as one for an address with an account does.
         Err(CodeError::Busy) => {
-            state.sign_in_guard.forgive(&counted);
+            app_sign_in::note_capped(&state, Capped::Web);
             None
         }
         Err(error) => return internal(anyhow::anyhow!(error)),
     };
-    match issued {
+    let full = issued.as_ref().is_none_or(|issued| issued.full);
+    match issued.map(|issued| (issued.id, issued.code)) {
         // A test account with a fixed code: its holder has the code
         // already. Logs carry no address (docs/deploy.md#logs).
-        Some(IssuedCode::Fixed) => {
+        Some((_, IssuedCode::Fixed)) => {
             tracing::info!("a code was asked for a test account with a fixed code: nothing is mailed");
         }
-        Some(IssuedCode::Mail(code)) => {
+        Some((id, IssuedCode::Mail(code))) => {
             if let Err(error) = state.mailer.send_sign_in_code(&email, &code).await {
-                return internal(error);
+                accounts::take_back(&state.db, id).await;
+                // At the limit no mail is tried for an address without an
+                // account, so an error would tell that this one has one.
+                if !full {
+                    return internal(error);
+                }
+                tracing::error!(error = ?error, "web sign-in: a code could not be mailed, at the limit on unused codes");
             }
         }
         None => {}
     }
-    see_other(link(
-        "/login/verify",
-        Some(Notice::CodeSent),
-        &[("email", &email), ("next", &next), ("expires", &expires)],
-    ))
+    // While that limit is reached everybody reads the same page, and it
+    // promises a mail only to someone who has an account, with no expiry to
+    // count down to. So a new address is not told to wait for a mail, and the
+    // page tells nothing about which addresses have an account.
+    see_other(if full {
+        link("/login/verify", Some(Notice::CodeForAccounts), &[("email", &email), ("next", &next)])
+    } else {
+        link("/login/verify", Some(Notice::CodeSent), &[("email", &email), ("next", &next), ("expires", &expires)])
+    })
 }
 
 #[derive(Deserialize)]
@@ -1558,25 +1586,12 @@ async fn copy_session(state: &AppState, headers: &HeaderMap) -> Result<accounts:
 /// (D8); anything else answers as a row that does not exist.
 async fn copy_row(state: &AppState, account_id: Uuid, claim_id: Uuid) -> Result<(), Response> {
     // The copy exists only where TIN_MAIL lets the account see
-    // confirmations (§13); anywhere else, as a row that does not exist.
+    // confirmations (§13), so never on a practice account; anywhere else,
+    // as a row that does not exist.
     match crate::filing::tin_mail::visible(&state.db, &state.config, account_id).await {
         Err(error) => return Err(internal(error)),
         Ok(false) => return Err(see_other(link("/tins", Some(Notice::ClaimMissing), &[]))),
         Ok(true) => {}
-    }
-    let practice: bool = match sqlx::query_scalar::<_, Option<bool>>(&format!(
-        "SELECT {} FROM accounts a WHERE a.id = $1",
-        crate::filing::gate::PRACTICE_SQL
-    ))
-    .bind(account_id)
-    .fetch_optional(&state.db)
-    .await
-    {
-        Err(error) => return Err(internal(error)),
-        Ok(practice) => practice.flatten().unwrap_or(false),
-    };
-    if practice {
-        return Err(see_other(link("/tins", Some(Notice::ClaimMissing), &[])));
     }
     let ok: bool = match sqlx::query_scalar::<_, String>(
         "SELECT tin_root FROM tin_claims WHERE id = $1 AND account_id = $2 AND status = 'approved'",
@@ -1627,9 +1642,7 @@ async fn copy_start(
     if email.ends_with("@buwiz.com") {
         return see_other(link("/tins", Some(Notice::EmailInvalid), &[]));
     }
-    match crate::filing::copy::issue_code(&state.db, &email, &state.config.admin_emails, session.session_id, claim_id)
-        .await
-    {
+    match crate::filing::copy::issue_code(&state.db, &email, session.session_id, claim_id).await {
         Ok(code) => {
             if let Err(error) = state.mailer.send_copy_code(&email, &code).await {
                 tracing::error!(error = ?error, "copy code mail failed");
@@ -1637,15 +1650,15 @@ async fn copy_start(
             }
         }
         Err(accounts::CodeError::TooMany) => return see_other(link("/tins", Some(Notice::CodeTooMany), &[])),
-        // The no-account budget being spent reads as a sent code: the
-        // answer never differs (§13.2).
-        Err(accounts::CodeError::Busy) => {}
+        // The form's own limits, the same for every address (§13.2).
+        Err(accounts::CodeError::Busy) => return see_other(link("/tins", Some(Notice::CopyCodeBusy), &[])),
         Err(accounts::CodeError::Invalid) => {
             return see_other(link("/tins", Some(Notice::CodeInvalid), &[]));
         }
         Err(accounts::CodeError::Internal(error)) => return internal(error),
     }
-    see_other(link("/tins", Some(Notice::CopyCodeSent), &[]))
+    // To the TIN's own box, which now asks for the code.
+    see_other(format!("{}#copy-{claim_id}", link("/tins", Some(Notice::CopyCodeSent), &[])))
 }
 
 /// The copy confirm form: the mailed code.
@@ -1709,6 +1722,65 @@ async fn copy_confirm(
         }
     }
     see_other(link("/tins", Some(Notice::CopyStarted), &[]))
+}
+
+#[derive(Deserialize)]
+struct MailReadForm {
+    letter: Uuid,
+}
+
+/// `POST /mail/read` — marks the letter that Mail opened by itself, once a
+/// person sees it (account.js).
+async fn mail_read(State(state): State<AppState>, headers: HeaderMap, Form(form): Form<MailReadForm>) -> Response {
+    if let Err(refused) = same_origin(&state, &headers) {
+        return refused;
+    }
+    let account = match require_session(&state, &headers, "/mail").await {
+        Ok(account) => account,
+        Err(redirect) => return redirect,
+    };
+    match crate::filing::mail_box::mark_read(&state.db, &state.config, account.id, &[form.letter]).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(error) => internal(error),
+    }
+}
+
+#[derive(Deserialize)]
+struct MailSearchForm {
+    at: String,
+    branch: Option<String>,
+    q: Option<String>,
+    find: Option<String>,
+}
+
+/// `POST /mail/search` — back to the page of Mail it came from, with what was
+/// typed sealed in the address: it can be a TIN, and an address stays in the
+/// browser's history.
+async fn mail_search(State(state): State<AppState>, headers: HeaderMap, Form(form): Form<MailSearchForm>) -> Response {
+    if let Err(refused) = same_origin(&state, &headers) {
+        return refused;
+    }
+    let account = match require_session(&state, &headers, "/mail").await {
+        Ok(account) => account,
+        Err(redirect) => return redirect,
+    };
+    let at = match form.at.strip_prefix("/mail/").and_then(|id| id.parse::<Uuid>().ok()) {
+        Some(id) => format!("/mail/{id}"),
+        None => "/mail".to_owned(),
+    };
+    let mut params = Vec::new();
+    if let Some(branch) = form.branch {
+        params.push(("branch", branch));
+    }
+    for (name, typed) in [("q", form.q), ("find", form.find)] {
+        match crate::filing::mail_box::seal_search(&state.config, account.id, typed.as_deref().unwrap_or_default()) {
+            Ok(Some(sealed)) => params.push((name, sealed)),
+            Ok(None) => {}
+            Err(error) => return internal(error),
+        }
+    }
+    let params: Vec<(&str, &str)> = params.iter().map(|(name, value)| (*name, value.as_str())).collect();
+    see_other(link(&at, None, &params))
 }
 
 /// `POST /tins/claims/{id}/copy/off` — off at once (§13.1): a waiting
@@ -1909,6 +1981,43 @@ async fn change_grant_web(
 #[derive(Deserialize)]
 pub struct ChangeGrantForm {
     role: String,
+}
+
+/// My TINs, the People section: the owner turns "Can read mail" on or off.
+async fn change_mail_web(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((claim_id, grant_id)): Path<(Uuid, Uuid)>,
+    Form(form): Form<ChangeMailForm>,
+) -> Response {
+    if let Err(refused) = same_origin(&state, &headers) {
+        return refused;
+    }
+    let account = match require_session(&state, &headers, "/tins").await {
+        Ok(account) => account,
+        Err(redirect) => return redirect,
+    };
+    let on = match form.read.as_str() {
+        "on" => true,
+        "off" => false,
+        _ => return see_other(link("/tins", Some(Notice::ShareGone), &[])),
+    };
+    // A practice account shares nothing new, but may always take it back.
+    if on && let Err(refused) = sharing::practice_check(&state.db, account.id).await {
+        return refused.into_response();
+    }
+    let notice = match sharing::set_mail(&state, account.id, claim_id, grant_id, on).await {
+        Ok(true) if on => Notice::ShareMailOn,
+        Ok(true) => Notice::ShareMailOff,
+        Ok(false) => Notice::ShareGone,
+        Err(error) => return internal(error),
+    };
+    see_other(link("/tins", Some(notice), &[]))
+}
+
+#[derive(Deserialize)]
+pub struct ChangeMailForm {
+    read: String,
 }
 
 /// The person logs out one of their app sign-ins that has no device yet

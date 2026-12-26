@@ -21,15 +21,30 @@ to mail strangers. Four checks come before a code is mailed
 | Cloudflare Turnstile on the three forms that ask for a code (sign in, sign up, "send a new one") | The form post must carry a token Turnstile accepts. On when `TURNSTILE_SITE_KEY` and `TURNSTILE_SECRET_KEY` are both set | "We could not confirm that you are not a robot." |
 | Per network (an IPv4 /24 or IPv6 /48, from `CF-Connecting-IP`) | 10 codes an hour. Kept in memory, so a restart clears it | "Too many codes were asked for from your network." |
 | Per address | 5 codes an hour | "Too many codes were sent to this address." |
-| All addresses without an account, together | 20 codes an hour and 60 a day | The code page, as if a code was mailed; none is |
+| The unused codes, to every address together | 20 in an hour and 60 in a day; past it an address without an account gets none | The code page, which then says that no codes go to new addresses right now |
 
-An address that has an account is never held back by the last limit, so a
-flood of made-up addresses cannot stop people from signing in. While that
-limit is reached, a new address is answered exactly like one with an
-account, so the page tells nothing about who has one; the server logs a
-warning each time. A post that mails nothing (the last limit, or the
-address's own) is not counted against its network. The per-network count
-here is the web form's only: the apps' requests have their own
+A code counts towards the last limit until somebody signs in at its
+address, whether that has an account or not; a code that a newer one
+replaced leaves the count then too. So a few count while people sign in,
+and every one in a flood of made-up addresses. A code that could not be
+mailed is taken back and takes no place. An address that has an account
+is never held back by it, so a flood cannot stop people from signing in on
+the website. While it is reached, everybody reads the same code page, with
+an account or without: "If ana@example.test has a Buwiz account, we sent it
+a 6-digit code." and "New here? We can't send codes to new addresses right
+now. Please try again later.", with no countdown for the code, after a try
+at a code too. So a new address is not told to wait for a mail, and neither
+that page nor what the next person reads tells who has an account. A mail
+that fails then is only logged, and the page stays the same. The server
+logs a warning each time nothing is mailed, counts it for the hour's line
+([deploy.md](deploy.md#migration-17-in-app-sign-in)) and mails Admins and
+Support at most once a day (remembered in memory, so a restart starts it
+again).
+
+A post for an address past its own five codes is not counted against its
+network. Every other post that passes the first two checks is, at the last
+limit too, whoever it is for. The per-network count here is the web form's
+only: the apps' requests have their own
 ([In-app sign-in](#in-app-sign-in)) and never touch it.
 
 Turnstile's answer must name the form's widget (action `sign-in`) and the
@@ -127,7 +142,7 @@ sends work as usual.
 
 A **test TIN** is one whose root is a **reserved root**, at any branch.
 The reserved roots are a short list in code, `TEST_ROOTS` in
-`src/account/tin.rs`: `000-000-000` and `111-111-114`. The eBIRForms app
+`src/account/tin.rs`: `000-000-000` and `111-111-114`. Buwiz Forms
 refuses all zeros everywhere, so no release build of it can queue a return
 for one; `111-111-114` passes the app's check digit like any TIN, so the
 app takes it as an ordinary taxpayer. Every form people use refuses every
@@ -243,6 +258,18 @@ waiting is failed with those words. So nothing from a practice account
 reaches the BIR even from an app that does not read `practice`. Its TIN
 list is as anyone's. Clearing the code lets the account send again.
 
+**Its Mail holds test letters only.** With `TIN_MAIL` at `test`, `staff` or
+`on` the account has Mail, in the app and on the website, with the box of
+its test TIN: 000-000-000 or 111-111-114, added by an Admin. No other TIN's
+letters show there. The box names that TIN's address; the account's TIN
+list has no `confirmation_email` in any position of `TIN_MAIL`. While that
+is not `off`, the server keeps three letters in the box
+(`src/filing/test_letters.rs`); each says that Buwiz made it. It looks
+when it starts and every hour, so a new test TIN has its letters within the
+hour. They end after 400 days as every letter does, and are then written
+anew. The mail of `TIN_TEST_SENDER` to the TIN's address comes there too
+([relay-protocol.md](relay-protocol.md#14-mail)).
+
 **Stored as a hash.** Only `code_hash(email, code)` is kept
 (`accounts.fixed_code_hash`, the form `email_codes` uses), with who set it
 and when. The code is never shown again, on any page, and never logged: a
@@ -254,7 +281,8 @@ in the database): clear the code first. The seed file never sets one.
 **How to use it:**
 1. Give the account the test label ("New user" with "Test account" on
    `/staff/users`, "Mark as test" on its page, or the seed tool with
-   `test = true`). Give it no real TIN.
+   `test = true`). Give it no real TIN. For letters in its Mail, add a test
+   TIN on its staff page.
 2. On its staff page, under "Fixed sign-in code", press Set, type a random
    six-digit code (not 123456) and a reason.
 3. Give the address and the code to the stores. When the review is over,
@@ -276,8 +304,8 @@ too.
 
 ### Deleting an account
 
-People delete their own account on `account.buwiz.com/delete`. The
-eBIRForms app's Settings > Account > Delete account opens that page. It
+People delete their own account on `account.buwiz.com/delete`. In Buwiz
+Forms, Settings > Account > Delete account opens that page. It
 needs a sign-in, and says what goes and what stays before anything
 happens. Code: `src/account/deletion.rs`, the page in
 `src/account/pages/delete.rs`.
@@ -298,31 +326,53 @@ site's own dialog, before the account is deleted.
 
 **What is deleted,** in one transaction: the account, and with it (`ON
 DELETE CASCADE`) its browser sessions, devices and app and agent sign-ins
-with their tokens, device and agent sign-in requests, every TIN with its
-files and their readings, its returns with their receipts, its tickets,
-its BIR queue reports and turns, and its held requests and proofs of
-outage. Also its codes in `email_codes` (no foreign key) and the recent
+with their tokens, device and agent sign-in requests, PIN reset requests,
+phone handoffs, its new-device mails (`new_device_mails`), every TIN with
+its files and their readings, its synced profile details
+(`claim_details`), the grants, asks and invites on it (`claim_grants`,
+`claim_access_requests`, `claim_invites`), its BIR confirmations with
+their signatures, its read marks (`tin_mail_reads`), its copy settings and
+queued copies, its returns with their receipts, and its tickets. The
+tables for BIR queue reports and turns, held requests and proofs of outage
+go too; nothing writes them yet. Also its codes in `email_codes` and its
+in-app sign-in requests in `app_sign_ins` (no foreign key), and the recent
 signatures of its devices (`request_nonces`). After the commit, the stored
 objects of files that were still kept (claims still open) are deleted, as
 when a claim is deleted: a failure is recorded and retried by the hourly
-upkeep until the store confirms it. The browser is signed out. An app signed in to
-the account hears `401 invalid_token` on its calls and `invalid_grant` on
-its refresh, as for any ended sign-in.
+upkeep until the store confirms it. The browser is signed out. An app
+signed in to the account hears `401 invalid_token` on its calls and
+`invalid_grant` on its refresh, as for any ended sign-in.
 
 **What stays:**
-- Audit lines. `claim_audit` names a TIN only masked and `account_audit`
-  names the account by its id. A `deleted` line is added (actor: the
-  account itself, no address). Lines where the person was the actor on
-  their own account lose the address (`actor_email` becomes empty); staff
-  lines keep the staff member's. A seed run's summary keeps the address of
-  a login it made.
-- BIR uptime tries (`bir_tries`), 90 days. They hold only keyed daily
-  hashes, not the account.
-- Server logs, which carry ids only.
-- The database provider's backups, for their window.
+- Audit lines, the person's own actions and staff's. `claim_audit` names a
+  TIN only masked and `account_audit` names the account by its id. A
+  `deleted` line is added (actor: the account itself, no address). Lines
+  where the person was the actor on their own account lose the address
+  (`actor_email` becomes empty); staff lines keep the staff member's, with
+  the reason they wrote, and a PIN reset's line keeps the device's name and
+  id. A seed run's summary keeps the address of a login it made or changed,
+  or added or moved a TIN on, with TINs masked. They have no end date.
+- `grant_audit` and `tin_copy_audit`: each sharing step, returns sent
+  under a share and "Can read mail" turned on or off included, and each
+  change of a confirmation copy, with ids only. They have no end date.
+- What other accounts hold: their invitation to the person (a keyed hash of
+  the address and a hint of it), the person's address, sealed, in their
+  copy setting and with each confirmation already copied
+  (`tin_copy_sends`), the grantee's own row for a TIN that was shared (with
+  the TIN and its registered name), its records of the returns it sent, and
+  the confirmations of returns the person sent for a TIN shared with them.
+- A code mailed to a confirmation-copy address, until the hourly upkeep
+  deletes it 30 days after it was made.
+- BIR uptime tries (`bir_tries`), 90 days, and the 50 newest pairs of daily
+  hashes on each upload server's identity key (`bir_host_keys.seen`). They
+  name the account and the network only as keyed daily hashes.
+- The mails the person wrote to support, and the answers.
+- Server logs, which carry ids only, for 30 days.
+- The database provider's backups and the email provider's log, for their
+  window.
 
 Returns the BIR already received are not withdrawn. Nothing stored in the
-app on the person's computer is touched.
+app on the person's devices is touched.
 
 **Refused,** with the reason on the page, both when the code is asked for
 and when it is typed:
@@ -540,7 +590,7 @@ Runtime. For a digital PDF, it reads the text layer first.
 
 The desktop app and the mini apps use the OAuth device flow (RFC 8628):
 `/oauth/device/code` and `/oauth/token`. Refresh tokens rotate, and reusing
-an old one ends the whole sign-in. The eBIRForms apps can also sign in by
+an old one ends the whole sign-in. The Buwiz Forms apps can also sign in by
 email inside the app ([below](#in-app-sign-in)), or in the browser with
 the authorization code flow ([Sign in with Buwiz](#sign-in-with-buwiz)).
 The device flow stays for the apps already in the field.
@@ -560,45 +610,51 @@ The clients and their scopes are in `CLIENTS` in `src/account/oauth.rs`:
 
 ## In-app sign-in
 
-The eBIRForms apps can also sign in without a browser: the person types
+The Buwiz Forms apps can also sign in without a browser: the person types
 their email in the app, gets a code by email, and types it in the app.
 Code: `src/account/app_sign_in.rs`. Each request gets its own code, a row
-of `email_codes` with the purpose `app_sign_in` (`issue_code_as`,
+of `email_codes` with the purpose `app_sign_in` (`plan_code`, `add_code`,
 `try_code_row` in `src/account/accounts.rs`), and that code works only
 with its request: verify checks that one row (its expiry, its five tries,
 its hash). The same six digits typed into another device's request are a
 wrong try on that request's code; a web code typed in the app is wrong
 there, and an app code typed on the web's form is wrong there. The limits
 of [Who can be mailed a code](#who-can-be-mailed-a-code) count both
-together: five codes an hour per address, and the totals for addresses
-without an account. The count per network is not shared: the apps have
-their own, of tries rather than codes (below). Test accounts with a fixed code get a
-copy of its hash on each request, and nothing is mailed. A banned account
-gets no sign-in. The browser device flow above stays: it is what an app
+together: five codes an hour per address. The totals are apart for requests
+without a Turnstile token ([the caps](#the-caps)), and so is the count per
+network: the apps have their own, of tries, and a share of the codes
+(below). Test accounts with a fixed code get a copy of its hash on each
+request, and nothing is mailed. A banned account gets no sign-in. The browser device flow above stays: it is what an app
 falls back to where its in-app check cannot run.
 
-**One wait for everything.** An in-app code works for
-`APP_SIGN_IN_MINUTES` (5 when unset, 1 to 30;
-[deploy.md](deploy.md#migration-17-in-app-sign-in)), and that is also how
-long before a new one: `expires_in` and `resend_after` are the same
-number. The web's codes keep their ten minutes. Within it:
-- a resend of the request is refused (`429 too_many_requests` with
-  `retry_after`, the seconds left on its code). Once the code has expired,
-  a resend mails a new code for the same request and restarts its time,
-  for up to an hour after the start; after that the app starts again;
-- a start for the same address from the same install (`install_id`) while
-  its code can still be used (unspent, unexpired, tries left) mails
-  nothing and makes no request: `429 code_already_sent`, with
-  `retry_after`. A code that was not mailed because a budget was full
-  ([below](#what-a-flood-can-cost)) holds the install exactly the same
-  way. Once its five tries are used the next start goes through (under the
-  limits). A start from another install is
-  a new request with its own mail, held only by the limits above; both
-  codes then work, each with its own request. A start without
-  `install_id` is never held this way. A test account with a fixed code is
-  never held: its earlier request from that install ends;
+**Two times.** An in-app code works for `APP_SIGN_IN_MINUTES` (10 when
+unset, as the web's; the answer's `expires_in`), and the next one may be
+asked for `APP_SIGN_IN_RESEND_SECONDS` after it (60 when unset; the
+answer's `resend_after`). Both are settings
+([deploy.md](deploy.md#migration-17-in-app-sign-in)). Of the codes for one
+address from one install only the newest works, and the mail says so:
+- a resend within that minute is refused (`429 too_many_requests` with
+  `retry_after`, the seconds left of it). After it, a resend mails a new
+  code for the same request, which ends the last one, and restarts its
+  time, for up to an hour after the start; after that the app starts again;
+- a start for the same address from the same install (`install_id`) within a
+  minute of a code that can still be used (unspent, unexpired, tries left)
+  mails nothing and makes no request: `429 code_already_sent`, with
+  `retry_after`. After it the start is a new request with a code of its own,
+  and the earlier request from that install ends. So whoever lost the code
+  page waits a minute at most. Once a code's five tries are used the next
+  start goes through at once (under the limits). A start from another
+  install is a new request with its own mail, held only by the limits
+  above; both codes then work, each with its own request. A start without
+  `install_id` is never held this way, nor ends another. A test account with
+  a fixed code is never held;
 - a start for another address (the app's "Change email") is a new mail,
   and the old request is left to expire.
+
+A start or resend that a limit refuses ends nothing. When a resend cannot be
+mailed (the mail service fails, or a cap or the network's share is reached)
+while the last code still works, that code goes on working and the answer
+is `429 code_already_sent`: at `mail_failed` the apps leave the code page.
 
 **The request belongs to the device that asked.** Before it starts, the
 app makes a secret (32 random bytes, base64url without padding) and sends
@@ -610,31 +666,26 @@ app's secret, not the victim's, and the victim's code works only in the
 app that asked.
 
 **Nothing tells whether an address has an account.** Start answers the
-same whether or not it has one, and whether its code was mailed or not.
-When a budget of mail is full (the new-address budgets below), the
-request still gets a real code, made and stored as a mailed one is (the
-same random six digits, the same hash, expiry and five tries), that is
-simply never mailed (`email_codes.mailed` is false). So everything after
-the answer is the same too: the install is held (`code_already_sent`),
-wrong codes count down (`invalid_code` with `attempts_left`, then
-`too_many_attempts` on the same try), and the address's sixth start in
-the hour is refused. Nobody knows such a code's digits; it can only be
-guessed, at a mailed code's odds. A code not mailed counts towards the
-address's five an hour and towards no budget of mail (the new-address
-budgets, the testing cap). A test account with a fixed code is answered
-the same (nothing is mailed; the fixed code works) but is never held, as
-above: accepted, since only staff make such accounts. There is no
+same whether or not it has one, and everything after it is the same too:
+the hold on the install (`code_already_sent`), the wrong codes counted
+down (`invalid_code` with `attempts_left`, then `too_many_attempts`), the
+address's sixth start in the hour. A cap on codes to every address
+together ([below](#the-caps)) counts and refuses every address alike. There is no
 "unknown email" error; an address without an account gets one when its
-code is verified. `intent` (`sign_in` or `create`) only picks the mail's
-words.
+code is verified. A test account with a fixed code is answered the same
+(nothing is mailed, and `email_codes.mailed` is false; the fixed code
+works) but is never held, as above, nor refused by a cap or a network's
+share: accepted, since only staff make such accounts. `intent` (`sign_in`
+or `create`) only picks the mail's words.
 
-**The mail.** Its own message, not the web's (which is unchanged): the
-subject is "Your Buwiz sign-in code for Buwiz Forms on iPhone", and the text
-says "Someone asked to sign in to Buwiz Forms on iPhone with this address.
-If it wasn't you, ignore this mail.", "Never give this code to anyone"
-and how long it works, in words ("five minutes"), so the code stays its
-only number. The device's name comes from fixed words only, from
-`platform`:
+**The mail.** Its own message, not the web's: the subject is "042917 is
+your Buwiz Forms sign-in code", so a notice on a phone begins with the code
+and every code's mail has a subject of its own. The text says "Someone asked
+to sign in to Buwiz Forms on iPhone with this address. If it wasn't you,
+ignore this mail.", "Never give this code to anyone", how long it works, in
+words ("ten minutes"), so the code stays its only number, and that only the
+newest code asked for on a device works. The device's name comes from fixed
+words only, from `platform`:
 
 | `platform` | Name in the mail |
 |---|---|
@@ -649,29 +700,90 @@ only number. The device's name comes from fixed words only, from
 An unknown `platform` is stored as nothing and is never an error; no text
 from the request goes into a mail.
 
-**The app check and the testing cap.** A request may carry `turnstile`, a
+**What every mail with a page keeps to** (the web's code, the apps' and the
+PIN's; `src/account/email/`): nothing in it is hidden, it loads the logo
+from the account site and nothing else, and its text says all that the page
+says. An inbox shows a mail's first words, so the heading says what the mail
+is. A test in `src/account/mail.rs` sends every kind of mail the server has
+and holds each to this.
+
+<a id="the-caps"></a>
+**The app check and the caps.** A request may carry `turnstile`, a
 Cloudflare Turnstile token, checked as the web form's is
 (`src/account/guard.rs`), and bound to its widget: Turnstile's answer must
 name the action `app-check` and the account site's host (the sign-in
 forms' widget is `sign-in`), so a token from one widget never passes as
 the other's. An answer that lacks either field fails the app's check
 (the web form lets it through, [above](#who-can-be-mailed-a-code)). A
-token that fails is `403 turnstile_failed`. While the token
-is optional, codes given without one (start and resend alike) are held to
-a testing cap of 20 an hour and 50 a day across every address, counted in
-the database from the codes themselves (`email_codes.unchecked`), so the
-counts survive a restart and are shared by every server. Past it: `429
-too_many_requests` with `retry_after`. When a day's count reaches 25,
-Admins and Support are mailed once that (Manila) day, as BIR uptime's
-alerts are (`Mailer::send_notice` to `roles::staff_emails`). A request with
-a good token skips the cap, never the shared limits. Without Turnstile keys
-(local development) the token is ignored and the cap applies.
+token that fails is `403 turnstile_failed`. The token is optional. Codes
+given without one (start and resend alike) are held to two caps across
+every address together, counted in the database from the codes themselves
+(`email_codes.unchecked`), so the counts survive a restart and are shared
+by every server:
 
-Codes given without a token to addresses without an account have a
-budget of their own, 10 an hour and 30 a day, apart from the web's 20 and
-60, so the app path can never use up the web's. Over it the answer is
-200 and a code is stored and not mailed (above). A request with a good
-token counts against the web's caps, as the form does.
+| Cap | Settings | When unset |
+|---|---|---|
+| Every code | `APP_SIGN_IN_CODES_PER_HOUR`, `APP_SIGN_IN_CODES_PER_DAY` | 20 an hour, 50 a day |
+| Of those, the unused codes | `APP_SIGN_IN_UNUSED_CODES_PER_HOUR`, `APP_SIGN_IN_UNUSED_CODES_PER_DAY` | 10 an hour, 30 a day |
+
+What the mail service's plan sends in a day sets them
+([deploy.md](deploy.md#how-many-codes-the-apps-may-have)). A code leaves
+the second count when somebody signs in at its address, and so does every
+code that address was sent before. What stays in it is a few while people
+sign in, and every one in a flood of made-up addresses, which it stops
+before the day's mail is used up. A code counts whether its address has an
+account or not, so what the next request is answered tells nothing about
+the last one's address. Both caps are apart from the web's 20 and 60, so
+the apps' requests without a token never use up the web's.
+
+While a cap is reached nobody is mailed a code, and every address gets the
+same answer, with an account or without: `503 mail_failed` with
+`retry_after` and the message "We can't send a code right now. Please try
+again in an hour." (or "in 5 hours": the time until both caps have room,
+rounded up; there can be room sooner, when somebody signs in at an address
+whose unused codes count). Nothing is stored, and no install is held. It is `mail_failed` because every version of
+the apps shows the message that comes with it; for `too_many_requests` they
+show one of their own, as if the person had asked too often. (A resend
+whose last code still works is answered `code_already_sent` instead, with
+the same wait, so that the app stays where that code is typed.) A test
+account with a fixed code still signs in, whoever is signed in stays signed
+in, and the website's own sign-in goes on for everyone who has an account.
+
+Each refusal by a cap is logged and counted for the hour's line, and Admins
+and Support are mailed at most once a day (remembered in memory, so a
+restart starts it again), as BIR uptime's alerts are (`Mailer::send_notice`
+to `roles::staff_emails`). They are also mailed once a (Manila) day when
+half of the day's codes are used.
+
+**A network's share.** One network (an IPv4 /24 or IPv6 /48) gets at most
+half of each of these four numbers (at least one), and at most
+`APP_SIGN_IN_UNUSED_CODES_PER_NETWORK` unused codes an hour (10 when
+unset). With the numbers above that is 10 codes an hour and 25 a day, 5 and
+15 of them unused. Codes given for a Turnstile token count and are held the
+same way. A place among the unused is free again when somebody signs in
+with a code an app asked for from the same network. Past its share the
+network gets `503 mail_failed` with `retry_after` and "Too many codes were
+asked for from your network. Please try again in an hour, or use another
+internet connection.", the same for every address. When a cap is reached
+too, the answer is the one that holds longer. These refusals are in the
+hour's log line (`codes_by_network`) and count towards the staff mail about
+many refusals.
+
+Which network asked for which code is kept in memory for about a day
+(dropped with the next code asked for after that), the network only as a
+hash with a key made at start. A restart clears it, and no IP address or
+network is written anywhere.
+
+Nothing is mailed to a test account with a fixed code, so no cap and no
+network's share holds it, and it takes no place in one: it can always sign
+in. Its five codes an hour, five tries a code and its network's tries hold
+as for everyone.
+
+A request with a good token is held to the web's limit instead of both
+caps, and its code counts there, as the form's do. While that limit is
+reached it is refused in the same words, with an account or without, and
+counted as the web's. Without Turnstile keys (local development) the token
+is ignored and the caps apply.
 
 <a id="what-a-flood-can-cost"></a>
 **What a flood can cost.** Start and resend do the cheap refusals first,
@@ -734,27 +846,30 @@ networks leave and make room.
 Then, in one transaction under the address's lock (`lock_address`, which
 every code of any purpose, web or app, is counted under, so requests at
 once cannot pass the five together): whether the account has a fixed
-code, `code_already_sent`, the testing cap (read without its lock, so a
-full cap refuses at once; its lock is taken only to add a code that
-counts), the address's five an hour, the new-address budget. The request
-is written with its code (mailed or not) in that transaction, or not at
-all; a refusal writes nothing and spends no place in any count, and a
-code that could not be mailed is taken back with its request, in one
-transaction. If that fails, the request is ended (`used_at`), so it holds
-the install no more. Both run in one of start's places, each waiting at
+code, `code_already_sent`, the caps and the network's share (read without
+their locks, so one that is reached refuses at once; a lock is taken only
+to add a code that counts), the address's five an hour. The request is
+written with its code in that transaction, or not at all; a refusal writes
+nothing and spends no place in any count, and a code that could not be
+mailed is taken back with its request, in one transaction. The mail
+service has 15 seconds to take a code (`MAIL_WAIT`), less than the 20 the
+apps wait for their answer. If taking it back fails,
+the request is ended (`used_at`), so it holds the install no more. Both run in one of start's places, each waiting at
 most 3 seconds for a lock and for a pool connection, so a mail outage in
 a flood cannot leave them waiting without end. If no place comes ("no
 place to take it back in") or both fail ("could be neither taken back
 nor ended"), the request's and code's ids are logged (no address) and
 staff are mailed, at most once an hour. The app is answered
-`mail_failed` either way.
+`mail_failed` either way. A resend that is taken back while the last code
+still works gives the request that code again, and answers
+`code_already_sent`.
 
-The cap is for testing only. **A platform's 1.0.0 needs the token
-required**: from then on, a request from that platform without a token
-will be refused with `403 turnstile_required` (the code is reserved,
-`TURNSTILE_REQUIRED` in `src/account/app_sign_in.rs`, not used yet).
-Where the app's check cannot run, it falls back to the browser device
-flow ([below](#the-app-check-page)).
+Once a platform's app sends a token, its requests skip both caps, and
+one from that platform without a token can be refused with `403
+turnstile_required` (the code is reserved, `TURNSTILE_REQUIRED` in
+`src/account/app_sign_in.rs`, not used yet). Where the app's check cannot
+run, it falls back to the browser device flow
+([below](#the-app-check-page)).
 
 ### The app-check page
 
@@ -806,7 +921,8 @@ nothing and calls no endpoint. No link token is made or stored any more;
 **Records.** `app_sign_ins` holds each request (address, client, the
 secret's hash, intent, platform, install id, its code, expiry, when it
 was used). The hourly upkeep deletes a request 30 days after it
-expired, the cap's counts after two days and its alert days after 30.
+expired, its code, which the caps count, 30 days after it was made, and
+the days staff were mailed after 30.
 Deleting an account deletes its requests, by address, with its codes.
 
 ### The API
@@ -836,16 +952,16 @@ only. Every refusal is
 `client_id` must be a client with scope `app`; `intent`, `platform` and
 `install_id` are optional. `install_id` is the app's own id for its
 install, an identifier, not a secret. Answers `200` (with the default
-five minutes):
+times):
 
 ```json
-{"request_id": "<uuid>", "expires_in": 300, "resend_after": 300, "code_length": 6}
+{"request_id": "<uuid>", "expires_in": 600, "resend_after": 60, "code_length": 6}
 ```
 
 `POST /auth/email/resend` with `{"request_id", "secret", "turnstile"?,
-"attestation"?}`: only once the request's code has expired (else `429
-too_many_requests` with `retry_after`), and up to an hour after the start
-(else `invalid_request`). Mails a new code for the request, which ends
+"attestation"?}`: only once `resend_after` seconds have gone by since the
+request's last code (else `429 too_many_requests` with `retry_after`), and
+up to an hour after the start (else `invalid_request`). Mails a new code for the request, which ends
 its old one, and restarts its time. The same checks, limits and answer
 as start; the request keeps its intent and platform.
 
@@ -880,16 +996,16 @@ flow's do.
 | 400 | `too_many_attempts` | The code's five tries are used up: ask for a new one |
 | 403 | `account_banned` | The account is banned (the message is `/me`'s for a banned account) |
 | 403 | `turnstile_failed` | A `turnstile` token that Turnstile refused |
-| 403 | `turnstile_required` | Reserved: not used yet (see the 1.0.0 rule above) |
-| 429 | `code_already_sent` | A start from the same install for an address whose code from it still works; `retry_after` |
-| 429 | `too_many_requests` | Start and resend: the network's 200 tries an hour, a resend before the request's code expired, the testing cap, or the address's five codes an hour. Verify: the network's 300 tries at a code an hour. `retry_after` |
-| 502 | `mail_failed` | The mail provider failed; the request cannot be used (start again) |
+| 403 | `turnstile_required` | Reserved: not used yet ([above](#the-caps)) |
+| 429 | `code_already_sent` | A start from the same install within a minute of a code to that address which still works; or a resend that could not be mailed (as `mail_failed`) while the request's last code still works. That code goes on working; `retry_after` |
+| 429 | `too_many_requests` | Start and resend: the network's 200 tries an hour, a resend within a minute of the request's last code, or the address's five codes an hour. Verify: the network's 300 tries at a code an hour. `retry_after` |
+| 503 | `mail_failed` | No code was sent, and the message says so: the mail provider failed or did not answer within 15 seconds (the request cannot be used: start again), or a cap on codes to every address together, or the network's share of them, is reached (with `retry_after`; [above](#the-caps)). Never 502, which Cloudflare answers with a page of its own |
 | 503 | `busy` | Start, resend and verify: too many requests at once, no place for the database work within 2 seconds, or a lock not had within 3. Nothing was done; `Retry-After: 5` (try again in a few seconds) |
 | 503 | `restarting` | The server is stopping (deploy.md, "What a deploy does at stop"); `Retry-After: 30` |
 
 ## Sign in with Buwiz
 
-The eBIRForms apps can sign in in the browser, as the built-in client
+The Buwiz Forms apps can sign in in the browser, as the built-in client
 `buwiz-desktop`, with the authorization code flow and PKCE (S256 only) on
 the same `/oauth/authorize` and `/oauth/token` the agents use
 (`check_app_authorize`, `redeem_code` in `src/account/agents.rs`):
@@ -951,7 +1067,7 @@ without the verifier, which never left the app that started. `state`
 the request the app made, so the app takes no code it did not ask for (a
 link from someone else that lands on its redirect address).
 
-What neither covers: an app that pretends to be eBIRForms from the start
+What neither covers: an app that pretends to be Buwiz Forms from the start
 makes its own verifier and state, so if the person taps Continue it is
 signed in as them. Nothing in a browser can tell the real app from such a
 one. That is why the tap is never skipped, even with a live session, and
@@ -1147,7 +1263,7 @@ its sign-in ended (`signed_out_by_staff`), and the history gets an
 
 ## Resetting a forgotten app PIN
 
-The eBIRForms app locks with a PIN that lives on the device; the server
+Buwiz Forms locks with a PIN that lives on the device; the server
 never sees it. A person who forgot it proves they can read the account's
 mail, on this device, and the account is told. Two routes on the API host,
 for the BIR app's bearer only (`403 insufficient_scope` for any other;
@@ -1167,7 +1283,7 @@ refused on another, and refused once used.
 account's notice uses it). A code of the purpose `pin_reset` is mailed to
 the account's own address ("Your Buwiz Forms PIN reset code": the in-app
 sign-in code's mail with words for a PIN reset, the code its only number).
-It lasts `APP_SIGN_IN_MINUTES`. Answer: `200 {"request_id", "expires_in"}`.
+It lasts five minutes. Answer: `200 {"request_id", "expires_in"}`.
 A practice account is mailed nothing: its fixed code is accepted at
 verify. Refusals: `400 bad_request`; `409 device_not_registered`; `429
 code_already_sent` while this device's last code still works
@@ -1235,20 +1351,20 @@ deletes requests 30 days after they expired.
 
 Reviewed and accepted for now (PR 81's review):
 - **M5.** Five requests an hour for an address, from anyone, hold that address for the hour, as on the web.
-- **L5.** Address aliases (`name+1@`, Gmail's dots) count as other addresses for the per-address limit; the new-address budgets bound them.
-- **L6.** `code_already_sent` tells someone who knows an install id that it has a live request for that address.
-- **L7.** Response times may differ for accounts with a fixed code or when a code is not mailed (a mailed code's mail is awaited before the answer); to be measured. The code path is otherwise the same: an unmailed code is made, stored and checked as a mailed one is.
+- **L5.** Address aliases (`name+1@`, Gmail's dots) count as other addresses for the per-address limit; the limits on codes to every address together bound them.
+- **L6.** `code_already_sent` tells someone who knows an install id that it was mailed a code for that address in the last minute. Past that minute such a start mails another code and ends the install's request, within the address's five codes an hour (M5).
+- **L7.** Response times may differ for accounts with a fixed code, and on the web form while its limit on unused codes is reached (a mailed code's mail is awaited before the answer, and then only an address with an account is mailed one); to be measured.
 - **Device replacement.** Someone who knows a device's install id and can complete a sign-in on the account replaces that device's sign-in ([Devices](#devices)); the account is mailed when the sign-in replaced was live.
-- **Fixed-code test accounts** are never held by `code_already_sent`, so a second start from one install tells them apart; only staff make them.
-- **The web form's new-address cap** stores nothing when full (unlike the apps' unmailed codes), so on the web an unknown address over that cap is not refused at its sixth start in the hour, as an address with an account is. It needs the web's 20 codes an hour for new addresses spent, through Turnstile.
-- **The network's 200 tries** at start and resend, and its 300 at verify, are shared by everyone on one /24 or /48 (an office, a carrier): a flood from it holds the others there for the hour. A `503 busy` counts too, by design.
+- **Fixed-code test accounts** are never held by `code_already_sent` nor refused by a cap or a network's share, so a second start from one install, or a start while one of those is reached, tells them apart; only staff make them.
+- **The web form's limit on unused codes**, while it is reached, still mails and stores a code for an address with an account, and nothing for one without. So only the first is refused at its sixth start in the hour, and its codes make the limit last longer. To see either, someone must first spend the web's 20 unused codes an hour, through Turnstile.
+- **The network's 200 tries** at start and resend, its 300 at verify and its share of the codes are for everyone on one /24 or /48 together (an office, a carrier). The tries are counted by the hour, the share of the codes by the hour and by the day. A `503 busy` counts as a try too, by design.
 - **The per-network limits are a guess** (200 and 300 an hour): a large carrier range at a filing deadline may carry more. Refusals are counted, logged once an hour, and mailed to staff past 100 in an hour; the limits are settings, raised with a restart ([deploy.md](deploy.md#migration-17-in-app-sign-in)).
-- **A full map of networks** (100,000 in an hour) gives the networks new that hour one shared budget (20,000 tries at start and resend, 30,000 at verify), with no limit per network inside it. So one new network can spend the whole budget, and a burst can spend it in minutes (about 100 seconds when the start places are saturated); then every new network is refused until the hour ends, real people among them. An attacker needs 100,000 distinct networks in one hour first. What still holds: mail and guessing stay bounded (five codes an hour and five tries a code per address, the new-address budgets, the testing cap), and networks already counted keep their own limits. At that scale Cloudflare's rules in front are the control; there is no second map.
+- **A full map of networks** (100,000 in an hour) gives the networks new that hour one shared budget (20,000 tries at start and resend, 30,000 at verify), with no limit per network inside it. So one new network can spend the whole budget, and a burst can spend it in minutes (about 100 seconds when the start places are saturated); then every new network is refused until the hour ends, real people among them. An attacker needs 100,000 distinct networks in one hour first. What still holds: mail and guessing stay bounded (five codes an hour and five tries a code per address, the caps on codes to every address together), and networks already counted keep their own limits. At that scale Cloudflare's rules in front are the control; there is no second map.
 - **NEW-5.** The stuck-request alert goes over the mail service whose failure caused the stuck state, so it may not arrive; and the hour's alert is taken before the send, so a failed send is not tried again that hour (the log line stays).
-- **NEW-7.** In a mail outage during a flood, take-back may find no place, so more unmailed codes hold their installs until they expire (5 minutes).
+- **NEW-7.** In a mail outage during a flood, take-back may find no place, so more unmailed codes hold their installs for their minute.
 - **NEW-9.** "Public" is still only the https scheme of `ACCOUNT_ORIGIN` (with `SECURE_COOKIES`), not the ingress.
 - **L9, NL9.** Without `CF-Connecting-IP` there is no per-network count, at start, resend or verify. Production always sets it (the tunnel), and a missing header raises an hourly staff alert (BIR uptime's `NetworkReader`).
-- **NC1.** Unmailed codes count toward the address's five an hour and hold installs, by design, so an address without an account looks the same as one with an account; while the budgets of mail are full an address can be held for the hour, as M5 says.
+- **NC1.** A cap that is reached holds for everybody in the apps, people with an account among them, so that the answer is true and tells nothing about who has one. Who is signed in is not touched. Staff are mailed, and the caps are settings: raise them before many people come.
 - **NW1.** The web form lets through a Turnstile answer that lacks the hostname or action (the app's check refuses it), with a staff alert at most once an hour.
 - **NI1.** The replacement mail goes to the owner even when they replaced their own live sign-in (a reinstall that lost its tokens): rare and harmless.
 - **NU1.** The loopback-host allowance (both kinds of sign-in on `localhost`) holds only when the deployment is not public (`secure_cookies` off); on a public one a loopback host is any other unknown host. An https `ACCOUNT_ORIGIN` with `SECURE_COOKIES` not `true` stops the server at start-up.
@@ -1310,7 +1426,11 @@ How an agent signs in (`src/account/agents.rs`):
 Agent tokens carry the `mcp` scope and can never file a return. `/mcp`
 accepts only those: an app's token (`app`, `books`) gets 403
 `insufficient_scope`. So every agent that reads an account shows on the
-account page, where the person can remove it.
+account page, where the person can remove it. The same token also opens
+`GET /me` (the account's id and email), `GET /api/devices`,
+`GET /api/tax-profiles` and `GET /api/submissions` (and `/{id}`), with TINs
+masked. The consent page and the privacy policy (section 6) name what an
+agent can read: change them together.
 
 ## Fonts and icons
 

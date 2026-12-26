@@ -35,6 +35,8 @@ pub static BOT_FONTS_CSS: Asset =
     Asset::new("/assets/bot-fonts.css", include_str!("../assets/fonts/bot-fonts.css"), CSS);
 pub static HOME_CSS: Asset = Asset::new("/assets/home.css", include_str!("../sites/home.css"), CSS);
 pub static ACCOUNT_CSS: Asset = Asset::new("/assets/account.css", include_str!("account.css"), CSS);
+/// Mail's, and the header's number of new letters.
+pub static MAIL_CSS: Asset = Asset::new("/assets/mail.css", include_str!("mail_page.css"), CSS);
 pub static BIR_STATUS_CSS: Asset = Asset::new("/assets/bir-status.css", include_str!("bir-status.css"), CSS);
 pub static ACCOUNT_JS: Asset = Asset::new("/assets/account.js", include_str!("account.js"), JS);
 pub static APP_CHECK_JS: Asset = Asset::new("/assets/app-check.js", include_str!("app-check.js"), JS);

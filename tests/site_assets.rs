@@ -13,9 +13,15 @@ use axum::http::{Request, StatusCode, header};
 use axum::response::Response;
 use sqlx::PgPool;
 
+use buwiz_cloud::base::config::TinMail;
 use common::*;
 
 const BOT_HOST: &str = "buwiz.com";
+
+/// A site whose signed-in pages show everything they can, Mail too.
+fn site(db: PgPool) -> Site {
+    Site::with_config(db, |config| config.tin_mail = TinMail::On)
+}
 
 async fn fetch(site: &Site, host: &str, path: &str, cookie: Option<&str>) -> Response {
     let mut request = Request::get(path).header(header::HOST, host);
@@ -227,7 +233,7 @@ async fn main_pages(site: &Site) -> Vec<(&'static str, &'static str, Option<Stri
     for path in ["/", "/mini-apps"] {
         pages.push((BOT_HOST, path, None));
     }
-    for path in ["/tins", "/tins/new"] {
+    for path in ["/tins", "/tins/new", "/mail"] {
         pages.push((ACCOUNT_HOST, path, Some(cookie.clone())));
     }
     for path in ["/", "/download"] {
@@ -238,7 +244,7 @@ async fn main_pages(site: &Site) -> Vec<(&'static str, &'static str, Option<Stri
 
 #[sqlx::test(migrations = "./migrations")]
 async fn the_pages_load_nothing_from_another_host(db: PgPool) {
-    let site = Site::new(db);
+    let site = site(db);
     let mut sheets = BTreeSet::new();
     let mut scripts = BTreeSet::new();
     for (host, path, cookie) in main_pages(&site).await {
@@ -296,7 +302,7 @@ async fn the_pages_load_nothing_from_another_host(db: PgPool) {
 /// same without the query.
 #[sqlx::test(migrations = "./migrations")]
 async fn the_pages_link_each_stylesheet_and_script_by_its_content(db: PgPool) {
-    let site = Site::new(db);
+    let site = site(db);
     let mut links = BTreeSet::new();
     for (host, path, cookie) in main_pages(&site).await {
         if host == BOT_HOST {
@@ -316,6 +322,7 @@ async fn the_pages_link_each_stylesheet_and_script_by_its_content(db: PgPool) {
         "/assets/fonts.css",
         "/assets/home.css",
         "/assets/account.css",
+        "/assets/mail.css",
         "/assets/account.js",
         "/assets/demo.css",
         "/assets/demo.js",
@@ -458,7 +465,7 @@ fn every_icon_the_templates_name_is_in_the_subset() {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn every_icon_on_a_rendered_page_is_in_the_subset(db: PgPool) {
-    let site = Site::new(db);
+    let site = site(db);
     let subset = subset();
     let mut seen = BTreeSet::new();
     for (host, path, cookie) in main_pages(&site).await {

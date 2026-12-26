@@ -10,7 +10,7 @@ use axum::http::{Method, Request, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use buwiz_cloud::account::accounts;
 use buwiz_cloud::account::verify::Verification;
-use buwiz_cloud::base::config::{Config, MailConfig, TurnstileConfig};
+use buwiz_cloud::base::config::{Config, MailConfig, SesConfig, TurnstileConfig};
 use buwiz_cloud::base::crypto;
 use buwiz_cloud::base::state::AppState;
 use buwiz_cloud::base::storage::{DocumentStore, ObjectStore};
@@ -30,9 +30,9 @@ pub const PDF: &[u8] = b"%PDF-1.7\nscan";
 /// so nothing is released.
 pub const NO_DOWNLOADS: &str = "http://127.0.0.1:9";
 /// The filing site's own host.
-pub const FORMS: &str = "https://ebirforms.buwiz.com";
+pub const FORMS: &str = "https://forms.buwiz.com";
 /// The filing site's host, as in [`FORMS`].
-pub const FORMS_HOST: &str = "ebirforms.buwiz.com";
+pub const FORMS_HOST: &str = "forms.buwiz.com";
 /// The account host that hostless test requests go to. Not [`ORIGIN`]'s own
 /// host: `localhost:3008` is the Bot site.
 pub const ACCOUNT_HOST: &str = "account.localhost:3008";
@@ -167,6 +167,23 @@ impl Site {
         Self { db, router: buwiz_cloud::app(state.clone()), state }
     }
 
+    /// A site that mails through `ses`, with the confirmations on.
+    pub fn with_ses(db: PgPool, ses: &Ses) -> Self {
+        let mut config = test_config(NO_DOWNLOADS, vec![STAFF.into()]);
+        config.tin_mail = buwiz_cloud::base::config::TinMail::On;
+        config.mail = MailConfig::Ses(SesConfig {
+            region: "ap-southeast-1".into(),
+            access_key_id: "made-up-id".into(),
+            secret_access_key: Zeroizing::new("made-up-key".into()),
+            from: "Buwiz <signin@example.test>".into(),
+            endpoint: ses.endpoint.clone(),
+        });
+        let key = ed25519_dalek::SigningKey::from_bytes(&[9; 32]);
+        let sender = SenderLink::new("http://127.0.0.1:9", Zeroizing::new("unused".into()));
+        let state = AppState::new(config, db.clone(), DocumentStore::Database, key, sender);
+        Self { db, router: buwiz_cloud::app(state.clone()), state }
+    }
+
     /// A site ready for the BIR-confirmation push (relay-protocol.md §11):
     /// the secret set in the config, the checker on the fixed key source
     /// `keys` with no name servers, and mail kept as [`Site::with_mailbox`].
@@ -175,8 +192,18 @@ impl Site {
         db: PgPool,
         keys: std::collections::HashMap<String, buwiz_cloud::filing::bir_mail::KeyAnswer>,
     ) -> Self {
+        Self::with_bir_mail_config(db, keys, |_| {})
+    }
+
+    /// [`Site::with_bir_mail`] with its settings changed by `change`.
+    pub fn with_bir_mail_config(
+        db: PgPool,
+        keys: std::collections::HashMap<String, buwiz_cloud::filing::bir_mail::KeyAnswer>,
+        change: impl FnOnce(&mut Config),
+    ) -> Self {
         let mut config = test_config(NO_DOWNLOADS, vec![STAFF.into()]);
         config.tin_push_secret = Some(zeroize::Zeroizing::new(PUSH_SECRET.to_owned()));
+        change(&mut config);
         let key = ed25519_dalek::SigningKey::from_bytes(&[9; 32]);
         let sender = SenderLink::new("http://127.0.0.1:9", Zeroizing::new("unused".into()));
         let mailer = buwiz_cloud::account::mail::Mailer::recording(ORIGIN);
@@ -349,6 +376,95 @@ impl Site {
     }
 }
 
+/// A stand-in for Amazon SES on this machine: it keeps what it is asked to
+/// mail, and answers as the test says.
+pub struct Ses {
+    endpoint: String,
+    state: Arc<Mutex<SesState>>,
+}
+
+struct SesState {
+    copies: SesAnswer,
+    others: SesAnswer,
+    asked: Vec<Value>,
+}
+
+/// What a [`Ses`] answers.
+#[derive(Clone, Copy)]
+pub enum SesAnswer {
+    Takes,
+    /// An error's status and name.
+    Refuses(u16, &'static str),
+    /// It never answers.
+    Hangs,
+}
+
+impl Ses {
+    pub async fn start() -> Self {
+        let state =
+            Arc::new(Mutex::new(SesState { copies: SesAnswer::Takes, others: SesAnswer::Takes, asked: Vec::new() }));
+        let asked = state.clone();
+        let mail = move |axum::Json(mail): axum::Json<Value>| {
+            let answer = {
+                let mut state = asked.lock().unwrap();
+                state.asked.push(mail.clone());
+                if is_copy(&mail) { state.copies } else { state.others }
+            };
+            async move {
+                match answer {
+                    SesAnswer::Takes => axum::Json(serde_json::json!({ "MessageId": "1" })).into_response(),
+                    SesAnswer::Refuses(status, name) => {
+                        (StatusCode::from_u16(status).unwrap(), [("x-amzn-errortype", name)]).into_response()
+                    }
+                    SesAnswer::Hangs => std::future::pending().await,
+                }
+            }
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let router = axum::Router::new().route("/v2/email/outbound-emails", axum::routing::post(mail));
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        Self { endpoint, state }
+    }
+
+    /// What it answers from now on, for confirmation copies and other mails.
+    pub fn answers(&self, copies: SesAnswer, others: SesAnswer) {
+        let mut state = self.state.lock().unwrap();
+        (state.copies, state.others) = (copies, others);
+    }
+
+    /// The confirmation copies it was asked to mail, whole, oldest first.
+    pub fn copies(&self) -> Vec<String> {
+        use base64::Engine as _;
+        let state = self.state.lock().unwrap();
+        let whole = |mail: &Value| {
+            let data = mail["Content"]["Raw"]["Data"].as_str().unwrap();
+            String::from_utf8(base64::engine::general_purpose::STANDARD.decode(data).unwrap()).unwrap()
+        };
+        state.asked.iter().filter(|mail| is_copy(mail)).map(whole).collect()
+    }
+
+    /// The other mails it was asked for, as (to, subject, text), oldest first.
+    pub fn others(&self) -> Vec<(String, String, String)> {
+        let state = self.state.lock().unwrap();
+        let words = |mail: &Value| {
+            let simple = &mail["Content"]["Simple"];
+            let word = |value: &Value| value.as_str().unwrap().to_owned();
+            (
+                word(&mail["Destination"]["ToAddresses"][0]),
+                word(&simple["Subject"]["Data"]),
+                word(&simple["Body"]["Text"]["Data"]),
+            )
+        };
+        state.asked.iter().filter(|mail| !is_copy(mail)).map(words).collect()
+    }
+}
+
+/// Whether a mail [`Ses`] was asked for has another one attached.
+fn is_copy(mail: &Value) -> bool {
+    mail["Content"].get("Raw").is_some()
+}
+
 /// The settings of every test site.
 fn test_config(downloads_url: &str, admin_emails: Vec<String>) -> Config {
     Config {
@@ -367,13 +483,18 @@ fn test_config(downloads_url: &str, admin_emails: Vec<String>) -> Config {
         forms_origin: FORMS.into(),
         // Nothing listens there: the star count is unknown.
         github_api_url: "http://127.0.0.1:9".into(),
-        app_sign_in_minutes: 5,
+        app_sign_in_minutes: 10,
+        app_sign_in_resend_seconds: 60,
         sign_in_limits: Default::default(),
         stores: Default::default(),
         tin_push_secret: None,
         tin_mail: Default::default(),
+        tin_test_sender: None,
     }
 }
+
+/// The `User-Agent` of a Buwiz Forms app that has Mail.
+pub const APP_AGENT: &str = "buwiz-forms/1.0.3 (macos)";
 
 /// The shared secret of a test site's push (`TIN_PUSH_SECRET`).
 pub const PUSH_SECRET: &str = "a test push secret, 32 characters long at least";
@@ -443,10 +564,49 @@ pub async fn add_claim(db: &PgPool, account_id: Uuid, root: &str, status: &str) 
     .unwrap()
 }
 
+/// An approved row of a reserved test root, as an Admin adds one.
+pub async fn add_test_tin(db: &PgPool, account_id: Uuid, root: &str, branch: &str) -> Uuid {
+    sqlx::query_scalar(
+        "INSERT INTO tin_claims (account_id, kind, tin_root, branch_code, registered_name, status, decided_at, verified_by)
+         VALUES ($1, 'business', $2, $3, 'Test Taxpayer', 'approved', now(), 'admin') RETURNING id",
+    )
+    .bind(account_id)
+    .bind(root)
+    .bind(branch)
+    .fetch_one(db)
+    .await
+    .unwrap()
+}
+
+/// Makes the account a practice account: the test label and a fixed
+/// sign-in code.
+pub async fn make_practice(db: &PgPool, account_id: Uuid) {
+    sqlx::query(
+        "UPDATE accounts SET test_account = true, fixed_code_hash = sha256('practice'::bytea),
+             fixed_code_set_by = id, fixed_code_set_at = now() WHERE id = $1",
+    )
+    .bind(account_id)
+    .execute(db)
+    .await
+    .unwrap();
+}
+
+/// A GET with a bearer token, by an app that names itself `agent`.
+pub async fn app_get_as(site: &Site, token: &str, path: &str, agent: Option<&str>) -> Response {
+    let mut request = Request::get(path).header(header::AUTHORIZATION, format!("Bearer {token}"));
+    if let Some(agent) = agent {
+        request = request.header(header::USER_AGENT, agent);
+    }
+    site.send(request.body(Body::empty()).unwrap()).await
+}
+
+/// A GET with a bearer token, by [`APP_AGENT`].
+pub async fn app_get(site: &Site, token: &str, path: &str) -> Response {
+    app_get_as(site, token, path, Some(APP_AGENT)).await
+}
+
 pub async fn profiles(site: &Site, token: &str, path: &str) -> Value {
-    let request =
-        Request::get(path).header(header::AUTHORIZATION, format!("Bearer {token}")).body(Body::empty()).unwrap();
-    serde_json::from_str::<Value>(&text(site.send(request).await).await).unwrap()["profiles"].clone()
+    serde_json::from_str::<Value>(&text(app_get(site, token, path).await).await).unwrap()["profiles"].clone()
 }
 
 pub fn content_type(response: &Response) -> &str {

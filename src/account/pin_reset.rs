@@ -31,7 +31,7 @@ use serde_json::json;
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
-use crate::account::accounts::{self, CODE_ATTEMPTS, CodeError, IssuedCode, NewAddressBudget, Planned, Purpose, Tried};
+use crate::account::accounts::{self, CODE_ATTEMPTS, CodeError, IssuedCode, Purpose, Tried};
 use crate::account::admin::{self, Line, Source};
 use crate::account::app_sign_in::{begin_waiting, is_lock_timeout, mail_staff};
 use crate::account::oauth::Bearer;
@@ -40,6 +40,9 @@ use crate::base::error::ApiError;
 use crate::base::state::AppState;
 use crate::uptime::keys::{Bucket, RateLimiter};
 
+/// How long a code works. The app is told only this one time, and offers no
+/// new code before it is over, so it is shorter than a sign-in code's.
+pub const CODE_MINUTES: i64 = 5;
 /// Starts one device (a practice account: one sign-in) may make in an
 /// hour, and one account across its devices. Kept in memory.
 pub const STARTS_PER_DEVICE: u32 = 3;
@@ -366,7 +369,7 @@ async fn start_inner(state: &AppState, bearer: &Bearer, body: &[u8]) -> Result<R
     bearer.require_app()?;
     let reported = reported_name(body)?;
     let account = &bearer.account;
-    let ttl = Duration::minutes(state.config.app_sign_in_minutes);
+    let ttl = Duration::minutes(CODE_MINUTES);
 
     let mut tx = begin(state).await?;
     let bound = lock_and_bind(&mut tx, state, bearer).await?.ok_or_else(not_registered)?;
@@ -412,8 +415,7 @@ async fn start_inner(state: &AppState, bearer: &Bearer, body: &[u8]) -> Result<R
     // Only after the commit, and only a random code: a practice account's
     // fixed code is its holder's already.
     if let IssuedCode::Mail(code) = &code
-        && let Err(error) =
-            state.mailer.send_pin_reset_code(&account.email, code, state.config.app_sign_in_minutes).await
+        && let Err(error) = state.mailer.send_pin_reset_code(&account.email, code, CODE_MINUTES).await
     {
         tracing::error!(error = ?error, %request_id, "a PIN reset code could not be mailed");
         take_back(state, request_id, code_id).await;
@@ -447,16 +449,11 @@ async fn add_request(
         let seconds = wait.map_or(HOUR_S, |seconds| seconds.ceil() as i64);
         return Err(ApiError::rate_limited(Duration::seconds(seconds)).into());
     }
-    let (hash, code) =
-        match accounts::plan_code(tx, &account.email, &state.config.admin_emails, NewAddressBudget::Web).await {
-            Ok(Planned::Code(hash, code)) => (hash, code),
-            Err(CodeError::TooMany) => return Err(ApiError::rate_limited(Duration::seconds(HOUR_S)).into()),
-            // The account exists, so no budget for new addresses applies.
-            Ok(Planned::Busy) => {
-                return Err(ApiError::Internal(anyhow::anyhow!("an account's address planned as new")).into());
-            }
-            Err(error) => return Err(ApiError::Internal(anyhow::anyhow!(error)).into()),
-        };
+    let (hash, code) = match accounts::plan_code(tx, &account.email, &state.config.admin_emails).await {
+        Ok(planned) => planned,
+        Err(CodeError::TooMany) => return Err(ApiError::rate_limited(Duration::seconds(HOUR_S)).into()),
+        Err(error) => return Err(ApiError::Internal(anyhow::anyhow!(error)).into()),
+    };
     let code_id = accounts::add_code(tx, &account.email, hash, Purpose::PinReset, ttl, false, true).await?;
     let device_name = match bound {
         Bound::Device { name, .. } => name.clone(),
@@ -651,7 +648,7 @@ async fn notified(state: &AppState, request_id: Uuid) -> sqlx::Result<()> {
 /// address. A failure is logged (it goes over the same mail service).
 async fn alert_staff(state: AppState, account_id: Uuid, request_id: Uuid) {
     let text = format!(
-        "A PIN reset code was verified in the eBIRForms app, but the mail service did not take the notice to the \
+        "A PIN reset code was verified in the Buwiz Forms app, but the mail service did not take the notice to the \
          account. The app was told not to change the PIN, and to ask for a new code. The audit line is written.\n\n\
          Account {account_id}, request {request_id}. Look at the mail service.\n\n\
          See docs/accounts.md, \"Resetting a forgotten app PIN\"."

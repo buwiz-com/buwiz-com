@@ -76,6 +76,8 @@ pub async fn run() -> anyhow::Result<()> {
     // for later instead of ending the process.
     let pokes = pokes();
     let config = Config::from_env()?;
+    // Which service carries the mails; its keys read `[redacted]`.
+    tracing::info!(mail = ?config.mail, "mail service");
     let db = PgPoolOptions::new()
         .max_connections(10)
         .connect(&config.database_url)
@@ -139,6 +141,10 @@ pub async fn run() -> anyhow::Result<()> {
                 }
                 if let Err(error) = filing::confirmations::upkeep(&state.db).await {
                     tracing::error!(error = ?error, "confirmations retention upkeep failed");
+                }
+                let now = time::OffsetDateTime::now_utc();
+                if let Err(error) = filing::test_letters::upkeep(&state.db, &state.config, now).await {
+                    tracing::error!(error = ?error, "test letters upkeep failed");
                 }
                 if let Err(error) = filing::copy::promote(&state.db, &state.config.document_key).await {
                     tracing::error!(error = ?error, "copy promotion upkeep failed");

@@ -36,7 +36,7 @@ jobs:
       # Cargo.toml declares but this repository does not have.
       - run: git ls-files -z -- '*.rs' ':!:bot-site/' ':!:e2e/' ':!:vendor/' | xargs -0 rustfmt --check --edition 2024
       - run: cargo clippy --all-targets --locked -- -D warnings
-      - run: cargo test --locked
+      - run: cargo test --locked --no-fail-fast
       - run: python3 -m unittest discover -s scripts/tests -v
 
   # The OCR build and its tests (tests/ocr.rs): oar-ocr (vendor/oar-ocr,
@@ -84,6 +84,58 @@ jobs:
       - run: scripts/ocr-models.sh
       - run: cargo test --locked --features ocr --test ocr
 
+  # Mail as the app reads it (e2e-mail/): the client of Buwiz Forms, at the
+  # commit named below, against this server.
+  app-client:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: buwiz_cloud
+          POSTGRES_PASSWORD: buwiz_cloud
+          POSTGRES_DB: buwiz_cloud
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 5s --health-retries 10
+    env:
+      DATABASE_URL: postgres://buwiz_cloud:buwiz_cloud@localhost:5432/buwiz_cloud
+    defaults:
+      run:
+        working-directory: e2e-mail
+    steps:
+      - uses: actions/checkout@v4
+      # The client alone: the app's whole repository is over 1 GB.
+      - uses: actions/checkout@v4
+        with:
+          repository: eBIRForms/eBIRForms
+          ref: a4a0de72ec3fd457cf20520c67bea89d9d8a258b
+          sparse-checkout: crates/bir-submit
+          path: e2e-mail/client
+          persist-credentials: false
+      # For the client's crate of the desktop's keyring.
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libdbus-1-dev pkg-config
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.99"
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            e2e-mail
+            bir-mail
+      # The receiver as Cloudflare runs it, for the tests of a letter's whole way.
+      - run: rustup target add wasm32-unknown-unknown
+      - run: cargo install -q worker-build --locked --version 0.9.0
+      - run: worker-build --release -- --locked
+        working-directory: bir-mail
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci --prefix ../bir-mail/tests/worker
+      - run: cargo clippy --tests --locked -- -D warnings
+      - run: cargo test --locked --no-fail-fast
+
   # The Buwiz Bot site (bot-site/), a crate of its own built for wasm. Its
   # dist/ is committed (bot-site/build.sh) and checked by the server's tests.
   bot-site:
@@ -126,7 +178,7 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo clippy --target wasm32-unknown-unknown --locked -- -D warnings
-      - run: cargo test --locked
+      - run: cargo test --locked --no-fail-fast
       - run: tests/secrets.sh
       - run: cargo install -q worker-build --locked --version 0.9.0
       - run: worker-build --release -- --locked

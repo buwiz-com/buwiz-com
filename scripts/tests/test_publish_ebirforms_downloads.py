@@ -149,6 +149,7 @@ def run_publish(
     make_latest: bool = False,
     require: str = "",
     extra_file: str = "",
+    replace_in_latest: bool = False,
     r2_env: bool = False,
 ):
     env = {}
@@ -160,7 +161,13 @@ def run_publish(
         }
     with patch.dict(os.environ, env, clear=True), patch.object(publisher, "execute", fake):
         return publisher.publish_downloads(
-            "v0.2.0", "owner/repo", make_latest=make_latest, dry_run=dry_run, require=require, extra_file=extra_file
+            "v0.2.0",
+            "owner/repo",
+            make_latest=make_latest,
+            dry_run=dry_run,
+            require=require,
+            extra_file=extra_file,
+            replace_in_latest=replace_in_latest,
         )
 
 
@@ -363,6 +370,71 @@ class PublishDownloadsTests(unittest.TestCase):
         self.assertEqual([put["key"] for put in second.puts], ["ebirforms/latest.json"])
         latest_put = second.puts[0]
         self.assertIn(APK_NAME.encode(), latest_put["bytes"])
+
+    def test_latest_names_another_apk_and_the_version_keeps_its_own(self) -> None:
+        manifest_key = "ebirforms/releases/v0.2.0/manifest.json"
+        first = FakeCommands()
+        run_publish(first, dry_run=False, make_latest=True, extra_file=extra_spec())
+        version_manifest = first.objects[manifest_key]
+        before = json.loads(version_manifest)
+
+        newer = b"another apk"
+        spec = extra_spec(
+            tag="android-apk-0.2.0-36", asset="Newer.apk", file="newer.apk", version="0.2.0 (36)",
+            size=len(newer), sha256=sha256(newer),
+        )
+        second = FakeCommands(existing=first.objects)
+        second.files["Newer.apk"] = newer
+        run_publish(second, dry_run=False, make_latest=True, extra_file=spec, replace_in_latest=True)
+        self.assertEqual(
+            [put["key"] for put in second.puts], ["ebirforms/releases/v0.2.0/newer.apk", "ebirforms/latest.json"]
+        )
+        self.assertEqual(second.puts[0]["bytes"], newer)
+        self.assertEqual(second.puts[1]["cache_control"], "max-age=60")
+        self.assertEqual(second.objects[manifest_key], version_manifest)
+        latest = json.loads(second.objects["ebirforms/latest.json"])
+        self.assertEqual({**latest, "files": []}, {**before, "files": []})
+        self.assertEqual(latest["files"][:-1], before["files"][:-1])
+        self.assertEqual(before["files"][-1]["file"], APK_NAME)
+        self.assertEqual(
+            latest["files"][-1],
+            {"platform": "android", "arch": "universal", "kind": "apk", "file": "newer.apk",
+             "size": len(newer), "sha256": sha256(newer), "version": "0.2.0 (36)"},
+        )
+
+        # The same run again writes only the same latest.json.
+        again = FakeCommands(existing=second.objects)
+        again.files["Newer.apk"] = newer
+        run_publish(again, dry_run=False, make_latest=True, extra_file=spec, replace_in_latest=True)
+        self.assertEqual([put["key"] for put in again.puts], ["ebirforms/latest.json"])
+        self.assertEqual(json.loads(again.objects["ebirforms/latest.json"]), latest)
+
+        # The way back: the version's own manifest is offered again.
+        back = FakeCommands(existing=again.objects)
+        run_publish(back, dry_run=False, make_latest=True)
+        self.assertEqual([put["key"] for put in back.puts], ["ebirforms/latest.json"])
+        self.assertEqual(back.objects["ebirforms/latest.json"], version_manifest)
+
+    def test_replace_in_latest_refusals_upload_nothing(self) -> None:
+        with_apk = FakeCommands()
+        run_publish(with_apk, dry_run=False, extra_file=extra_spec())
+        without_apk = FakeCommands()
+        run_publish(without_apk, dry_run=False)
+        newer = extra_spec(file="newer.apk")
+        cases = [
+            ({}, dict(make_latest=True, extra_file=newer), "needs the stored manifest"),
+            (with_apk.objects, dict(make_latest=True), "needs --extra-file and --make-latest"),
+            (with_apk.objects, dict(extra_file=newer), "needs --extra-file and --make-latest"),
+            (with_apk.objects, dict(make_latest=True, extra_file=extra_spec()), "a file of the same name"),
+            (without_apk.objects, dict(make_latest=True, extra_file=newer), "nothing to replace"),
+            (with_apk.objects, dict(make_latest=True, extra_file=extra_spec(file="newer.apk", sha256="0" * 64)), "has SHA-256"),
+        ]
+        for objects, options, refusal in cases:
+            with self.subTest(refusal=refusal, options=sorted(options)):
+                fake = FakeCommands(existing=objects)
+                with self.assertRaisesRegex(publisher.PublishError, refusal):
+                    run_publish(fake, dry_run=False, replace_in_latest=True, **options)
+                self.assertEqual(fake.puts, [])
 
     def test_a_carried_extra_object_is_sha_compared(self) -> None:
         first = FakeCommands()
@@ -654,6 +726,7 @@ class PublishDownloadsTests(unittest.TestCase):
         self.assertIn("eBIRForms/eBIRForms", publisher.DEFAULT_REPO)
         self.assertIn("--make-latest", workflow)
         self.assertIn("make_latest", workflow)
+        self.assertIn("args+=(--replace-in-latest)", workflow)
         self.assertNotIn("release.yml", workflow)
 
 

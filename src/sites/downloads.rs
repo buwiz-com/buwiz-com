@@ -127,7 +127,7 @@ pub enum Kind {
     TarGz,
     /// The Linux install script, `curl … | sh`; always `universal`.
     Sh,
-    /// The Android package, offered as a direct file beside Google Play.
+    /// The Android package, offered as a direct file until Google Play is live.
     Apk,
 }
 

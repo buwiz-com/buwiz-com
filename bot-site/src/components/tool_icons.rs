@@ -69,7 +69,7 @@ impl Tool {
             Tool::Pip => "python pkgs",
             Tool::Ftp => "FTP · SFTP",
             Tool::BuwizBooks => "ledger · invoices",
-            Tool::BuwizForms => "eBIRForms filing",
+            Tool::BuwizForms => "BIR filing",
         }
     }
 

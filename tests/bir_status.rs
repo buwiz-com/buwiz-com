@@ -126,7 +126,7 @@ async fn the_routes_exist_only_from_public(db: PgPool) {
         let bot = site.on_host("buwiz.com", "/bir-status").await;
         if level.is_public() {
             assert_eq!(bot.status(), StatusCode::MOVED_PERMANENTLY);
-            assert_eq!(header(&bot, "location"), Some("https://ebirforms.buwiz.com/bir-status"));
+            assert_eq!(header(&bot, "location"), Some("https://forms.buwiz.com/bir-status"));
         } else {
             assert_ne!(bot.status(), StatusCode::MOVED_PERMANENTLY);
         }
@@ -159,7 +159,7 @@ async fn the_public_sign_is_the_same_for_everyone(db: PgPool) {
     let document: Value = serde_json::from_str(&body).unwrap();
     assert_eq!((document["v"].as_u64(), document["state"].as_str()), (Some(1), Some("offline")));
     assert_eq!((document["source"].as_str(), document["relay"].as_str()), (Some("tries"), Some("ok")));
-    assert_eq!(document["links"]["status_page"], "https://ebirforms.buwiz.com/bir-status");
+    assert_eq!(document["links"]["status_page"], "https://forms.buwiz.com/bir-status");
     assert!(document["words"]["title"].as_str().unwrap().contains("offline"));
     for planned in ["scout_at", "wait_until", "admission", "queue", "detail"] {
         assert!(document.get(planned).is_none(), "{planned} is not built: left out");
@@ -411,7 +411,7 @@ async fn the_compact_sign_rides_on_existing_responses(db: PgPool) {
     assert_eq!(status, first_status);
     // At the next mark, everything public has it.
     let next = mark + Duration::minutes(5);
-    let published = uptime.published("https://ebirforms.buwiz.com", next);
+    let published = uptime.published("https://forms.buwiz.com", next);
     assert_eq!(published.compact, live);
     let status: Value = serde_json::from_slice(&published.body).unwrap();
     assert_eq!(status["seq"].as_i64(), Some(seq(&live)));
@@ -579,7 +579,7 @@ async fn the_my_tins_banner_follows_the_sign(db: PgPool) {
         match shown {
             Some(tone) => {
                 assert!(page.contains(&format!("class=\"bir-banner {tone}\"")), "{level:?} {light:?} {note:?}");
-                assert!(page.contains("href=\"https://ebirforms.buwiz.com/bir-status\">BIR status</a>"));
+                assert!(page.contains("href=\"https://forms.buwiz.com/bir-status\">BIR status</a>"));
                 assert!(page.contains("/assets/bir-status.css"));
             }
             None => {

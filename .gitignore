@@ -11,6 +11,9 @@ __pycache__/
 !.env.example
 e2e/target/
 e2e/Cargo.lock
+e2e-mail/target/
+# The client that e2e-mail/ tests, a checkout of its own.
+e2e-mail/client/
 /ocr-models
 
 # EC2 deploy settings (bucket, instance)

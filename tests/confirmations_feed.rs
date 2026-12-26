@@ -6,8 +6,7 @@
 
 mod common;
 
-use axum::body::Body;
-use axum::http::{Request, StatusCode, header};
+use axum::http::{StatusCode, header};
 use serde_json::Value;
 use sqlx::PgPool;
 use time::{Duration, OffsetDateTime};
@@ -28,9 +27,7 @@ fn site_with(db: &PgPool, setting: TinMail) -> Site {
 
 /// A GET with a bearer token: status, body text, the cache header.
 async fn get(site: &Site, token: &str, path: &str) -> (StatusCode, String, String) {
-    let request =
-        Request::get(path).header(header::AUTHORIZATION, format!("Bearer {token}")).body(Body::empty()).unwrap();
-    let response = site.send(request).await;
+    let response = app_get(site, token, path).await;
     let status = response.status();
     let cache = response
         .headers()
@@ -196,8 +193,9 @@ async fn on_lists_the_accounts_own_newest_stored_first(db: PgPool) {
     assert_eq!(items[0]["id"], json_str(late));
     assert_eq!(items[1]["id"], json_str(early));
     let item = &items[0];
+    // The row is the head office's; the TIN is the file name's, branch 00001.
     assert_eq!(item["profile_id"], json_str(claim));
-    assert_eq!(item["tin"], "123-456-789-00000");
+    assert_eq!(item["tin"], "123-456-789-00001");
     assert_eq!(item["file_name"], "123456789001-1601Cv2018-102026.xml");
     assert_eq!(item["form_type"], "1601C");
     assert_eq!(item["period"], "102026");
@@ -487,6 +485,48 @@ async fn confirmation_email_on_the_truth_tables_rows(db: PgPool) {
             assert!(row.get("confirmation_email").is_none(), "{}", row["id"]);
         }
     }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn the_address_is_given_to_an_app_of_1_0_3_or_later(db: PgPool) {
+    let site = site_with(&db, TinMail::On);
+    let (ana, _) = site.person("ana@example.test").await;
+    let claim = approved(&site.db, ana).await;
+    let app = app_token(&site.db, ana).await;
+    for (agent, given) in [
+        (Some("buwiz-forms/1.0.3 (macos)"), true),
+        (Some("buwiz-forms/1.0.10 (android)"), true),
+        (Some("buwiz-forms/1.1.0 (ios)"), true),
+        (Some("buwiz-forms/1.0.2 (macos)"), false),
+        (Some("buwiz-forms/newest (macos)"), false),
+        (Some("another-app/1.0.3"), false),
+        (None, false),
+    ] {
+        let list = json_of(&text(app_get_as(&site, &app, "/api/tax-profiles?include=all", agent).await).await).await;
+        let single =
+            json_of(&text(app_get_as(&site, &app, &format!("/api/tax-profiles/{claim}"), agent).await).await).await;
+        for row in [&list["profiles"][0], &single["profile"]] {
+            assert_eq!(row["id"], json_str(claim), "{agent:?}: {row}");
+            assert_eq!(row.get("confirmation_email").is_some(), given, "{agent:?}: {row}");
+            assert_eq!(row.get("copy").is_some(), given, "{agent:?}: {row}");
+        }
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_practice_account_is_given_no_address(db: PgPool) {
+    let site = site_with(&db, TinMail::On);
+    let (pia, _) = site.person("pia@example.test").await;
+    approved(&site.db, pia).await;
+    let app = app_token(&site.db, pia).await;
+    let given = async || {
+        let rows = profiles(&site, &app, "/api/tax-profiles?include=all").await;
+        rows[0].get("confirmation_email").is_some()
+    };
+    assert!(given().await);
+    // From then on it reads test letters alone.
+    make_practice(&site.db, pia).await;
+    assert!(!given().await);
 }
 
 #[sqlx::test(migrations = "./migrations")]

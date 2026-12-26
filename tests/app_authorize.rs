@@ -363,7 +363,7 @@ fn session_cookie(response: &Response) -> String {
 
 /// Signs in on the web with a code, coming back to `next`: the cookie.
 async fn web_sign_in(site: &Site, next: &str) -> String {
-    let issued = buwiz_cloud::accounts::issue_code(&site.db, ANA, &site.state.config.admin_emails).await.unwrap();
+    let issued = buwiz_cloud::accounts::issue_code(&site.db, ANA, &site.state.config.admin_emails).await.unwrap().code;
     let buwiz_cloud::accounts::IssuedCode::Mail(code) = issued else { panic!("a code to mail: {issued:?}") };
     let form = form_urlencoded::Serializer::new(String::new())
         .extend_pairs([("email", ANA), ("code", code.as_str()), ("next", next)])

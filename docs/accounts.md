@@ -142,7 +142,7 @@ sends work as usual.
 
 A **test TIN** is one whose root is a **reserved root**, at any branch.
 The reserved roots are a short list in code, `TEST_ROOTS` in
-`src/account/tin.rs`: `000-000-000` and `111-111-114`. The eBIRForms app
+`src/account/tin.rs`: `000-000-000` and `111-111-114`. Buwiz Forms
 refuses all zeros everywhere, so no release build of it can queue a return
 for one; `111-111-114` passes the app's check digit like any TIN, so the
 app takes it as an ordinary taxpayer. Every form people use refuses every
@@ -291,8 +291,8 @@ too.
 
 ### Deleting an account
 
-People delete their own account on `account.buwiz.com/delete`. The
-eBIRForms app's Settings > Account > Delete account opens that page. It
+People delete their own account on `account.buwiz.com/delete`. In Buwiz
+Forms, Settings > Account > Delete account opens that page. It
 needs a sign-in, and says what goes and what stays before anything
 happens. Code: `src/account/deletion.rs`, the page in
 `src/account/pages/delete.rs`.
@@ -313,11 +313,17 @@ site's own dialog, before the account is deleted.
 
 **What is deleted,** in one transaction: the account, and with it (`ON
 DELETE CASCADE`) its browser sessions, devices and app and agent sign-ins
-with their tokens, device and agent sign-in requests, every TIN with its
-files and their readings, its returns with their receipts, its tickets,
-its BIR queue reports and turns, and its held requests and proofs of
-outage. Also its codes in `email_codes` (no foreign key) and the recent
-signatures of its devices (`request_nonces`). After the commit, the stored
+with their tokens, device and agent sign-in requests, PIN reset requests,
+phone handoffs, its new-device mails (`new_device_mails`), every TIN with
+its files and their readings, its synced profile details
+(`claim_details`), the grants, asks and invites on it (`claim_grants`,
+`claim_access_requests`, `claim_invites`), its BIR confirmations with
+their signatures, its copy settings and queued copies, its returns with
+their receipts, and its tickets. The tables for BIR queue reports and
+turns, held requests and proofs of outage go too; nothing writes them yet.
+Also its codes in `email_codes` and its in-app sign-in requests in
+`app_sign_ins` (no foreign key), and the recent signatures of its devices
+(`request_nonces`). After the commit, the stored
 objects of files that were still kept (claims still open) are deleted, as
 when a claim is deleted: a failure is recorded and retried by the hourly
 upkeep until the store confirms it. The browser is signed out. An app signed in to
@@ -325,19 +331,35 @@ the account hears `401 invalid_token` on its calls and `invalid_grant` on
 its refresh, as for any ended sign-in.
 
 **What stays:**
-- Audit lines. `claim_audit` names a TIN only masked and `account_audit`
-  names the account by its id. A `deleted` line is added (actor: the
-  account itself, no address). Lines where the person was the actor on
-  their own account lose the address (`actor_email` becomes empty); staff
-  lines keep the staff member's. A seed run's summary keeps the address of
-  a login it made.
-- BIR uptime tries (`bir_tries`), 90 days. They hold only keyed daily
-  hashes, not the account.
-- Server logs, which carry ids only.
-- The database provider's backups, for their window.
+- Audit lines, the person's own actions and staff's. `claim_audit` names a
+  TIN only masked and `account_audit` names the account by its id. A
+  `deleted` line is added (actor: the account itself, no address). Lines
+  where the person was the actor on their own account lose the address
+  (`actor_email` becomes empty); staff lines keep the staff member's, with
+  the reason they wrote, and a PIN reset's line keeps the device's name and
+  id. A seed run's summary keeps the address of a login it made or changed,
+  or added or moved a TIN on, with TINs masked. They have no end date.
+- `grant_audit` and `tin_copy_audit`: each sharing step, returns sent under
+  a share included, and each change of a confirmation copy, with ids only.
+  They have no end date.
+- What other accounts hold: their invitation to the person (a keyed hash of
+  the address and a hint of it), the person's address, sealed, in their
+  copy setting and with each confirmation already copied
+  (`tin_copy_sends`), the grantee's own row for a TIN that was shared (with
+  the TIN and its registered name), its records of the returns it sent, and
+  the confirmations of returns the person sent for a TIN shared with them.
+- A code mailed to a confirmation-copy address, until the hourly upkeep
+  deletes it 30 days after it was made.
+- BIR uptime tries (`bir_tries`), 90 days, and the 50 newest pairs of daily
+  hashes on each upload server's identity key (`bir_host_keys.seen`). They
+  name the account and the network only as keyed daily hashes.
+- The mails the person wrote to support, and the answers.
+- Server logs, which carry ids only, for 30 days.
+- The database provider's backups and the email provider's log, for their
+  window.
 
 Returns the BIR already received are not withdrawn. Nothing stored in the
-app on the person's computer is touched.
+app on the person's devices is touched.
 
 **Refused,** with the reason on the page, both when the code is asked for
 and when it is typed:
@@ -555,7 +577,7 @@ Runtime. For a digital PDF, it reads the text layer first.
 
 The desktop app and the mini apps use the OAuth device flow (RFC 8628):
 `/oauth/device/code` and `/oauth/token`. Refresh tokens rotate, and reusing
-an old one ends the whole sign-in. The eBIRForms apps can also sign in by
+an old one ends the whole sign-in. The Buwiz Forms apps can also sign in by
 email inside the app ([below](#in-app-sign-in)), or in the browser with
 the authorization code flow ([Sign in with Buwiz](#sign-in-with-buwiz)).
 The device flow stays for the apps already in the field.
@@ -575,7 +597,7 @@ The clients and their scopes are in `CLIENTS` in `src/account/oauth.rs`:
 
 ## In-app sign-in
 
-The eBIRForms apps can also sign in without a browser: the person types
+The Buwiz Forms apps can also sign in without a browser: the person types
 their email in the app, gets a code by email, and types it in the app.
 Code: `src/account/app_sign_in.rs`. Each request gets its own code, a row
 of `email_codes` with the purpose `app_sign_in` (`plan_code`, `add_code`,
@@ -970,7 +992,7 @@ flow's do.
 
 ## Sign in with Buwiz
 
-The eBIRForms apps can sign in in the browser, as the built-in client
+The Buwiz Forms apps can sign in in the browser, as the built-in client
 `buwiz-desktop`, with the authorization code flow and PKCE (S256 only) on
 the same `/oauth/authorize` and `/oauth/token` the agents use
 (`check_app_authorize`, `redeem_code` in `src/account/agents.rs`):
@@ -1032,7 +1054,7 @@ without the verifier, which never left the app that started. `state`
 the request the app made, so the app takes no code it did not ask for (a
 link from someone else that lands on its redirect address).
 
-What neither covers: an app that pretends to be eBIRForms from the start
+What neither covers: an app that pretends to be Buwiz Forms from the start
 makes its own verifier and state, so if the person taps Continue it is
 signed in as them. Nothing in a browser can tell the real app from such a
 one. That is why the tap is never skipped, even with a live session, and
@@ -1228,7 +1250,7 @@ its sign-in ended (`signed_out_by_staff`), and the history gets an
 
 ## Resetting a forgotten app PIN
 
-The eBIRForms app locks with a PIN that lives on the device; the server
+Buwiz Forms locks with a PIN that lives on the device; the server
 never sees it. A person who forgot it proves they can read the account's
 mail, on this device, and the account is told. Two routes on the API host,
 for the BIR app's bearer only (`403 insufficient_scope` for any other;
@@ -1391,7 +1413,11 @@ How an agent signs in (`src/account/agents.rs`):
 Agent tokens carry the `mcp` scope and can never file a return. `/mcp`
 accepts only those: an app's token (`app`, `books`) gets 403
 `insufficient_scope`. So every agent that reads an account shows on the
-account page, where the person can remove it.
+account page, where the person can remove it. The same token also opens
+`GET /me` (the account's id and email), `GET /api/devices`,
+`GET /api/tax-profiles` and `GET /api/submissions` (and `/{id}`), with TINs
+masked. The consent page and the privacy policy (section 6) name what an
+agent can read: change them together.
 
 ## Fonts and icons
 

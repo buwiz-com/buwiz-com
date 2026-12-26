@@ -6,7 +6,7 @@ second process, the Sender, is the only part that talks to BIR.
 | Host | What it is | Code | Docs |
 |---|---|---|---|
 | `buwiz.com` | The Buwiz Bot site: `/` and `/mini-apps` | `bot-site/` (Leptos, built into `bot-site/dist/`), served by `src/sites/bot_site.rs` | [docs/bot-site.md](docs/bot-site.md) |
-| `ebirforms.buwiz.com` | The eBIRForms filing site: its home page, `/download` and the installers | `src/account/pages/home.rs`, `src/account/pages/download.rs`, `src/sites/downloads.rs` | [docs/ebirforms-site.md](docs/ebirforms-site.md) |
+| `forms.buwiz.com` | The Buwiz Forms site: its home page, `/download` and the installers | `src/account/pages/home.rs`, `src/account/pages/download.rs`, `src/sites/downloads.rs` | [docs/ebirforms-site.md](docs/ebirforms-site.md) |
 | `account.buwiz.com` | Sign-in, My TINs and TIN claims, the staff pages, and app and agent sign-in | `src/account/pages.rs`, `src/account/web.rs`, `src/account/accounts.rs`, `src/account/claims.rs`, `src/account/staff.rs`, `src/account/oauth.rs`, `src/account/agents.rs` | [docs/accounts.md](docs/accounts.md) |
 | `api.buwiz.com` | What the apps and agents call: the licence gate, devices, tickets, the submission relay and `/mcp` | `src/account/web.rs`, `src/filing/devices.rs`, `src/filing/tickets.rs`, `src/filing/submissions.rs`, `src/account/mcp.rs` | [docs/accounts.md](docs/accounts.md), [docs/relay.md](docs/relay.md) |
 | (private) | The Sender: BIR's passphrases, the SFTP login and the IAF encryption | `src/sender/`, `src/bin/buwiz-sender.rs`, plus `src/bir/` (not in this repository) | [docs/relay.md](docs/relay.md) |
@@ -52,14 +52,14 @@ load that file. See
 | `bot-site/` | The Buwiz Bot site, a separate Leptos crate. `bot-site/dist/` is committed and embedded in the binary |
 | `migrations/` | Postgres migrations, run at start |
 | `tests/` | Integration tests. The site tests (`accounts.rs`, `claims.rs`, `filing_site.rs`, `bot_site.rs`, `seo.rs`, sharing `common/`) need `DATABASE_URL` |
-| `e2e/` | A workspace of its own: submission v2 end to end with the real eBIRForms client (`scripts/v6.sh`) |
+| `e2e/` | A workspace of its own: submission v2 end to end with the real Buwiz Forms client (`scripts/v6.sh`) |
 | `scripts/` | `v6.sh` (the e2e run), `ocr-models.sh` (fetches the OCR models) and `smoke.sh` |
 | `docs/` | One page per host or subsystem (below) |
 
 ## Docs
 
 - [docs/bot-site.md](docs/bot-site.md): buwiz.com, the Buwiz Bot site. Building it, prerendering and SEO.
-- [docs/ebirforms-site.md](docs/ebirforms-site.md): ebirforms.buwiz.com, the filing site. Downloads and releases.
+- [docs/ebirforms-site.md](docs/ebirforms-site.md): forms.buwiz.com, the filing site. Downloads and releases.
 - [docs/accounts.md](docs/accounts.md):
   - accounts;
   - TIN activation and staff review;

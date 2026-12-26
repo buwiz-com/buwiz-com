@@ -67,7 +67,7 @@ const FEATURES: [Feature; 6] = [
     Feature {
         title: "Search Everything",
         badge: "Cmd+K",
-        description: "Jump to any taxpayer, branch, recent return, or any of the 43 forms from the keyboard.",
+        description: "Jump to any taxpayer, branch, recent return, or any of the 44 forms from the keyboard.",
         detail: "Press Cmd+K on macOS or Ctrl+K on Windows and Linux, then search by TIN, name, or form code such as 1601C, 2550Q, or 1701.",
         icon: "search",
         screen: "palette",

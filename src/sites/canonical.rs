@@ -223,6 +223,7 @@ mod tests {
     fn hosts_name_their_site() {
         assert_eq!(Site::for_host("account.buwiz.com"), Site::Account);
         assert_eq!(Site::for_host("API.buwiz.com"), Site::Api);
+        assert_eq!(Site::for_host("forms.buwiz.com"), Site::Forms);
         assert_eq!(Site::for_host("ebirforms.buwiz.com"), Site::Forms);
         assert_eq!(Site::for_host("forms.localhost:3008"), Site::Forms);
         // Every other host is the Bot site.

@@ -127,7 +127,7 @@ async fn the_fix_page_requires_only_the_papers_not_on_file(db: PgPool) {
         ),
         "{page}"
     );
-    assert!(page.contains(r#"href="https://ebirforms.buwiz.com/privacy""#), "{page}");
+    assert!(page.contains(r#"href="https://forms.buwiz.com/privacy""#), "{page}");
 
     sqlx::query(
         "UPDATE claim_documents SET purged_at = now(), ciphertext = NULL WHERE claim_id = $1 AND kind = 'selfie'",

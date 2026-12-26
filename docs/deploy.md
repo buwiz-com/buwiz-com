@@ -71,7 +71,7 @@ Build one release at a time: the Docker build needs most of a 16 GB Mac.
 
 Smoke-test after each deploy (`deploy.sh` does the first four):
 - `buwiz.com/` and `/mini-apps`;
-- `ebirforms.buwiz.com/download`;
+- `forms.buwiz.com/download`;
 - `account.buwiz.com/login`;
 - `/healthz` on each host.
 
@@ -1005,7 +1005,7 @@ first, [below](#migration-17-in-app-sign-in)), then 15's and the others as
 
 ## Migration 17 (in-app sign-in)
 
-The release with in-app email sign-in for the eBIRForms apps
+The release with in-app email sign-in for the Buwiz Forms apps
 ([accounts.md](accounts.md#in-app-sign-in)) runs migration 17 when it
 starts. It adds two tables, `app_sign_ins` (each request) and
 `app_sign_in_alerts` (the days staff were alerted), the columns
@@ -1246,7 +1246,7 @@ nothing is recorded in `_sqlx_migrations`. The next start then fails with
 
 ## Migrations 21 and 22 (Sign in with Buwiz)
 
-The release with Sign in with Buwiz for the eBIRForms apps
+The release with Sign in with Buwiz for the Buwiz Forms apps
 ([accounts.md](accounts.md#sign-in-with-buwiz)) runs migrations 21 and
 22 when it starts, each in a transaction of its own with its own
 `lock_timeout` (10 s), which bounds the wait for a lock.
@@ -2177,7 +2177,7 @@ log shipping is set up. `install.sh` keeps them 30 days:
 The lines carry ids (account, submission, device, ticket, claim), never a
 TIN, a name or an email address; request lines name the path, never the
 query. A log line with any of those in it is a bug. The privacy policy at
-`ebirforms.buwiz.com/privacy` and the `/delete-account` page state the 30
+`forms.buwiz.com/privacy` and the `/delete-account` page state the 30
 days once the relay is switched on: a change to the 30 days must change
 them too.
 
@@ -2504,7 +2504,8 @@ names, and platforms or kinds the server doesn't know, are left out.
 
 ## Domains
 
-`buwiz.com`, `www.`, `account.`, `api.` and `ebirforms.buwiz.com` are
+`buwiz.com`, `www.`, `account.`, `api.`, `forms.` and `ebirforms.buwiz.com`
+(the filing site's earlier address, which serves the same pages) are
 proxied CNAMEs in Cloudflare that point to the tunnel. Cloudflare issues the
 certificates, and Always Use HTTPS is on. The app redirects any `www.` host
 to the bare domain with a permanent redirect. The MX, SPF, DKIM, DMARC and

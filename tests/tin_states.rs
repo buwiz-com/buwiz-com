@@ -347,7 +347,7 @@ async fn verifying_later_sends_the_same_claim_for_review(db: PgPool) {
         "Send for review",
         "Files are encrypted and deleted after review.",
         "We ask for a selfie only so our staff can see that the TIN ID is yours. No face recognition is used.",
-        r#"href="https://ebirforms.buwiz.com/privacy""#,
+        r#"href="https://forms.buwiz.com/privacy""#,
         &format!(r#"action="/tins/claims/{claim}/papers""#),
     ] {
         assert!(page.contains(part), "{part}: {page}");

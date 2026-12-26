@@ -37,27 +37,30 @@ pub async fn delete_page(cx: &Cx) -> Result<impl View> {
                         <ul>
                             <li>"Your email address and your account."</li>
                             <li>"Every device and sign-in. The Buwiz apps and any AI agent are signed out."</li>
-                            <li>"Every TIN on your account, with the files you sent for it and what was read from them."</li>
+                            <li>"Every TIN on your account, with the files you sent for it and what was read from them. If a file cannot be deleted at that moment, our server tries again every hour until it is gone."</li>
                             <li>"The details kept for each TIN (its address, RDO and ZIP codes, phone, email, line of business, taxpayer type and, for a person, birth date), stored sealed."</li>
                             <li>"The records of every return you sent through Buwiz, with their receipts and the send permissions (tickets) issued for them."</li>
-                            <li>"Every share: the invites you made, the asks to file you made or got, and the access you gave or were given. An account you shared a TIN with loses it at once."</li>
-                            <li>"Your place in the BIR queue, and the records of BIR outages kept for you, proofs of outage included."</li>
-                            <li>"The records of the sign-in codes mailed to you."</li>
+                            <li>"Every share: the invites you made, the requests to file you made or got, and the access you gave or were given. An account you shared a TIN with loses that access at once."</li>
+                            <li>"The BIR confirmations received at your TINs' Buwiz addresses, and the settings for copies to another address."</li>
+                            <li>"The records of the codes mailed to you."</li>
                         </ul>
                     </div>
                     <div class="consent-can">
                         <p class="consent-head">icon(name: "lock") "Kept, and why"</p>
                         <ul>
-                            <li>"Staff audit lines, so we can answer for what staff did: they name a TIN only with its middle digits hidden, and your account only by an id number, with a line that it was deleted. If staff made your login with their setup tool, its record of that run keeps your address."</li>
-                            <li>"A record of each sharing step (asks, invites, answers, changes, ends, and returns sent under a share). It holds account and record ids only, never an email, so we can answer for who could file for a TIN."</li>
-                            <li>"BIR uptime records for 90 days. They hold only scrambled codes that change every day, never your account or TIN."</li>
-                            <li>"Our server logs, which carry ids only."</li>
-                            <li>"Our database provider's backups, until they expire after their short window."</li>
+                            <li>"The history of your account and its TINs, so we can show who did what: what was done and when, the reasons our staff wrote, the device of a PIN reset, and a line that the account was deleted. It names a TIN only with its first six digits hidden, and your account only by an id number. If our staff made or changed your login, or added or moved a TIN on it, with their setup tool, the records of that keep your address."</li>
+                            <li>"A record of each sharing step (requests, invites, answers, changes, ends, and returns sent under a share) and of each change of a confirmation copy, so we can answer for who could file for a TIN or had copies sent. It holds account and record ids only, never an email. This record and the history have no end date."</li>
+                            <li>"What other accounts hold: an invitation someone made to you, with your address in scrambled form and a hint of it; your address, encrypted, where someone has copies of BIR confirmations sent to it: in that setting, and with each confirmation already copied, until that confirmation is deleted; for a TIN you shared, the other account's own entry for it, with the TIN and its registered name, and its records of the returns it sent; and the BIR's confirmations of returns you sent for a TIN someone shared with you."</li>
+                            <li>"The record of a code mailed to another address for confirmation copies, with that address, for up to about 30 days."</li>
+                            <li>"Records of whether the BIR's servers could be reached, most of them for 90 days. They hold the time, the result, the app's name and version, and scrambled codes that change every day, never your account or TIN."</li>
+                            <li>"The mails you wrote to support, and our answers."</li>
+                            <li>"Our server logs, which carry ids only. They are deleted after 30 days."</li>
+                            <li>"Our database provider's backups and our email provider's log of the mails we sent you, until they expire."</li>
                         </ul>
                     </div>
                 </div>
                 <p class="auth-hint">icon(name: "receipt_long") "Returns the BIR already received stay with the BIR. Deleting your account does not withdraw them."</p>
-                <p class="auth-hint">icon(name: "desktop_windows") "Nothing stored in the app on your own computer is touched. Remove the app's data there if you want it gone."</p>
+                <p class="auth-hint">icon(name: "desktop_windows") "Nothing stored in the app on your devices is touched. To remove it, delete the app on a phone or tablet; on a computer, open the app once so that it signs out, then delete its data folder."</p>
                 if let Some(refused) = refused {
                     <p class="auth-notice error" role="status">icon(name: "error") <span>(refused.message())</span></p>
                     <a class="btn btn-ghost auth-submit" href="/tins">"Back to My TINs"</a>
@@ -67,7 +70,7 @@ pub async fn delete_page(cx: &Cx) -> Result<impl View> {
                         method="post"
                         action="/delete/confirm"
                         data-confirm="Delete your account for good?"
-                        data-confirm-detail="Your TINs, files, returns and sign-ins are deleted now. This can't be undone."
+                        data-confirm-detail="Your TINs, their documents, our records of your returns and your sign-ins are deleted now. This can't be undone."
                         data-confirm-label="Delete my account"
                         data-confirm-tone="danger"
                     >

@@ -1,6 +1,6 @@
-# ebirforms.buwiz.com: the filing site
+# forms.buwiz.com: the filing site
 
-The public site of the eBIRForms desktop app
+The public site of the Buwiz Forms app
 ([eBIRForms/eBIRForms](https://github.com/eBIRForms/eBIRForms)). It is served
 on the host in `FORMS_ORIGIN`.
 
@@ -8,7 +8,7 @@ on the host in `FORMS_ORIGIN`.
 |---|---|---|
 | `/` | The home page: the app tour, the AI coworker demos and the FAQ | `src/account/pages/home.rs`, `src/sites/home.css`, `src/sites/demo.js`, `src/sites/demo.css` |
 | `/download` | Official store badges first, with installer facts (version, size and SHA-256) and secondary installer links where a store is live | `src/account/pages/download.rs` |
-| `/privacy` | The eBIRForms app's privacy policy, the address the app stores list; linked from the footer | `src/account/pages/privacy.rs`, `src/account/pages/privacy_policy.md` |
+| `/privacy` | The privacy policy of Buwiz Forms, the address the app stores list; linked from the footer | `src/account/pages/privacy.rs`, `src/account/pages/privacy_policy.md` |
 | `/support` | How to reach support; the support address the app stores list; linked from the footer | `src/account/pages/support.rs` |
 | `/delete-account` | How to delete a Buwiz account, what is removed and what is kept; the account-deletion address the app stores list. The deletion itself is on `account.buwiz.com/delete`, signed in | `src/account/pages/support.rs` |
 | `/download/{platform}` | A counted redirect to the platform's live store, or to a direct installer file in R2 when the store is not live | `src/sites/downloads.rs`, `src/account/web.rs` |
@@ -35,7 +35,7 @@ its own folder:
 - the release automation uploads `{app}/releases/v{version}/{file}`, with that version's `manifest.json`;
 - the owner releases a version by copying its manifest to `{app}/latest.json`.
 
-For eBIRForms, run the **Publish eBIRForms downloads** workflow for the tag
+For Buwiz Forms, run the **Publish eBIRForms downloads** workflow for the tag
 with `make_latest` off to copy the installers and versioned manifest;
 then run it again for the same tag with `make_latest` on, which copies the same
 manifest to `ebirforms/latest.json`. Before that copy it requires the macOS

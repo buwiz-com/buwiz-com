@@ -2141,17 +2141,19 @@ be 33) and put the previous binaries back.
 
 The release with the staff's TIN check helper
 ([accounts.md](accounts.md#the-tin-check-helper)) runs migration 35 when it
-starts. It widens the check of `claim_audit.action` by `tin_check_read`
+starts. It widens the check of `claim_audit.action` by `tin_check_read`,
+`bir_matched` and `bir_differs`
 (added `NOT VALID`, validated, then the old one dropped), in one
 transaction under the 10-second lock timeout. The release before keeps
 working beside it, and does not start again on a database at 35.
 
 **Rolling back.** The down file refuses, changing nothing, once a claim was
-given to the helper. Read-only, the count:
+given to the helper or checked with the BIR. Read-only, the count:
 ```sql
-SELECT count(*) FROM claim_audit WHERE action = 'tin_check_read';   -- 0
+SELECT count(*) FROM claim_audit
+WHERE action IN ('tin_check_read', 'bir_matched', 'bir_differs');   -- 0
 ```
-If it is not 0, stop: those lines are the record of who read a claim. Keep
+If it is not 0, stop: those lines are the record of who read or checked a claim. Keep
 this release and bring the fix in a new one. If it is 0, stop the service,
 run the down file as for [migration 33](#migration-33-mail-boxes) (the
 version must then be 34) and put the previous binaries back.

@@ -1,6 +1,6 @@
 -- Back to migration 34: the check on `claim_audit.action` as it was, but
--- never while a line says a claim was given to the TIN check helper
--- (docs/deploy.md, Migration 35). Run every newer migration's down file
+-- never while a line says a claim was given to the TIN check helper or
+-- checked with the BIR (docs/deploy.md, Migration 35). Run every newer migration's down file
 -- first, in reverse number order.
 --
 -- psql runs this file in one transaction (`psql -1`), so SET LOCAL holds
@@ -11,10 +11,10 @@ LOCK TABLE claim_audit IN ACCESS EXCLUSIVE MODE;
 
 DO $$
 DECLARE
-    lines bigint := (SELECT count(*) FROM claim_audit WHERE action = 'tin_check_read');
+    lines bigint := (SELECT count(*) FROM claim_audit WHERE action IN ('tin_check_read', 'bir_matched', 'bir_differs'));
 BEGIN
     IF lines > 0 THEN
-        RAISE EXCEPTION 'refusing to roll back: % claim_audit line(s) say who read a claim with the TIN check helper. Do not delete or change them. docs/deploy.md (Migration 35) says what to do.',
+        RAISE EXCEPTION 'refusing to roll back: % claim_audit line(s) say who read a claim with the TIN check helper or checked it with the BIR. Do not delete or change them. docs/deploy.md (Migration 35) says what to do.',
             lines;
     END IF;
 END $$;

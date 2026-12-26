@@ -3533,13 +3533,16 @@ async fn migration_35_up_and_down(db: PgPool) {
     MIGRATOR.undo(&db, 35).await.unwrap();
     fails_with(&db, &line("other"), "claim_audit_action_check").await;
     exec(&db, &line("file_added")).await;
-    exec(&db, &line("tin_check_read")).await;
+    for action in ["tin_check_read", "bir_matched", "bir_differs"] {
+        exec(&db, "DELETE FROM claim_audit WHERE action <> 'file_added'").await;
+        exec(&db, &line(action)).await;
+        let mut tx = db.begin().await.unwrap();
+        let refused = sqlx::raw_sql(down).execute(&mut *tx).await.unwrap_err();
+        assert!(refused.to_string().contains("refusing to roll back"), "{action}: {refused}");
+        tx.rollback().await.unwrap();
+    }
 
-    let mut tx = db.begin().await.unwrap();
-    let refused = sqlx::raw_sql(down).execute(&mut *tx).await.unwrap_err();
-    assert!(refused.to_string().contains("refusing to roll back"), "{refused}");
-    tx.rollback().await.unwrap();
-    exec(&db, "DELETE FROM claim_audit WHERE action = 'tin_check_read'").await;
+    exec(&db, "DELETE FROM claim_audit WHERE action <> 'file_added'").await;
 
     let mut tx = db.begin().await.unwrap();
     sqlx::raw_sql(down).execute(&mut *tx).await.unwrap();

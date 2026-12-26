@@ -1373,7 +1373,7 @@ async fn tin_check_decision(
     if approve {
         // Without the address there is nothing to compare: refused on a
         // public deployment.
-        let known = !state.config.secure_cookies || crate::uptime::keys::client_ip(&headers).is_some();
+        let known = !state.config.public_deployment() || crate::uptime::keys::client_ip(&headers).is_some();
         match state.sign_in_guard.helper_is_here(&headers, &user_code) {
             Some(true) if known => {}
             Some(_) => return see_other(link(page, Some(Notice::TinCheckElsewhere), &[])),

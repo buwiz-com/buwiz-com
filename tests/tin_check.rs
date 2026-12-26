@@ -48,7 +48,7 @@ async fn send_claim(site: &Site, cookie: &str, account: Uuid, tin: &'static str)
         ("tin_id", File("id.png", PNG)),
         ("selfie", File("me.png", PNG)),
     ];
-    site.upload("/tins", cookie, &parts).await;
+    site.upload("/tins/claims", cookie, &parts).await;
     let claim = site.newest_claim(account).await;
     assert_eq!(site.claim_status(claim).await, "pending");
     claim

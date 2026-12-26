@@ -55,6 +55,7 @@ pub fn router(state: AppState) -> Router {
         .page(signup_page)
         .page(verify_page)
         .page(device_page)
+        .page(tin_check_page)
         .page(app_sign_in::app_sign_in_page)
         .page(app_check::app_check_page)
         .page(app_check::app_check_done_page)
@@ -307,6 +308,7 @@ fn head_for(path: &str) -> Head {
         "/signup" => "Create account · Buwiz",
         "/login/verify" => "Check your email · Buwiz",
         "/device" => "Sign in to the app · Buwiz",
+        "/device/tin-check" => "Let the TIN check helper in · Buwiz",
         "/app-sign-in" => app_sign_in::TITLE,
         "/app-check" => app_check::TITLE,
         "/app-check/done" => app_check::DONE_TITLE,
@@ -724,11 +726,7 @@ async fn device_page(cx: &Cx) -> Result<impl View> {
 /// helper while thinking of an app. Not found for anyone who does not review.
 #[page("/device/tin-check")]
 async fn tin_check_page(cx: &Cx) -> Result<impl View> {
-    let account = signed_in(cx).await?;
-    let staff = roles::staff(&state(cx).db, &state(cx).config, &account).await.map_err(fail)?;
-    if !staff.is_some_and(|staff| staff.can(Power::Review)) {
-        return Err(topcoat::router::error::not_found().into());
-    }
+    let account = staff_member(cx, Power::Review).await?.account;
     let shown = notice(cx);
     let finished = matches!(shown, Some(Notice::TinCheckApproved | Notice::DeviceDenied));
     Ok(view! {

@@ -2543,8 +2543,11 @@ file entry is carried forward unchanged and its object is checked against the
 stored SHA-256. Only `--extra-file` may add a file; a newly appearing
 installer asset is refused rather than riding along. There is one APK per
 platform/kind/arch per version; a second entry with the same combination is
-refused. A wrong extra cannot be replaced in that version; a corrected
-extra needs a new version.
+refused. An extra is never replaced in the version's manifest. To offer another
+one, run with `--make-latest --extra-file … --replace-in-latest`: its object is
+added to the version's folder, and only `latest.json` names it in place of the
+file with the same platform, kind and arch. Running `--make-latest` alone
+offers the version's own manifest again.
 
 Nothing is released until `ebirforms/latest.json` exists. To release a
 version, copy its `manifest.json` there (with `Cache-Control: max-age=60`);

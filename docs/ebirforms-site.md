@@ -45,8 +45,11 @@ After a version's manifest exists, publishing it is add-only: every stored
 file entry is carried forward unchanged and its object is checked against the
 stored SHA-256. Only `extra_file` may add a file; a newly appearing installer
 asset is refused rather than riding along. The extra file may come from a draft
-release and is checked only by the size and SHA-256 in the dispatch input. A
-wrong extra cannot be replaced in that version; a corrected extra needs a new version.
+release and is checked only by the size and SHA-256 in the dispatch input. An
+extra is never replaced in the version's manifest. To offer another one, run with
+`make_latest`, `extra_file` and `replace_in_latest`: only `latest.json` names it in
+place of the file with the same platform, kind and arch. A run with `make_latest`
+alone offers the version's own manifest again.
 
 While an app has no `{app}/latest.json`, the root `latest.json` is read
 instead.

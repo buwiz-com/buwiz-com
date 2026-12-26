@@ -44,7 +44,7 @@ async fn sign_in(site: &Site, light: Light) {
 
 /// The public document as everything public serves it at `at`.
 fn public_status(site: &Site, at: OffsetDateTime) -> Value {
-    serde_json::from_slice(&site.state.uptime.published("https://ebirforms.buwiz.com", at).body).unwrap()
+    serde_json::from_slice(&site.state.uptime.published("https://forms.buwiz.com", at).body).unwrap()
 }
 
 async fn admin(site: &Site) -> buwiz_cloud::account::roles::Staff {

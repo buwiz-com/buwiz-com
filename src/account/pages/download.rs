@@ -1,6 +1,6 @@
 //! The download page: official store badges first where a store is live,
-//! then a secondary installer link where a direct file exists. Android can
-//! offer its APK beside Google Play; iOS is store-only. Any other files for
+//! then a secondary installer link where a direct file exists. Android offers
+//! its APK until Google Play is live; iOS is store-only. Any other files for
 //! a platform (the MSI, the rpm, ARM64 builds) are plain text links under
 //! it. The visitor's platform,
 //! guessed from `User-Agent`, is marked. Until a version is released (see
@@ -20,6 +20,14 @@ use crate::sites::downloads::{self, Arch, File, Kind, Platform, Release, Store, 
 
 pub(super) const TITLE: &str = "Download Buwiz";
 pub(super) const DESCRIPTION: &str = "Download the Buwiz app.";
+
+/// Google Play has the app under a new id: it installs beside the 1.0.0 this
+/// page handed out, and has none of its data. One file of 1.0.0 holds the one
+/// branch that is open there, and saving it needs Android 10.
+const FROM_THE_OLD_ANDROID_APP: &str = "Have version 1.0.0 from this page? The new app installs beside it and starts \
+    without your returns. To move them, open each taxpayer and each branch in the old app and tap Export under \
+    Settings, Import / Export. The files are saved in Downloads on your phone (Android 10 or later). Then sign in to \
+    the new app with the same Buwiz account and import each file there.";
 
 #[page("/download")]
 pub async fn download_page(cx: &Cx) -> Result<impl View> {
@@ -122,10 +130,10 @@ fn desktop(platform: Option<Platform>) -> bool {
     matches!(platform, Some(Platform::Mac | Platform::Windows | Platform::Linux))
 }
 
-/// Android offers its APK as a direct file beside Google Play; iOS stays
-/// store-only.
-fn has_files(platform: Option<Platform>) -> bool {
-    desktop(platform) || platform == Some(Platform::Android)
+/// Desktops offer their files beside a live `store`. Android offers its APK
+/// only until Google Play is live; iOS stays store-only.
+fn has_files(platform: Option<Platform>, store: Option<Store>) -> bool {
+    desktop(platform) || platform == Some(Platform::Android) && store.is_none()
 }
 
 /// One platform: its official store badge first when live, then installer
@@ -142,7 +150,7 @@ async fn platform_card(
 ) -> Result<impl View> {
     let store = platform.and_then(downloads::store_for).filter(|store| store.link(&stores).live);
     let store_href = platform.map(|platform| format!("/download/{}", platform.slug()));
-    let installer = has_files(platform)
+    let installer = has_files(platform, store)
         .then(|| {
             release.as_deref().zip(platform).and_then(|(release, platform)| {
                 let (file, mut href) = main_file(release, platform)?;
@@ -177,6 +185,9 @@ async fn platform_card(
             </div>
             if let Some(store) = store {
                 store_badge(href: store_href.clone().unwrap(), store: store)
+                if platform == Some(Platform::Android) {
+                    <p class="dl-facts">(FROM_THE_OLD_ANDROID_APP)</p>
+                }
                 if let Some((file, href, others, version)) = installer {
                     installer_details(
                         file: file,

@@ -120,7 +120,7 @@ app that can send treats it as a plain failed try (not sent), never as
 | `tin_view_only` | The TIN is shared with this account for viewing only: the owner has not allowed filing ([section 10](#10-sharing-a-tin-ask-to-file-invites-and-grants)) | You can view this TIN, but the owner did not allow filing for it. |
 | `tin_share_ended` | The grant that let this account send ended (revoked, left, or either row ended) and none is live; a TIN never shared reads `tin_not_active` as before | Sharing of this TIN with your account has ended. |
 | `account_banned` | The account is banned (every bearer call but `POST /api/auth/logout`; the token refresh still works) | This Buwiz account is banned: it can't send returns. Write to support@buwiz.com. |
-| `v1_retired` | Only on a public deployment: `410` on `POST /api/submissions` itself, `(v1_retired)` on a relay `failed` — a leftover v1 row can never be sent there; the upkeep writes the same failure | This server no longer takes returns sent the old way. Send it again from eBIRForms, which seals it first |
+| `v1_retired` | Only on a public deployment: `410` on `POST /api/submissions` itself, `(v1_retired)` on a relay `failed` — a leftover v1 row can never be sent there; the upkeep writes the same failure | This server no longer takes returns sent the old way. Send it again from Buwiz Forms, which seals it first |
 | `account_practice` | A practice account: one with a fixed sign-in code stored, the kind app-store reviewers use. `practice` on `GET /me` is narrower (it also needs no role and no ban), so the server may refuse an account whose `/me` says `false`. Tickets, both submission calls and the relay refuse it, whatever the TIN (a `POST /api/submissions` retried with the idempotency key of a return already stored gets that return first); its TIN list is as anyone's | This is a practice account: you can prepare returns, but Buwiz never sends them to the BIR. |
 
 The answers come in this order: the idempotent replay first (a stored
@@ -324,8 +324,8 @@ do not know.
 
 The app must:
 
-- **Connect only to BIR's hosts**: BIR's dispatcher (HTTPS and HTTP, on a
-  primary and a backup host) and its SFTP upload server. The list is in the
+- **Connect only to BIR's hosts**: BIR's dispatcher (HTTPS, on a primary
+  and a backup host) and its SFTP upload server. The list is in the
   private BIR relay files. The v1 reference client hard-codes it and
   refuses anything else with `refused`. This keeps the server from using a
   taxpayer's computer as a general proxy. v2 apps take the list from the
@@ -337,8 +337,8 @@ The app must:
 
 What the server does over the pipe:
 
-1. Asks BIR's dispatcher for the upload server and its login, trying HTTPS
-   first, then HTTP, on the primary host, then the backup.
+1. Asks BIR's dispatcher for the upload server and its login, over HTTPS
+   only, on the primary host, then the backup.
 2. Unwraps the upload server and login on the server side.
 3. Checks the upload host against its own list.
 4. Runs SSH to it, refusing any host key that is not pinned.
@@ -1735,7 +1735,8 @@ subject and fixed words name no TIN, though the attached mail does
 One row of `tin_copy_sends` per confirmation keys the copy: it is
 queued in the transaction that stores the confirmation, so storing
 never loses or doubles it. The send itself is an HTTP call no
-transaction can cover, so once-only rests on the sender's idempotency:
+transaction can cover, so once-only rests on the mail service's
+idempotency, or on a mark set before the send where the service has none:
 
 - A worker claims a queued copy (`FOR UPDATE SKIP LOCKED`) and records
   the attempt. At the first attempt it pins the recipient on the send
@@ -1757,17 +1758,27 @@ transaction can cover, so once-only rests on the sender's idempotency:
 - A copy that a turn-off or an ending left under a live lease (§13.1)
   and whose send failed is dropped once its lease ends, before the
   23-hour give-up, so it never raises a staff alert.
-- The worker sends with `Idempotency-Key` set to the confirmation's id,
-  then marks the copy sent. A retry reuses the same key and the same
-  body, so the mail service drops a second copy of a send it already
-  took.
-- The keys do not live forever: the sender's documentation —
-  [Resend](https://resend.com/docs/api-reference/emails/send-email),
-  read 2026-12-12 — keeps a key for 24 hours. A copy still unsent 23
+- Through Resend the worker sends with `Idempotency-Key` set to the
+  confirmation's id, then marks the copy sent. A retry reuses the same
+  key and the same body, so Resend drops a second copy of a send it
+  already took.
+- Amazon SES has no such key. There the worker marks the copy sent, then
+  sends it. When SES says that it did not take the mail (a `4xx`, `500` or
+  `503` answer), or there is no connection at all, the mark is taken back
+  and the copy is retried; it comes twice only if SES took it all the
+  same. Without SES's own answer the mail may have gone, so the copy
+  counts as sent, and staff get an alert naming ids only. A server that
+  stops between the mark and the answer leaves the copy marked too,
+  without an alert. In these two cases the copy may not arrive; the
+  confirmation is in the account all the same.
+- Resend's keys do not live forever: its
+  [documentation](https://resend.com/docs/api-reference/emails/send-email),
+  read 2026-12-12, keeps a key for 24 hours. A copy still unsent 23
   hours after its `first_attempted_at` stops being retried and raises a
   staff alert naming ids only, rather than risking a second mail — the
   hour of margin covers an upkeep running late. A copy that waits out a
-  ban has no attempt yet, so its window has not started.
+  ban has no attempt yet, so its window has not started. The 23 hours
+  hold with Amazon SES too.
 
 The push handler tries each copy once after its commit; the hourly
 upkeep retries what is still queued — the failed sends and the copies

@@ -34,13 +34,14 @@ async fn the_bot_site_is_the_bare_domain(db: PgPool) {
         "Build your own",
         "Build a mini app",
         r#"<link rel="canonical" href="https://buwiz.com/" />"#,
-        r#"<meta name="buwiz-forms-origin" content="https://ebirforms.buwiz.com" />"#,
+        r#"<meta name="buwiz-forms-origin" content="https://forms.buwiz.com" />"#,
     ] {
         assert!(page.contains(part), "{part}: {page}");
     }
     // Sign-in belongs to the filing site; the Bot page doesn't link it.
     assert!(!page.contains("buwiz-account-origin"), "{page}");
     assert!(!page.contains("OpenGrok") && !page.contains("Goldcoders"), "{page}");
+    assert!(!page.contains("eBIRForms"), "{page}");
     assert!(!page.contains("og:image") && !page.contains("noindex"));
     let head = Request::head("/").header(header::HOST, "buwiz.com").body(Body::empty()).unwrap();
     assert_eq!(site.send(head).await.status(), StatusCode::OK);
@@ -62,7 +63,7 @@ async fn the_bot_site_is_the_bare_domain(db: PgPool) {
         assert_eq!(site.on_host("buwiz.com", missing).await.status(), StatusCode::NOT_FOUND, "{missing}");
     }
     // Only the Bot host has it.
-    assert_eq!(site.on_host("ebirforms.buwiz.com", wasm).await.status(), StatusCode::NOT_FOUND);
+    assert_eq!(site.on_host("forms.buwiz.com", wasm).await.status(), StatusCode::NOT_FOUND);
 
     let robots = text(site.on_host("buwiz.com", "/robots.txt").await).await;
     assert!(robots.starts_with("User-agent: *\nAllow: /\n"), "{robots}");
@@ -86,7 +87,7 @@ async fn the_bot_site_serves_its_mini_apps_page(db: PgPool) {
     assert_eq!(wasm(&page), wasm(&home));
     assert!(wasm(&page).is_some(), "{page}");
     for part in [
-        "<title>Mini apps: eBIRForms, Books, Word and Spreadsheet | Buwiz Bot</title>",
+        "<title>Mini apps: Buwiz Forms, Books, Word and Spreadsheet | Buwiz Bot</title>",
         r#"<meta name="description" content="Buwiz mini apps run inside Buwiz Bot"#,
         r#"<div id="prerender">"#,
         r#"id="build""#,
@@ -94,11 +95,12 @@ async fn the_bot_site_serves_its_mini_apps_page(db: PgPool) {
         "Coming soon",
         "submit your mini app to Buwiz",
         r#"<link rel="canonical" href="https://buwiz.com/mini-apps" />"#,
-        r#"<meta name="buwiz-forms-origin" content="https://ebirforms.buwiz.com" />"#,
+        r#"<meta name="buwiz-forms-origin" content="https://forms.buwiz.com" />"#,
     ] {
         assert!(page.contains(part), "{part}: {page}");
     }
     assert!(!page.contains("AI coworkers that work on a computer you control."), "{page}");
+    assert!(!page.contains("eBIRForms"), "{page}");
     let head = Request::head("/mini-apps").header(header::HOST, "buwiz.com").body(Body::empty()).unwrap();
     assert_eq!(site.send(head).await.status(), StatusCode::OK);
 

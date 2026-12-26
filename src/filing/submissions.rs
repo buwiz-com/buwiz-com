@@ -135,7 +135,7 @@ pub struct NewSubmission {
 /// it, as every HTTP refusal's message is; the relay `failed` text and the
 /// upkeep add ` (v1_retired)` where the code is not a field of its own.
 pub const V1_RETIRED_MESSAGE: &str =
-    "This server no longer takes returns sent the old way. Send it again from eBIRForms, which seals it first";
+    "This server no longer takes returns sent the old way. Send it again from Buwiz Forms, which seals it first";
 
 /// Public or lab: how the deployment treats v1 sends and their leftover
 /// rows. The one switch is [`Config::public_deployment`]; tests pick a side.

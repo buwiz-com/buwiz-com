@@ -112,6 +112,28 @@ async fn an_admin_sets_a_code_and_the_sign_in_forms_take_it_with_nothing_mailed(
     assert_eq!(mailed(&site, "tester@example.test").len(), 1);
 }
 
+/// Nothing is mailed for a fixed code, so asking for it takes no place in the
+/// form's limit on unused codes (20 an hour).
+#[sqlx::test(migrations = "./migrations")]
+async fn a_fixed_code_takes_no_place_in_the_forms_limit(db: PgPool) {
+    let (site, _, admin) = site_with_admin(db).await;
+    let reviewer = test_account(&site, REVIEWER).await;
+    assert_eq!(set_code(&site, &admin, reviewer, CODE).await, page(reviewer, "fixed_code_set"));
+    sqlx::query(
+        "INSERT INTO email_codes (email, code_hash, expires_at, purpose)
+         SELECT 'stranger' || n || '@example.test', '\\x00', now(), 'sign_in' FROM generate_series(1, 19) n",
+    )
+    .execute(&site.db)
+    .await
+    .unwrap();
+    ask(&site, REVIEWER).await;
+    for (email, notice) in [("new@example.test", "code_sent"), ("newer@example.test", "code_for_accounts")] {
+        let sent = ask(&site, email).await;
+        assert!(location(&sent).ends_with(&format!("notice={notice}")), "{email}: {}", location(&sent));
+    }
+    assert_eq!((mailed(&site, REVIEWER).len(), mailed(&site, "new@example.test").len()), (0, 1));
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn support_and_plain_users_cannot_set_or_clear_it(db: PgPool) {
     let (site, _, admin) = site_with_admin(db).await;
@@ -259,7 +281,7 @@ async fn an_admin_emails_address_never_signs_in_with_one(db: PgPool) {
     set_code(&site, &admin, reviewer, CODE).await;
     // The address is put in ADMIN_EMAILS later.
     let listed = Site::with_admins(site.db.clone(), &[REVIEWER]);
-    let issued = buwiz_cloud::accounts::issue_code(&listed.db, REVIEWER, &[REVIEWER.to_owned()]).await.unwrap();
+    let issued = buwiz_cloud::accounts::issue_code(&listed.db, REVIEWER, &[REVIEWER.to_owned()]).await.unwrap().code;
     assert!(matches!(issued, buwiz_cloud::accounts::IssuedCode::Mail(_)), "{issued:?}");
     assert_eq!(practice(&listed, reviewer).await, Some(false));
     assert_eq!(practice(&site, reviewer).await, Some(true));

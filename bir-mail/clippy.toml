@@ -1,0 +1,8 @@
+# These work on this Mac and stop the program on Cloudflare: it has no such
+# clock and no threads. The program asks Outside for the time instead.
+disallowed-methods = [
+  { path = "std::time::Instant::now", reason = "it panics on Cloudflare: use Outside::now" },
+  { path = "std::time::SystemTime::now", reason = "it panics on Cloudflare: use Outside::now" },
+  { path = "std::thread::spawn", reason = "Cloudflare has no threads" },
+  { path = "std::thread::sleep", reason = "Cloudflare has no threads: use Outside::sleep" },
+]

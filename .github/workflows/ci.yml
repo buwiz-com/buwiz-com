@@ -36,7 +36,7 @@ jobs:
       # Cargo.toml declares but this repository does not have.
       - run: git ls-files -z -- '*.rs' ':!:bot-site/' ':!:e2e/' ':!:vendor/' | xargs -0 rustfmt --check --edition 2024
       - run: cargo clippy --all-targets --locked -- -D warnings
-      - run: cargo test --locked
+      - run: cargo test --locked --no-fail-fast
       - run: python3 -m unittest discover -s scripts/tests -v
 
   # The OCR build and its tests (tests/ocr.rs): oar-ocr (vendor/oar-ocr,
@@ -121,9 +121,20 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: e2e-mail
+          workspaces: |
+            e2e-mail
+            bir-mail
+      # The receiver as Cloudflare runs it, for the tests of a letter's whole way.
+      - run: rustup target add wasm32-unknown-unknown
+      - run: cargo install -q worker-build --locked --version 0.9.0
+      - run: worker-build --release -- --locked
+        working-directory: bir-mail
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci --prefix ../bir-mail/tests/worker
       - run: cargo clippy --tests --locked -- -D warnings
-      - run: cargo test --locked
+      - run: cargo test --locked --no-fail-fast
 
   # The Buwiz Bot site (bot-site/), a crate of its own built for wasm. Its
   # dist/ is committed (bot-site/build.sh) and checked by the server's tests.
@@ -144,3 +155,36 @@ jobs:
           workspaces: bot-site
       - run: cargo fmt --check
       - run: cargo clippy --target wasm32-unknown-unknown --locked -- -D warnings
+
+  # The receiver of the TINs' mail boxes (bir-mail/), a crate of its own that
+  # runs on Cloudflare Workers: its rules natively, then the built program in
+  # Cloudflare's simulator.
+  bir-mail:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: bir-mail
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.99"
+          targets: wasm32-unknown-unknown
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: bir-mail
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo clippy --target wasm32-unknown-unknown --locked -- -D warnings
+      - run: cargo test --locked --no-fail-fast
+      - run: tests/secrets.sh
+      - run: cargo install -q worker-build --locked --version 0.9.0
+      - run: worker-build --release -- --locked
+      - run: node tests/worker/calls.mjs
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci --prefix tests/worker
+      - run: node tests/worker/letter.mjs

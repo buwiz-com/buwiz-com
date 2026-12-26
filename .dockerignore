@@ -3,6 +3,7 @@
 *.log
 .git
 .github
+bir-mail
 scripts
 !scripts/ocr-models.sh
 ocr-models

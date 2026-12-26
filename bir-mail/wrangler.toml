@@ -1,0 +1,42 @@
+# The receiver of the TINs' mail boxes. README.md beside this file says what it
+# does and how it goes live.
+name = "buwiz-bir-mail"
+main = "build/worker/shim.mjs"
+compatibility_date = "2026-10-01"
+# It answers mails and the clock. It has no address on the web.
+workers_dev = false
+preview_urls = false
+# Settings and secrets made outside this file stay as they are at a deploy.
+keep_vars = true
+
+# There is no list of `addresses` here on purpose: with one, a deploy would set
+# the domain's mail routes. Which addresses lead here is a step of its own
+# (README.md, "Going live").
+
+[build]
+command = "cargo install -q worker-build --locked --version 0.9.0 && worker-build --release -- --locked"
+
+[triggers]
+crons = ["*/5 * * * *"]
+
+# Letters that the server could not take yet, for 28 days. The bucket's own rule
+# ends everything after 29 (README.md, "Going live").
+[[r2_buckets]]
+binding = "LETTERS"
+bucket_name = "buwiz-bir-mail-letters"
+
+[observability]
+enabled = true
+redact_query_string = true
+
+# The platform's own line for each mail names the address, and the address is a
+# TIN. The program writes its own lines, without any address.
+[observability.logs]
+enabled = true
+invocation_logs = false
+
+[observability.traces]
+enabled = false
+
+[observability.issues]
+enabled = false

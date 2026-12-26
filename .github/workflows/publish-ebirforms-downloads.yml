@@ -19,6 +19,13 @@ on:
         required: false
         type: string
         default: ""
+      replace_in_latest:
+        description: >-
+          With make_latest and extra_file: latest.json names the extra file in place of the version's file of the
+          same platform, kind and arch. The version's manifest stays as it is.
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   # Draft releases and their assets need write access to repository contents;
@@ -65,6 +72,7 @@ jobs:
           INPUT_TAG: ${{ inputs.tag }}
           INPUT_MAKE_LATEST: ${{ inputs.make_latest }}
           INPUT_EXTRA_FILE: ${{ inputs.extra_file }}
+          INPUT_REPLACE_IN_LATEST: ${{ inputs.replace_in_latest }}
         run: |
           args=(--tag "$INPUT_TAG" --require macos,windows,linux)
           if [ "$INPUT_MAKE_LATEST" = "true" ]; then
@@ -72,5 +80,8 @@ jobs:
           fi
           if [ -n "$INPUT_EXTRA_FILE" ]; then
             args+=(--extra-file "$INPUT_EXTRA_FILE")
+          fi
+          if [ "$INPUT_REPLACE_IN_LATEST" = "true" ]; then
+            args+=(--replace-in-latest)
           fi
           python3 scripts/publish_ebirforms_downloads.py "${args[@]}"

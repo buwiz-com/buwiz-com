@@ -2,6 +2,7 @@
 //! account, codes for resetting an app's PIN and the notice that one was
 //! verified, and short
 //! plain-text notices to staff (BIR uptime's alerts, [`crate::uptime::alerts`]).
+//! Each goes through the one service the settings name ([`MailConfig`]).
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -9,8 +10,9 @@ use std::time::Duration;
 
 use anyhow::Context;
 use base64::Engine as _;
-use serde_json::json;
+use serde_json::{Value, json};
 
+use super::ses;
 use crate::base::config::MailConfig;
 
 /// How long connecting to the mail provider may take ...
@@ -19,10 +21,16 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// uptime's ticker for longer ...
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// ... but a sign-in code gets longer: a slow provider that still delivers
-/// it must not show the person an error page for a code that arrives.
+/// it must not show the person an error page for a code that arrives. The
+/// code an app asked for is waited for less
+/// ([`crate::account::app_sign_in::MAIL_WAIT`]).
 const CODE_TIMEOUT: Duration = Duration::from_secs(60);
 
+const RESEND: &str = "https://api.resend.com/emails";
+
 /// The HTML sign-in code email; `{{code}}` and `{{logo_url}}` are filled in.
+/// A mail's page shows every word it has, loads the logo and nothing else, and
+/// says nothing that the mail's text does not say.
 const SIGN_IN_CODE_HTML: &str = include_str!("email/sign_in_code.html");
 
 /// The HTML of the code an app asked for ([`crate::account::app_sign_in`]);
@@ -72,8 +80,16 @@ pub struct Mailer {
     /// Tests only: new-device tasks wait at their start while this is set
     /// ([`Mailer::hold_new_device_mails`]).
     holding_new_devices: AtomicBool,
+    /// Tests only: a recording mailer that fails every code of the web's
+    /// sign-in form.
+    failing_sign_in_codes: AtomicBool,
     /// Tests only: a recording mailer that fails every app's code.
     failing_app_codes: AtomicBool,
+    /// Tests only: an app's codes wait at their start while this is set
+    /// ([`Mailer::hold_app_codes`]).
+    holding_app_codes: AtomicBool,
+    /// How many of the apps' codes a [`Mailer::recording`] began to send.
+    app_codes_begun: AtomicUsize,
     /// Tests only: a recording mailer that fails every PIN reset code.
     failing_pin_reset_codes: AtomicBool,
     /// Tests only: a recording mailer that fails every PIN reset notice.
@@ -100,6 +116,42 @@ pub struct CopyMail {
     pub idempotency_key: String,
     /// The attachment's bytes — the raw mail.
     pub attachment: Vec<u8>,
+}
+
+/// One mail, as it is handed to the mail service.
+pub(super) struct Outgoing<'a> {
+    pub to: &'a str,
+    pub subject: &'a str,
+    pub text: &'a str,
+    pub html: Option<&'a str>,
+    pub attached: Option<Attached<'a>>,
+    /// How long the service may take to answer.
+    pub timeout: Duration,
+}
+
+/// A mail attached to another one, byte for byte.
+pub(super) struct Attached<'a> {
+    pub raw: &'a [u8],
+    /// By this Resend knows a second try of the same mail, and drops it.
+    pub idempotency_key: &'a str,
+}
+
+/// The mail service did not say that it took a mail.
+pub(super) struct NotSent {
+    pub error: anyhow::Error,
+    /// The mail may have gone all the same, and the service would not know a
+    /// second try of it.
+    pub unclear: bool,
+}
+
+/// What became of a confirmation copy that was handed over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CopySent {
+    /// The mail service took it.
+    Taken,
+    /// Nobody knows: the answer was missing or unclear, and a second try
+    /// could mail it twice.
+    Unclear,
 }
 
 /// A sign-in code an app asked for, as mailed.
@@ -172,6 +224,34 @@ pub struct Notice {
     pub text: String,
 }
 
+impl<'a> Outgoing<'a> {
+    /// A code, or another mail a person waits for.
+    fn code(to: &'a str, subject: &'a str, text: &'a str, html: Option<&'a str>) -> Self {
+        Self { to, subject, text, html, attached: None, timeout: CODE_TIMEOUT }
+    }
+
+    /// A plain-text notice.
+    fn notice(to: &'a str, subject: &'a str, text: &'a str) -> Self {
+        Self { timeout: REQUEST_TIMEOUT, ..Self::code(to, subject, text, None) }
+    }
+}
+
+/// The JSON that asks Resend to send `mail`.
+fn resend_request(from: &str, mail: &Outgoing<'_>) -> Value {
+    let mut request = json!({ "from": from, "to": [mail.to], "subject": mail.subject, "text": mail.text });
+    if let Some(html) = mail.html {
+        request["html"] = html.into();
+    }
+    if let Some(attached) = &mail.attached {
+        request["attachments"] = json!([{
+            "filename": "confirmation.eml",
+            "content": base64::engine::general_purpose::STANDARD.encode(attached.raw),
+            "content_type": "message/rfc822",
+        }]);
+    }
+    request
+}
+
 impl Mailer {
     pub fn new(config: MailConfig, site_origin: &str) -> Self {
         Self {
@@ -194,7 +274,10 @@ impl Mailer {
             failing_copies: AtomicBool::new(false),
             copy_delay_ms: std::sync::atomic::AtomicU64::new(0),
             failing: AtomicBool::new(false),
+            failing_sign_in_codes: AtomicBool::new(false),
             failing_app_codes: AtomicBool::new(false),
+            holding_app_codes: AtomicBool::new(false),
+            app_codes_begun: AtomicUsize::new(0),
             failing_pin_reset_codes: AtomicBool::new(false),
             failing_pin_reset_notices: AtomicBool::new(false),
             holding_pin_reset_notices: AtomicBool::new(false),
@@ -245,10 +328,28 @@ impl Mailer {
             .map_or_else(Vec::new, |codes| codes.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone())
     }
 
+    /// Tests only: a [`Mailer::recording`] fails every code of the web's
+    /// sign-in form while `fail`.
+    pub fn fail_sign_in_codes(&self, fail: bool) {
+        self.failing_sign_in_codes.store(fail, Ordering::SeqCst);
+    }
+
     /// Tests only: a [`Mailer::recording`] fails every app's code while
     /// `fail`.
     pub fn fail_app_codes(&self, fail: bool) {
         self.failing_app_codes.store(fail, Ordering::SeqCst);
+    }
+
+    /// Tests only: a [`Mailer::recording`] holds every app's code at its
+    /// start while `hold`, as a mail service that does not answer.
+    pub fn hold_app_codes(&self, hold: bool) {
+        self.holding_app_codes.store(hold, Ordering::SeqCst);
+    }
+
+    /// How many of the apps' codes a [`Mailer::recording`] began to send,
+    /// held or not.
+    pub fn app_codes_begun(&self) -> usize {
+        self.app_codes_begun.load(Ordering::SeqCst)
     }
 
     /// The PIN reset codes a [`Mailer::recording`] kept, oldest first.
@@ -356,6 +457,35 @@ impl Mailer {
         self.copy_delay_ms.store(millis, Ordering::SeqCst);
     }
 
+    /// Whether the mail service drops a second try of a mail it already
+    /// took, by its idempotency key. Amazon SES does not.
+    pub fn drops_second_tries(&self) -> bool {
+        !matches!(self.config, MailConfig::Ses(_))
+    }
+
+    /// Hands one mail to the mail service.
+    async fn send(&self, mail: Outgoing<'_>) -> anyhow::Result<()> {
+        self.hand_over(&mail).await.map_err(|not_sent| not_sent.error)
+    }
+
+    async fn hand_over(&self, mail: &Outgoing<'_>) -> Result<(), NotSent> {
+        match &self.config {
+            MailConfig::Log => Ok(()),
+            MailConfig::Ses(ses) => ses::send(&self.http, ses, mail).await,
+            MailConfig::Resend { api_key, from } => {
+                let mut request = self.http.post(RESEND).timeout(mail.timeout).bearer_auth(api_key);
+                if let Some(attached) = &mail.attached {
+                    request = request.header("Idempotency-Key", attached.idempotency_key);
+                }
+                let answer = request.json(&resend_request(from, mail)).send().await.context("mail request failed");
+                answer
+                    .and_then(|answer| answer.error_for_status().context("mail provider refused the message"))
+                    .map(drop)
+                    .map_err(|error| NotSent { error, unclear: false })
+            }
+        }
+    }
+
     /// The code for turning a copy of BIR confirmations on or changing
     /// its address (§13.2): the fixed words name no TIN (D50). A
     /// [`Mailer::recording`] keeps it with the sign-in codes.
@@ -371,38 +501,26 @@ impl Mailer {
              It works only in the browser that asked for it.\n\n\
              If this was not you, someone typed this address on Buwiz — you can ignore this mail.\n\nBuwiz"
         );
-        match &self.config {
-            MailConfig::Log => {
-                tracing::info!(to = crate::filing::copy::hint(to), "copy-address code (MAIL_TRANSPORT=log)");
-                Ok(())
-            }
-            MailConfig::Resend { api_key, from } => {
-                self.http
-                    .post("https://api.resend.com/emails")
-                    .timeout(CODE_TIMEOUT)
-                    .bearer_auth(api_key)
-                    .json(&json!({
-                        "from": from,
-                        "to": [to],
-                        "subject": subject,
-                        "text": text,
-                    }))
-                    .send()
-                    .await
-                    .context("mail request failed")?
-                    .error_for_status()
-                    .context("mail provider refused the message")?;
-                Ok(())
-            }
+        if matches!(self.config, MailConfig::Log) {
+            tracing::info!(to = crate::filing::copy::hint(to), "copy-address code (MAIL_TRANSPORT=log)");
+            return Ok(());
         }
+        self.send(Outgoing::code(to, &subject, &text, None)).await
     }
 
     /// The copy of a BIR confirmation (§13.4): the raw mail attached as
     /// it arrived, `message/rfc822`, the subject and the fixed words
     /// naming no TIN (D50). `idempotency_key` is the confirmation's id:
     /// a retry of the same copy carries the same key and the same body,
-    /// so the provider drops a second copy of a send it already took.
-    pub async fn send_confirmation_copy(&self, to: &str, raw_mail: &[u8], idempotency_key: &str) -> anyhow::Result<()> {
+    /// so Resend drops a second copy of a send it already took. Amazon SES
+    /// knows no such key ([`Self::drops_second_tries`]). An error means that
+    /// the copy may be tried again.
+    pub async fn send_confirmation_copy(
+        &self,
+        to: &str,
+        raw_mail: &[u8],
+        idempotency_key: &str,
+    ) -> anyhow::Result<CopySent> {
         let subject = "A BIR confirmation for one of your TINs";
         let text = format!(
             "The BIR confirmed a return filed for one of your TINs. The confirmation's mail is attached, exactly as the BIR's server sent it.\n\nYou receive this because a copy of this TIN's confirmations goes to this address. The copy is set, changed or turned off on My TINs at {}.\n\nBuwiz",
@@ -424,41 +542,24 @@ impl Mailer {
                 attachment: raw_mail.to_vec(),
             };
             mails.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push(mail);
-            return Ok(());
+            return Ok(CopySent::Taken);
         }
-        match &self.config {
-            MailConfig::Log => {
-                tracing::info!(
-                    to = crate::filing::copy::hint(to),
-                    idempotency_key,
-                    "confirmation copy (MAIL_TRANSPORT=log)"
-                );
-                Ok(())
+        if matches!(self.config, MailConfig::Log) {
+            tracing::info!(
+                to = crate::filing::copy::hint(to),
+                idempotency_key,
+                "confirmation copy (MAIL_TRANSPORT=log)"
+            );
+            return Ok(CopySent::Taken);
+        }
+        let attached = Some(Attached { raw: raw_mail, idempotency_key });
+        match self.hand_over(&Outgoing { attached, ..Outgoing::code(to, subject, &text, None) }).await {
+            Ok(()) => Ok(CopySent::Taken),
+            Err(NotSent { error, unclear: true }) => {
+                tracing::warn!(confirmation = idempotency_key, error = ?error, "a confirmation copy may have gone");
+                Ok(CopySent::Unclear)
             }
-            MailConfig::Resend { api_key, from } => {
-                self.http
-                    .post("https://api.resend.com/emails")
-                    .timeout(CODE_TIMEOUT)
-                    .bearer_auth(api_key)
-                    .header("Idempotency-Key", idempotency_key)
-                    .json(&json!({
-                        "from": from,
-                        "to": [to],
-                        "subject": subject,
-                        "text": text,
-                        "attachments": [{
-                            "filename": "confirmation.eml",
-                            "content": base64::engine::general_purpose::STANDARD.encode(raw_mail),
-                            "content_type": "message/rfc822",
-                        }],
-                    }))
-                    .send()
-                    .await
-                    .context("mail request failed")?
-                    .error_for_status()
-                    .context("mail provider refused the message")?;
-                Ok(())
-            }
+            Err(NotSent { error, unclear: false }) => Err(error),
         }
     }
 
@@ -472,24 +573,11 @@ impl Mailer {
             outbox.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push(notice);
             return Ok(());
         }
-        match &self.config {
-            MailConfig::Log => {
-                tracing::info!(to, subject, text, "staff notice (MAIL_TRANSPORT=log)");
-                Ok(())
-            }
-            MailConfig::Resend { api_key, from } => {
-                self.http
-                    .post("https://api.resend.com/emails")
-                    .bearer_auth(api_key)
-                    .json(&json!({ "from": from, "to": [to], "subject": subject, "text": text }))
-                    .send()
-                    .await
-                    .context("mail request failed")?
-                    .error_for_status()
-                    .context("mail provider refused the message")?;
-                Ok(())
-            }
+        if matches!(self.config, MailConfig::Log) {
+            tracing::info!(to, subject, text, "staff notice (MAIL_TRANSPORT=log)");
+            return Ok(());
         }
+        self.send(Outgoing::notice(to, subject, text)).await
     }
 
     /// Tells an account that a new sign-in on `device` (fixed words, as
@@ -504,35 +592,18 @@ impl Mailer {
 
     pub async fn send_sign_in_code(&self, to: &str, code: &str) -> anyhow::Result<()> {
         if let Some(codes) = &self.codes {
+            if self.failing_sign_in_codes.load(Ordering::SeqCst) {
+                anyhow::bail!("made-up mail failure");
+            }
             codes.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push((to.into(), code.into()));
             return Ok(());
         }
         let message = CodeMessage::new(code, &self.logo_url);
-        match &self.config {
-            MailConfig::Log => {
-                tracing::info!(to, code, "sign-in code (MAIL_TRANSPORT=log)");
-                Ok(())
-            }
-            MailConfig::Resend { api_key, from } => {
-                self.http
-                    .post("https://api.resend.com/emails")
-                    .timeout(CODE_TIMEOUT)
-                    .bearer_auth(api_key)
-                    .json(&json!({
-                        "from": from,
-                        "to": [to],
-                        "subject": message.subject,
-                        "text": message.text,
-                        "html": message.html,
-                    }))
-                    .send()
-                    .await
-                    .context("mail request failed")?
-                    .error_for_status()
-                    .context("mail provider refused the message")?;
-                Ok(())
-            }
+        if matches!(self.config, MailConfig::Log) {
+            tracing::info!(to, code, "sign-in code (MAIL_TRANSPORT=log)");
+            return Ok(());
         }
+        self.send(Outgoing::code(to, &message.subject, &message.text, Some(&message.html))).await
     }
 
     /// A sign-in code an app asked for: its own message, which names the
@@ -541,6 +612,10 @@ impl Mailer {
     pub async fn send_app_sign_in_code(&self, to: &str, code: &str, words: AppCodeWords) -> anyhow::Result<()> {
         let message = CodeMessage::app(code, words, &self.logo_url);
         if let Some(codes) = &self.app_codes {
+            self.app_codes_begun.fetch_add(1, Ordering::SeqCst);
+            while self.holding_app_codes.load(Ordering::SeqCst) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
             if self.failing_app_codes.load(Ordering::SeqCst) {
                 anyhow::bail!("made-up mail failure");
             }
@@ -554,31 +629,11 @@ impl Mailer {
             codes.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push(mail);
             return Ok(());
         }
-        match &self.config {
-            MailConfig::Log => {
-                tracing::info!(to, code, device = words.device, "app sign-in code (MAIL_TRANSPORT=log)");
-                Ok(())
-            }
-            MailConfig::Resend { api_key, from } => {
-                self.http
-                    .post("https://api.resend.com/emails")
-                    .timeout(CODE_TIMEOUT)
-                    .bearer_auth(api_key)
-                    .json(&json!({
-                        "from": from,
-                        "to": [to],
-                        "subject": message.subject,
-                        "text": message.text,
-                        "html": message.html,
-                    }))
-                    .send()
-                    .await
-                    .context("mail request failed")?
-                    .error_for_status()
-                    .context("mail provider refused the message")?;
-                Ok(())
-            }
+        if matches!(self.config, MailConfig::Log) {
+            tracing::info!(to, code, device = words.device, "app sign-in code (MAIL_TRANSPORT=log)");
+            return Ok(());
         }
+        self.send(Outgoing::code(to, &message.subject, &message.text, Some(&message.html))).await
     }
 
     /// Tells `to` that `device` (fixed words, such as "Buwiz Forms on
@@ -603,30 +658,17 @@ impl Mailer {
             mails.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push(mail);
             return Ok(());
         }
-        match &self.config {
-            MailConfig::Log => {
-                tracing::info!(device, "new-device mail (MAIL_TRANSPORT=log)");
-                Ok(())
-            }
-            MailConfig::Resend { api_key, from } => {
-                self.http
-                    .post("https://api.resend.com/emails")
-                    .bearer_auth(api_key)
-                    .json(&json!({ "from": from, "to": [to], "subject": subject, "text": text }))
-                    .send()
-                    .await
-                    .context("mail request failed")?
-                    .error_for_status()
-                    .context("mail provider refused the message")?;
-                Ok(())
-            }
+        if matches!(self.config, MailConfig::Log) {
+            tracing::info!(device, "new-device mail (MAIL_TRANSPORT=log)");
+            return Ok(());
         }
+        self.send(Outgoing::notice(to, &subject, &text)).await
     }
 
     /// The code for resetting an app's PIN, mailed to the account's own
     /// address `to`: the in-app sign-in code's message, with words for a
     /// PIN reset and the code its only number. `minutes`: how long it
-    /// works (`APP_SIGN_IN_MINUTES`).
+    /// works.
     pub async fn send_pin_reset_code(&self, to: &str, code: &str, minutes: i64) -> anyhow::Result<()> {
         let message = CodeMessage::pin_reset(code, minutes, &self.logo_url);
         if let Some(codes) = &self.pin_reset_codes {
@@ -643,31 +685,11 @@ impl Mailer {
             codes.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push(mail);
             return Ok(());
         }
-        match &self.config {
-            MailConfig::Log => {
-                tracing::info!(to, code, "PIN reset code (MAIL_TRANSPORT=log)");
-                Ok(())
-            }
-            MailConfig::Resend { api_key, from } => {
-                self.http
-                    .post("https://api.resend.com/emails")
-                    .timeout(CODE_TIMEOUT)
-                    .bearer_auth(api_key)
-                    .json(&json!({
-                        "from": from,
-                        "to": [to],
-                        "subject": message.subject,
-                        "text": message.text,
-                        "html": message.html,
-                    }))
-                    .send()
-                    .await
-                    .context("mail request failed")?
-                    .error_for_status()
-                    .context("mail provider refused the message")?;
-                Ok(())
-            }
+        if matches!(self.config, MailConfig::Log) {
+            tracing::info!(to, code, "PIN reset code (MAIL_TRANSPORT=log)");
+            return Ok(());
         }
+        self.send(Outgoing::code(to, &message.subject, &message.text, Some(&message.html))).await
     }
 
     /// Tells the account at `to` that a PIN reset was verified on `device`
@@ -687,24 +709,11 @@ impl Mailer {
             mails.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push(mail);
             return Ok(());
         }
-        match &self.config {
-            MailConfig::Log => {
-                tracing::info!(to, device, "PIN reset notice (MAIL_TRANSPORT=log)");
-                Ok(())
-            }
-            MailConfig::Resend { api_key, from } => {
-                self.http
-                    .post("https://api.resend.com/emails")
-                    .bearer_auth(api_key)
-                    .json(&json!({ "from": from, "to": [to], "subject": subject, "text": text }))
-                    .send()
-                    .await
-                    .context("mail request failed")?
-                    .error_for_status()
-                    .context("mail provider refused the message")?;
-                Ok(())
-            }
+        if matches!(self.config, MailConfig::Log) {
+            tracing::info!(to, device, "PIN reset notice (MAIL_TRANSPORT=log)");
+            return Ok(());
         }
+        self.send(Outgoing::notice(to, &subject, &text)).await
     }
 
     /// The code for deleting the account at `to`, as plain text: a short
@@ -715,25 +724,11 @@ impl Mailer {
             return Ok(());
         }
         let (subject, text) = deletion_message(code);
-        match &self.config {
-            MailConfig::Log => {
-                tracing::info!(to, code, "account deletion code (MAIL_TRANSPORT=log)");
-                Ok(())
-            }
-            MailConfig::Resend { api_key, from } => {
-                self.http
-                    .post("https://api.resend.com/emails")
-                    .timeout(CODE_TIMEOUT)
-                    .bearer_auth(api_key)
-                    .json(&json!({ "from": from, "to": [to], "subject": subject, "text": text }))
-                    .send()
-                    .await
-                    .context("mail request failed")?
-                    .error_for_status()
-                    .context("mail provider refused the message")?;
-                Ok(())
-            }
+        if matches!(self.config, MailConfig::Log) {
+            tracing::info!(to, code, "account deletion code (MAIL_TRANSPORT=log)");
+            return Ok(());
         }
+        self.send(Outgoing::code(to, &subject, &text, None)).await
     }
 }
 
@@ -854,9 +849,9 @@ impl CodeMessage {
             text: format!(
                 "Your Buwiz verification code is {code}\n\n\
                  Enter it on the sign-in page to continue. It expires in ten minutes and works once.\n\n\
-                 Keep this code to yourself. Buwiz will never ask for it by phone, chat or email, \
-                 not even someone who says they are from Buwiz or the BIR.\n\n\
+                 Keep this code to yourself. Buwiz never asks for it by phone, chat or email.\n\n\
                  Didn't try to sign in? You can ignore this email. Nobody can get into your account without this code.\n\n\
+                 Sent because this address was entered on the Buwiz sign-in page.\n\n\
                  Buwiz - https://buwiz.com"
             ),
             html: SIGN_IN_CODE_HTML.replace("{{code}}", code).replace("{{logo_url}}", logo_url),
@@ -864,7 +859,8 @@ impl CodeMessage {
     }
 
     /// The mail of a code an app asked for. The code is still the only
-    /// number; the subject names the device instead.
+    /// number and leads the subject, where a notice on a phone shows it; the
+    /// text names the device.
     fn app(code: &str, words: AppCodeWords, logo_url: &str) -> Self {
         let device = words.device;
         let (heading, lead, asked) = if words.create {
@@ -884,13 +880,14 @@ impl CodeMessage {
             )
         };
         let text = AppCodeText {
-            subject: format!("Your Buwiz sign-in code for {device}"),
+            subject: format!("{code} is your Buwiz Forms sign-in code"),
             heading,
             lead,
             asked,
             safe: "Nobody can get into your account without this code.",
             why: "Sent because this address was entered in the Buwiz Forms app.",
             minutes: words.minutes,
+            again: Some("If you ask for a new code on the same device, only the newest one works."),
         };
         Self::app_words(code, text, logo_url)
     }
@@ -909,22 +906,26 @@ impl CodeMessage {
             safe: "Nobody can reset the PIN without this code.",
             why: "Sent because a PIN reset was asked for in the Buwiz Forms app.",
             minutes,
+            again: None,
         };
         Self::app_words(code, text, logo_url)
     }
 
     /// An app's code mail in `words`. The code is its only number.
     fn app_words(code: &str, words: AppCodeText, logo_url: &str) -> Self {
-        let AppCodeText { subject, heading, lead, asked, safe, why, minutes } = words;
+        let AppCodeText { subject, heading, lead, asked, safe, why, minutes, again } = words;
         let minutes = minutes_in_words(minutes);
+        let after = |gap: &str| again.map_or_else(String::new, |again| format!("{gap}{again}"));
         Self {
             text: format!(
                 "Your Buwiz verification code is {code}\n\n\
-                 {lead} It expires in {minutes} and works once.\n\n\
-                 Never give this code to anyone. Buwiz will never ask for it by phone, chat or email, \
-                 not even someone who says they are from Buwiz or the BIR.\n\n\
+                 {heading}\n\
+                 {lead} It expires in {minutes} and works once.{}\n\n\
+                 Never give this code to anyone. Buwiz never asks for it by phone, chat or email.\n\n\
                  {asked} {safe}\n\n\
-                 Buwiz - https://buwiz.com"
+                 {why}\n\n\
+                 Buwiz - https://buwiz.com",
+                after(" ")
             ),
             html: APP_SIGN_IN_CODE_HTML
                 .replace("{{subject}}", &subject)
@@ -932,6 +933,7 @@ impl CodeMessage {
                 .replace("{{lead}}", &lead)
                 .replace("{{asked}}", &asked)
                 .replace("{{minutes}}", &minutes)
+                .replace("{{again}}", &after("<br>"))
                 .replace("{{why}}", why)
                 .replace("{{code}}", code)
                 .replace("{{logo_url}}", logo_url),
@@ -946,16 +948,22 @@ struct AppCodeText {
     heading: &'static str,
     lead: String,
     asked: String,
-    /// The text's last words before the sign-off.
+    /// Said in the text only, after `asked`.
     safe: &'static str,
-    /// The footer's line: why the mail was sent.
+    /// The last line before the sign-off: why the mail was sent.
     why: &'static str,
     minutes: i64,
+    /// What a new code does to this one, where one may be asked for while
+    /// this one still works.
+    again: Option<&'static str>,
 }
 
 #[cfg(test)]
 mod tests {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
     use super::*;
+    use crate::base::config::SesConfig;
 
     /// Runs of digits in `text`.
     fn numbers(text: &str) -> Vec<&str> {
@@ -966,6 +974,130 @@ mod tests {
     fn visible(html: &str) -> String {
         let body = html.split("</style>").nth(1).expect("the template has a style block");
         body.split('>').filter_map(|chunk| chunk.split('<').next()).collect()
+    }
+
+    /// What a reader sees, piece by piece: the words between two tags, or on
+    /// one side of a middle dot.
+    fn pieces(html: &str) -> Vec<String> {
+        let body = html.split("</style>").nth(1).expect("the template has a style block");
+        body.split('>')
+            .filter_map(|chunk| chunk.split('<').next())
+            .flat_map(|words| words.split("&middot;"))
+            .map(one_line)
+            .filter(|words| !words.is_empty())
+            .collect()
+    }
+
+    fn one_line(words: &str) -> String {
+        words.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
+    /// Every mail the server sends, as a stand-in for Amazon SES is handed it.
+    async fn every_mail() -> Vec<Value> {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let ses = SesConfig {
+            region: "ap-southeast-1".into(),
+            access_key_id: "AKIDEXAMPLEBUWIZ0001".into(),
+            secret_access_key: "made-up".to_owned().into(),
+            from: "Buwiz <a@example.test>".into(),
+            endpoint: format!("http://{}", listener.local_addr().unwrap()),
+        };
+        let (taken, mut mails) = tokio::sync::mpsc::unbounded_channel();
+        let amazon = tokio::spawn(async move {
+            loop {
+                let (mut connection, _) = listener.accept().await.unwrap();
+                let mut asked = Vec::new();
+                let mail: Value = loop {
+                    assert!(connection.read_buf(&mut asked).await.unwrap() > 0);
+                    let head = asked.windows(4).position(|end| end == b"\r\n\r\n");
+                    // A part of a JSON object is not one.
+                    if let Some(Ok(mail)) = head.map(|end| serde_json::from_slice(&asked[end + 4..])) {
+                        break mail;
+                    }
+                };
+                taken.send(mail).unwrap();
+                let answer = b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
+                connection.write_all(answer).await.unwrap();
+            }
+        });
+        let mailer = Mailer::new(MailConfig::Ses(ses), "https://account.buwiz.com");
+        let (to, code, device) = ("ana@example.test", "042917", "Buwiz Forms on iPhone");
+        let at = time::OffsetDateTime::from_unix_timestamp(1_795_590_240).unwrap();
+        for create in [false, true] {
+            mailer.send_app_sign_in_code(to, code, AppCodeWords { device, create, minutes: 5 }).await.unwrap();
+        }
+        mailer.send_pin_reset_code(to, code, 5).await.unwrap();
+        mailer.send_sign_in_code(to, code).await.unwrap();
+        mailer.send_deletion_code(to, code).await.unwrap();
+        mailer.send_copy_code(to, code).await.unwrap();
+        mailer.send_confirmation_copy(to, b"Subject: One\r\n\r\nText\r\n", "id").await.unwrap();
+        mailer.send_new_device(to, device, at, "https://account.buwiz.com/tins", true).await.unwrap();
+        mailer.send_sign_in_replaced(to, device).await.unwrap();
+        mailer.send_pin_reset_notice(to, device, at).await.unwrap();
+        mailer.send_notice(to, "The subject", "The text").await.unwrap();
+        amazon.abort();
+        std::iter::from_fn(|| mails.try_recv().ok()).collect()
+    }
+
+    /// Nothing in a mail is hidden, it loads the logo and nothing else, and
+    /// who reads only its text reads everything. An inbox shows a mail's
+    /// first words: they say what it is.
+    #[tokio::test]
+    async fn every_mail_shows_all_its_words_and_loads_only_the_logo() {
+        let mails = every_mail().await;
+        let kinds = include_str!("mail.rs").matches(concat!("pub async fn", " send_")).count();
+        assert_eq!(mails.len(), kinds + 1, "`every_mail` sends each kind once, an app's code twice");
+        let mut begin = Vec::new();
+        for mail in &mails {
+            let content = &mail["Content"];
+            if let Some(copy) = content["Raw"]["Data"].as_str() {
+                let copy = base64::engine::general_purpose::STANDARD.decode(copy).unwrap();
+                assert!(!String::from_utf8(copy).unwrap().contains("text/html"), "the copy's own words are text");
+                continue;
+            }
+            let body = &content["Simple"]["Body"];
+            let Some(html) = body["Html"]["Data"].as_str() else { continue };
+            let code: String = html.to_lowercase().split_whitespace().collect();
+            for hides in
+                ["display:none", "visibility:", "opacity:", "font-size:0", "max-height:", "transparent", "mso-hide"]
+            {
+                assert!(!code.contains(hides), "{hides}: {html}");
+            }
+            for loads in ["<link", "<script", "@import", "@font-face", "url(", "srcset", "background="] {
+                assert!(!code.contains(loads), "{loads}: {html}");
+            }
+            let logo = r#"src="https://account.buwiz.com/assets/brand/buwiz_wordmark_email.png""#;
+            assert!(html.contains(logo) && html.matches("src=").count() == 1, "{html}");
+            let text = body["Text"]["Data"].as_str().unwrap();
+            let (said, shown) = (one_line(text).to_lowercase(), pieces(html));
+            for words in &shown {
+                assert!(said.contains(&words.to_lowercase()), "only the page says `{words}`: {text}");
+            }
+            begin.push(shown[0].clone());
+        }
+        let first = ["Sign in to Buwiz Forms", "Create your Buwiz account", "Reset your Buwiz Forms PIN"];
+        assert_eq!(begin, [&first[..], &["Your Buwiz verification code"]].concat());
+    }
+
+    #[test]
+    fn resend_is_asked_for_each_kind_of_mail_in_its_own_words() {
+        let asked = |mail: &Outgoing<'_>| resend_request("Buwiz <a@example.test>", mail);
+        let mut plain = json!({
+            "from": "Buwiz <a@example.test>",
+            "to": ["ana@example.test"],
+            "subject": "The subject",
+            "text": "The text",
+        });
+        assert_eq!(asked(&Outgoing::notice("ana@example.test", "The subject", "The text")), plain);
+        let code = |html| Outgoing::code("ana@example.test", "The subject", "The text", html);
+        assert_eq!(asked(&code(None)), plain);
+        let attached = Some(Attached { raw: b"raw", idempotency_key: "id" });
+        plain["attachments"] =
+            json!([{ "filename": "confirmation.eml", "content": "cmF3", "content_type": "message/rfc822" }]);
+        assert_eq!(asked(&Outgoing { attached, ..code(None) }), plain);
+        plain.as_object_mut().unwrap().remove("attachments");
+        plain["html"] = "<p>The text</p>".into();
+        assert_eq!(asked(&code(Some("<p>The text</p>"))), plain);
     }
 
     #[test]
@@ -993,12 +1125,17 @@ mod tests {
         for create in [false, true] {
             let words = AppCodeWords { device: "Buwiz Forms on iPhone", create, minutes: 5 };
             let message = CodeMessage::app("042917", words, "https://account.buwiz.com/assets/brand/x.png");
-            assert_eq!(message.subject, "Your Buwiz sign-in code for Buwiz Forms on iPhone");
+            assert_eq!(message.subject, "042917 is your Buwiz Forms sign-in code");
+            assert!(message.text.contains("in Buwiz Forms on iPhone to "), "{}", message.text);
             assert!(message.text.contains("Never give this code to anyone"));
             assert!(message.text.contains("It expires in five minutes"), "{}", message.text);
             assert!(message.html.contains("Expires in five minutes"));
+            // The words of the newest code are in the text and the page alike.
+            let again = "If you ask for a new code on the same device, only the newest one works.";
+            assert!(message.text.contains(&format!("works once. {again}\n")), "{}", message.text);
+            assert!(message.html.contains(&format!("works once<br>{again}</td>")), "{}", message.html);
             assert!(!message.html.contains("{{"));
-            for part in [message.text.as_str(), visible(&message.html).as_str()] {
+            for part in [message.subject.as_str(), message.text.as_str(), visible(&message.html).as_str()] {
                 assert!(numbers(part).iter().all(|number| *number == "042917"), "{part}");
                 assert!(part.contains("042917"));
             }
@@ -1015,7 +1152,7 @@ mod tests {
             message.text
         );
         assert!(message.text.contains("Your Buwiz verification code is 042917"), "{}", message.text);
-        assert!(message.text.contains("It expires in five minutes and works once."), "{}", message.text);
+        assert!(message.text.contains("It expires in five minutes and works once. If you ask"), "{}", message.text);
         assert!(message.text.contains("If it wasn't you, ignore this mail."), "{}", message.text);
         let seen = visible(&message.html);
         assert!(seen.contains("Enter this verification code in Buwiz Forms on Mac to sign in."), "{seen}");
@@ -1083,6 +1220,7 @@ mod tests {
             message.text
         );
         assert!(message.text.contains("Nobody can reset the PIN without this code."), "{}", message.text);
+        assert!(message.text.contains("works once.\n") && message.html.contains("works once</td>"), "{}", message.text);
         assert!(!message.text.contains("sign in") && !message.html.contains("sign-in code"), "{}", message.text);
         let seen = visible(&message.html);
         assert!(seen.contains("Reset your Buwiz Forms PIN") && seen.contains("Expires in five minutes"), "{seen}");
@@ -1097,7 +1235,7 @@ mod tests {
         // The sign-in mail keeps its own words.
         let words = AppCodeWords { device: "Buwiz Forms on Mac", create: false, minutes: 5 };
         let sign_in = CodeMessage::app("042917", words, "https://account.buwiz.com/x.png");
-        assert!(sign_in.html.contains("<title>Your Buwiz sign-in code for Buwiz Forms on Mac</title>"));
+        assert!(sign_in.html.contains("<title>042917 is your Buwiz Forms sign-in code</title>"));
         assert!(visible(&sign_in.html).contains("Sent because this address was entered in the Buwiz Forms app."));
         assert!(sign_in.text.contains("Nobody can get into your account without this code."), "{}", sign_in.text);
     }

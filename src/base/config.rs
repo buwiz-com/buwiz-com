@@ -83,13 +83,15 @@ pub struct Config {
     /// The GitHub API, `https://api.github.com`, read for Buwiz Bot's star
     /// count (see [`crate::sites::github`]).
     pub github_api_url: String,
-    /// `APP_SIGN_IN_MINUTES` (1 to 30, 5 when unset): how long an in-app
-    /// sign-in code works, which is also how long before the app may ask
-    /// for a new one ([`crate::account::app_sign_in`]).
+    /// `APP_SIGN_IN_MINUTES` (1 to 30, 10 when unset): how long an in-app
+    /// sign-in code works ([`crate::account::app_sign_in`]).
     pub app_sign_in_minutes: i64,
+    /// `APP_SIGN_IN_RESEND_SECONDS` (30 up to the life of a code, 60 when
+    /// unset): how long after one in-app code the app may ask for the next.
+    pub app_sign_in_resend_seconds: i64,
     /// The per-network limits of sign-in tries and the shared budgets past
-    /// a full map, and when staff are told of refusals
-    /// ([`sign_in_limits`]).
+    /// a full map, when staff are told of refusals, and how many codes the
+    /// apps may have mailed, every address together ([`sign_in_limits`]).
     pub sign_in_limits: SignInLimits,
     /// Official store listings for the download links ([`store_links`]).
     pub stores: StoreLinks,
@@ -124,6 +126,19 @@ pub enum MailConfig {
         api_key: String,
         from: String,
     },
+    Ses(SesConfig),
+}
+
+/// Amazon SES, and a key that may only send (`deploy/ec2/ses-setup.sh`).
+#[derive(Clone)]
+pub struct SesConfig {
+    /// `SES_REGION`, such as `ap-southeast-1`.
+    pub region: String,
+    pub access_key_id: String,
+    pub secret_access_key: Zeroizing<String>,
+    pub from: String,
+    /// `https://email.<region>.amazonaws.com`, or a test's own.
+    pub endpoint: String,
 }
 
 /// A Turnstile widget's keys (`TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY`).
@@ -167,6 +182,7 @@ impl std::fmt::Debug for Config {
             .field("forms_origin", &self.forms_origin)
             .field("github_api_url", &self.github_api_url)
             .field("app_sign_in_minutes", &self.app_sign_in_minutes)
+            .field("app_sign_in_resend_seconds", &self.app_sign_in_resend_seconds)
             .field("sign_in_limits", &self.sign_in_limits)
             .field("stores", &self.stores)
             .field("tin_push_secret", &self.tin_push_secret.as_ref().map(|_| Redacted))
@@ -182,6 +198,14 @@ impl std::fmt::Debug for MailConfig {
             Self::Resend { from, .. } => {
                 f.debug_struct("Resend").field("api_key", &Redacted).field("from", from).finish()
             }
+            Self::Ses(SesConfig { region, from, endpoint, .. }) => f
+                .debug_struct("Ses")
+                .field("region", region)
+                .field("access_key_id", &Redacted)
+                .field("secret_access_key", &Redacted)
+                .field("from", from)
+                .field("endpoint", endpoint)
+                .finish(),
         }
     }
 }
@@ -212,15 +236,7 @@ impl Config {
     pub fn from_env() -> anyhow::Result<Self> {
         let account_origin = origin(&var_or("ACCOUNT_ORIGIN", "http://localhost:3008"))?;
         let secure_cookies = secure_cookies(&account_origin, std::env::var("SECURE_COOKIES").ok().as_deref())?;
-        // Without an explicit MAIL_TRANSPORT, a Resend key means send email;
-        // no key means print codes to the log.
-        let has_resend_key = std::env::var("RESEND_API_KEY").is_ok_and(|key| !key.trim().is_empty());
-        let default_transport = if has_resend_key { "resend" } else { "log" };
-        let mail = match var_or("MAIL_TRANSPORT", default_transport).as_str() {
-            "log" => MailConfig::Log,
-            "resend" => MailConfig::Resend { api_key: required("RESEND_API_KEY")?, from: required("MAIL_FROM")? },
-            other => bail!("MAIL_TRANSPORT must be `log` or `resend`, not `{other}`"),
-        };
+        let mail = mail_config(optional)?;
         if secure_cookies && matches!(mail, MailConfig::Log) {
             bail!("MAIL_TRANSPORT=log would print sign-in codes on a public deployment");
         }
@@ -245,6 +261,7 @@ impl Config {
                 None
             }
         };
+        let app_sign_in_minutes = app_sign_in_minutes(optional("APP_SIGN_IN_MINUTES").as_deref())?;
         Ok(Self {
             host: var_or("HOST", "127.0.0.1"),
             port: var_or("PORT", "3008").parse().context("PORT")?,
@@ -263,7 +280,11 @@ impl Config {
             downloads_url: origin(&var_or("DOWNLOADS_URL", "https://downloads.buwiz.com")).context("DOWNLOADS_URL")?,
             forms_origin: origin(&var_or("FORMS_ORIGIN", "https://ebirforms.buwiz.com")).context("FORMS_ORIGIN")?,
             github_api_url: origin(&var_or("GITHUB_API_URL", "https://api.github.com")).context("GITHUB_API_URL")?,
-            app_sign_in_minutes: app_sign_in_minutes(optional("APP_SIGN_IN_MINUTES").as_deref())?,
+            app_sign_in_minutes,
+            app_sign_in_resend_seconds: app_sign_in_resend_seconds(
+                optional("APP_SIGN_IN_RESEND_SECONDS").as_deref(),
+                app_sign_in_minutes,
+            )?,
             sign_in_limits: sign_in_limits(optional)?,
             stores: store_links(optional)?,
             tin_push_secret: tin_push_secret()?,
@@ -297,6 +318,46 @@ fn required(name: &str) -> anyhow::Result<String> {
     std::env::var(name).ok().filter(|value| !value.is_empty()).with_context(|| format!("{name} is not set"))
 }
 
+/// The service that carries every mail. `SES_REGION` decides: with it that is
+/// Amazon SES, without it Resend when it has a key, and else sign-in codes are
+/// printed to the log. An explicit `MAIL_TRANSPORT` (`log`, `resend`) goes
+/// first. If SES is asked for and cannot be used, Resend carries the mails
+/// when it has a key: a setting that went missing would else take the whole
+/// site with it.
+fn mail_config(setting: impl Fn(&str) -> Option<String>) -> anyhow::Result<MailConfig> {
+    let needed = |name: &str| setting(name).with_context(|| format!("{name} is not set"));
+    let resend = || anyhow::Ok(MailConfig::Resend { api_key: needed("RESEND_API_KEY")?, from: needed("MAIL_FROM")? });
+    match setting("MAIL_TRANSPORT").as_deref() {
+        Some("log") => return Ok(MailConfig::Log),
+        Some("resend") => return resend(),
+        Some(other) => bail!("MAIL_TRANSPORT must be `log` or `resend`, not `{other}`"),
+        None => {}
+    }
+    let has_resend_key = setting("RESEND_API_KEY").is_some();
+    if let Some(region) = setting("SES_REGION") {
+        let ses = || {
+            let plain = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-';
+            anyhow::ensure!(region.chars().all(plain), "SES_REGION is not the name of a region: `{region}`");
+            let from = needed("MAIL_FROM")?;
+            anyhow::ensure!(from.is_ascii(), "MAIL_FROM has a letter that is not ASCII");
+            Ok(MailConfig::Ses(SesConfig {
+                access_key_id: needed("SES_ACCESS_KEY_ID")?,
+                secret_access_key: Zeroizing::new(needed("SES_SECRET_ACCESS_KEY")?),
+                from,
+                endpoint: format!("https://email.{region}.amazonaws.com"),
+                region: region.clone(),
+            }))
+        };
+        match ses() {
+            Err(error) if has_resend_key => {
+                tracing::error!(error = ?error, "mails cannot go through Amazon SES: Resend carries them");
+            }
+            decided => return decided,
+        }
+    }
+    if has_resend_key { resend() } else { Ok(MailConfig::Log) }
+}
+
 /// `ADMIN_EMAILS`, split on commas, trimmed and lowercased. An entry that
 /// is not an email address (a list separated by spaces or semicolons, a
 /// quoted value) is logged, so nobody is left believing it makes an Admin;
@@ -325,15 +386,32 @@ pub fn parse_admin_emails(raw: &str) -> (Vec<String>, Vec<String>) {
     (list, bad)
 }
 
-/// `APP_SIGN_IN_MINUTES` as read: 5 when unset, else 1 to 30. Only the
-/// apps' codes: the web's last ten minutes whatever this says.
+/// `APP_SIGN_IN_MINUTES` as read: 10 when unset, else 1 to 30. Only the
+/// apps' sign-in codes: the web's last ten minutes whatever this says.
 pub fn app_sign_in_minutes(raw: Option<&str>) -> anyhow::Result<i64> {
     let Some(raw) = raw else {
-        return Ok(5);
+        return Ok(10);
     };
     match raw.parse::<i64>() {
         Ok(minutes) if (1..=30).contains(&minutes) => Ok(minutes),
         _ => bail!("APP_SIGN_IN_MINUTES must be a whole number of minutes from 1 to 30, not `{raw}`"),
+    }
+}
+
+/// `APP_SIGN_IN_RESEND_SECONDS` as read: 60 when unset, else from 30 to the
+/// `minutes` a code works. Longer than that, nobody could get a new code when
+/// the last one has run out.
+pub fn app_sign_in_resend_seconds(raw: Option<&str>, minutes: i64) -> anyhow::Result<i64> {
+    let Some(raw) = raw else {
+        return Ok(60);
+    };
+    let life = minutes * 60;
+    match raw.parse::<i64>() {
+        Ok(seconds) if (30..=life).contains(&seconds) => Ok(seconds),
+        _ => bail!(
+            "APP_SIGN_IN_RESEND_SECONDS must be a whole number of seconds from 30 to {life} (APP_SIGN_IN_MINUTES), \
+             not `{raw}`"
+        ),
     }
 }
 
@@ -409,6 +487,26 @@ pub fn sign_in_limits(var: impl Fn(&str) -> Option<String>) -> anyhow::Result<Si
         refusals_alert_at: read("SIGN_IN_REFUSALS_ALERT_AT", today.refusals_alert_at, 1, 10_000_000)?,
         token_failures_per_network: read("TOKEN_FAILURES_PER_NETWORK", today.token_failures_per_network, 1, 1_000_000)?,
         token_failures_past_full: read("TOKEN_FAILURES_PAST_FULL", today.token_failures_past_full, 0, 10_000_000)?,
+        app_codes_per_hour: read("APP_SIGN_IN_CODES_PER_HOUR", today.app_codes_per_hour, 1, 1_000_000)?,
+        app_codes_per_day: read("APP_SIGN_IN_CODES_PER_DAY", today.app_codes_per_day, 1, 1_000_000)?,
+        app_unused_codes_per_hour: read(
+            "APP_SIGN_IN_UNUSED_CODES_PER_HOUR",
+            today.app_unused_codes_per_hour,
+            1,
+            1_000_000,
+        )?,
+        app_unused_codes_per_day: read(
+            "APP_SIGN_IN_UNUSED_CODES_PER_DAY",
+            today.app_unused_codes_per_day,
+            1,
+            1_000_000,
+        )?,
+        app_unused_codes_per_network: read(
+            "APP_SIGN_IN_UNUSED_CODES_PER_NETWORK",
+            today.app_unused_codes_per_network,
+            1,
+            1_000_000,
+        )?,
     })
 }
 
@@ -633,7 +731,8 @@ mod tests {
             downloads_url: "https://downloads.example".into(),
             forms_origin: "https://forms.example".into(),
             github_api_url: "https://api.github.example".into(),
-            app_sign_in_minutes: 5,
+            app_sign_in_minutes: 10,
+            app_sign_in_resend_seconds: 60,
             sign_in_limits: Default::default(),
             stores: Default::default(),
             tin_push_secret: Some(Zeroizing::new("SECRET-push-secret-of-32-characters!".into())),
@@ -656,19 +755,97 @@ mod tests {
         for shown in ["public-site-key", "noreply@example.test", "https://account.example", "port: 3008"] {
             assert!(printed.contains(shown), "{shown} missing: {printed}");
         }
-        let unset = Config { tin_push_secret: None, mail: MailConfig::Log, turnstile: None, ..config };
+        let unset = Config { tin_push_secret: None, mail: MailConfig::Log, turnstile: None, ..config.clone() };
         let printed = format!("{unset:?}");
         assert!(printed.contains("tin_push_secret: None") && printed.contains("mail: Log"), "{printed}");
+        let ses = MailConfig::Ses(SesConfig {
+            region: "ap-southeast-1".into(),
+            access_key_id: "SECRET-key-id".into(),
+            secret_access_key: Zeroizing::new("SECRET-ses-key".into()),
+            from: "noreply@example.test".into(),
+            endpoint: "https://email.example".into(),
+        });
+        let printed = format!("{:?}", Config { mail: ses, ..config });
+        assert!(!printed.contains("SECRET-"), "a secret printed: {printed}");
+        for shown in ["region: \"ap-southeast-1\"", "secret_access_key: [redacted]", "from: \"noreply@example.test\""] {
+            assert!(printed.contains(shown), "{shown} missing: {printed}");
+        }
+    }
+
+    /// The service of these settings: "log", "resend" or the SES endpoint.
+    fn carrier(settings: &[(&str, &str)]) -> Result<String, String> {
+        let setting = |name: &str| settings.iter().find(|(key, _)| *key == name).map(|(_, value)| (*value).to_owned());
+        match mail_config(setting) {
+            Ok(MailConfig::Log) => Ok("log".into()),
+            Ok(MailConfig::Resend { .. }) => Ok("resend".into()),
+            Ok(MailConfig::Ses(ses)) => Ok(ses.endpoint),
+            Err(error) => Err(error.to_string()),
+        }
     }
 
     #[test]
-    fn the_in_app_code_lasts_five_minutes_unless_set_from_one_to_thirty() {
-        assert_eq!(app_sign_in_minutes(None).unwrap(), 5);
+    fn ses_region_alone_moves_the_mails_to_amazon_and_back() {
+        let from = ("MAIL_FROM", "Buwiz <noreply@example.test>");
+        let resend = [("RESEND_API_KEY", "a key"), from];
+        let keys = [("SES_ACCESS_KEY_ID", "an id"), ("SES_SECRET_ACCESS_KEY", "a secret")];
+        let region = ("SES_REGION", "ap-southeast-1");
+        let amazon = "https://email.ap-southeast-1.amazonaws.com";
+        let with = |more: &[(&'static str, &'static str)]| [&resend[..], more].concat();
+        assert_eq!(carrier(&[]).unwrap(), "log");
+        assert_eq!(carrier(&resend).unwrap(), "resend");
+        // The keys lie there and change nothing yet.
+        assert_eq!(carrier(&with(&keys)).unwrap(), "resend");
+        assert_eq!(carrier(&with(&[keys[0], keys[1], region])).unwrap(), amazon);
+        assert_eq!(carrier(&[from, keys[0], keys[1], region]).unwrap(), amazon, "Resend is not needed");
+        // The explicit setting goes first.
+        for transport in ["log", "resend"] {
+            let explicit = with(&[keys[0], keys[1], region, ("MAIL_TRANSPORT", transport)]);
+            assert_eq!(carrier(&explicit).unwrap(), transport);
+        }
+        assert!(carrier(&with(&[("MAIL_TRANSPORT", "ses")])).is_err());
+    }
+
+    #[test]
+    fn without_a_usable_ses_setting_resend_carries_the_mails_or_the_server_does_not_start() {
+        let from = ("MAIL_FROM", "Buwiz <noreply@example.test>");
+        let whole = [
+            from,
+            ("SES_ACCESS_KEY_ID", "an id"),
+            ("SES_SECRET_ACCESS_KEY", "a secret"),
+            ("SES_REGION", "ap-southeast-1"),
+        ];
+        let mut broken: Vec<Vec<(&str, &str)>> = vec![[&whole[..3], &[("SES_REGION", "x.example/")]].concat()];
+        for missing in ["SES_ACCESS_KEY_ID", "SES_SECRET_ACCESS_KEY"] {
+            broken.push(whole.into_iter().filter(|(name, _)| *name != missing).collect());
+        }
+        for mut settings in broken {
+            assert!(carrier(&settings).is_err(), "{settings:?}");
+            settings.push(("RESEND_API_KEY", "a key"));
+            assert_eq!(carrier(&settings).unwrap(), "resend", "{settings:?}");
+        }
+    }
+
+    #[test]
+    fn the_in_app_code_lasts_ten_minutes_unless_set_from_one_to_thirty() {
+        assert_eq!(app_sign_in_minutes(None).unwrap(), 10);
         assert_eq!(app_sign_in_minutes(Some("1")).unwrap(), 1);
         assert_eq!(app_sign_in_minutes(Some("30")).unwrap(), 30);
         for bad in ["0", "31", "-5", "ten", "2.5"] {
             assert!(app_sign_in_minutes(Some(bad)).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_new_in_app_code_waits_a_minute_unless_set_from_thirty_seconds_to_a_codes_life() {
+        for minutes in [1, 10] {
+            assert_eq!(app_sign_in_resend_seconds(None, minutes).unwrap(), 60);
+        }
+        assert_eq!(app_sign_in_resend_seconds(Some("30"), 1).unwrap(), 30);
+        assert_eq!(app_sign_in_resend_seconds(Some("600"), 10).unwrap(), 600);
+        for bad in ["29", "601", "-60", "a minute", "60.5", ""] {
+            assert!(app_sign_in_resend_seconds(Some(bad), 10).is_err(), "{bad}");
+        }
+        assert!(app_sign_in_resend_seconds(Some("61"), 1).is_err());
     }
 
     #[cfg(feature = "bir")]
@@ -708,6 +885,11 @@ mod tests {
                 refusals_alert_at: 100,
                 token_failures_per_network: 300,
                 token_failures_past_full: 30_000,
+                app_codes_per_hour: 20,
+                app_codes_per_day: 50,
+                app_unused_codes_per_hour: 10,
+                app_unused_codes_per_day: 30,
+                app_unused_codes_per_network: 10,
             }
         );
         let set = from(&[
@@ -718,6 +900,11 @@ mod tests {
             ("SIGN_IN_REFUSALS_ALERT_AT", "1"),
             ("TOKEN_FAILURES_PER_NETWORK", "5000"),
             ("TOKEN_FAILURES_PAST_FULL", "0"),
+            ("APP_SIGN_IN_CODES_PER_HOUR", "200"),
+            ("APP_SIGN_IN_CODES_PER_DAY", "800"),
+            ("APP_SIGN_IN_UNUSED_CODES_PER_HOUR", "100"),
+            ("APP_SIGN_IN_UNUSED_CODES_PER_DAY", "300"),
+            ("APP_SIGN_IN_UNUSED_CODES_PER_NETWORK", "20"),
         ])
         .unwrap();
         assert_eq!(
@@ -730,6 +917,11 @@ mod tests {
                 refusals_alert_at: 1,
                 token_failures_per_network: 5000,
                 token_failures_past_full: 0,
+                app_codes_per_hour: 200,
+                app_codes_per_day: 800,
+                app_unused_codes_per_hour: 100,
+                app_unused_codes_per_day: 300,
+                app_unused_codes_per_network: 20,
             }
         );
         for (name, bad) in [
@@ -744,6 +936,11 @@ mod tests {
             ("TOKEN_FAILURES_PER_NETWORK", "0"),
             ("TOKEN_FAILURES_PER_NETWORK", " 300"),
             ("TOKEN_FAILURES_PAST_FULL", "10000001"),
+            ("APP_SIGN_IN_CODES_PER_HOUR", "0"),
+            ("APP_SIGN_IN_CODES_PER_DAY", "1000001"),
+            ("APP_SIGN_IN_UNUSED_CODES_PER_HOUR", "0"),
+            ("APP_SIGN_IN_UNUSED_CODES_PER_DAY", "none"),
+            ("APP_SIGN_IN_UNUSED_CODES_PER_NETWORK", "0"),
         ] {
             let error = from(&[(name, bad)]).unwrap_err().to_string();
             assert!(error.starts_with(name) && error.contains(bad), "{name}={bad}: {error}");

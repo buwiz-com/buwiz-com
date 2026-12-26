@@ -159,8 +159,8 @@ mod tests {
             sitemap.contains("<loc>https://buwiz.com/privacy</loc>\n    <lastmod>2026-12-27</lastmod>"),
             "{sitemap}"
         );
-        for path in ["/support", "/delete-account"] {
-            let entry = format!("<loc>https://buwiz.com{path}</loc>\n    <lastmod>2026-11-25</lastmod>");
+        for (path, changed) in [("/support", "2026-11-25"), ("/delete-account", "2026-12-27")] {
+            let entry = format!("<loc>https://buwiz.com{path}</loc>\n    <lastmod>{changed}</lastmod>");
             assert!(sitemap.contains(&entry), "{sitemap}");
         }
         assert!(!sitemap.contains("/download"), "{sitemap}");

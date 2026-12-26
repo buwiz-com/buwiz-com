@@ -263,7 +263,7 @@ async fn platform_redirects_follow_each_live_store_and_count_store_clicks(db: Pg
     let file = |name: &str| format!("{url}/releases/v1.2.0/{name}");
     let apple = "https://apps.apple.com/ph/app/ebirforms/id6767850225";
     let microsoft = "https://apps.microsoft.com/detail/9N1V7GD74NBG";
-    let play = "https://play.google.com/store/apps/details?id=com.buwiz.ebirforms";
+    let play = "https://play.google.com/store/apps/details?id=com.buwiz.forms";
     let site = Site::with_downloads(db.clone(), &url);
     assert_redirects(
         &site,
@@ -442,23 +442,25 @@ async fn ebirforms_reads_its_own_latest_json_or_else_the_root_one_and_counts_bot
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn the_android_apk_is_a_direct_file_with_its_own_version_label(db: PgPool) {
+async fn the_android_apk_is_a_direct_file_with_its_own_version_label_until_google_play_is_live(db: PgPool) {
     let (releases, url) = FakeReleases::start().await;
     releases.set_latest(&latest_json(&[apk_file()]));
     let site = Site::with_downloads(db.clone(), &url);
     let file = |name: &str| format!("{url}/releases/v1.2.0/{name}");
     let apk = file("eBIRForms-Android-1.0.0-33.apk");
 
-    // While Google Play is not live the bare route hands the file out, and
-    // an explicit ask does so on a live store too.
+    // While Google Play is not live, the bare route and an explicit ask both
+    // hand the file out. Once it is live the store has the app: the explicit
+    // ask goes to the card with its badge.
     assert_redirects(&site, &[("/download/android", apk.clone()), ("/download/android?kind=apk", apk.clone())]).await;
-    let play = "https://play.google.com/store/apps/details?id=com.buwiz.ebirforms";
+    let play = "https://play.google.com/store/apps/details?id=com.buwiz.forms";
     let play_on = Site::with_downloads_config(db.clone(), &url, |config| config.stores.google_play.live = true);
     assert_redirects(
         &play_on,
         &[
             ("/download/android", play.into()),
-            ("/download/android?kind=apk", apk.clone()),
+            ("/download/android?kind=apk", "/download#android".into()),
+            ("/download/android?arch=universal", play.into()),
             // iOS is unchanged: store-first, and no file exists for it.
             ("/download/ios", "https://apps.apple.com/ph/app/ebirforms/id6767850225".into()),
         ],
@@ -477,8 +479,8 @@ async fn the_android_apk_is_a_direct_file_with_its_own_version_label(db: PgPool)
     assert!(android.contains("Version 1.0.0 (33) · .apk · 171.4 MB"), "{android}");
     assert!(android.contains(&format!("<code>{SHA_APK}</code>")), "{android}");
     assert!(!android.contains("1.2.0"), "never the release's version: {android}");
-    // On a live store the badge stays first and the file is secondary,
-    // exactly like the desktop files.
+    // On a live store the card is its badge, and how to move there from the
+    // file of 1.0.0: no file, no version of one.
     let live_page = text(browse(&play_on, "/download", ANDROID).await).await;
     let live_android = card(&platform_cards(&live_page), "Android");
     assert!(
@@ -488,11 +490,16 @@ async fn the_android_apk_is_a_direct_file_with_its_own_version_label(db: PgPool)
         "{live_android}"
     );
     assert!(!live_android.contains("Coming to Google Play"), "{live_android}");
-    assert!(
-        live_android.contains(r#"<a href="/download/android?kind=apk">Or download the Android installer</a>"#),
-        "{live_android}"
-    );
-    assert!(live_android.contains("Version 1.0.0 (33) · .apk · 171.4 MB"), "{live_android}");
+    assert_eq!(live_android.matches("<a ").count(), 1, "store only: {live_android}");
+    assert!(!live_android.contains("Version ") && !live_android.contains("SHA-256"), "{live_android}");
+    assert!(!live_page.contains("kind=apk") && !live_page.contains(SHA_APK), "{live_page}");
+    let moving = "<p class=\"dl-facts\">Have version 1.0.0 from this page? The new app installs beside it and starts \
+        without your returns. To move them, open each taxpayer and each branch in the old app and tap Export under \
+        Settings, Import / Export. The files are saved in Downloads on your phone (Android 10 or later). Then sign in \
+        to the new app with the same Buwiz account and import each file there.</p>";
+    assert_eq!(live_page.matches(moving).count(), 1, "{live_page}");
+    assert!(live_android.contains(moving), "{live_android}");
+    assert!(!page.contains("Have version 1.0.0"), "not before Google Play is live: {page}");
 
     // The home button for an Android visitor is the direct download.
     let home = text(browse(&site, "/", ANDROID).await).await;
@@ -988,6 +995,7 @@ async fn answers(site: &Site, host: &str) -> Vec<(&'static str, StatusCode, Stri
 async fn the_filing_site_answers_on_its_own_host(db: PgPool) {
     let site = Site::new(db);
     let ok = |path| (path, StatusCode::OK, String::new());
+    let moved = |path| (path, StatusCode::MOVED_PERMANENTLY, format!("{ORIGIN}{path}"));
     let expected = vec![
         ok("/"),
         ok("/download"),
@@ -997,10 +1005,10 @@ async fn the_filing_site_answers_on_its_own_host(db: PgPool) {
         ok("/assets/demo.js"),
         ok("/assets/screens/palette_dark.webp"),
         ok("/assets/site.css"),
-        ok("/login"),
-        ok("/signup"),
-        ("/tins", StatusCode::TEMPORARY_REDIRECT, "/login?next=%2Ftins&notice=sign_in_first".to_owned()),
-        ("/account", StatusCode::PERMANENT_REDIRECT, "/tins".to_owned()),
+        moved("/login"),
+        moved("/signup"),
+        moved("/tins"),
+        moved("/account"),
         ok("/robots.txt"),
         ok("/sitemap.xml"),
         ok("/site.webmanifest"),
@@ -1024,6 +1032,53 @@ async fn the_filing_site_answers_on_its_own_host(db: PgPool) {
     assert_eq!(location(&site.on_host("account.buwiz.com", "/").await), "/account");
     assert_eq!(site.on_host("account.buwiz.com", "/login").await.status(), StatusCode::OK);
     assert_eq!(site.on_host("api.buwiz.com", "/").await.status(), StatusCode::OK);
+}
+
+/// The account's pages are the account host's: their forms are taken there
+/// only, and a sign-in's cookie is that host's. Both filing hosts send a person
+/// on to the same address there, and answer everything else as before.
+#[sqlx::test(migrations = "./migrations")]
+async fn the_filing_site_sends_the_accounts_pages_to_the_account_host(db: PgPool) {
+    let site = Site::new(db);
+    for host in ["forms.buwiz.com", "ebirforms.buwiz.com"] {
+        for path in [
+            "/login?next=%2Fdevice%3Fuser_code%3DABCD-EFGH",
+            "/login/verify?email=ana%40example.test",
+            "/signup",
+            "/account",
+            "/tins/new?tin=000-000-000-00000",
+            "/tins/claims/7f3a/files",
+            "/delete",
+            "/device?user_code=ABCD-EFGH",
+            "/oauth/authorize?client_id=one&state=two",
+            "/handoff/bwh_0000",
+            "/handoff-done",
+            "/mail/7f3a",
+            "/staff",
+            "/staff/users?filter=staff",
+            "/admin/claims",
+        ] {
+            for method in [Method::GET, Method::HEAD] {
+                let request =
+                    Request::builder().method(method.clone()).uri(path).header(header::HOST, host).body(Body::empty());
+                let response = site.send(request.unwrap()).await;
+                assert_eq!(response.status(), StatusCode::MOVED_PERMANENTLY, "{method} {host}{path}");
+                assert_eq!(location(&response), format!("{ORIGIN}{path}"), "{method} {host}{path}");
+                let unstored = response.headers().get(header::CACHE_CONTROL).is_some_and(|value| value == "no-store");
+                assert_eq!(unstored, path.starts_with("/handoff"), "{method} {host}{path}: a phone link's token");
+            }
+        }
+        for path in ["/", "/download", "/privacy", "/support", "/delete-account", "/healthz"] {
+            assert_eq!(site.on_host(host, path).await.status(), StatusCode::OK, "{host}{path}");
+        }
+        for path in ["/me", "/api/devices", "/.well-known/jwks.json", "/oauth/token", "/app-check", "/app-sign-in"] {
+            assert_ne!(site.on_host(host, path).await.status(), StatusCode::MOVED_PERMANENTLY, "{host}{path}");
+        }
+        // No page of the filing site has a form of its own.
+        for path in ["/", "/download", "/privacy", "/support", "/delete-account"] {
+            assert!(!text(site.on_host(host, path).await).await.contains("<form"), "{host}{path}");
+        }
+    }
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -1227,7 +1282,7 @@ async fn the_privacy_page_is_the_apps_policy(db: PgPool) {
         "are in the app from version 1.0.2, and not in versions 1.0.0 and 1.0.1:",
         "You need a Buwiz account to use the app.",
         "that request contains the first nine digits of the TIN and the form number",
-        "and uses HTTPS, falling back to plain HTTP if the BIR",
+        "and goes over HTTPS only",
         "contains the TIN and the confirmation email address, as the BIR requires",
         "It writes the return to no disk, no database and no log, and its memory is never swapped to disk.",
         "are kept for 30 days",

@@ -942,6 +942,87 @@ async fn worker_past_the_key_window_it_stops_and_alerts_staff(db: PgPool) {
     assert!(site.state.mailer.copy_mails().is_empty(), "it stopped for good");
 }
 
+// ---- the worker with Amazon SES, which would not know a second try ----
+
+/// A site that mails through `ses`, with one copy to copy@example.com in
+/// its queue: the site, the claim and the confirmation.
+async fn queued_for_ses(db: &PgPool, ses: &Ses) -> (Site, Uuid, Uuid) {
+    let site = Site::with_ses(db.clone(), ses);
+    let (account, _) = site.person("ana@example.com").await;
+    let claim = add_claim(db, account, ROOT, "approved").await;
+    set_on(db, claim, "copy@example.com").await;
+    let confirmation = seed_confirmation(db, claim).await;
+    queue_copy(&site, confirmation, claim, account).await;
+    (site, claim, confirmation)
+}
+
+/// The next hour's upkeep: no lease of the last one is left.
+async fn next_hour(site: &Site) {
+    sqlx::query("UPDATE tin_copy_sends SET claimed_until = NULL").execute(&site.db).await.unwrap();
+    copy_worker::send_waiting(&site.state, 10, None, copy_worker::LEASE_SECS).await.unwrap();
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_copy_ses_refuses_stays_queued_until_it_is_taken_once(db: PgPool) {
+    let ses = Ses::start().await;
+    let (site, claim, confirmation) = queued_for_ses(&db, &ses).await;
+    ses.answers(SesAnswer::Refuses(503, "ServiceUnavailable"), SesAnswer::Takes);
+    next_hour(&site).await;
+    assert_eq!(sends(&db, claim).await, vec![(confirmation, false, false)], "still queued");
+    ses.answers(SesAnswer::Takes, SesAnswer::Takes);
+    next_hour(&site).await;
+    assert_eq!(sends(&db, claim).await, vec![(confirmation, true, false)]);
+    next_hour(&site).await;
+    let copies = ses.copies();
+    assert_eq!(copies.len(), 3, "refused twice in the first hour, taken in the second");
+    assert!(copies.iter().all(|copy| *copy == copies[0]), "the same mail");
+    assert!(
+        copies[0].contains("\r\nTo: copy@example.com\r\n") && copies[0].contains("\r\nFile name: "),
+        "{}",
+        copies[0]
+    );
+    assert_eq!(ses.others(), vec![], "nothing for staff to do");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_copy_without_a_clear_answer_counts_as_sent_and_staff_are_told(db: PgPool) {
+    let ses = Ses::start().await;
+    let (site, claim, confirmation) = queued_for_ses(&db, &ses).await;
+    ses.answers(SesAnswer::Refuses(504, ""), SesAnswer::Takes);
+    next_hour(&site).await;
+    assert_eq!(sends(&db, claim).await, vec![(confirmation, true, false)]);
+    ses.answers(SesAnswer::Takes, SesAnswer::Takes);
+    next_hour(&site).await;
+    assert_eq!(ses.copies().len(), 1, "never a second one");
+    let told = ses.others();
+    assert_eq!(told.len(), 1, "staff are told once");
+    let (to, subject, text) = &told[0];
+    assert_eq!((to.as_str(), subject.as_str()), (STAFF, "A BIR confirmation copy may not have arrived"));
+    assert!(text.contains(&confirmation.to_string()) && text.contains(&claim.to_string()), "{text}");
+    assert!(!text.contains('@') && !text.contains(ROOT), "ids only: {text}");
+}
+
+/// The server stops while SES has the copy and has not answered: the copy
+/// is already marked, so the next start does not mail it again.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_server_that_stops_in_the_middle_mails_no_second_copy(db: PgPool) {
+    let ses = Ses::start().await;
+    let (site, claim, confirmation) = queued_for_ses(&db, &ses).await;
+    ses.answers(SesAnswer::Hangs, SesAnswer::Takes);
+    let state = site.state.clone();
+    let sending =
+        tokio::spawn(async move { copy_worker::send_waiting(&state, 10, None, copy_worker::LEASE_SECS).await });
+    while ses.copies().is_empty() {
+        assert!(!sending.is_finished(), "the copy is on its way");
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    sending.abort();
+    ses.answers(SesAnswer::Takes, SesAnswer::Takes);
+    next_hour(&site).await;
+    assert_eq!(sends(&db, claim).await, vec![(confirmation, true, false)]);
+    assert_eq!(ses.copies().len(), 1);
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn worker_ban_waiting_copy_has_no_window_yet(db: PgPool) {
     let site = site_on(&db);
@@ -1257,7 +1338,7 @@ async fn the_copy_form_and_the_sign_in_form_count_only_their_own_codes(db: PgPoo
     }
     // The sign-in form mails twenty new addresses in the hour.
     for number in 0..20 {
-        let issued = issue_code(&db, &format!("signin{number}@example.net"), &[]).await.unwrap();
+        let issued = issue_code(&db, &format!("signin{number}@example.net"), &[]).await.unwrap().code;
         assert!(matches!(issued, IssuedCode::Mail(_)), "{number}");
     }
     assert!(issue_code(&db, "one-more@example.net", &[]).await.is_err(), "the sign-in form's twenty are spent");

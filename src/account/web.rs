@@ -24,7 +24,7 @@ use crate::account::claims::{
     self, By, ClaimKind, DecideError, Decision, DocumentKind, NewClaim, Papers, Resend, SubmitError, Upload,
 };
 use crate::account::deletion::{self, DeleteError};
-use crate::account::guard::Refused;
+use crate::account::guard::{Capped, Refused};
 use crate::account::handoff;
 use crate::account::mcp;
 use crate::account::notice::Notice;
@@ -311,8 +311,10 @@ pub fn router(state: AppState, pages: topcoat::router::Router) -> Router {
             async move { render_page(&pages, &state, request).await }
         })
         .layer(DefaultBodyLimit::max(64 * 1024))
-        // The phone hand-off's pages tell no referrer (the server design,
-        // D22): the link's token must never travel in one.
+        // The phone hand-off's pages tell where a visitor comes from by the
+        // site's name alone (the server design, D22): the link's token must
+        // never travel in a referrer, and a form post must still name its
+        // origin, which `same_origin` asks for.
         .layer(axum::middleware::from_fn(|request: axum::extract::Request, next: axum::middleware::Next| async move {
             let handoff = request.uri().path().starts_with("/handoff");
             // The token and account answers outside /api carry the same:
@@ -331,7 +333,7 @@ pub fn router(state: AppState, pages: topcoat::router::Router) -> Router {
             let mut response = next.run(request).await;
             if handoff {
                 let headers = response.headers_mut();
-                headers.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+                headers.insert(header::REFERRER_POLICY, HeaderValue::from_static("strict-origin"));
                 headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
                 headers.insert("x-robots-tag", HeaderValue::from_static("noindex"));
             }
@@ -821,21 +823,13 @@ async fn download(
         && let Some(store) = downloads::store_for(platform)
         && store.link(&state.config.stores).live
     {
-        // A phone's explicit file ask is answered from the manifest when the
-        // file exists (the Android APK beside Google Play). An explicit APK
-        // ask never becomes a store click; anything else on a live store goes
-        // to the store without waiting for `latest.json`.
-        if phone && installer_asked {
-            if let Some(release) = state.downloads.latest().await
-                && let Some(file) = asked_file(&release, platform, &query)
-            {
-                return hand_out(&state, &method, &headers, &release.version, file).await;
-            }
-            let asks_apk = platform == Platform::Android
-                && present(query.kind.as_ref()).and_then(Kind::from_name) == Some(Kind::Apk);
-            if asks_apk {
-                return found(&format!("/download#{}", platform.slug()));
-            }
+        // A phone's live store has the app, and no file is handed out beside
+        // it. An explicit APK ask never becomes a store click: it goes to the
+        // card, which has the store's badge.
+        let asks_apk =
+            platform == Platform::Android && present(query.kind.as_ref()).and_then(Kind::from_name) == Some(Kind::Apk);
+        if asks_apk {
+            return found(&format!("/download#{}", platform.slug()));
         }
         // A store redirect never waits for `latest.json`. Count it under
         // the version already in memory; before one is known the version
@@ -1081,7 +1075,7 @@ async fn unbound_alert(state: AppState) {
     let text = "Cloudflare Turnstile answered a sign-in form's check without the hostname or the action. \
                 The web form lets such answers through, as before these fields were checked, so web sign-in \
                 goes on; the apps' checks are refused until the fields are back.\n\n\
-                This is mailed at most once an hour. See docs/accounts.md, \"The app check and the testing cap\".";
+                This is mailed at most once an hour. See docs/accounts.md, \"The app check and the caps\".";
     app_sign_in::mail_staff(&state, subject, text).await;
 }
 
@@ -1118,33 +1112,44 @@ async fn email_start(State(state): State<AppState>, headers: HeaderMap, Form(for
             state.sign_in_guard.forgive(&counted);
             return see_other(link("/login", Some(Notice::CodeTooMany), &[("next", &next), ("email", &email)]));
         }
-        // The limit for addresses without an account: nothing is mailed,
-        // and the answer is the one a mailed code gets, so the page tells
-        // nothing about which addresses have an account.
+        // An address without an account, while the unused codes are at
+        // their limit: nothing is mailed. The post counts against its
+        // network all the same, as one for an address with an account does.
         Err(CodeError::Busy) => {
-            state.sign_in_guard.forgive(&counted);
+            app_sign_in::note_capped(&state, Capped::Web);
             None
         }
         Err(error) => return internal(anyhow::anyhow!(error)),
     };
-    match issued {
+    let full = issued.as_ref().is_none_or(|issued| issued.full);
+    match issued.map(|issued| (issued.id, issued.code)) {
         // A test account with a fixed code: its holder has the code
         // already. Logs carry no address (docs/deploy.md#logs).
-        Some(IssuedCode::Fixed) => {
+        Some((_, IssuedCode::Fixed)) => {
             tracing::info!("a code was asked for a test account with a fixed code: nothing is mailed");
         }
-        Some(IssuedCode::Mail(code)) => {
+        Some((id, IssuedCode::Mail(code))) => {
             if let Err(error) = state.mailer.send_sign_in_code(&email, &code).await {
-                return internal(error);
+                accounts::take_back(&state.db, id).await;
+                // At the limit no mail is tried for an address without an
+                // account, so an error would tell that this one has one.
+                if !full {
+                    return internal(error);
+                }
+                tracing::error!(error = ?error, "web sign-in: a code could not be mailed, at the limit on unused codes");
             }
         }
         None => {}
     }
-    see_other(link(
-        "/login/verify",
-        Some(Notice::CodeSent),
-        &[("email", &email), ("next", &next), ("expires", &expires)],
-    ))
+    // While that limit is reached everybody reads the same page, and it
+    // promises a mail only to someone who has an account, with no expiry to
+    // count down to. So a new address is not told to wait for a mail, and the
+    // page tells nothing about which addresses have an account.
+    see_other(if full {
+        link("/login/verify", Some(Notice::CodeForAccounts), &[("email", &email), ("next", &next)])
+    } else {
+        link("/login/verify", Some(Notice::CodeSent), &[("email", &email), ("next", &next), ("expires", &expires)])
+    })
 }
 
 #[derive(Deserialize)]

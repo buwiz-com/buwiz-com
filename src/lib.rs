@@ -76,6 +76,8 @@ pub async fn run() -> anyhow::Result<()> {
     // for later instead of ending the process.
     let pokes = pokes();
     let config = Config::from_env()?;
+    // Which service carries the mails; its keys read `[redacted]`.
+    tracing::info!(mail = ?config.mail, "mail service");
     let db = PgPoolOptions::new()
         .max_connections(10)
         .connect(&config.database_url)

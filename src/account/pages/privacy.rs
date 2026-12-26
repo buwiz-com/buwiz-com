@@ -28,7 +28,7 @@ pub async fn privacy_page(cx: &Cx) -> Result<impl View> {
             <section class="section policy-page">
                 <article class="policy">
                     <h1>"Privacy Policy for Buwiz Forms"</h1>
-                    <p class="policy-updated"><strong>"Last updated:"</strong>" December 23, 2026"</p>
+                    <p class="policy-updated"><strong>"Last updated:"</strong>" December 26, 2026"</p>
                     <p>"This policy covers Buwiz Forms for macOS, Windows, Linux, iPhone, iPad and Android, version 1.0.0 and later, published by Goldcoders Corp. It says what the app stores, what it sends, and to whom."</p>
                     <p>"Three things it describes are in the app from version 1.0.2, and not in versions 1.0.0 and 1.0.1: syncing profile details with your account, sharing a TIN, and sending papers to verify a TIN. The Buwiz address of a TIN, and Mail, the page that shows the BIR's letters sent there (section 4), are in the app from version 1.0.3."</p>
 
@@ -241,7 +241,7 @@ pub async fn privacy_page(cx: &Cx) -> Result<impl View> {
                         </li>
                         <li>
                             <strong>"Everything that goes to the BIR travels through connections your device opens."</strong>
-                            " The app connects only to the BIR servers named on our signed list and passes the bytes along without reading them, so the BIR sees your own network address, not ours. First the sending service asks the BIR's server where to upload; that request contains the first nine digits of the TIN and the form number, and uses HTTPS, falling back to plain HTTP if the BIR's server does not answer over HTTPS (those digits then cross your own network unencrypted). The upload itself is encrypted between our sending service and the BIR. The file's name contains the TIN and the confirmation email address, as the BIR requires. The BIR then emails its confirmation to that address."
+                            " The app connects only to the BIR servers named on our signed list and passes the bytes along without reading them, so the BIR sees your own network address, not ours. First the sending service asks the BIR's server where to upload; that request contains the first nine digits of the TIN and the form number, and goes over HTTPS only. The upload itself is encrypted between our sending service and the BIR. The file's name contains the TIN and the confirmation email address, as the BIR requires. The BIR then emails its confirmation to that address."
                         </li>
                         <li>
                             <strong>"Our server gives the app a signed receipt."</strong>
@@ -306,7 +306,7 @@ pub async fn privacy_page(cx: &Cx) -> Result<impl View> {
                         <code>"r***@example.com"</code>
                         ". A confirmed new or changed address takes effect 24 hours after confirmation; until then the address already in force, if any, still receives copies. Turning the copy off is immediate, though one send already under way may still arrive once. While an address is in force, each new BIR confirmation is sent to it, at most once, through the same email sender used for sign-in codes, with the BIR's message attached as an email message; if the sender cannot take it for about a day, no copy is sent and our staff are told, by ids only. Confirmations received while the copy is off or still waiting for its first address are not copied later. Confirming a new address mails a notice naming only its hint to the account's own email address and to the copy address already in force, if any."
                     </p>
-                    <p>"The record of the code we sent to a copy address holds the address in clear and the code in scrambled form, including after confirmation, until that record is deleted about 30 days after it was made. The address a copy went to is kept, sealed, with that confirmation until the confirmation is deleted, also after the copy is turned off. Resend, which sends our mails (section 6), keeps its own log of them for its own retention period. A practice account cannot turn on the copy, and there is no copy of the letters of our test TINs."</p>
+                    <p>"The record of the code we sent to a copy address holds the address in clear and the code in scrambled form, including after confirmation, until that record is deleted about 30 days after it was made. The address a copy went to is kept, sealed, with that confirmation until the confirmation is deleted, also after the copy is turned off. Section 6 says what Amazon, which sends our mails, keeps of them. A practice account cannot turn on the copy, and there is no copy of the letters of our test TINs."</p>
 
                     <h2>"5. Receipt tracking for another mailbox (optional)"</h2>
                     <p>
@@ -349,14 +349,14 @@ pub async fn privacy_page(cx: &Cx) -> Result<impl View> {
                                     <td>"The same data and the TIN documents while they are being processed, the return itself while the sending service has it open in memory, and server logs"</td>
                                 </tr>
                                 <tr>
-                                    <td>"Resend"</td>
-                                    <td>"Sends our account mails: the codes (sign-in, account deletion, PIN reset, confirmation copy), notices about your account (a new device, a repeated sign-in, a PIN reset, a changed copy address), and the optional confirmation copies"</td>
-                                    <td>"The email address and what the mail says: the code, or for a notice the device, the time or the hint of the new address; for a copy, the confirmed copy address and the BIR confirmation attached as an email message; in an alert to our own staff, only ids (of an account, a confirmation or a request). Resend keeps its own log of sent messages for its own retention period."</td>
+                                    <td>"Amazon Web Services, its mail service"</td>
+                                    <td>"Sends our account mails, from Singapore: the codes (sign-in, account deletion, PIN reset, confirmation copy), notices about your account (a new device, a repeated sign-in, a PIN reset, a changed copy address), and the optional confirmation copies"</td>
+                                    <td>"The email address and what the mail says: the code, or for a notice the device, the time or the hint of the new address; for a copy, the confirmed copy address and the BIR confirmation attached as an email message; in an alert to our own staff, only ids (of an account, a confirmation or a request). Before it sends a mail, Amazon checks whether the address can receive it; if not, the mail is not sent. Amazon can archive the mails it sends for us; we have not turned that on. An address that could not be reached, or whose owner reported a mail as spam, goes on our list there, so that no more mail is sent to it, and stays on it until we remove it; an address that could not be reached is also on a list of Amazon's own for up to 14 days. When a mail is not delivered or is reported as spam, Amazon also sends us a notice about it, with the address; we do not keep these notices. Resend, which sent these mails before, keeps its log of them for its own retention period."</td>
                                 </tr>
                             </tbody>
                         </table>
                     </div>
-                    <p>"Some of our code mails ask your mail program to load a font from Google and our logo from our own site. A mail program that does so shows both of them your IP address. The logo has the same address for everyone."</p>
+                    <p>"Some of our code mails ask your mail program to load our logo from our own site, and nothing else. A mail program that does so shows our site your IP address. The logo has the same address for everyone."</p>
                     <p>"If you turn on receipt tracking, your device connects directly to your own mail provider (section 5); our servers take no part in that."</p>
                     <p>"If you allow an AI agent to connect to your account on the account site, it can read your account's email address and id, the list of your devices and sign-ins, your TINs in masked form (only the last three digits and the branch code show), their registered names and review status, with the reason a request was sent back or rejected, and the records of the returns you sent, but not the full TIN, the email address the BIR confirms to, or the receipt. It cannot send a return, see your documents or read your letters. What it reads goes to the company that runs the agent, under that company's own terms. You can end the connection on the account site."</p>
                     <p>"The BIR receives the return you send, its file name (with the TIN and the confirmation email address), the short request before it that section 3 describes, and your IP address. We do not sell personal data, and we do not share it for advertising."</p>
@@ -403,7 +403,8 @@ pub async fn privacy_page(cx: &Cx) -> Result<impl View> {
                         <li>"the records of whether the BIR's servers could be reached (section 1), which hold scrambled codes instead of your account;"</li>
                         <li>"the mails you wrote to support, with your address, and our answers (section 12);"</li>
                         <li>"our server's logs, which carry ids only, for their 30 days;"</li>
-                        <li>"the history our database provider keeps for restoring the database (section 3) and our email provider's log of the mails we sent you, for their own limited time."</li>
+                        <li>"the history our database provider keeps for restoring the database (section 3), for its own limited time;"</li>
+                        <li>"what the companies that sent our mails keep of them (section 6)."</li>
                     </ul>
                     <p>"The history and the records of sharing have no end date: we keep them so that we can show who did what."</p>
                     <p><strong>"When deletion is refused:"</strong></p>

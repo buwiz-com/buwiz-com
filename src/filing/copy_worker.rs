@@ -12,10 +12,18 @@
 //! 23 hours after its first attempt a copy still unsent stops and raises
 //! a staff alert with ids only, once: the alert goes out only when the
 //! give-up's `UPDATE` changed the row.
+//!
+//! Amazon SES knows no such key ([`Mailer::drops_second_tries`]). There a
+//! copy is marked sent before it goes, and only a clear no puts it back in
+//! the queue. Without a clear answer it counts as sent, and staff are told,
+//! by ids only.
+//!
+//! [`Mailer::drops_second_tries`]: crate::account::mail::Mailer::drops_second_tries
 
 use sqlx::PgPool;
 use uuid::Uuid;
 
+use crate::account::mail::CopySent;
 use crate::base::crypto;
 use crate::base::state::AppState;
 use crate::filing::{confirmations, copy, tin_mail};
@@ -232,9 +240,19 @@ async fn raw_mail(state: &AppState, confirmation_id: Uuid, claim_id: Uuid) -> an
 }
 
 /// Marks the copy sent — only when it still is unsent, so a second
-/// worker's mark changes nothing.
-async fn mark_sent(db: &PgPool, confirmation_id: Uuid) -> sqlx::Result<()> {
-    sqlx::query("UPDATE tin_copy_sends SET sent_at = now() WHERE confirmation_id = $1 AND sent_at IS NULL")
+/// worker's mark changes nothing. Whether this call marked it.
+async fn mark_sent(db: &PgPool, confirmation_id: Uuid) -> sqlx::Result<bool> {
+    let marked =
+        sqlx::query("UPDATE tin_copy_sends SET sent_at = now() WHERE confirmation_id = $1 AND sent_at IS NULL")
+            .bind(confirmation_id)
+            .execute(db)
+            .await?;
+    Ok(marked.rows_affected() > 0)
+}
+
+/// Takes back the mark of a copy that did not go: it is in the queue again.
+async fn mark_unsent(db: &PgPool, confirmation_id: Uuid) -> sqlx::Result<()> {
+    sqlx::query("UPDATE tin_copy_sends SET sent_at = NULL WHERE confirmation_id = $1")
         .bind(confirmation_id)
         .execute(db)
         .await?;
@@ -296,7 +314,8 @@ pub async fn send_waiting(state: &AppState, limit: i64, only: Option<Uuid>, leas
 }
 
 /// One copy: the re-checks under the lease, the attempt pinned and
-/// counted, the send, the mark.
+/// counted, the send, the mark. A mail service that would not know a second
+/// try gets the copy marked first: whoever sets the mark sends it, once.
 async fn send_one(state: &AppState, claimed: &Claimed, lease_secs: f64) -> anyhow::Result<()> {
     if !still_on(state, claimed).await? {
         drop_copy(&state.db, claimed, claimed.claimed_until).await?;
@@ -310,9 +329,41 @@ async fn send_one(state: &AppState, claimed: &Claimed, lease_secs: f64) -> anyho
         drop_copy(&state.db, claimed, stamp).await?;
         return Ok(());
     };
-    state.mailer.send_confirmation_copy(&recipient, &mail, &claimed.confirmation_id.to_string()).await?;
-    mark_sent(&state.db, claimed.confirmation_id).await?;
+    let id = claimed.confirmation_id;
+    let once = !state.mailer.drops_second_tries();
+    if once && !mark_sent(&state.db, id).await? {
+        return Ok(());
+    }
+    match state.mailer.send_confirmation_copy(&recipient, &mail, &id.to_string()).await {
+        Ok(CopySent::Taken) => {
+            mark_sent(&state.db, id).await?;
+        }
+        Ok(CopySent::Unclear) => {
+            let text = format!(
+                "The mail service gave no clear answer when it was handed a copy of a BIR confirmation. The copy \
+                 counts as sent and is not sent again: a second try could mail it twice.\n\n\
+                 confirmation: {id}\nclaim: {}\naccount: {}\n\nThe confirmation itself is stored as always.\n\nBuwiz",
+                claimed.claim_id, claimed.account_id
+            );
+            tell_staff(state, "A BIR confirmation copy may not have arrived", &text).await;
+        }
+        Err(error) => {
+            if once {
+                mark_unsent(&state.db, id).await?;
+            }
+            return Err(error);
+        }
+    }
     Ok(())
+}
+
+/// Mails every staff address. A mail that fails is only logged.
+async fn tell_staff(state: &AppState, subject: &str, text: &str) {
+    for address in &state.config.admin_emails {
+        if let Err(error) = state.mailer.send_notice(address, subject, text).await {
+            tracing::error!(error = ?error, "tin-copy: the staff alert itself failed");
+        }
+    }
 }
 
 /// Unsent copies whose copy is off or whose row ended, no longer under a
@@ -370,17 +421,12 @@ async fn give_up_on_expired(state: &AppState) -> anyhow::Result<()> {
         }
         copy::audit(&mut tx, claim_id, account_id, "gave_up").await?;
         tx.commit().await?;
-        for address in &state.config.admin_emails {
-            let subject = "A BIR confirmation copy could not be sent";
-            let text = format!(
-                "A copy of a BIR confirmation was still unsent after the mail service stopped knowing its key.\n\n\
-                 confirmation: {confirmation_id}\nclaim: {claim_id}\naccount: {account_id}\n\n\
-                 No copy was sent for it. Decide whether to mail it by hand.\n\nBuwiz"
-            );
-            if let Err(error) = state.mailer.send_notice(address, subject, &text).await {
-                tracing::error!(error = ?error, "tin-copy: the give-up alert itself failed");
-            }
-        }
+        let text = format!(
+            "A copy of a BIR confirmation was still unsent 23 hours after its first try, and is not tried again.\n\n\
+             confirmation: {confirmation_id}\nclaim: {claim_id}\naccount: {account_id}\n\n\
+             No copy was sent for it. Decide whether to mail it by hand.\n\nBuwiz"
+        );
+        tell_staff(state, "A BIR confirmation copy could not be sent", &text).await;
     }
     Ok(())
 }

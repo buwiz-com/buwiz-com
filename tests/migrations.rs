@@ -3702,6 +3702,12 @@ async fn migration_39_up_and_down(db: PgPool) {
     assert!(refused.to_string().contains("refusing to roll back"), "{refused}");
     tx.rollback().await.unwrap();
     exec(&db, "UPDATE saved_returns SET handed_over = false").await;
+    fails_with(&db, "INSERT INTO grant_audit (action) VALUES ('other')", "grant_audit_action_check").await;
+    exec(&db, "INSERT INTO grant_audit (action) VALUES ('return_given')").await;
+    let mut tx = db.begin().await.unwrap();
+    assert!(sqlx::raw_sql(down).execute(&mut *tx).await.is_err(), "the record of who gave a return is kept");
+    tx.rollback().await.unwrap();
+    exec(&db, "DELETE FROM grant_audit").await;
 
     let mut tx = db.begin().await.unwrap();
     sqlx::raw_sql(down).execute(&mut *tx).await.unwrap();

@@ -884,8 +884,7 @@ it hands the owner the whole return, once it went to the BIR:
 ```json
 PUT /api/filings/{id}/return
 
-{"form": "1701Qv2018", "period": "2026Q1",
- "content": {"record": { … }, "filed": {"submitted_payload": "…", … }, "form": { … }}}
+{"content": {"record": { … }, "filed": {"submitted_payload": "…"}, "form": { … }}}
 ```
 
 - `id` is the filing's in [section 5.5](#55-the-filing-record). The answer is
@@ -898,13 +897,22 @@ PUT /api/filings/{id}/return
   it there only as far as the owner shows returns; its own copy is its own
   affair.
 - `content` is as in a save. `filed.submitted_payload` must be the very file
-  that was sent, and `form` and `period` the filing's:
-  `409 not_what_was_sent` otherwise. `409 not_filed` for a filing that is
+  that was sent (`409 not_what_was_sent`). The server sets the form, the
+  period and `filed.submission_filename` from the send and drops every other
+  field of `filed`: the times are the filing's.
+- **`form` and `record` are the filing account's word.** The server cannot
+  hold them against the file. The owner's app fills the boxes of a
+  `handed_over` return from `submitted_payload`, takes from `form` only what
+  the file does not hold, and says so when the two differ.
+- The owner may have a draft of the same return: both stay, and the owner's app
+  looks for that itself, by form and period.
+- `409 not_filed` for a filing that is
   neither `filed` nor `confirmed`.
 - It lands only while the **owner** keeps returns online:
-  `403 owner_returns_off` otherwise, and the owner has the filing record alone.
-  What the filing account chose for its own returns does not matter.
-  `409 owner_storage_full` when the owner has no room for it.
+  `403 owner_takes_none` otherwise, and the owner has the filing record alone.
+  It is the same answer when the owner has no room for it. What the filing
+  account chose for its own returns does not matter.
+- Each hand-over is in the share's record (`return_given`).
 - `404` for a filing that this account did not send, that is not for another
   owner, or whose share ended or no longer lets it file.
 

@@ -773,7 +773,9 @@ GET /api/filings?since=<next of the last read>
 - The owner reads all of an active TIN's filings. An account the TIN is shared
   with, to view or to file, reads what it sent itself; with
   `FILING_RECORD_FIRMS=on` all of them. When the share ends it reads none.
-  Read without `since` when a TIN is added or a share begins.
+  Read without `since` when a TIN is added or a share begins. The filings of
+  a TIN that left the owner's account are kept unseen until the account is
+  deleted, and count again when the TIN is added again.
 
 `GET /api/tax-profiles/{id}/filings?form=1701Qv2018&period=2026Q1`, with the
 `form` and `period` of a ticket request, answers `{"filings":[…]}` with

@@ -548,6 +548,26 @@ async fn a_send_that_broke_off_is_freed_by_the_person(db: PgPool) {
     assert_eq!(given(&site, &phone, quarter(Some(false))).await.1, Value::Null);
 }
 
+/// A TIN taken off the account hides its record; added again, it counts.
+#[sqlx::test(migrations = "./migrations")]
+async fn the_record_of_a_removed_tin_waits_unseen(db: PgPool) {
+    let site = site(&db, FilingRecord::Warn);
+    let (account, claim, laptop, _) = ana(&site).await;
+    let (jti, _) = given(&site, &laptop, quarter(Some(false))).await;
+    sent(&db, jti).await;
+    let count = async || read(&site, &laptop, "/api/filings").await.1["filings"].as_array().unwrap().len();
+    assert_eq!(count().await, 1);
+    sqlx::query("UPDATE tin_claims SET status = 'removed', removed_at = now(), verified_by = 'staff' WHERE id = $1")
+        .bind(claim)
+        .execute(&db)
+        .await
+        .unwrap();
+    assert_eq!((count().await, rows(&db).await), (0, 1), "kept, not shown");
+    add_claim(&db, account, ROOT, "approved").await;
+    assert_eq!(count().await, 1);
+    assert_eq!(given(&site, &laptop, quarter(Some(false))).await.1["code"], "already_filed");
+}
+
 /// A firm that sees the owner's filings still answers for its own alone.
 #[sqlx::test(migrations = "./migrations")]
 async fn a_firm_never_frees_the_owners_send(db: PgPool) {

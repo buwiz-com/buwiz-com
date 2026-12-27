@@ -14,6 +14,7 @@ pub mod devices;
 pub mod envelope;
 pub mod filings;
 pub mod gate;
+pub mod hand_over;
 pub mod jws;
 pub mod link;
 pub mod mail_box;

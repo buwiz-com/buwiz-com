@@ -148,9 +148,10 @@ holds the key, so that a new device needs only your sign-in; it opens a return o
 account you chose to show it to. Beside it, not sealed, we keep the TIN, the form, the period, whether it is a draft,
 queued or filed, its size and the times. We keep a return until you delete it, there is no other end date. A deleted
 return's content is gone from our server at once, and a mark that it was deleted stays for 90 days, so that your other
-devices learn of it. When you turn this off, the app asks whether to delete what is stored. Returns of a TIN that you
-remove from your account are deleted 30 days later, unless you add the TIN again before that; all of them are deleted
-at once with your account.
+devices learn of it. When you turn this off, the app asks whether to delete what is stored, and our server takes no
+more returns from any of your devices until you turn it on again. Returns of a TIN that you remove from your account
+are deleted 30 days later, unless you add the TIN again before that; all of them are deleted at once with your
+account.
 
 **Sharing a TIN.** Sharing happens only when one account asks to file for a TIN and its owner approves, or when an
 owner invites another account, where the app or the website offers invitations. There is no public list of users, and

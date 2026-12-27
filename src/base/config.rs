@@ -213,6 +213,8 @@ impl std::fmt::Debug for Config {
             .field("tin_push_secret", &self.tin_push_secret.as_ref().map(|_| Redacted))
             .field("tin_mail", &self.tin_mail)
             .field("tin_test_sender", &self.tin_test_sender.as_ref().map(|_| Redacted))
+            .field("filing_record", &self.filing_record)
+            .field("filing_record_firms", &self.filing_record_firms)
             .finish()
     }
 }

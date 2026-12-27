@@ -108,7 +108,7 @@ jobs:
       # The client alone: the app's whole repository is over 1 GB.
       - uses: actions/checkout@v4
         with:
-          repository: eBIRForms/eBIRForms
+          repository: BuwizForms/BuwizForms
           ref: a4a0de72ec3fd457cf20520c67bea89d9d8a258b
           sparse-checkout: crates/bir-submit
           path: e2e-mail/client

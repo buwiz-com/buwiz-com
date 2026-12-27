@@ -1298,6 +1298,87 @@ pub async fn add_test_tin(
     Ok(Notice::TestTinAdded)
 }
 
+/// The names a staff member gives a claim, and why.
+pub struct NameEdit<'a> {
+    pub registered_name: &'a str,
+    /// Blank for none.
+    pub trade_name: &'a str,
+    pub reason: &'a str,
+}
+
+/// Names as the history shows them, in one line.
+fn names_line(registered_name: &str, trade_name: Option<&str>) -> String {
+    match trade_name {
+        Some(trade) => format!("{registered_name} (trade name {trade})"),
+        None => registered_name.to_owned(),
+    }
+}
+
+/// Staff correct the names on a claim that waits, was sent back or is
+/// active. It decides nothing: a waiting claim still waits. Admins may, and
+/// the Support members an Admin allowed ([`Power::EditName`]), but not on
+/// their own claim. The names before and after stay in `account_audit`.
+pub async fn edit_name(
+    db: &PgPool,
+    config: &Config,
+    claim_id: Uuid,
+    actor: &Account,
+    edit: &NameEdit<'_>,
+) -> Result<Notice, DecideError> {
+    let reason = crate::account::admin::required_reason(edit.reason)?;
+    let (registered_name, trade_name) =
+        check_names(edit.registered_name, edit.trade_name).map_err(DecideError::Refused)?;
+    let mut tx = db.begin().await?;
+    let Some(claim) = lock_claim(&mut tx, claim_id).await? else {
+        return Err(DecideError::Refused(Notice::ClaimMissing));
+    };
+    if !roles::may(&mut tx, config, actor.id, Power::EditName).await? {
+        return Err(DecideError::Refused(Notice::AdminOnly));
+    }
+    if claim.account_id == actor.id && roles::recheck(&mut tx, config, actor.id).await? != Some(Role::Admin) {
+        return Err(DecideError::Refused(Notice::OwnClaim));
+    }
+    if !NAME_EDITABLE.contains(&claim.status.as_str()) {
+        return Err(DecideError::Refused(Notice::NameNotEditable));
+    }
+    let (old_name, old_trade): (String, Option<String>) =
+        sqlx::query_as("SELECT registered_name, trade_name FROM tin_claims WHERE id = $1")
+            .bind(claim_id)
+            .fetch_one(&mut *tx)
+            .await?;
+    if registered_name == old_name && trade_name == old_trade {
+        return Err(DecideError::Refused(Notice::NameUnchanged));
+    }
+    sqlx::query("UPDATE tin_claims SET registered_name = $2, trade_name = $3 WHERE id = $1")
+        .bind(claim_id)
+        .bind(&registered_name)
+        .bind(&trade_name)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query(
+        "INSERT INTO account_audit
+             (account_id, action, old_value, new_value, tin_masked, actor_id, actor_email, source, reason)
+         VALUES ($1, 'name_edited', $2, $3, $4, $5, $6, 'web', $7)",
+    )
+    .bind(claim.account_id)
+    .bind(names_line(&old_name, old_trade.as_deref()))
+    .bind(names_line(&registered_name, trade_name.as_deref()))
+    .bind(&claim.tin_masked)
+    .bind(actor.id)
+    .bind(&actor.email)
+    .bind(&reason)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    // No name in the log.
+    tracing::info!(%claim_id, actor = %actor.id, "claim name corrected by staff");
+    Ok(Notice::NameEdited)
+}
+
+/// Statuses in which staff may correct a claim's names. While a TIN is not
+/// verified its owner changes them.
+pub const NAME_EDITABLE: &[&str] = &["pending", "needs_fix", "approved"];
+
 /// The claimant gives up a claim that is still open.
 pub async fn withdraw(db: &PgPool, store: &DocumentStore, claim_id: Uuid, account_id: Uuid) -> sqlx::Result<bool> {
     let mut tx = db.begin().await?;

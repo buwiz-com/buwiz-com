@@ -175,6 +175,7 @@ const MATRIX: &[&str] = &[
     "/staff/claims",
     "/staff/claims/{claim_id}",
     "/staff/claims/{claim_id}/decision",
+    "/staff/claims/{claim_id}/name",
     "/staff/claims/{claim_id}/delete",
     "/staff/claims/{claim_id}/revoke",
     "/staff/claims/{claim_id}/activate",
@@ -188,6 +189,7 @@ const MATRIX: &[&str] = &[
     "/staff/users/{account_id}/apps/{grant_id}/sign-out",
     "/staff/users/{account_id}/devices/{device_id}/sign-out",
     "/staff/users/{account_id}/role",
+    "/staff/users/{account_id}/edit-names",
     "/staff/users/{account_id}/ban",
     "/staff/users/{account_id}/unban",
     "/staff/users/{account_id}/test",
@@ -325,6 +327,14 @@ async fn roles_on_the_account_decide_staff_powers(db: PgPool) {
         .await;
         assert_eq!(!claim_exists(&site.db, t.unverified).await, who.may(true), "{who:?}");
 
+        // Edit a name: Admins, and Support only with an Admin's leave
+        // (tests/edit_name.rs).
+        let claim_page = format!("/staff/claims/{}", t.active);
+        let path = format!("{claim_page}/name");
+        let done = format!("{claim_page}?notice=name_edited");
+        let form = "registered_name=Juan+Santos&reason=Typo";
+        expect_post(site, (who, &cookie), &path, form, true, &claim_page, &done).await;
+
         // End an ownership: Admins only.
         let claim_page = format!("/staff/claims/{}", t.active);
         let path = format!("{claim_page}/revoke");
@@ -409,6 +419,11 @@ async fn roles_on_the_account_decide_staff_powers(db: PgPool) {
         let done = format!("{user}?notice=role_changed");
         expect_post(site, (who, &cookie), &path, "role=support&reason=Joins+the+team", true, &user, &done).await;
         assert_eq!(stored_role(&site.db, t.account).await.is_some(), who.may(true), "{who:?}");
+
+        // Let a Support member edit names: Admins only.
+        let path = format!("{user}/edit-names");
+        let done = format!("{user}?notice=edit_names_on");
+        expect_post(site, (who, &cookie), &path, "allowed=on&reason=Trained", true, &user, &done).await;
 
         // One app: Support and Admins.
         let path = format!("{user}/apps/{}/sign-out", t.grant);

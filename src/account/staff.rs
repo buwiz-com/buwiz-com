@@ -357,7 +357,7 @@ pub struct Activity {
     /// `claim` (a `claim_audit` line) or `account` (an `account_audit` one).
     pub kind: String,
     pub action: String,
-    /// The masked TIN of a claim line.
+    /// The masked TIN of a claim line, or of a name staff corrected.
     pub tin_masked: Option<String>,
     pub old_value: Option<String>,
     pub new_value: Option<String>,
@@ -402,7 +402,7 @@ pub async fn recent_activity(db: &PgPool, limit: i64) -> sqlx::Result<Vec<Activi
                  OR l.source = 'app'
               ORDER BY l.created_at DESC LIMIT $1)
              UNION ALL
-             (SELECT 'account', l.action, NULL, l.old_value, l.new_value, l.account_id, l.actor_email, l.source,
+             (SELECT 'account', l.action, l.tin_masked, l.old_value, l.new_value, l.account_id, l.actor_email, l.source,
                      l.created_at
               FROM account_audit l
               WHERE l.action <> 'deleted' AND l.source IN ('web', 'seed')
@@ -520,6 +520,8 @@ pub struct UserRow {
     /// The stored staff role (`admin`, `support`); see [`crate::account::roles`]
     /// for the role that counts.
     pub role: Option<String>,
+    /// An Admin let this Support member correct names.
+    pub may_edit_names: bool,
     pub test_account: bool,
     pub banned_at: Option<OffsetDateTime>,
     pub ban_reason: Option<String>,
@@ -535,7 +537,7 @@ const USER_COLUMNS: &str = "a.id, a.email, a.created_at,
          (SELECT max(t.created_at) FROM oauth_access_tokens t JOIN oauth_grants g ON g.id = t.grant_id
           WHERE g.account_id = a.id)
      ) AS last_active,
-     a.role, a.test_account, a.banned_at, a.ban_reason,
+     a.role, a.may_edit_names, a.test_account, a.banned_at, a.ban_reason,
      (SELECT b.email FROM accounts b WHERE b.id = a.banned_by) AS banned_by_email,
      a.fixed_code_set_at,
      (SELECT f.email FROM accounts f WHERE f.id = a.fixed_code_set_by) AS fixed_code_set_by_email";
@@ -643,6 +645,8 @@ pub async fn audit(db: &PgPool, account_id: Uuid) -> sqlx::Result<Vec<AuditRow>>
 #[derive(Clone, Debug, sqlx::FromRow)]
 pub struct AccountAuditRow {
     pub action: String,
+    /// The TIN whose name was corrected (`name_edited`).
+    pub tin_masked: Option<String>,
     pub old_value: Option<String>,
     pub new_value: Option<String>,
     pub actor_id: Uuid,
@@ -656,7 +660,7 @@ pub struct AccountAuditRow {
 /// The account's own audit lines, newest first.
 pub async fn account_audit(db: &PgPool, account_id: Uuid) -> sqlx::Result<Vec<AccountAuditRow>> {
     sqlx::query_as(
-        "SELECT action, old_value, new_value, actor_id, actor_email, source, reason, created_at
+        "SELECT action, tin_masked, old_value, new_value, actor_id, actor_email, source, reason, created_at
          FROM account_audit WHERE account_id = $1 ORDER BY created_at DESC LIMIT 40",
     )
     .bind(account_id)

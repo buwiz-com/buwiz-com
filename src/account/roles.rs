@@ -72,6 +72,9 @@ pub enum Power {
     /// Confirm a TIN activated automatically, once its papers look right
     /// (one's own or a paused one only as an Admin).
     ConfirmAuto,
+    /// Correct the names on a claim. Admins, and the Support members an
+    /// Admin allowed (`accounts.may_edit_names`).
+    EditName,
     DeleteClaim,
     EndOwnership,
     ActivateWithoutPapers,
@@ -97,11 +100,13 @@ pub struct Staff {
     pub role: Role,
     /// An Admin through `ADMIN_EMAILS`.
     pub from_server: bool,
+    /// An Admin let this account correct names (`accounts.may_edit_names`).
+    pub edits_names: bool,
 }
 
 impl Staff {
     pub fn can(&self, power: Power) -> bool {
-        self.role.can(power)
+        self.role.can(power) || (power == Power::EditName && self.edits_names)
     }
 }
 
@@ -202,14 +207,19 @@ pub fn effective(in_admin_emails: bool, role: Option<&str>, banned: bool) -> Opt
 
 /// The staff member behind a signed-in account, or `None` for everyone else.
 pub async fn staff(db: &PgPool, config: &Config, account: &Account) -> sqlx::Result<Option<Staff>> {
-    let row: Option<(String, Option<String>, bool)> =
-        sqlx::query_as("SELECT email, role, banned_at IS NOT NULL FROM accounts WHERE id = $1")
+    let row: Option<(String, Option<String>, bool, bool)> =
+        sqlx::query_as("SELECT email, role, banned_at IS NOT NULL, may_edit_names FROM accounts WHERE id = $1")
             .bind(account.id)
             .fetch_optional(db)
             .await?;
-    Ok(row
-        .and_then(|(email, role, banned)| of(config, &email, role.as_deref(), banned))
-        .map(|(role, from_server)| Staff { account: account.clone(), role, from_server }))
+    Ok(row.and_then(|(email, role, banned, edits_names)| {
+        of(config, &email, role.as_deref(), banned).map(|(role, from_server)| Staff {
+            account: account.clone(),
+            role,
+            from_server,
+            edits_names,
+        })
+    }))
 }
 
 /// The condition "this account (alias `account`) has signed in": it has a
@@ -298,7 +308,17 @@ pub async fn may(
     account_id: uuid::Uuid,
     power: Power,
 ) -> sqlx::Result<bool> {
-    Ok(recheck(tx, config, account_id).await?.is_some_and(|role| role.can(power)))
+    let Some(role) = recheck(tx, config, account_id).await? else {
+        return Ok(false);
+    };
+    if role.can(power) {
+        return Ok(true);
+    }
+    if power != Power::EditName {
+        return Ok(false);
+    }
+    // The row is share-locked by the recheck, so this is its last word.
+    sqlx::query_scalar("SELECT may_edit_names FROM accounts WHERE id = $1").bind(account_id).fetch_one(&mut **tx).await
 }
 
 /// Serialises every change to roles and bans (the staff pages and the seed
@@ -322,6 +342,7 @@ mod tests {
             SeeUsers,
             SignOut,
             ConfirmAuto,
+            EditName,
             DeleteClaim,
             EndOwnership,
             ActivateWithoutPapers,

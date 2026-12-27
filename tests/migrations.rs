@@ -3450,3 +3450,51 @@ async fn migration_33_up_and_down(db: PgPool) {
     MIGRATOR.run(&db).await.unwrap();
     assert_eq!(versions(&db).await, embedded());
 }
+
+/// The migrations of the release before staff could correct names: 1 to 33.
+fn release_before_34() -> Migrator {
+    Migrator {
+        migrations: Cow::Owned(MIGRATOR.iter().filter(|migration| migration.version <= 33).cloned().collect()),
+        ..Migrator::DEFAULT
+    }
+}
+
+/// Migration 34 (names staff correct): up lets nobody edit names yet and
+/// takes the new history lines; the down file refuses while one exists and
+/// restores the schema before exactly without.
+#[sqlx::test(migrations = false)]
+async fn migration_34_up_and_down(db: PgPool) {
+    const DOWN: &str = include_str!("../migrations/0034_edit_names.down.sql");
+    release_before_34().run(&db).await.unwrap();
+    let schema_before = schema(&db).await;
+    let ana = id(&db, "INSERT INTO accounts (email, role) VALUES ('ana@example.test', 'support') RETURNING id").await;
+    exec(&db, &account_line(ana, "signed_out", "web")).await;
+
+    MIGRATOR.run(&db).await.unwrap();
+    MIGRATOR.undo(&db, 34).await.unwrap();
+    assert_eq!(versions(&db).await, embedded_through(34));
+    let allowed: bool = sqlx::query_scalar("SELECT may_edit_names FROM accounts").fetch_one(&db).await.unwrap();
+    assert!(!allowed);
+    fails_with(&db, &account_line(ana, "name_erased", "web"), "account_audit_action_check").await;
+
+    for action in ["name_edited", "edit_names_on", "edit_names_off"] {
+        exec(&db, &account_line(ana, action, "web")).await;
+        let mut tx = db.begin().await.unwrap();
+        let refused = sqlx::raw_sql(DOWN).execute(&mut *tx).await.unwrap_err();
+        assert!(refused.to_string().contains("refusing to roll back"), "{action}: {refused}");
+        drop(tx);
+        assert_eq!(versions(&db).await, embedded_through(34), "{action}");
+        exec(&db, &format!("DELETE FROM account_audit WHERE action = '{action}'")).await;
+    }
+
+    let mut tx = db.begin().await.unwrap();
+    sqlx::raw_sql(DOWN).execute(&mut *tx).await.unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(versions(&db).await, embedded_through(33));
+    assert_eq!(schema(&db).await, schema_before, "the schema before 34 is restored exactly");
+    let kept: i64 = sqlx::query_scalar("SELECT count(*) FROM account_audit").fetch_one(&db).await.unwrap();
+    assert_eq!(kept, 1);
+    release_before_34().run(&db).await.unwrap();
+    MIGRATOR.run(&db).await.unwrap();
+    assert_eq!(versions(&db).await, embedded());
+}

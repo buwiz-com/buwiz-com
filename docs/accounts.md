@@ -74,6 +74,7 @@ reads the list.
 |---|---|---|
 | See the queue, claims, their files, and every account | ✓ | ✓ |
 | Approve, reject, send back | ✓ (not one's own claim; approving a TIN that was ever paused is an Admin's) | ✓ (one's own too) |
+| Edit the name on a claim | only if an Admin allowed it (not on one's own claim) | ✓ (one's own too) |
 | Confirm a TIN activated automatically | ✓ (not one's own, nor while it is paused) | ✓ (one's own too; lifting Buwiz's pause takes a reason) |
 | Sign an account out everywhere, or out of one app (never an Admin) | ✓ | ✓ |
 | Revoke an ownership, activate without papers, pause and resume (one's own TINs too) | – | ✓ |
@@ -465,6 +466,16 @@ An approved claim makes the TIN active. A TIN has at most one owner. People
 can prepare returns right away, but sending them waits for approval. A
 TIN that was ever paused, on any account, is approved only by an Admin:
 Support reads "An admin must decide this one" and the claim stays waiting.
+
+They can also **edit the name** on a claim that waits, was sent back or is
+active: the registered name and the trade name, with a reason. It is for a
+business name typed where the person's own belongs, or a typo. It decides
+nothing and mails nobody; the app shows the new name at its next sync. The
+account's history keeps the names before and after, who changed them and
+why; deleting the account takes the names out of those lines. Admins may
+always. An Admin lets a Support member do it with "May edit names" on that
+member's user page, and a change of role takes it away. While a TIN is not
+verified, its owner changes the name.
 
 The queue's tabs: Waiting, Sent back, Not verified, **Activated
 automatically** (with a count), Approved, Paused, Rejected, Removed.

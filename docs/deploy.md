@@ -2176,7 +2176,9 @@ working beside it, and does not start again on a database at 36.
 **Switching it on.** `FILING_RECORD` is off until set (`/buwiz/FILING_RECORD`,
 then a restart). At `warn` the start writes the earlier live sends down, and
 every ticket for a return that seems filed carries a warning. Set `refuse`
-only once the app that shows `already_filed` is out in every store. To go
+only once the app that shows `already_filed` is out in every store and lets the
+person say that a send which broke off never arrived: until then such a send,
+a firm's too, refuses the return. To go
 back a level, set the one below and restart: at `off` nothing is looked at.
 `FILING_RECORD_FIRMS=on` waits for the notice to the owners who share a TIN.
 
@@ -2184,8 +2186,8 @@ back a level, set the one below and restart: at `off` nothing is looked at.
 [migration 33](#migration-33-mail-boxes) (the version must then be 35) and
 put the previous binaries back. The record goes, the sends and letters it
 was made from stay: the next start at `warn` makes it again, but for whether
-the app said a return was an original and for sends of accounts deleted
-since.
+the app said a return was an original, for sends of accounts deleted since,
+and for a person's word that a send never arrived.
 
 ## Cloudflare rules for sign-in
 

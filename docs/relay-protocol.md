@@ -753,7 +753,7 @@ never on it. 120 calls in 10 minutes per sign-in, then `429 rate_limited`.
 ```json
 GET /api/filings?since=<next of the last read>
 
-{"filings": [{"id": "…", "tax_profile_id": "…", "form": "1701Q", "period": "2026Q1",
+{"filings": [{"id": "…", "ticket": "…", "tax_profile_id": "…", "form": "1701Q", "period": "2026Q1",
               "amended": false, "state": "filed", "by": "you",
               "until": null, "filed_at": 1777777777, "changed_at": 1777777777}],
  "next": "…", "more": false}
@@ -764,6 +764,9 @@ GET /api/filings?since=<next of the last read>
   the next read. A filing may come twice: keep the newest by `id`.
 - `form` is without its version, `period` as a ticket writes it, without the
   clock of 0605 and 2200S and without `V1` to `V99`.
+- `ticket` is the `jti` of the ticket it was sent with, for a filing of this
+  account's own; `null` for another account's, and where none is known. By it
+  the app finds its own return.
 - `amended` is `null` when not known. `by` is `you`, `owner` or
   `another_account`.
 - `state` is `being_filed`, `filed`, `confirmed` (the BIR's email arrived),
@@ -908,7 +911,8 @@ PUT /api/filings/{id}/return
 `GET /api/filings/to-hand-over?since=` lists the filings that wait for this,
 as `GET /api/filings` does: those of owners who keep returns online now. The
 app reads it from the start, without `since`, when it starts and after a send,
-and hands over those it still has. So a return filed before the owner turned
+and hands over those it still has, found by `ticket`. A dry run and a send of
+a test TIN are never among them: they are not on record. So a return filed before the owner turned
 returns on follows later, while the share lives. It has the limit of the
 filings; handing over counts as a save.
 

@@ -126,7 +126,10 @@ pub async fn list(
     let next = match last {
         Some(last) if more => last,
         // Never back behind where the reader already was.
-        last => last.or(since).map_or(settled, |at| at.min(settled)).max(since.unwrap_or(settled).min(settled)),
+        last => {
+            let reached = last.or(since).map_or(settled, |cursor| cursor.min(settled));
+            since.map_or(reached, |since| reached.max(since.min(settled)))
+        }
     };
     let items: Vec<Value> = filings.iter().map(|filing| filing.json(reader)).collect();
     Ok(no_store_json(json!({ "filings": items, "next": cursor_encode(next.0, next.1), "more": more })))

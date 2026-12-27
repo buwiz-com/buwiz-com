@@ -586,7 +586,7 @@ async fn a_test_account_is_mailed_nothing_and_its_fixed_code_works(db: PgPool) {
 
 /// Nothing is mailed to a test account with a fixed code, so it signs in
 /// while the codes to every address together are at their caps, and takes no
-/// place in one. Its own limit is 30 an hour.
+/// place in one. Its own limit is 100 an hour.
 #[sqlx::test(migrations = "./migrations")]
 async fn a_test_account_with_a_fixed_code_signs_in_while_the_caps_are_reached(db: PgPool) {
     let site = Site::with_mailbox(db);
@@ -604,16 +604,16 @@ async fn a_test_account_with_a_fixed_code_signs_in_while_the_caps_are_reached(db
     assert_eq!(resend(&site, &started).await.0, 200);
     assert_eq!(verify(&site, &started, "481516").await.0, 200);
 
-    // Three codes so far; the sixth and every one up to the thirtieth is
+    // Three codes so far; the sixth and every one up to the hundredth is
     // given, and works.
     let mut last = started;
-    for _ in 4..=30 {
+    for _ in 4..=100 {
         last = start(&site, REVIEWER).await;
     }
     let (status, answer, _) = start_with(&site, REVIEWER, json!({})).await;
     assert_eq!((status, answer["error"].as_str()), (429, Some("too_many_requests")));
     assert_eq!(verify(&site, &last, "481516").await.0, 200);
-    assert_eq!(count(&site.db, "SELECT count(*) FROM email_codes WHERE NOT mailed").await, 30);
+    assert_eq!(count(&site.db, "SELECT count(*) FROM email_codes WHERE NOT mailed").await, 100);
     assert_eq!(count(&site.db, "SELECT count(*) FROM email_codes WHERE mailed").await, 60, "no place taken");
     assert!(site.state.mailer.app_sign_in_mails().is_empty());
 }
@@ -2433,6 +2433,36 @@ async fn taking_back_waits_for_a_connection_at_most_three_seconds(db: PgPool) {
     assert_eq!(notices[0].subject, "In-app sign-in: a request could not be taken back");
     assert!(notices[0].text.contains("could be neither taken back nor ended"), "{}", notices[0].text);
     assert!(!notices[0].text.contains(ANA));
+}
+
+/// The limits per network hold for a test account with a fixed code as for
+/// everyone: starts, and tries at a code.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_networks_limits_hold_for_a_fixed_code(db: PgPool) {
+    let site = Site::with_config(db, |config| {
+        config.sign_in_limits.starts_per_network = 7;
+        config.sign_in_limits.verifies_per_network = 3;
+    });
+    reviewer(&site).await;
+    for n in 0..7 {
+        let (status, answer) = start_from_network(&site, REVIEWER, n, json!({})).await;
+        assert_eq!(status, 200, "{n}: {answer}");
+    }
+    let (status, answer) = start_from_network(&site, REVIEWER, 7, json!({})).await;
+    assert_eq!((status, answer["error"].as_str()), (429, Some("too_many_requests")), "{answer}");
+
+    // Another network still gets one; its fourth try at the code does not
+    // count as a try any more.
+    let (status, _, started) = start_at(&site, "198.51.100.4", REVIEWER, json!({})).await;
+    assert_eq!(status, 200);
+    let tried = async |code: &str| {
+        let body = json!({ "request_id": started.id, "secret": started.secret, "code": code });
+        post_json_at(&site, "198.51.100.4", "/auth/email/verify", &body).await.0
+    };
+    for _ in 0..3 {
+        assert_eq!(tried("000000").await, 400);
+    }
+    assert_eq!(tried("481516").await, 429);
 }
 
 /// The subject of the staff mail about many refusals by the network limits.

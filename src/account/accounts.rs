@@ -13,9 +13,10 @@ pub const CODE_TTL: Duration = Duration::minutes(10);
 pub(crate) const CODES_PER_HOUR: i64 = 5;
 /// Sign-in codes an hour for an account with a fixed code
 /// ([`roles::fixed_code_sql`]): several people sign in to it from their own
-/// devices, and nothing is mailed. Each code still takes [`CODE_ATTEMPTS`]
-/// tries, and the account sends no return.
-const FIXED_CODES_PER_HOUR: i64 = 30;
+/// devices, and nothing is mailed. Far above what they need, and still a
+/// bound on guessing the code from many networks at once: each one takes
+/// [`CODE_ATTEMPTS`] tries.
+const FIXED_CODES_PER_HOUR: i64 = 100;
 /// How many of the web's codes may stay unused ([`UNUSED`]), those to every
 /// address together, in an hour and in a day, before an address without an
 /// account gets no more. Whoever gets past the form's other checks

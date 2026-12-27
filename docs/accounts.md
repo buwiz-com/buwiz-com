@@ -239,7 +239,7 @@ Admin clears it.
 address asks for a code, the fixed code's hash is stored as the new code
 and nothing is mailed. The reviewer types it on the code page as anyone
 types theirs. The limits hold: Turnstile and the limit per network, ten
-minutes for a code, five wrong guesses. The address gets 30 codes an hour in
+minutes for a code, five wrong guesses. The address gets 100 codes an hour in
 place of five, because several reviewers may share it.
 The fixed code signs nobody in unless a code was asked for through the
 form first. Setting, changing or clearing it closes any code asked for
@@ -621,7 +621,7 @@ its hash). The same six digits typed into another device's request are a
 wrong try on that request's code; a web code typed in the app is wrong
 there, and an app code typed on the web's form is wrong there. The limits
 of [Who can be mailed a code](#who-can-be-mailed-a-code) count both
-together: five codes an hour per address (30 for a test account with a
+together: five codes an hour per address (100 for a test account with a
 fixed code). The totals are apart for requests
 without a Turnstile token ([the caps](#the-caps)), and so is the count per
 network: the apps have their own, of tries, and a share of the codes
@@ -778,7 +778,7 @@ network is written anywhere.
 
 Nothing is mailed to a test account with a fixed code, so no cap and no
 network's share holds it, and it takes no place in one: it can always sign
-in. It gets 30 codes an hour in place of five; five tries a code and its
+in. It gets 100 codes an hour in place of five; five tries a code and its
 network's tries hold as for everyone.
 
 A request with a good token is held to the web's limit instead of both

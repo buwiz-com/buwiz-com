@@ -327,11 +327,12 @@ async fn the_limits_on_codes_and_guesses_hold_for_the_fixed_code(db: PgPool) {
     }
     assert!(!signed_in(&verify(&site, REVIEWER, CODE).await), "the code was closed by the wrong guesses");
 
-    // Asking again opens it, up to 30 an hour: the sixth signs in too.
-    for asked in 2..=30 {
+    // Asking again opens it, up to 100 an hour: the sixth and the
+    // twentieth sign in too.
+    for asked in 2..=100 {
         let answer = ask(&site, REVIEWER).await;
         assert!(location(&answer).starts_with("/login/verify"), "{asked}: {}", location(&answer));
-        if asked == 6 {
+        if asked == 6 || asked == 20 {
             assert!(signed_in(&verify(&site, REVIEWER, CODE).await));
         }
     }

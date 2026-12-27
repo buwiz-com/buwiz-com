@@ -2110,6 +2110,35 @@ release. If it is 0:
    starts instead, it runs migration 33 again, and the rollback starts over
    at 1.
 
+## Migration 34 (names staff correct)
+
+The release where staff can edit the name on a claim
+([accounts.md](accounts.md#staff-review)) runs migration 34 when it starts:
+
+- `accounts.may_edit_names` lets a Support member do it, false for everyone.
+- `account_audit.tin_masked` names the TIN of a corrected name.
+- `account_audit.action` also takes `name_edited`, `edit_names_on` and
+  `edit_names_off`.
+
+The tables are small and the lock wait is 10 seconds at most: on a timeout
+start-up fails and nothing changed. The release before keeps working beside
+it while it still runs.
+
+**Rolling back.** The down file refuses, changing nothing, once a name was
+corrected or somebody was allowed to: the lines are the only record of it.
+Read-only, the count:
+```sql
+SELECT count(*) FROM account_audit WHERE action IN ('name_edited', 'edit_names_on', 'edit_names_off');   -- 0
+```
+If it is not 0, stop, keep this release and go forward: do not delete or
+change those lines. If it is 0, stop the service, run the down file of every
+newer migration first, then:
+```sh
+python3 /root/buwiz-psql.py down migrations/0034_edit_names.down.sql
+python3 /root/buwiz-psql.py ro "SELECT max(version) FROM _sqlx_migrations"   # must be 33
+```
+Then [put the previous binaries back](#putting-the-previous-binaries-back).
+
 ## Cloudflare rules for sign-in
 
 Set in the Cloudflare dashboard on the buwiz.com zone, not by this

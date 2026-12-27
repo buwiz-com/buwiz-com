@@ -265,6 +265,7 @@ pub fn router(state: AppState, pages: topcoat::router::Router) -> Router {
         // Staff. Everyone else gets a 404 (see `require_staff`).
         .route("/staff/claims", get(|| async { Redirect::permanent("/staff/queue") }))
         .route("/staff/claims/{claim_id}/decision", post(decide_claim))
+        .route("/staff/claims/{claim_id}/name", post(edit_claim_name))
         .route("/staff/claims/{claim_id}/delete", post(staff_delete_claim))
         .route("/staff/claims/{claim_id}/revoke", post(revoke_claim))
         .route("/staff/claims/{claim_id}/activate", post(activate_claim))
@@ -277,6 +278,7 @@ pub fn router(state: AppState, pages: topcoat::router::Router) -> Router {
         .route("/staff/users/{account_id}/apps/{grant_id}/sign-out", post(sign_out_user_app))
         .route("/staff/users/{account_id}/devices/{device_id}/sign-out", post(sign_out_user_device))
         .route("/staff/users/{account_id}/role", post(change_role))
+        .route("/staff/users/{account_id}/edit-names", post(set_edit_names))
         .route("/staff/users/{account_id}/ban", post(ban_user))
         .route("/staff/users/{account_id}/unban", post(unban_user))
         .route("/staff/users/{account_id}/test", post(mark_test))
@@ -2107,6 +2109,36 @@ struct StaffReason {
     tab: String,
 }
 
+#[derive(Deserialize)]
+struct NameForm {
+    #[serde(default)]
+    registered_name: String,
+    #[serde(default)]
+    trade_name: String,
+    #[serde(default)]
+    reason: String,
+}
+
+/// Staff correct the names on a claim.
+async fn edit_claim_name(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(claim_id): Path<Uuid>,
+    Form(form): Form<NameForm>,
+) -> Response {
+    if let Err(refused) = same_origin(&state, &headers) {
+        return refused;
+    }
+    let back_to = format!("/staff/claims/{claim_id}");
+    let staff = match require_staff(&state, &headers, &back_to, Power::EditName).await {
+        Ok(staff) => staff.account,
+        Err(response) => return response,
+    };
+    let edit =
+        claims::NameEdit { registered_name: &form.registered_name, trade_name: &form.trade_name, reason: &form.reason };
+    staff_outcome(&back_to, claims::edit_name(&state.db, &state.config, claim_id, &staff, &edit).await)
+}
+
 /// Staff delete a claim that never became active.
 async fn staff_delete_claim(
     State(state): State<AppState>,
@@ -2356,6 +2388,43 @@ async fn unban_user(
         Err(response) => return response,
     };
     staff_outcome(&back_to, admin::unban(&state.db, &state.config, &staff, account_id, &form.reason).await)
+}
+
+#[derive(Deserialize)]
+struct EditNamesForm {
+    #[serde(default)]
+    allowed: String,
+    #[serde(default)]
+    reason: String,
+    #[serde(default)]
+    tab: String,
+}
+
+/// An Admin lets a Support member edit names on claims (`allowed=on`), or
+/// takes it away.
+async fn set_edit_names(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(account_id): Path<Uuid>,
+    Form(form): Form<EditNamesForm>,
+) -> Response {
+    if let Err(refused) = same_origin(&state, &headers) {
+        return refused;
+    }
+    let back_to = user_page(account_id, &form.tab);
+    let staff = match require_staff(&state, &headers, &back_to, Power::ChangeRole).await {
+        Ok(staff) => staff,
+        Err(response) => return response,
+    };
+    let allowed = match form.allowed.as_str() {
+        "on" => true,
+        "off" => false,
+        _ => return (StatusCode::BAD_REQUEST, "allowed must be on or off").into_response(),
+    };
+    staff_outcome(
+        &back_to,
+        admin::set_edit_names(&state.db, &state.config, &staff, account_id, allowed, &form.reason).await,
+    )
 }
 
 #[derive(Deserialize)]

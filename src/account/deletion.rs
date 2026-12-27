@@ -166,6 +166,13 @@ pub async fn delete(
             .execute(&mut *tx)
             .await?;
     }
+    // A name staff corrected was the person's: the line stays, without it.
+    sqlx::query(
+        "UPDATE account_audit SET old_value = NULL, new_value = NULL WHERE account_id = $1 AND action = 'name_edited'",
+    )
+    .bind(account_id)
+    .execute(&mut *tx)
+    .await?;
     // Recent signatures of its devices (kept minutes, by key).
     sqlx::query(
         "DELETE FROM request_nonces WHERE public_key IN (SELECT public_key FROM devices WHERE account_id = $1)",

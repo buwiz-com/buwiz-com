@@ -339,7 +339,9 @@ async fn every_row_of_the_account_goes_and_other_accounts_keep_theirs(db: PgPool
         &site.db,
         &format!(
             "INSERT INTO account_audit (account_id, action, actor_id, actor_email, source, reason)
-             VALUES ('{ana}', 'signed_out', gen_random_uuid(), 'staff@example.test', 'web', 'Lost phone')"
+             VALUES ('{ana}', 'signed_out', gen_random_uuid(), 'staff@example.test', 'web', 'Lost phone');
+             INSERT INTO account_audit (account_id, action, old_value, new_value, actor_id, actor_email, source, reason)
+             VALUES ('{ana}', 'name_edited', 'Ana Travel', 'Ana Reyes', gen_random_uuid(), 'staff@example.test', 'web', 'Typo')"
         ),
     )
     .await;
@@ -372,9 +374,11 @@ async fn every_row_of_the_account_goes_and_other_accounts_keep_theirs(db: PgPool
     );
     assert_eq!(claim_audit_lines(&site.db, bob).await[0].2, BOB);
     let lines = account_audit_lines(&site.db, ana).await;
-    assert_eq!(lines.len(), 2);
+    assert_eq!(lines.len(), 3);
     assert_eq!(lines[0].3, "staff@example.test");
-    assert_eq!(lines[1], ("deleted".to_owned(), None, None, String::new(), "web".to_owned(), None));
+    // A name staff corrected goes with the account.
+    assert_eq!((lines[1].0.as_str(), &lines[1].1, &lines[1].2), ("name_edited", &None, &None));
+    assert_eq!(lines[2], ("deleted".to_owned(), None, None, String::new(), "web".to_owned(), None));
     let actor: Uuid = sqlx::query_scalar("SELECT actor_id FROM account_audit WHERE action = 'deleted'")
         .fetch_one(&site.db)
         .await

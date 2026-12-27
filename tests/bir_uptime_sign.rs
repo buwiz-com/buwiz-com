@@ -455,7 +455,7 @@ async fn faults_that_touch_the_bir_are_told_and_nothing_pauses(db: PgPool) {
 async fn staff(site: &Site, id: Uuid, role: Role) -> Staff {
     let email: String =
         sqlx::query_scalar("SELECT email FROM accounts WHERE id = $1").bind(id).fetch_one(&site.db).await.unwrap();
-    Staff { account: Account { id, email }, role, from_server: false }
+    Staff { account: Account { id, email }, role, from_server: false, edits_names: false }
 }
 
 /// The Admin through `ADMIN_EMAILS`.

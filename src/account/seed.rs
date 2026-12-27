@@ -846,7 +846,7 @@ impl Seed<'_> {
                 changed = true;
             } else if old != role {
                 let new = role.map(Role::as_str);
-                sqlx::query("UPDATE accounts SET role = $2 WHERE id = $1")
+                sqlx::query("UPDATE accounts SET role = $2, may_edit_names = false WHERE id = $1")
                     .bind(id)
                     .bind(new)
                     .execute(&mut *self.tx)

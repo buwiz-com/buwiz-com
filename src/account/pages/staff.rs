@@ -537,6 +537,7 @@ struct ClaimView {
     auto_doubts: Vec<String>,
     can_pause: bool,
     fix_reasons: Vec<&'static str>,
+    can_edit_name: bool,
     show_delete: bool,
     show_revoke: bool,
     ended: bool,
@@ -647,6 +648,8 @@ async fn load_claim(cx: &Cx, reviewer: &Staff, claim_id: Uuid) -> Result<Option<
     let late = claim.status == "pending" && OffsetDateTime::now_utc() - claim.waiting_since() > time::Duration::days(1);
     let fix_reasons: Vec<&'static str> =
         claim.fix_reasons.iter().filter_map(|code| claims::fix_reason(code)).map(|(label, _)| label).collect();
+    let can_edit_name =
+        reviewer.can(Power::EditName) && !own_withheld && claims::NAME_EDITABLE.contains(&claim.status.as_str());
     let show_delete = claims::DELETABLE.contains(&claim.status.as_str()) && reviewer.can(Power::DeleteClaim);
     let show_revoke = claim.status == "approved" && reviewer.can(Power::EndOwnership);
     let ended = matches!(claim.status.as_str(), "removed" | "revoked");
@@ -684,6 +687,7 @@ async fn load_claim(cx: &Cx, reviewer: &Staff, claim_id: Uuid) -> Result<Option<
         auto_doubts,
         can_pause,
         fix_reasons,
+        can_edit_name,
         show_delete,
         show_revoke,
         ended,
@@ -729,6 +733,7 @@ async fn claim_body(view: ClaimView, wide: bool, #[default] review: Option<Strin
         auto_doubts,
         can_pause,
         fix_reasons,
+        can_edit_name,
         show_delete,
         show_revoke,
         ended,
@@ -752,6 +757,7 @@ async fn claim_body(view: ClaimView, wide: bool, #[default] review: Option<Strin
     let review_inline = preview && claim.is_open() && !own_withheld;
     let review_at_end = preview && !review_inline;
     let can_confirm = can_confirm && !preview;
+    let can_edit_name = can_edit_name && !preview;
     let can_activate = can_activate && !preview;
     let show_revoke = show_revoke && !preview;
     let show_delete = show_delete && !preview;
@@ -803,6 +809,9 @@ async fn claim_body(view: ClaimView, wide: bool, #[default] review: Option<Strin
     let sections = view! {
         if !unverified {
             typed_vs_document(comparison: compare)
+        }
+        if can_edit_name {
+            edit_name_form(claim_id: claim_id, registered_name: claim.registered_name.clone(), trade_name: claim.trade_name.clone().unwrap_or_default())
         }
         if !checks.is_empty() {
             <section class="sx-sub" aria-labelledby="sx-checks">
@@ -1785,6 +1794,7 @@ pub mod account_id {
         // Support may sign anyone out but an Admin.
         let may_sign_out = viewer.role == Role::Admin || !is_admin;
         let admin_viewer = viewer.can(Power::ChangeRole);
+        let support = role.is_some_and(|(role, _)| role == Role::Support);
         let stored_role = user.role.clone().unwrap_or_else(|| "none".to_owned());
         let role_choices: Vec<(&'static str, &'static str, bool)> = [
             ("none", "No staff role"),
@@ -1946,6 +1956,26 @@ pub mod account_id {
                                             <span></span>
                                         }
                                     </div>
+                                    if support {
+                                        <div class="sx-fact">
+                                            <span class="k">"May edit names"</span>
+                                            <span class="v">(if user.may_edit_names { "Yes, on claims" } else { "No" })</span>
+                                            if acts {
+                                                act(id: "act-edit-names".to_owned(), label: if user.may_edit_names { "Take away" } else { "Allow" }, small: true,
+                                                    question: if user.may_edit_names { format!("Stop {email} from editing names?") } else { format!("Let {email} edit names on claims?") },
+                                                    detail: "Admins can always edit names. Every change is kept in the history.".to_owned(),
+                                                    <form class="sx-form" method="post" action=(format!("/staff/users/{account_id}/edit-names"))>
+                                                        <input type="hidden" name="allowed" value=(if user.may_edit_names { "off" } else { "on" })>
+                                                        tab_field(tab: "account")
+                                                        reason_field()
+                                                        act_buttons(label: if user.may_edit_names { "Take away" } else { "Allow" })
+                                                    </form>
+                                                )
+                                            } else {
+                                                <span></span>
+                                            }
+                                        </div>
+                                    }
                                     <div class="sx-fact">
                                         <span class="k">"Test label"</span>
                                         <span class="v">
@@ -2244,6 +2274,34 @@ async fn fixed_code_fact(account_id: Uuid, email: String, fixed: FixedCode, may:
                 <span></span>
             }
         </div>
+    })
+}
+
+/// Staff correct the names on a claim; it decides nothing.
+#[component]
+async fn edit_name_form(claim_id: Uuid, registered_name: String, trade_name: String) -> Result<impl View> {
+    Ok(view! {
+        <section class="sx-sub">
+            <h3>"Registered name"</h3>
+            <p class="sx-text">(registered_name.clone())</p>
+            <div class="sx-acts">
+                act(id: format!("act-name-{claim_id}"), label: "Edit name", question: "Edit the name on this claim",
+                    detail: "Type it as the BIR has it: a person's own name for a personal TIN. This does not approve the claim.".to_owned(),
+                    <form class="sx-form" method="post" action=(format!("/staff/claims/{claim_id}/name"))>
+                        <label class="sx-field">
+                            <span>"Registered name"</span>
+                            <input type="text" name="registered_name" required=(true) maxlength="200" value=(registered_name)>
+                        </label>
+                        <label class="sx-field">
+                            <span>"Trade name " <span class="sx-faint">"Can be blank."</span></span>
+                            <input type="text" name="trade_name" maxlength="200" value=(trade_name)>
+                        </label>
+                        reason_field()
+                        act_buttons(label: "Save name")
+                    </form>
+                )
+            </div>
+        </section>
     })
 }
 
@@ -2586,6 +2644,8 @@ fn account_audit_icon(action: &str) -> &'static str {
         "banned" => "block",
         "unbanned" => "lock_open",
         "role_changed" => "shield_person",
+        "name_edited" => "swap_horiz",
+        "edit_names_on" | "edit_names_off" => "key",
         "test_marked" | "test_unmarked" => "science",
         "fixed_code_set" | "fixed_code_changed" | "fixed_code_cleared" => "key",
         "signed_out" | "app_signed_out" => "logout",
@@ -2605,6 +2665,14 @@ fn account_audit_text(line: &AccountAuditRow) -> String {
             roles::role_label(line.old_value.as_deref()),
             roles::role_label(line.new_value.as_deref())
         ),
+        "name_edited" => format!(
+            "changed the name on {} from “{}” to “{}”",
+            line.tin_masked.as_deref().unwrap_or_default(),
+            line.old_value.as_deref().unwrap_or_default(),
+            line.new_value.as_deref().unwrap_or_default()
+        ),
+        "edit_names_on" => "allowed it to edit names on claims".to_owned(),
+        "edit_names_off" => "stopped it from editing names on claims".to_owned(),
         "test_marked" => "marked it as a test account".to_owned(),
         "test_unmarked" => "removed the test label".to_owned(),
         // Never the code: the line holds none.

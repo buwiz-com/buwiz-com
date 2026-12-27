@@ -225,7 +225,12 @@ pub async fn change_role(
         return Err(DecideError::Refused(Notice::AdminOnly));
     }
     let new = role.map(Role::as_str);
-    sqlx::query("UPDATE accounts SET role = $2 WHERE id = $1").bind(target.id).bind(new).execute(&mut *tx).await?;
+    // Leave to correct names belongs to the role it was given with.
+    sqlx::query("UPDATE accounts SET role = $2, may_edit_names = false WHERE id = $1")
+        .bind(target.id)
+        .bind(new)
+        .execute(&mut *tx)
+        .await?;
     let line = Line {
         account_id: target.id,
         action: "role_changed",
@@ -238,6 +243,53 @@ pub async fn change_role(
     tx.commit().await?;
     tracing::info!(account_id = %target.id, actor = %actor.account.id, role = new, "role changed");
     Ok(Notice::RoleChanged)
+}
+
+/// An Admin lets a Support member correct the names on claims
+/// ([`crate::account::claims::edit_name`]), or takes that away. Admins may
+/// without it, and a change of role ends it.
+pub async fn set_edit_names(
+    db: &PgPool,
+    config: &Config,
+    actor: &Staff,
+    account_id: Uuid,
+    allowed: bool,
+    reason: &str,
+) -> Result<Notice, DecideError> {
+    let reason = required_reason(reason)?;
+    if account_id == actor.account.id {
+        return Err(DecideError::Refused(Notice::OwnAccount));
+    }
+    let mut tx = db.begin().await?;
+    roles::lock(&mut tx).await?;
+    if !roles::may(&mut tx, config, actor.account.id, Power::ChangeRole).await? {
+        return Err(DecideError::Refused(Notice::AdminOnly));
+    }
+    let target = lock_account(&mut tx, account_id).await?;
+    if target.role(config) != Some(Role::Support) {
+        return Err(DecideError::Refused(Notice::EditNamesSupportOnly));
+    }
+    let done = if allowed { Notice::EditNamesOn } else { Notice::EditNamesOff };
+    let changed = sqlx::query("UPDATE accounts SET may_edit_names = $2 WHERE id = $1 AND may_edit_names <> $2")
+        .bind(target.id)
+        .bind(allowed)
+        .execute(&mut *tx)
+        .await?;
+    if changed.rows_affected() == 0 {
+        return Ok(done);
+    }
+    let line = Line {
+        account_id: target.id,
+        action: if allowed { "edit_names_on" } else { "edit_names_off" },
+        old_value: None,
+        new_value: None,
+        source: Source::Web,
+        reason: Some(&reason),
+    };
+    audit(&mut tx, &actor.account, line).await?;
+    tx.commit().await?;
+    tracing::info!(account_id = %target.id, actor = %actor.account.id, allowed, "leave to edit names changed");
+    Ok(done)
 }
 
 /// Support may sign anyone out but an Admin; an Admin anyone.

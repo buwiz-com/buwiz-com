@@ -107,6 +107,9 @@ fn activity_words(line: &Activity) -> (&'static str, String, String) {
         (_, "role_changed") => {
             ("shield", "changed the role of", format!("{email} to {}", roles::role_label(line.new_value.as_deref())))
         }
+        (_, "name_edited") => ("swap", "corrected the name on", format!("{tin} of {email}")),
+        (_, "edit_names_on") => ("key", "allowed to edit names:", email),
+        (_, "edit_names_off") => ("key", "no longer allowed to edit names:", email),
         (_, "test_marked") => ("flask", "marked as a test account", email),
         (_, "test_unmarked") => ("flask", "removed the test label from", email),
         (_, "fixed_code_set") => ("key", "set a fixed sign-in code for", email),
@@ -319,6 +322,9 @@ mod tests {
             "banned",
             "unbanned",
             "role_changed",
+            "name_edited",
+            "edit_names_on",
+            "edit_names_off",
             "test_marked",
             "test_unmarked",
             "fixed_code_set",

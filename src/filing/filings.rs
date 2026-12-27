@@ -42,7 +42,7 @@ pub(super) const COLUMNS: &str =
     "f.id, r.id AS profile_id, f.form_family, f.period, f.amended, f.filed_at, f.changed_at,
     CASE WHEN f.state = 'held' AND f.held_until <= now() THEN 'not_filed' ELSE f.state END AS state,
     CASE WHEN f.state = 'held' AND f.held_until > now() THEN f.held_until END AS held_until,
-    f.filer_account_id, oc.account_id AS owner";
+    f.filer_account_id, f.ticket_jti, oc.account_id AS owner";
 
 #[derive(sqlx::FromRow)]
 pub(super) struct Filing {
@@ -56,13 +56,17 @@ pub(super) struct Filing {
     filed_at: Option<OffsetDateTime>,
     changed_at: OffsetDateTime,
     filer_account_id: Option<Uuid>,
+    ticket_jti: Option<Uuid>,
     owner: Uuid,
 }
 
 impl Filing {
     fn json(&self, reader: Uuid) -> Value {
+        // The ticket is the sender's own: by it an app finds its return.
+        let sent_by_reader = self.filer_account_id == Some(reader);
         json!({
             "id": self.id,
+            "ticket": self.ticket_jti.filter(|_| sent_by_reader),
             "tax_profile_id": self.profile_id,
             "form": self.form_family,
             "period": self.period,

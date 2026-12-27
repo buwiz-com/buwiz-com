@@ -89,8 +89,9 @@ async fn filing(db: &PgPool, people: &People, filer: Uuid, state: &str) -> Uuid 
     .await
     .unwrap();
     sqlx::query_scalar(
-        "INSERT INTO filed_returns (owner_claim_id, filer_account_id, form_family, period, state, submission_id, filed_at)
-         VALUES ($1, $2, '1701Q', '2026Q1', $3, $4, now()) RETURNING id",
+        "INSERT INTO filed_returns (owner_claim_id, filer_account_id, form_family, period, state, submission_id, filed_at,
+             ticket_jti)
+         VALUES ($1, $2, '1701Q', '2026Q1', $3, $4, now(), gen_random_uuid()) RETURNING id",
     )
     .bind(people.ana_claim)
     .bind(filer)
@@ -135,6 +136,12 @@ async fn the_owner_has_the_whole_return_a_firm_filed(db: PgPool) {
         (&json!(filing), &json!(people.ben_row), &json!("you")),
         "{page}"
     );
+    // The app finds its return by the ticket it was sent with; the owner
+    // sees the filing without it.
+    let ticket: Uuid = sqlx::query_scalar("SELECT ticket_jti FROM filed_returns").fetch_one(&db).await.unwrap();
+    assert_eq!(page["filings"][0]["ticket"], json!(ticket));
+    let (_, seen) = call(&site, &people.ana_token, "GET", "/api/filings", None).await;
+    assert_eq!((&seen["filings"][0]["id"], &seen["filings"][0]["ticket"]), (&json!(filing), &Value::Null), "{seen}");
     let done = (200, json!({ "handed_over": true }));
     assert_eq!(give(&site, &people.ben_token, filing, &the_return()).await, done);
     assert_eq!(asked_for(&site, &people.ben_token).await, [] as [Value; 0]);
@@ -157,6 +164,24 @@ async fn the_owner_has_the_whole_return_a_firm_filed(db: PgPool) {
     run(&db, "UPDATE claim_grants SET revoked_at = now() WHERE id = $1", people.grant).await;
     run(&db, "DELETE FROM accounts WHERE id = $1", people.ben).await;
     assert_eq!(call(&site, &people.ana_token, "GET", &path, None).await.0, 200);
+}
+
+/// A send that reached no real BIR server leaves nothing to hand over.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_dry_run_is_never_handed_over(db: PgPool) {
+    let site = site(&db, ReturnsOnline::On);
+    let people = people(&site).await;
+    for (status, mode) in [("dry_run", "dry_run"), ("sent", "lab")] {
+        let id = filing(&db, &people, people.ben, "sending").await;
+        sqlx::query("UPDATE submissions SET status = $1, mode = $2 WHERE status = 'failed'")
+            .bind(status)
+            .bind(mode)
+            .execute(&db)
+            .await
+            .unwrap();
+        assert_eq!(asked_for(&site, &people.ben_token).await.len(), 0, "{mode}");
+        assert_eq!(give(&site, &people.ben_token, id, &the_return()).await.0, 404, "{mode}");
+    }
 }
 
 /// Handing over a second time changes nothing: not what the owner changed,

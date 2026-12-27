@@ -816,7 +816,13 @@ after `public` is switched on, a change shows on `/bir-status` at the next
 mark.
 
 **Cloudflare.** The per-address limits count `CF-Connecting-IP`, an IPv6
-address by its /64. Keep the zone's Pseudo IPv4 setting at "Off" (or "Add
+address by its /64, and the approval of the TIN check helper's code compares
+it ([accounts.md](accounts.md#the-tin-check-helper)). Cloudflare sets the
+header on every request, over whatever the caller sent, so it is true only
+for requests that come through the tunnel. That is the one way in: the
+Gatekeeper listens on 127.0.0.1:8080 and nothing on the instance listens
+publicly ([top of this page](#deploy)). Keep it so: a server that can be
+reached around Cloudflare would believe any address a caller names. Keep the zone's Pseudo IPv4 setting at "Off" (or "Add
 header"): with "Overwrite headers", IPv6 visitors arrive as made-up IPv4
 addresses, one per IPv6 address, so a household's /64 would no longer
 count once, and every network key of the uptime record would be wrong.

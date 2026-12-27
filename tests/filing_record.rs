@@ -247,6 +247,13 @@ async fn the_same_device_asks_again_and_only_the_new_ticket_counts(db: PgPool) {
         sqlx::query_scalar("SELECT status FROM submissions WHERE id = $1").bind(waiting).fetch_one(&db).await.unwrap();
     assert_eq!(status, "failed", "the first try can no longer be sent");
 
+    // With `warn` the first ticket goes on working, and the second says so.
+    let warn = self::site(&db, FilingRecord::Warn);
+    let april = || Ask { form: "1601Cv2018", period: "042026", ..quarter(Some(false)) };
+    let (held, _) = given(&warn, &laptop, april()).await;
+    assert_eq!(given(&warn, &laptop, april()).await.1["code"], "being_filed");
+    assert_eq!(state(&db, held).await.as_deref(), Some("held"));
+
     // Once it is being sent it is not taken over.
     let sending = sealed(&db, second).await;
     stands(&db, sending, "sending", None).await;

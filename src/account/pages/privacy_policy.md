@@ -175,12 +175,15 @@ users cannot send each other messages.
 - Each account's sign-in, devices, verification papers, locks and returns remain separate. An owner who keeps returns
   online can choose, for each account a TIN is shared with, to show it none of them (the setting until the owner
   changes it), those of chosen forms, or all, drafts included; that account can then read them, but not change or
-  delete them. The filing record of the TIN (section 3) is common to both while the share is live: the owner sees
-  which returns the other account filed for the TIN, and the other account can see which returns were filed for it,
-  each with its form, period, state and date. It shows no amounts, and says only that the owner or another account
-  filed, not who. The BIR's confirmation of a return that carries the TIN's Buwiz address goes to the owner's account,
-  also when the other account sent the return (section 4). A share never hands over the owner's passwordless sign-in,
-  device keys, verification documents or local database.
+  delete them. When an account files a return for a TIN shared with it and the owner keeps returns online, the app
+  also gives the owner that whole return, with the file that was sent; this does not depend on whether the filing
+  account keeps its own returns online. It is stored in the owner's account and is the owner's from then on, also
+  after the share has ended. The filing record of the TIN (section 3) is common to both while the share is live: the
+  owner sees which returns the other account filed for the TIN, and the other account can see which returns were filed
+  for it, each with its form, period, state and date. It shows no amounts, and says only that the owner or another
+  account filed, not who. The BIR's confirmation of a return that carries the TIN's Buwiz address goes to the owner's
+  account, also when the other account sent the return (section 4). A share never hands over the owner's passwordless
+  sign-in, device keys, verification documents or local database.
 
 Sharing can be ended by the owner or the receiving account. The other account can then no longer read the synced
 details, the TIN's letters, the owner's returns kept online or the filing record, or send for the TIN. Its own entry
@@ -539,6 +542,7 @@ If a stored document cannot be deleted at that moment, our server tries again ev
 - the BIR's confirmations of returns you sent for a TIN that another account shared with you, which belong to that
   account;
 - that account's filing record of those returns, which then no longer says which account sent them;
+- the returns you sent for such a TIN that were given to its owner (section 1), which are the owner's;
 - copies of your returns that an account you showed them to already has on its devices;
 - the records of whether the BIR's servers could be reached (section 1), which hold scrambled codes instead of your
   account;

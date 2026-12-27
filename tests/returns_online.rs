@@ -565,8 +565,8 @@ async fn a_view_ends_with_whatever_it_stands_on(db: PgPool) {
 
     for (ending, undoing, id) in [
         (
-            "UPDATE accounts SET banned_at = now() WHERE id = $1",
-            "UPDATE accounts SET banned_at = NULL WHERE id = $1",
+            "UPDATE accounts SET banned_at = now(), banned_by = id, ban_reason = 'spam' WHERE id = $1",
+            "UPDATE accounts SET banned_at = NULL, banned_by = NULL, ban_reason = NULL WHERE id = $1",
             ana,
         ),
         (

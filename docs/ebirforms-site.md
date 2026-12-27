@@ -1,7 +1,7 @@
 # forms.buwiz.com: the filing site
 
 The public site of the Buwiz Forms app
-([eBIRForms/eBIRForms](https://github.com/eBIRForms/eBIRForms)). It is served
+([BuwizForms/BuwizForms](https://github.com/BuwizForms/BuwizForms)). It is served
 on the host in `FORMS_ORIGIN`.
 
 | Path | What | Code |

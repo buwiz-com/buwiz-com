@@ -22,7 +22,7 @@ SHA256_LINE = re.compile(r"^([0-9a-fA-F]{64})[ \t]+\*?(.+?)\s*$")
 SHA256_ONLY = re.compile(r"^[0-9a-fA-F]{64}$")
 R2_SECRET_NAMES = ("R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY")
 R2_ACCOUNT_MESSAGE = "R2_ACCOUNT_ID is not set (Settings, Secrets and variables, Actions, Variables)"
-DEFAULT_REPO = "eBIRForms/eBIRForms"
+DEFAULT_REPO = "BuwizForms/BuwizForms"
 REQUIRED_DEFAULTS = {
     "macos": ("universal", "dmg"),
     "windows": ("x64", "exe"),

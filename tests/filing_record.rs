@@ -548,6 +548,30 @@ async fn a_send_that_broke_off_is_freed_by_the_person(db: PgPool) {
     assert_eq!(given(&site, &phone, quarter(Some(false))).await.1, Value::Null);
 }
 
+/// A firm that sees the owner's filings still answers for its own alone.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_firm_never_frees_the_owners_send(db: PgPool) {
+    let site = Site::with_config(db.clone(), |config| {
+        config.filing_record = FilingRecord::Warn;
+        config.filing_record_firms = true;
+    });
+    let (account, claim, laptop, _) = ana(&site).await;
+    let (_, firm_device) = firm(&site, claim).await;
+    let (jti, _) = given(&site, &laptop, quarter(Some(false))).await;
+    let submission = sealed(&db, jti).await;
+    stands(&db, submission, "unknown", None).await;
+    let id = read(&site, &firm_device, "/api/filings").await.1["filings"][0]["id"].clone();
+    assert!(id.is_string(), "the firm sees it");
+    assert_eq!(not_arrived(&site, &firm_device, &id).await.0, StatusCode::NOT_FOUND);
+    let mut agent = laptop;
+    agent.token = token(&db, account, "an-agent", "mcp").await;
+    assert_eq!(not_arrived(&site, &agent, &id).await.0, StatusCode::FORBIDDEN);
+    let off = self::site(&db, FilingRecord::Off);
+    let laptop = TestDevice::new(&db, account).await;
+    assert_eq!(not_arrived(&off, &laptop, &id).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(state(&db, jti).await.as_deref(), Some("maybe"), "nobody changed it");
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn the_reads_are_the_apps_alone_and_empty_when_off(db: PgPool) {
     let site = site(&db, FilingRecord::Off);

@@ -803,15 +803,21 @@ the device as before.
 PUT /api/returns/{id}
 
 {"tax_profile_id": "…", "form": "1701Qv2018", "period": "2026Q1", "state": "draft",
- "version": 0, "content": { … }}
+ "version": 0, "content": {"record": { … }, "form": { … }}}
 ```
 
 - `id` is a UUID the app makes once for a return and keeps on every device.
   It is unique in its account alone.
-- `content` is a JSON object of the app's, 512 KB at most
-  (`413 return_too_large` with `limit`). The server does not read it, but
-  for the fields that must stay on a device: one of them that holds
-  something, anywhere in it, is `400 device_field` with `field`.
+- `content` is 512 KB at most (`413 return_too_large` with `limit`) and
+  holds `record` and `form`, once the return is filed also `filed`, and
+  nothing else. `form` is the form's own boxes, which the server does not
+  read. The other two hold only the names in `filing/returns.rs`: when it was
+  made and changed and what the profile filled in; when it was sent and
+  confirmed, and the file that was sent. What belongs to one device, such as
+  its queue, its tickets and receipts, the way a send stands or a path, has no
+  place in any of them. Any other name, even an empty one, is
+  `400 device_field` with `field` (`"form.relay_pending"`), and so is
+  `filed` in another `state`.
 - `state` is `draft`, `queued` or `filed`, for the lists of other devices.
   Nothing is ever sent because of it, here or on another device.
 - `version` is the version this one was made from, `0` for a new return. The
@@ -822,8 +828,13 @@ PUT /api/returns/{id}
   means that the return was deleted on another device.
 - `same_return` names other saved returns of the same TIN, form and period,
   made on another device before the two met. Both stay; the app asks.
-- `404` for a TIN that is not on the account, `409 too_many_returns` past
-  2,000 for one TIN.
+- `404` for a TIN that is not on the account, and `403 tin_not_verified` for
+  one that is neither verified on it nor shared with it by a live share: its
+  returns stay on the device until then.
+- A saved return keeps its TIN and form (`409 another_return`): one for
+  another TIN or form is a new return with an id of its own.
+- `409 too_many_returns` past 2,000 for one TIN, or 6,000 with the marks of
+  deleted ones; `409 storage_full` past 256 MB for the account.
 
 `GET /api/returns?since=` answers `{"returns":[…],"next","more"}`, read as
 the filings of [section 5.5](#55-the-filing-record), 200 a page, without the
@@ -837,8 +848,8 @@ mark for 90 days; a deleted one is deleted already, and another version is
 `409 version_conflict`. `DELETE /api/returns` deletes all of the account's,
 for a person who stops keeping them online.
 
-3,000 reads in 10 minutes and 2,000 saves and deletes an hour per sign-in,
-then `429 rate_limited` with `Retry-After`.
+3,000 reads in 10 minutes per sign-in and 2,000 saves and deletes an hour per
+account, then `429 rate_limited` with `Retry-After`.
 
 A return is sealed at rest with AES-256-GCM, with a key of its own made from
 the document key; the account, the id and the version are the associated
@@ -918,7 +929,7 @@ Gatekeeper (`buwiz-cloud`):
 | `TIN_MAIL` | Who has Mail, the TIN's Buwiz address and copies (design D47, [section 14](#14-mail)): `off` (default), nobody; `test`, practice accounts have Mail with their test TIN's box, and nobody's TIN list has an address (`confirmation_email`) or a copy; `staff`, also accounts with a staff role, `ADMIN_EMAILS` included, with their address and copies; `on`, everybody. In all three a practice account has its test TIN's box alone, which names that TIN's address, and its TIN list has none. Another value stops the start. Receiving never depends on it |
 | `FILING_RECORD` | What a return that is on record already does to a ticket ([section 5.2](#52-ticket)): `off` (default), `warn` or `refuse`. Another value stops the start |
 | `FILING_RECORD_FIRMS` | `on`: an account a TIN is shared with is told of the owner's and others' filings too. `off` (default): only of its own |
-| `RETURNS_ONLINE` | Whose returns are kept online ([section 5.6](#56-returns-kept-online)): `off` (default), nobody's; `test`, accounts with the test label; `on`, everybody's. Another value stops the start |
+| `RETURNS_ONLINE` | Whose returns are kept online ([section 5.6](#56-returns-kept-online)): `off` (default), nobody's; `test`, accounts with the test label but for practice accounts; `on`, everybody's. Another value stops the start |
 | `TIN_TEST_SENDER` | The one address whose mail to a test TIN is kept, as a test letter (design D53, [section 11.2](#112-the-answers)): one plain address, never one at `bir.gov.ph`; another value stops the start. Unset, a test TIN takes no mail. The mail server has the same value |
 
 Sender (`buwiz-sender`):

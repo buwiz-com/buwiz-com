@@ -2200,8 +2200,9 @@ transaction under the 10-second lock timeout. The release before keeps working
 beside it, and does not start again on a database at 37.
 
 **Switching it on.** `RETURNS_ONLINE` is off until set
-(`/buwiz/RETURNS_ONLINE`, then a restart). `test` is for our own test
-accounts. Set `on` only once the privacy policy that says whole returns are
+(`/buwiz/RETURNS_ONLINE`, then a restart). `test` is for accounts
+with the test label and never for a practice account, which the stores'
+reviewers use. Leave it unset too while a store reviews the app. Set `on` only once the privacy policy that says whole returns are
 stored is live, the store answers match it, and the app that asks the person
 first is out. Going back to `off` keeps what is stored and lets people delete
 it. The hourly log line `returns kept online` says how many and how large:

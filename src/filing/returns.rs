@@ -39,15 +39,56 @@ const PER_TIN: i64 = 2_000;
 /// One page of the list.
 const PAGE: i64 = 200;
 
-/// Fields of the app's saved return that only mean something on the device
-/// that wrote them. A queue's state that came with a return could send it
-/// from a second device.
-const DEVICE_FIELDS: [&str; 5] = [
+/// The rows for one TIN, marks of deleted returns too.
+const ROWS_PER_TIN: i64 = 3 * PER_TIN;
+/// What one account may keep, all TINs together.
+pub const MAX_ACCOUNT_BYTES: i64 = 256 * 1024 * 1024;
+
+/// What the app may send of a return's own record.
+const RECORD_FIELDS: [&str; 10] = [
+    "created_at",
+    "updated_at",
+    "filing_generation",
+    "profile_edits",
+    "profile_baseline",
+    "kept",
+    "auto_stops",
+    "trigger_date_entered",
+    "trigger_parts_typed",
+    "trigger_date_model",
+];
+
+/// What it may send of a filed return's send.
+const FILED_FIELDS: [&str; 4] = ["submitted_at", "confirmed_at", "submission_filename", "submitted_payload"];
+
+/// Names that never stand among a form's boxes: they only mean something on
+/// the device that wrote them, and a queue's state that came with a return
+/// could send it from a second device.
+const DEVICE_FIELDS: [&str; 24] = [
+    "submitted_dry_run",
+    "submitted_via_relay",
+    "confirmation_owner_only",
+    "confirmation_owner_unknown",
+    "relay_receipt",
+    "relay_ticket_jti",
+    "relay_pending",
+    "restored_send_hold",
+    "receipt_id",
+    "queued_submission_fingerprint",
+    "queue_authorization",
     "submission_claim_token",
     "submission_claimed_at",
     "submission_claim_lease_until",
-    "queue_authorization",
+    "submission_put_started_at",
+    "submission_attempts",
+    "submission_error",
+    "last_error",
+    "next_retry_at",
     "payment_receipt_path",
+    "effective_profile_version_id",
+    "profile_snapshot_stale",
+    "profile_snapshot_stale_reason",
+    "profile_resolution_error",
 ];
 
 fn refuse(status: StatusCode, code: &'static str, message: &str, fields: Map<String, Value>) -> ApiError {
@@ -69,7 +110,8 @@ async fn check(state: &AppState, bearer: &Bearer) -> Result<(), ApiError> {
     let on = match state.config.returns_online {
         ReturnsOnline::Off => false,
         ReturnsOnline::Test => {
-            sqlx::query_scalar("SELECT test_account FROM accounts WHERE id = $1")
+            // Not a practice account, whose code store reviewers use.
+            sqlx::query_scalar("SELECT test_account AND fixed_code_hash IS NULL FROM accounts WHERE id = $1")
                 .bind(bearer.account.id)
                 .fetch_one(&state.db)
                 .await?
@@ -86,7 +128,24 @@ async fn check_read(state: &AppState, bearer: &Bearer) -> Result<(), ApiError> {
 
 async fn check_write(state: &AppState, bearer: &Bearer) -> Result<(), ApiError> {
     check(state, bearer).await?;
-    state.profile_limits.return_saves.check(bearer.grant_id, OffsetDateTime::now_utc()).map_err(ApiError::rate_limited)
+    check_changes(state, bearer)
+}
+
+/// The limit on saves and deletes, of the account's sign-ins together.
+fn check_changes(state: &AppState, bearer: &Bearer) -> Result<(), ApiError> {
+    let limit = &state.profile_limits.return_saves;
+    limit.check(bearer.account.id, OffsetDateTime::now_utc()).map_err(ApiError::rate_limited)
+}
+
+/// One change of an account's returns at a time, saves and deletes alike,
+/// until `tx` ends: what a save read of them holds until it writes, so it
+/// never brings back what a delete took meanwhile.
+async fn lock(tx: &mut sqlx::PgConnection, account_id: Uuid) -> sqlx::Result<()> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 37))")
+        .bind(account_id.to_string())
+        .execute(tx)
+        .await?;
+    Ok(())
 }
 
 /// The key returns are sealed with: made from the document key, so that
@@ -234,20 +293,45 @@ struct Save {
     state: String,
     /// The version this one was made from; 0 for a new return.
     version: i32,
-    content: Map<String, Value>,
+    content: Value,
 }
 
-/// The first field anywhere in `value` that must stay on its device and
-/// holds something.
-fn device_field(value: &Value) -> Option<&'static str> {
-    match value {
-        Value::Object(fields) => fields.iter().find_map(|(name, value)| {
-            let named = DEVICE_FIELDS.into_iter().find(|field| field == name && !value.is_null());
-            named.or_else(|| device_field(value))
-        }),
-        Value::Array(items) => items.iter().find_map(device_field),
-        _ => None,
+/// The return as the app sends it. The three parts are all there is.
+#[derive(Deserialize)]
+struct Content {
+    record: Map<String, Value>,
+    filed: Option<Map<String, Value>>,
+    form: Map<String, Value>,
+    #[serde(flatten)]
+    more: Map<String, Value>,
+}
+
+/// The first field of a return that is not one the server keeps: anything
+/// but the named ones beside the form, and a device's own ones in it.
+fn device_field(content: &Content, state: &str) -> Option<String> {
+    let beside = |part: &str, fields: &Map<String, Value>, known: &[&str]| {
+        fields.keys().find(|name| !known.contains(&name.as_str())).map(|name| format!("{part}{name}"))
+    };
+    if content.filed.is_some() && state != "filed" {
+        return Some("filed".to_owned());
     }
+    beside("", &content.more, &[])
+        .or_else(|| beside("record.", &content.record, &RECORD_FIELDS))
+        .or_else(|| content.filed.as_ref().and_then(|filed| beside("filed.", filed, &FILED_FIELDS)))
+        .or_else(|| {
+            let own = ["id", "status"].into_iter().find(|name| content.form.contains_key(*name));
+            own.or_else(|| content.form.iter().find_map(|(name, value)| device_name(name, value)))
+                .map(|name| format!("form.{name}"))
+        })
+}
+
+/// A device's own name, at `name` or anywhere in its value.
+fn device_name(name: &str, value: &Value) -> Option<&'static str> {
+    DEVICE_FIELDS.into_iter().find(|field| *field == name).or_else(|| match value {
+        Value::Object(fields) => fields.iter().find_map(|(name, value)| device_name(name, value)),
+        Value::Array(items) => items.iter().find_map(|item| device_name("", item)),
+        _ => None,
+    })
 }
 
 /// The form's code and the period as the app may name them. Drafts and
@@ -279,8 +363,10 @@ pub async fn save(
     if asked.version < 0 {
         return Err(ApiError::bad_request("bad_version", "version must be a whole number from 0 up"));
     }
-    let content = Value::Object(asked.content);
-    if let Some(field) = device_field(&content) {
+    let parts = Content::deserialize(&asked.content).map_err(|_| {
+        ApiError::bad_request("bad_request", "content must hold record and form, and filed once filed.")
+    })?;
+    if let Some(field) = device_field(&parts, &asked.state) {
         return Err(refuse(
             StatusCode::BAD_REQUEST,
             "device_field",
@@ -288,7 +374,7 @@ pub async fn save(
             Map::from_iter([("field".to_owned(), json!(field))]),
         ));
     }
-    let content = serde_json::to_vec(&content).map_err(anyhow::Error::from)?;
+    let content = serde_json::to_vec(&asked.content).map_err(anyhow::Error::from)?;
     if content.len() > MAX_BYTES {
         return Err(refuse(
             StatusCode::PAYLOAD_TOO_LARGE,
@@ -299,34 +385,49 @@ pub async fn save(
     }
     let account_id = bearer.account.id;
     let mut tx = state.db.begin().await?;
-    // One save of an account at a time, so that the count and the version
-    // below hold until the write.
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 37))")
-        .bind(account_id.to_string())
-        .execute(&mut *tx)
-        .await?;
-    let tin: Option<(String, String)> = sqlx::query_as(&format!(
-        "SELECT tin_root, branch_code FROM tin_claims WHERE id = $1 AND account_id = $2 AND {}",
+    lock(&mut tx, account_id).await?;
+    let tin: Option<(String, String, bool)> = sqlx::query_as(&format!(
+        "SELECT c.tin_root, c.branch_code, c.status = 'approved' OR EXISTS (
+                    SELECT 1 FROM claim_grants g JOIN tin_claims oc ON oc.id = g.owner_claim_id
+                    WHERE g.grantee_claim_id = c.id AND g.revoked_at IS NULL AND g.left_at IS NULL
+                      AND oc.status = 'approved')
+         FROM tin_claims c WHERE c.id = $1 AND c.account_id = $2 AND c.{}",
         gate::LIVE_SQL
     ))
     .bind(asked.tax_profile_id)
     .bind(account_id)
     .fetch_optional(&mut *tx)
     .await?;
-    let Some((tin_root, branch_code)) = tin else { return Err(ApiError::not_found()) };
-    let stored: Option<i32> = sqlx::query_scalar("SELECT version FROM saved_returns WHERE account_id = $1 AND id = $2")
-        .bind(account_id)
-        .bind(id)
-        .fetch_optional(&mut *tx)
-        .await?;
+    let Some((tin_root, branch_code, active)) = tin else { return Err(ApiError::not_found()) };
+    if !active {
+        return Err(ApiError::forbidden("tin_not_verified", "Returns are kept online once their TIN is verified."));
+    }
+    #[derive(sqlx::FromRow)]
+    struct Stored {
+        version: i32,
+        tin_root: String,
+        branch_code: String,
+        form_family: String,
+        deleted: bool,
+    }
+    let stored: Option<Stored> = sqlx::query_as(
+        "SELECT version, tin_root, branch_code, form_family, deleted_at IS NOT NULL AS deleted
+         FROM saved_returns WHERE account_id = $1 AND id = $2",
+    )
+    .bind(account_id)
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await?;
     // A version of a return that is not here any more: it was deleted and
     // its mark is gone too.
-    if stored.unwrap_or(0) != asked.version {
+    if stored.as_ref().map_or(0, |stored| stored.version) != asked.version {
         return Err(conflict(open(&mut *tx, &state.config, account_id, id).await?));
     }
-    let others: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM saved_returns
-         WHERE account_id = $1 AND tin_root = $2 AND branch_code = $3 AND deleted_at IS NULL AND id <> $4",
+    let (kept, rows, bytes): (i64, i64, i64) = sqlx::query_as(
+        "SELECT count(*) FILTER (WHERE deleted_at IS NULL AND tin_root = $2 AND branch_code = $3),
+                count(*) FILTER (WHERE tin_root = $2 AND branch_code = $3),
+                coalesce(sum(size_bytes), 0)::bigint
+         FROM saved_returns WHERE account_id = $1 AND id <> $4",
     )
     .bind(account_id)
     .bind(&tin_root)
@@ -334,14 +435,27 @@ pub async fn save(
     .bind(id)
     .fetch_one(&mut *tx)
     .await?;
-    if others >= PER_TIN {
+    if kept >= PER_TIN || rows >= ROWS_PER_TIN {
         return Err(ApiError::conflict("too_many_returns", "This TIN has as many returns as Buwiz keeps online."));
+    }
+    if bytes + content.len() as i64 > MAX_ACCOUNT_BYTES {
+        return Err(ApiError::conflict("storage_full", "This account keeps as much online as Buwiz allows."));
     }
 
     let (family, period_key) = match ReturnKey::of(&asked.form, &asked.period) {
         Some(key) => (key.family.to_owned(), key.period),
         None => (asked.form.split('v').next().unwrap_or_default().to_owned(), asked.period.clone()),
     };
+    // One moved to another TIN or form would vanish from a list read by
+    // them, without a mark.
+    if let Some(stored) = stored.filter(|stored| !stored.deleted)
+        && (stored.tin_root != tin_root || stored.branch_code != branch_code || stored.form_family != family)
+    {
+        return Err(ApiError::conflict(
+            "another_return",
+            "A saved return keeps its TIN and form; save this one as new.",
+        ));
+    }
     let version = asked.version + 1;
     let (nonce, ciphertext) = crypto::seal(&sealing_key(&state.config), &context(account_id, id, version), &content)?;
     sqlx::query(
@@ -407,13 +521,10 @@ pub async fn delete(
 ) -> Result<Response, ApiError> {
     // Deleting works while returns are off too: it only ever takes away.
     bearer.require_app()?;
-    state
-        .profile_limits
-        .return_saves
-        .check(bearer.grant_id, OffsetDateTime::now_utc())
-        .map_err(ApiError::rate_limited)?;
+    check_changes(&state, &bearer)?;
     let account_id = bearer.account.id;
     let mut tx = state.db.begin().await?;
+    lock(&mut tx, account_id).await?;
     let stored: Option<(i32, bool)> = sqlx::query_as(
         "SELECT version, deleted_at IS NOT NULL FROM saved_returns WHERE account_id = $1 AND id = $2 FOR UPDATE",
     )
@@ -449,6 +560,9 @@ pub async fn delete(
 /// stops keeping them online. Marks stay, as for one.
 pub async fn delete_all(State(state): State<AppState>, bearer: Bearer) -> Result<Response, ApiError> {
     bearer.require_app()?;
+    check_changes(&state, &bearer)?;
+    let mut tx = state.db.begin().await?;
+    lock(&mut tx, bearer.account.id).await?;
     let deleted = sqlx::query(
         "UPDATE saved_returns SET version = version + 1, size_bytes = 0, nonce = NULL, ciphertext = NULL,
              deleted_at = now(), written_by = $2, changed_at = clock_timestamp()
@@ -456,9 +570,10 @@ pub async fn delete_all(State(state): State<AppState>, bearer: Bearer) -> Result
     )
     .bind(bearer.account.id)
     .bind(bearer.grant_id)
-    .execute(&state.db)
+    .execute(&mut *tx)
     .await?
     .rows_affected();
+    tx.commit().await?;
     tracing::info!(account = %bearer.account.id, deleted, "the returns kept online were deleted");
     Ok(no_store_json(json!({ "deleted": deleted })))
 }
@@ -499,11 +614,39 @@ mod tests {
     use super::*;
 
     #[test]
-    fn what_belongs_to_one_device_is_found_wherever_it_stands() {
-        assert_eq!(device_field(&json!({ "state": "draft", "rows": [{ "amount": 1 }] })), None);
-        assert_eq!(device_field(&json!({ "queue_authorization": null })), None);
-        assert_eq!(device_field(&json!({ "submission_claim_token": "x" })), Some("submission_claim_token"));
-        assert_eq!(device_field(&json!({ "rows": [{ "payment_receipt_path": "/x" }] })), Some("payment_receipt_path"));
+    fn only_the_named_fields_and_the_forms_boxes_are_kept() {
+        let field = |content: Value, state: &str| device_field(&Content::deserialize(content).unwrap(), state);
+        let plain = json!({ "record": { "created_at": 1, "kept": {} }, "form": { "tin": "1", "rows": [{ "id": 1 }] } });
+        assert_eq!(field(plain, "draft"), None);
+        let filed = json!({ "record": {}, "filed": { "submitted_at": 1, "submitted_payload": "x" }, "form": {} });
+        assert_eq!(field(filed.clone(), "filed"), None);
+        for state in ["draft", "queued"] {
+            assert_eq!(field(filed.clone(), state).as_deref(), Some("filed"));
+        }
+        for (content, named) in [
+            (json!({ "record": {}, "form": {}, "queue": {} }), "queue"),
+            (json!({ "record": { "status": "queued" }, "form": {} }), "record.status"),
+            (json!({ "record": {}, "filed": { "relay_receipt": null }, "form": {} }), "filed.relay_receipt"),
+            (json!({ "record": {}, "form": { "id": 4 } }), "form.id"),
+            (json!({ "record": {}, "form": { "relay_pending": false } }), "form.relay_pending"),
+            (
+                json!({ "record": {}, "form": { "rows": [{ "payment_receipt_path": "" }] } }),
+                "form.payment_receipt_path",
+            ),
+        ] {
+            assert_eq!(field(content, "filed").as_deref(), Some(named));
+        }
+    }
+
+    #[test]
+    fn a_sealed_return_opens_as_itself_alone() {
+        let key = [7; 32];
+        let (account, id) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let (nonce, sealed) = crypto::seal(&key, &context(account, id, 3), b"{}").unwrap();
+        assert!(crypto::open(&key, &context(account, id, 3), &nonce, &sealed).is_ok());
+        for other in [context(id, id, 3), context(account, account, 3), context(account, id, 4)] {
+            assert!(crypto::open(&key, &other, &nonce, &sealed).is_err());
+        }
     }
 
     #[test]

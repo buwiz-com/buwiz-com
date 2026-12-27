@@ -624,7 +624,7 @@ device or account of the TIN sent the first. `FILING_RECORD`
 |---|---|
 | `already_filed` | It was sent, or the BIR's confirmation arrived |
 | `maybe_filed` | A send of it broke off: the BIR may have it |
-| `being_filed` | Another device has a ticket for it that still works, or is sending it now |
+| `being_filed` | It has another ticket that still works, this device's own too, or is being sent now |
 | `other_form_filed` | Another yearly income tax form was filed for that year. A warning only |
 
 `filing` is `{"form","period","amended","state","by","filed_at"}`: `state`
@@ -637,8 +637,9 @@ ticket given again for its key carries no warning.
 An amended return is never held back. A device that asks again, with a
 corrected file, takes over its own waiting ticket, and the owner takes over
 one of an account the TIN is shared with: with `refuse` the ticket taken
-over, and the sealed return waiting under it, can no longer be sent. A
-return that is being sent is never taken over. Test TINs, dry runs and lab
+over, and the sealed return waiting under it, can no longer be sent; with
+`warn` both tickets work until they expire, so the app sends with the newest
+alone. A return that is being sent is never taken over, nor is another form's. Test TINs, dry runs and lab
 sends are never on record.
 
 **Planned, not built yet**
@@ -772,7 +773,9 @@ GET /api/filings?since=<next of the last read>
 - The owner reads all of an active TIN's filings. An account the TIN is shared
   with, to view or to file, reads what it sent itself; with
   `FILING_RECORD_FIRMS=on` all of them. When the share ends it reads none.
-  Read without `since` when a TIN is added or a share begins.
+  Read without `since` when a TIN is added or a share begins. The filings of
+  a TIN that left the owner's account are kept unseen until the account is
+  deleted, and count again when the TIN is added again.
 
 `GET /api/tax-profiles/{id}/filings?form=1701Qv2018&period=2026Q1`, with the
 `form` and `period` of a ticket request, answers `{"filings":[…]}` with

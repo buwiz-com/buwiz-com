@@ -371,3 +371,140 @@ async fn the_record_outlives_the_firms_account_and_goes_with_the_owners_row(db: 
     sqlx::query("DELETE FROM tin_claims WHERE id = $1").bind(claim).execute(&db).await.unwrap();
     assert_eq!(rows(&db).await, 0);
 }
+
+/// `GET path` as the device's account: the status and the answer.
+async fn read(site: &Site, device: &TestDevice, path: &str) -> (StatusCode, Value) {
+    let response = app_get(site, &device.token, path).await;
+    let status = response.status();
+    (status, serde_json::from_str(&text(response).await).unwrap_or_default())
+}
+
+async fn not_arrived(site: &Site, device: &TestDevice, id: &Value) -> (StatusCode, Value) {
+    let path = format!("/api/filings/{}/not-arrived", id.as_str().unwrap());
+    let request = axum::http::Request::post(path)
+        .header("authorization", format!("Bearer {}", device.token))
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let response = site.send(request).await;
+    let status = response.status();
+    (status, serde_json::from_str(&text(response).await).unwrap_or_default())
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn the_list_gives_what_changed_since_the_last_read(db: PgPool) {
+    let site = site(&db, FilingRecord::Warn);
+    let (_, claim, laptop, phone) = ana(&site).await;
+    let (jti, _) = given(&site, &laptop, quarter(Some(false))).await;
+    let (_, page) = read(&site, &phone, "/api/filings").await;
+    let filing = &page["filings"][0];
+    assert_eq!(
+        (&filing["tax_profile_id"], &filing["form"], &filing["period"], &filing["amended"], &filing["state"]),
+        (&json!(claim), &json!("1701Q"), &json!("2026Q1"), &json!(false), &json!("being_filed"))
+    );
+    assert!(filing["until"].is_i64() && filing["filed_at"].is_null(), "{filing}");
+    assert_eq!((&filing["by"], &page["more"]), (&json!("you"), &json!(false)));
+
+    sent(&db, jti).await;
+    sqlx::query("ALTER TABLE filed_returns DISABLE TRIGGER filed_returns_changed").execute(&db).await.unwrap();
+    sqlx::query("UPDATE filed_returns SET changed_at = now() - interval '1 hour'").execute(&db).await.unwrap();
+    let (_, page) = read(&site, &phone, "/api/filings").await;
+    assert_eq!((&page["filings"][0]["state"], &page["filings"][0]["until"]), (&json!("filed"), &Value::Null));
+    let since = |page: &Value| format!("/api/filings?since={}", page["next"].as_str().unwrap().replace('=', "%3D"));
+    let (_, page) = read(&site, &phone, &since(&page)).await;
+    assert_eq!(page["filings"], json!([]), "nothing new");
+    assert_eq!(read(&site, &phone, "/api/filings?since=nonsense").await.0, StatusCode::BAD_REQUEST);
+
+    // Many, over two pages, each once.
+    sqlx::query(
+        "INSERT INTO filed_returns (owner_claim_id, form_family, period, state, changed_at)
+         SELECT $1, '1601C', lpad(g::text, 6, '0'), 'filed', now() - interval '30 minutes' FROM generate_series(1, 120) g",
+    )
+    .bind(claim)
+    .execute(&db)
+    .await
+    .unwrap();
+    let (_, first) = read(&site, &phone, &since(&page)).await;
+    assert_eq!((first["filings"].as_array().unwrap().len(), &first["more"]), (100, &json!(true)));
+    let (_, second) = read(&site, &phone, &since(&first)).await;
+    assert_eq!((second["filings"].as_array().unwrap().len(), &second["more"]), (20, &json!(false)));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn one_return_is_looked_up_by_the_names_a_ticket_takes(db: PgPool) {
+    let site = site(&db, FilingRecord::Warn);
+    let (_, claim, laptop, phone) = ana(&site).await;
+    let (jti, _) = given(&site, &laptop, quarter(Some(false))).await;
+    sent(&db, jti).await;
+    let of = |form: &str, period: &str| format!("/api/tax-profiles/{claim}/filings?form={form}&period={period}");
+    let (_, found) = read(&site, &phone, &of("1701Qv2018", "2026Q1")).await;
+    assert_eq!(found["filings"][0]["state"], "filed", "{found}");
+    assert_eq!(read(&site, &phone, &of("1701Qv2018", "2026Q2")).await.1["filings"], json!([]));
+    assert_eq!(read(&site, &phone, &of("1701Qv2018", "2026")).await.0, StatusCode::BAD_REQUEST);
+
+    // Someone else's row is no row.
+    let (other, _) = site.person("carla@example.test").await;
+    let other = TestDevice::new(&db, other).await;
+    assert_eq!(read(&site, &other, &of("1701Qv2018", "2026Q1")).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(read(&site, &other, "/api/filings").await.1["filings"], json!([]));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_firm_reads_its_own_filings_until_firms_are_on_and_nothing_after_the_share(db: PgPool) {
+    let off = site(&db, FilingRecord::Warn);
+    let on = Site::with_config(db.clone(), |config| {
+        config.filing_record = FilingRecord::Warn;
+        config.filing_record_firms = true;
+    });
+    let (_, claim, laptop, _) = ana(&off).await;
+    let (_, firm_device) = firm(&off, claim).await;
+    let (jti, _) = given(&off, &laptop, quarter(Some(false))).await;
+    sent(&db, jti).await;
+    let april = Ask { form: "1601Cv2018", period: "042026", ..quarter(Some(false)) };
+    let (jti, _) = given(&off, &firm_device, april).await;
+    sent(&db, jti).await;
+
+    let by = |page: Value| -> Vec<String> {
+        page["filings"].as_array().unwrap().iter().map(|filing| filing["by"].as_str().unwrap().to_owned()).collect()
+    };
+    assert_eq!(by(read(&off, &firm_device, "/api/filings").await.1), ["you"]);
+    assert_eq!(by(read(&on, &firm_device, "/api/filings").await.1), ["owner", "you"]);
+    assert_eq!(by(read(&off, &laptop, "/api/filings").await.1), ["you", "another_account"]);
+    sqlx::query("UPDATE claim_grants SET revoked_at = now()").execute(&db).await.unwrap();
+    assert_eq!(read(&on, &firm_device, "/api/filings").await.1["filings"], json!([]));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_send_that_broke_off_is_freed_by_the_person(db: PgPool) {
+    let site = site(&db, FilingRecord::Refuse);
+    let (_, claim, laptop, phone) = ana(&site).await;
+    let (_, firm_device) = firm(&site, claim).await;
+    let (jti, _) = given(&site, &laptop, quarter(Some(false))).await;
+    let submission = sealed(&db, jti).await;
+    stands(&db, submission, "sending", None).await;
+    let id = read(&site, &laptop, "/api/filings").await.1["filings"][0]["id"].clone();
+    let (status, body) = not_arrived(&site, &laptop, &id).await;
+    assert_eq!((status, &body["error"]["code"]), (StatusCode::CONFLICT, &json!("not_maybe_filed")));
+
+    stands(&db, submission, "unknown", None).await;
+    assert_eq!(refused(&site, &phone, quarter(Some(false))).await.0, "maybe_filed");
+    assert_eq!(not_arrived(&site, &firm_device, &id).await.0, StatusCode::NOT_FOUND, "not the firm's send");
+    for _ in 0..2 {
+        let (status, body) = not_arrived(&site, &phone, &id).await;
+        assert_eq!((status, &body["filing"]["state"]), (StatusCode::OK, &json!("not_filed")));
+    }
+    // The upkeep does not bring it back.
+    record::upkeep(&db, &site.state.config).await.unwrap();
+    assert_eq!(given(&site, &phone, quarter(Some(false))).await.1, Value::Null);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn the_reads_are_the_apps_alone_and_empty_when_off(db: PgPool) {
+    let site = site(&db, FilingRecord::Off);
+    let (account, _, laptop, _) = ana(&site).await;
+    assert_eq!(
+        read(&site, &laptop, "/api/filings").await,
+        (StatusCode::OK, json!({ "filings": [], "next": null, "more": false }))
+    );
+    let agent = token(&db, account, "buwiz-mcp", "agent").await;
+    assert_eq!(app_get(&site, &agent, "/api/filings").await.status(), StatusCode::FORBIDDEN);
+}

@@ -27,11 +27,11 @@ pub const PAGE: i64 = 50;
 /// The cursor's codec: `<stored_at unix microseconds>:<id>`, standard
 /// base64 with padding (§12.1). Microseconds, as `created_at` carries
 /// them: two confirmations stored in the same second must still page.
-fn cursor_encode(stored_at: OffsetDateTime, id: Uuid) -> String {
+pub(super) fn cursor_encode(stored_at: OffsetDateTime, id: Uuid) -> String {
     base64::engine::general_purpose::STANDARD.encode(format!("{}:{id}", stored_at.unix_timestamp_nanos() / 1_000))
 }
 
-fn cursor_decode(raw: &str) -> Option<(OffsetDateTime, Uuid)> {
+pub(super) fn cursor_decode(raw: &str) -> Option<(OffsetDateTime, Uuid)> {
     let decoded = base64::engine::general_purpose::STANDARD.decode(raw).ok()?;
     let text = String::from_utf8(decoded).ok()?;
     let (micros, id) = text.split_once(':')?;

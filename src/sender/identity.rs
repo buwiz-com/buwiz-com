@@ -571,8 +571,12 @@ mod tests {
             let key = ReturnKey::of(&name.form_type, &name.period).unwrap_or_else(|| panic!("{}", case.name));
             let form = forms::find(&case.form).unwrap();
             let spelled = period_of(form, &fields(&case.xml)).unwrap();
-            let kind = key.period.strip_prefix(&spelled.text).unwrap_or_else(|| panic!("{}: {key:?}", case.name));
-            assert!(kind.is_empty() || matches!(kind, "WB" | "WF"), "{}: {key:?}", case.name);
+            // A title of one's own that ends like a version reads as one: the
+            // name alone does not tell them apart.
+            let versioned = key.version.map(|version| format!("{}V{version}", key.period));
+            let kind = key.period.strip_prefix(&spelled.text);
+            let same = matches!(kind, Some("" | "WB" | "WF")) || versioned.as_ref() == Some(&spelled.text);
+            assert!(same, "{}: {key:?}", case.name);
         }
     }
 

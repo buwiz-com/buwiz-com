@@ -799,6 +799,15 @@ signed in to an account has them (scope `app` only). `RETURNS_ONLINE`
 but the deletes answers `403 returns_off`, and the app keeps its returns on
 the device as before.
 
+**Turning it on.** `PUT /api/returns` with `{"on":true}`, once the person
+turned it on in the app, answers `{"on":true}`; it holds for the account, on
+every device. Before that, and after the person stopped, every save answers
+`403 returns_not_on`: a device that gets it shows the switch as off and does
+not turn it on by itself. `GET /api/returns` has `"on"` beside the list.
+`{"on":false}` stops and leaves what is stored, to be read and deleted;
+`DELETE /api/returns` stops and deletes all of it. Both work at any time,
+without a limit.
+
 ```json
 PUT /api/returns/{id}
 
@@ -836,7 +845,7 @@ PUT /api/returns/{id}
 - `409 too_many_returns` past 2,000 for one TIN, or 6,000 with the marks of
   deleted ones; `409 storage_full` past 256 MB for the account.
 
-`GET /api/returns?since=` answers `{"returns":[…],"next","more"}`, read as
+`GET /api/returns?since=` answers `{"returns":[…],"next","more","on"}`, read as
 the filings of [section 5.5](#55-the-filing-record), 200 a page, without the
 content: `{"id","deleted":false,"tax_profile_id","form","period","state",
 "version","size","changed_at"}`, or for a deleted one `{"id","deleted":true,
@@ -845,11 +854,14 @@ content: `{"id","deleted":false,"tax_profile_id","form","period","state",
 
 `DELETE /api/returns/{id}?version=` drops the content at once and leaves the
 mark for 90 days; a deleted one is deleted already, and another version is
-`409 version_conflict`. `DELETE /api/returns` deletes all of the account's,
-for a person who stops keeping them online.
+`409 version_conflict`. A deleted id stays that TIN's and form's while its
+mark is kept.
 
-3,000 reads in 10 minutes per sign-in and 2,000 saves and deletes an hour per
-account, then `429 rate_limited` with `Retry-After`.
+3,000 reads in 10 minutes per sign-in, 2,000 saves an hour per account and as
+many deletes of one return beside them, then `429 rate_limited` with
+`Retry-After`. The changes of an account take turns: one that waited five
+seconds answers `503 busy`, to be tried again a few seconds later. So an app
+sends its first upload one return after the other.
 
 A return is sealed at rest with AES-256-GCM, with a key of its own made from
 the document key; the account, the id and the version are the associated

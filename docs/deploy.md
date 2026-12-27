@@ -2195,7 +2195,8 @@ and for a person's word that a send never arrived.
 ## Migration 37 (returns kept online)
 
 The release with [returns kept online](relay-protocol.md#56-returns-kept-online)
-runs migration 37 when it starts. It adds the table `saved_returns`, in one
+runs migration 37 when it starts. It adds the table `saved_returns` and the
+column `accounts.returns_online_at`, when the person turned it on, in one
 transaction under the 10-second lock timeout. The release before keeps working
 beside it, and does not start again on a database at 37.
 

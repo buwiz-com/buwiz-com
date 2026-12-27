@@ -9,6 +9,8 @@
 //! to the account that saved it: an account a TIN is shared with keeps its
 //! own, and neither reads the other's.
 
+use std::time::Duration;
+
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
 use axum::response::Response;
@@ -38,6 +40,9 @@ pub const BODY_LIMIT: usize = MAX_BYTES + 4 * 1024;
 const PER_TIN: i64 = 2_000;
 /// One page of the list.
 const PAGE: i64 = 200;
+/// How long a change waits for the account's others, and how often it asks.
+const TURN_WAIT: Duration = Duration::from_secs(5);
+const TURN_RETRY: Duration = Duration::from_millis(100);
 
 /// The rows for one TIN, marks of deleted returns too.
 const ROWS_PER_TIN: i64 = 3 * PER_TIN;
@@ -128,24 +133,73 @@ async fn check_read(state: &AppState, bearer: &Bearer) -> Result<(), ApiError> {
 
 async fn check_write(state: &AppState, bearer: &Bearer) -> Result<(), ApiError> {
     check(state, bearer).await?;
-    check_changes(state, bearer)
-}
-
-/// The limit on saves and deletes, of the account's sign-ins together.
-fn check_changes(state: &AppState, bearer: &Bearer) -> Result<(), ApiError> {
+    // The account's sign-ins together. Deletes count for themselves: what a
+    // first upload used up never holds one back.
     let limit = &state.profile_limits.return_saves;
     limit.check(bearer.account.id, OffsetDateTime::now_utc()).map_err(ApiError::rate_limited)
 }
 
 /// One change of an account's returns at a time, saves and deletes alike,
-/// until `tx` ends: what a save read of them holds until it writes, so it
-/// never brings back what a delete took meanwhile.
-async fn lock(tx: &mut sqlx::PgConnection, account_id: Uuid) -> sqlx::Result<()> {
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 37))")
-        .bind(account_id.to_string())
-        .execute(tx)
+/// until the transaction ends: what a save read of them holds until it
+/// writes, so it never brings back what a delete took meanwhile. Whoever
+/// waits holds no connection of the pool, so the changes of one account
+/// never keep the others waiting; after [`TURN_WAIT`] it is `503 busy`.
+async fn turn(db: &PgPool, account_id: Uuid) -> Result<sqlx::Transaction<'static, sqlx::Postgres>, ApiError> {
+    let end = tokio::time::Instant::now() + TURN_WAIT;
+    loop {
+        let mut tx = db.begin().await?;
+        let mine: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtextextended($1, 37))")
+            .bind(account_id.to_string())
+            .fetch_one(&mut *tx)
+            .await?;
+        if mine {
+            return Ok(tx);
+        }
+        tx.rollback().await?;
+        if tokio::time::Instant::now() >= end {
+            return Err(ApiError::Client {
+                status: StatusCode::SERVICE_UNAVAILABLE,
+                code: "busy",
+                message: "Other changes of this account are still being saved. Try again in a few seconds.",
+            });
+        }
+        tokio::time::sleep(TURN_RETRY).await;
+    }
+}
+
+/// Whether the person keeps returns online now.
+async fn turned_on(db: impl sqlx::PgExecutor<'_>, account_id: Uuid) -> sqlx::Result<bool> {
+    sqlx::query_scalar("SELECT returns_online_at IS NOT NULL FROM accounts WHERE id = $1")
+        .bind(account_id)
+        .fetch_one(db)
+        .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Choice {
+    on: bool,
+}
+
+/// `PUT /api/returns`: the person starts keeping returns online, or stops
+/// and leaves what is stored. No device saves one before this said so.
+pub async fn choose(State(state): State<AppState>, bearer: Bearer, body: Bytes) -> Result<Response, ApiError> {
+    let asked: Choice = serde_json::from_slice(&body)
+        .map_err(|_| ApiError::bad_request("bad_request", "Send a JSON object with on, true or false."))?;
+    if asked.on {
+        check(&state, &bearer).await?;
+    } else {
+        // Stopping works while returns are off too.
+        bearer.require_app()?;
+    }
+    let mut tx = turn(&state.db, bearer.account.id).await?;
+    sqlx::query("UPDATE accounts SET returns_online_at = CASE WHEN $2 THEN coalesce(returns_online_at, now()) END WHERE id = $1")
+        .bind(bearer.account.id)
+        .bind(asked.on)
+        .execute(&mut *tx)
         .await?;
-    Ok(())
+    tx.commit().await?;
+    Ok(no_store_json(json!({ "on": asked.on })))
 }
 
 /// The key returns are sealed with: made from the document key, so that
@@ -274,7 +328,8 @@ pub async fn list(
     let last = saved.last().map(|saved| (saved.changed_at, saved.id));
     let next = cursor::encode(cursor::next(last, since, more, OffsetDateTime::now_utc()));
     let returns: Vec<Value> = saved.iter().map(Saved::json).collect();
-    Ok(no_store_json(json!({ "returns": returns, "next": next, "more": more })))
+    let on = turned_on(&state.db, bearer.account.id).await?;
+    Ok(no_store_json(json!({ "returns": returns, "next": next, "more": more, "on": on })))
 }
 
 /// `GET /api/returns/{id}`: one return with its content.
@@ -307,7 +362,7 @@ struct Content {
 }
 
 /// The first field of a return that is not one the server keeps: anything
-/// but the named ones beside the form, and a device's own ones in it.
+/// but the named ones beside the form, and a device's own ones anywhere.
 fn device_field(content: &Content, state: &str) -> Option<String> {
     let beside = |part: &str, fields: &Map<String, Value>, known: &[&str]| {
         fields.keys().find(|name| !known.contains(&name.as_str())).map(|name| format!("{part}{name}"))
@@ -315,12 +370,21 @@ fn device_field(content: &Content, state: &str) -> Option<String> {
     if content.filed.is_some() && state != "filed" {
         return Some("filed".to_owned());
     }
+    let inside = |part: &str, fields: &Map<String, Value>| {
+        fields.iter().find_map(|(name, value)| device_name(name, value)).map(|name| format!("{part}{name}"))
+    };
     beside("", &content.more, &[])
         .or_else(|| beside("record.", &content.record, &RECORD_FIELDS))
-        .or_else(|| content.filed.as_ref().and_then(|filed| beside("filed.", filed, &FILED_FIELDS)))
+        .or_else(|| inside("record.", &content.record))
         .or_else(|| {
-            let own = ["id", "status"].into_iter().find(|name| content.form.contains_key(*name));
-            own.or_else(|| content.form.iter().find_map(|(name, value)| device_name(name, value)))
+            let filed = content.filed.as_ref()?;
+            beside("filed.", filed, &FILED_FIELDS).or_else(|| inside("filed.", filed))
+        })
+        .or_else(|| {
+            // The parts that have a place of their own, and the row's.
+            let own = ["id", "status"].iter().chain(&FILED_FIELDS).find(|name| content.form.contains_key(**name));
+            own.copied()
+                .or_else(|| content.form.iter().find_map(|(name, value)| device_name(name, value)))
                 .map(|name| format!("form.{name}"))
         })
 }
@@ -384,8 +448,10 @@ pub async fn save(
         ));
     }
     let account_id = bearer.account.id;
-    let mut tx = state.db.begin().await?;
-    lock(&mut tx, account_id).await?;
+    let mut tx = turn(&state.db, account_id).await?;
+    if !turned_on(&mut *tx, account_id).await? {
+        return Err(ApiError::forbidden("returns_not_on", "Returns are kept online once you turn that on."));
+    }
     let tin: Option<(String, String, bool)> = sqlx::query_as(&format!(
         "SELECT c.tin_root, c.branch_code, c.status = 'approved' OR EXISTS (
                     SELECT 1 FROM claim_grants g JOIN tin_claims oc ON oc.id = g.owner_claim_id
@@ -408,11 +474,9 @@ pub async fn save(
         tin_root: String,
         branch_code: String,
         form_family: String,
-        deleted: bool,
     }
     let stored: Option<Stored> = sqlx::query_as(
-        "SELECT version, tin_root, branch_code, form_family, deleted_at IS NOT NULL AS deleted
-         FROM saved_returns WHERE account_id = $1 AND id = $2",
+        "SELECT version, tin_root, branch_code, form_family FROM saved_returns WHERE account_id = $1 AND id = $2",
     )
     .bind(account_id)
     .bind(id)
@@ -442,13 +506,11 @@ pub async fn save(
         return Err(ApiError::conflict("storage_full", "This account keeps as much online as Buwiz allows."));
     }
 
-    let (family, period_key) = match ReturnKey::of(&asked.form, &asked.period) {
-        Some(key) => (key.family.to_owned(), key.period),
-        None => (asked.form.split('v').next().unwrap_or_default().to_owned(), asked.period.clone()),
-    };
+    let family = ReturnKey::family_of(&asked.form);
+    let period_key = ReturnKey::of(&asked.form, &asked.period).map_or_else(|| asked.period.clone(), |key| key.period);
     // One moved to another TIN or form would vanish from a list read by
-    // them, without a mark.
-    if let Some(stored) = stored.filter(|stored| !stored.deleted)
+    // them, without a mark; a deleted one's mark too.
+    if let Some(stored) = stored
         && (stored.tin_root != tin_root || stored.branch_code != branch_code || stored.form_family != family)
     {
         return Err(ApiError::conflict(
@@ -472,7 +534,7 @@ pub async fn save(
     .bind(&branch_code)
     .bind(&asked.form)
     .bind(&asked.period)
-    .bind(&family)
+    .bind(family)
     .bind(&period_key)
     .bind(&asked.state)
     .bind(version)
@@ -492,7 +554,7 @@ pub async fn save(
     .bind(account_id)
     .bind(&tin_root)
     .bind(&branch_code)
-    .bind(&family)
+    .bind(family)
     .bind(&period_key)
     .bind(id)
     .fetch_all(&mut *tx)
@@ -521,10 +583,10 @@ pub async fn delete(
 ) -> Result<Response, ApiError> {
     // Deleting works while returns are off too: it only ever takes away.
     bearer.require_app()?;
-    check_changes(&state, &bearer)?;
+    let limit = &state.profile_limits.return_deletes;
+    limit.check(bearer.account.id, OffsetDateTime::now_utc()).map_err(ApiError::rate_limited)?;
     let account_id = bearer.account.id;
-    let mut tx = state.db.begin().await?;
-    lock(&mut tx, account_id).await?;
+    let mut tx = turn(&state.db, account_id).await?;
     let stored: Option<(i32, bool)> = sqlx::query_as(
         "SELECT version, deleted_at IS NOT NULL FROM saved_returns WHERE account_id = $1 AND id = $2 FOR UPDATE",
     )
@@ -556,13 +618,17 @@ pub async fn delete(
     Ok(no_store_json(json!({ "return": { "id": id, "deleted": true, "version": version } })))
 }
 
-/// `DELETE /api/returns`: every return of the account, as when the person
-/// stops keeping them online. Marks stay, as for one.
+/// `DELETE /api/returns`: the person stops keeping returns online and has
+/// all of them deleted. Marks stay, as for one, and no device saves another
+/// until [`choose`] turns it on again. It has no limit: whoever takes the
+/// returns back can do so at once.
 pub async fn delete_all(State(state): State<AppState>, bearer: Bearer) -> Result<Response, ApiError> {
     bearer.require_app()?;
-    check_changes(&state, &bearer)?;
-    let mut tx = state.db.begin().await?;
-    lock(&mut tx, bearer.account.id).await?;
+    let mut tx = turn(&state.db, bearer.account.id).await?;
+    sqlx::query("UPDATE accounts SET returns_online_at = NULL WHERE id = $1")
+        .bind(bearer.account.id)
+        .execute(&mut *tx)
+        .await?;
     let deleted = sqlx::query(
         "UPDATE saved_returns SET version = version + 1, size_bytes = 0, nonce = NULL, ciphertext = NULL,
              deleted_at = now(), written_by = $2, changed_at = clock_timestamp()
@@ -626,6 +692,9 @@ mod tests {
         for (content, named) in [
             (json!({ "record": {}, "form": {}, "queue": {} }), "queue"),
             (json!({ "record": { "status": "queued" }, "form": {} }), "record.status"),
+            (json!({ "record": { "kept": { "relay_pending": 1 } }, "form": {} }), "record.relay_pending"),
+            (json!({ "record": {}, "filed": { "submitted_at": { "receipt_id": 1 } }, "form": {} }), "filed.receipt_id"),
+            (json!({ "record": {}, "form": { "submitted_at": 1 } }), "form.submitted_at"),
             (json!({ "record": {}, "filed": { "relay_receipt": null }, "form": {} }), "filed.relay_receipt"),
             (json!({ "record": {}, "form": { "id": 4 } }), "form.id"),
             (json!({ "record": {}, "form": { "relay_pending": false } }), "form.relay_pending"),

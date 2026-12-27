@@ -169,7 +169,12 @@ pub fn router(state: AppState, pages: topcoat::router::Router) -> Router {
         .route("/api/tax-profiles/{id}/filings", signed(&state, get(crate::filing::filings::one_return)))
         .route(
             "/api/returns",
-            signed(&state, get(crate::filing::returns::list).delete(crate::filing::returns::delete_all)),
+            signed(
+                &state,
+                get(crate::filing::returns::list)
+                    .put(crate::filing::returns::choose)
+                    .delete(crate::filing::returns::delete_all),
+            ),
         )
         .route(
             "/api/returns/{id}",

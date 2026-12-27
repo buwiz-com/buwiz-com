@@ -327,15 +327,31 @@ async fn the_limits_on_codes_and_guesses_hold_for_the_fixed_code(db: PgPool) {
     }
     assert!(!signed_in(&verify(&site, REVIEWER, CODE).await), "the code was closed by the wrong guesses");
 
-    // Asking again opens it, up to the limit per address in an hour.
-    ask(&site, REVIEWER).await;
-    assert!(signed_in(&verify(&site, REVIEWER, CODE).await));
-    for _ in 0..3 {
-        ask(&site, REVIEWER).await;
+    // Asking again opens it, up to 30 an hour: the sixth signs in too.
+    for asked in 2..=30 {
+        let answer = ask(&site, REVIEWER).await;
+        assert!(location(&answer).starts_with("/login/verify"), "{asked}: {}", location(&answer));
+        if asked == 6 {
+            assert!(signed_in(&verify(&site, REVIEWER, CODE).await));
+        }
     }
-    let sixth = ask(&site, REVIEWER).await;
-    assert!(location(&sixth).contains("notice=code_too_many"), "{}", location(&sixth));
+    let past = ask(&site, REVIEWER).await;
+    assert!(location(&past).contains("notice=code_too_many"), "{}", location(&past));
     assert!(mailed(&site, REVIEWER).is_empty());
+
+    // Any other account has five, one with the test label too, and so has
+    // this one once its fixed code is cleared.
+    test_account(&site, "tester@example.test").await;
+    for _ in 0..5 {
+        ask(&site, "tester@example.test").await;
+    }
+    let sixth = ask(&site, "tester@example.test").await;
+    assert!(location(&sixth).contains("notice=code_too_many"), "{}", location(&sixth));
+    assert_eq!(mailed(&site, "tester@example.test").len(), 5);
+    clear_code(&site, &admin, reviewer).await;
+    let cleared = ask(&site, REVIEWER).await;
+    assert!(location(&cleared).contains("notice=code_too_many"), "{}", location(&cleared));
+    set_code(&site, &admin, reviewer, CODE).await;
 
     // A code lasts ten minutes, fixed or not.
     sqlx::query("DELETE FROM email_codes").execute(&site.db).await.unwrap();

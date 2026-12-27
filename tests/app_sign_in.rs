@@ -586,7 +586,7 @@ async fn a_test_account_is_mailed_nothing_and_its_fixed_code_works(db: PgPool) {
 
 /// Nothing is mailed to a test account with a fixed code, so it signs in
 /// while the codes to every address together are at their caps, and takes no
-/// place in one. Its own limit, five an hour, holds as ever.
+/// place in one. Its own limit is 30 an hour.
 #[sqlx::test(migrations = "./migrations")]
 async fn a_test_account_with_a_fixed_code_signs_in_while_the_caps_are_reached(db: PgPool) {
     let site = Site::with_mailbox(db);
@@ -604,11 +604,16 @@ async fn a_test_account_with_a_fixed_code_signs_in_while_the_caps_are_reached(db
     assert_eq!(resend(&site, &started).await.0, 200);
     assert_eq!(verify(&site, &started, "481516").await.0, 200);
 
-    start(&site, REVIEWER).await;
-    start(&site, REVIEWER).await;
+    // Three codes so far; the sixth and every one up to the thirtieth is
+    // given, and works.
+    let mut last = started;
+    for _ in 4..=30 {
+        last = start(&site, REVIEWER).await;
+    }
     let (status, answer, _) = start_with(&site, REVIEWER, json!({})).await;
     assert_eq!((status, answer["error"].as_str()), (429, Some("too_many_requests")));
-    assert_eq!(count(&site.db, "SELECT count(*) FROM email_codes WHERE NOT mailed").await, 5);
+    assert_eq!(verify(&site, &last, "481516").await.0, 200);
+    assert_eq!(count(&site.db, "SELECT count(*) FROM email_codes WHERE NOT mailed").await, 30);
     assert_eq!(count(&site.db, "SELECT count(*) FROM email_codes WHERE mailed").await, 60, "no place taken");
     assert!(site.state.mailer.app_sign_in_mails().is_empty());
 }

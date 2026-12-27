@@ -11,6 +11,11 @@ use crate::base::crypto;
 
 pub const CODE_TTL: Duration = Duration::minutes(10);
 pub(crate) const CODES_PER_HOUR: i64 = 5;
+/// Sign-in codes an hour for an account with a fixed code
+/// ([`roles::fixed_code_sql`]): several people sign in to it from their own
+/// devices, and nothing is mailed. Each code still takes [`CODE_ATTEMPTS`]
+/// tries, and the account sends no return.
+const FIXED_CODES_PER_HOUR: i64 = 30;
 /// How many of the web's codes may stay unused ([`UNUSED`]), those to every
 /// address together, in an hour and in a day, before an address without an
 /// account gets no more. Whoever gets past the form's other checks
@@ -222,15 +227,13 @@ pub(crate) async fn lock_address(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
 /// The sign-in code `email` gets, in the caller's transaction, which holds
 /// [`lock_address`]: its hash, for [`add_code`], and the code to mail, or
 /// that it is the account's fixed one. Or [`CodeError::TooMany`], when the
-/// address had its five codes this hour. Writes nothing.
+/// address had its five codes this hour ([`FIXED_CODES_PER_HOUR`] with a
+/// fixed one). Writes nothing.
 pub(crate) async fn plan_code(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     email: &str,
     admin_emails: &[String],
 ) -> Result<(Vec<u8>, IssuedCode), CodeError> {
-    if codes_this_hour(tx, email).await? >= CODES_PER_HOUR {
-        return Err(CodeError::TooMany);
-    }
     let fixed: Option<Vec<u8>> = sqlx::query_scalar::<_, Option<Vec<u8>>>(&format!(
         "SELECT a.fixed_code_hash FROM accounts a WHERE a.email = $1 AND {}",
         roles::fixed_code_sql("a", "$2")
@@ -240,6 +243,10 @@ pub(crate) async fn plan_code(
     .fetch_optional(&mut **tx)
     .await?
     .flatten();
+    let most = if fixed.is_some() { FIXED_CODES_PER_HOUR } else { CODES_PER_HOUR };
+    if codes_this_hour(tx, email).await? >= most {
+        return Err(CodeError::TooMany);
+    }
     Ok(match fixed {
         Some(hash) => (hash, IssuedCode::Fixed),
         None => {

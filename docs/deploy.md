@@ -2243,15 +2243,16 @@ put the previous binaries back.
 ## Migration 39 (filed returns handed over)
 
 The release that lets an account of a share hand a return it filed over to the
-owner runs migration 39 when it starts: one column on `saved_returns` and one
-on `filed_returns`. The release before keeps working beside it, and does not
+owner runs migration 39 when it starts: one column on `saved_returns`, one on
+`filed_returns`, and one more action in the check of `grant_audit.action`. The release before keeps working beside it, and does not
 start again on a database at 39. Nothing is handed over while `RETURNS_ONLINE`
 or `FILING_RECORD` is off: the filing record says who sent what.
 
 **Rolling back.** The down file refuses, changing nothing, once a return was
 handed over. Read-only, the count:
 ```sql
-SELECT count(*) FROM filed_returns WHERE handed_over_at IS NOT NULL;   -- 0
+SELECT (SELECT count(*) FROM filed_returns WHERE handed_over_at IS NOT NULL)
+     + (SELECT count(*) FROM grant_audit WHERE action = 'return_given');   -- 0
 ```
 If it is not 0, keep this release and bring the fix in a new one. If it is 0,
 stop the service, run the down file as for

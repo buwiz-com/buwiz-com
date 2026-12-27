@@ -1835,8 +1835,7 @@ pub async fn owner_details(
         &owner.tin_root,
         &owner.branch_code,
         (&owner.registered_name, owner.trade_name.as_deref().unwrap_or("")),
-        // No return asks for it.
-        &["gender"],
+        profile_details::OWNERS_ALONE,
     )
     .await
 }

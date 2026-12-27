@@ -19,9 +19,10 @@ use uuid::Uuid;
 use crate::account::agents::request_origin;
 use crate::account::claims;
 use crate::account::oauth::{Bearer, SCOPE_MCP};
+use crate::base::config::FilingRecord;
 use crate::base::error::ApiError;
 use crate::base::state::AppState;
-use crate::filing::submissions;
+use crate::filing::{filings, submissions};
 
 const PROTOCOL_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26"];
 
@@ -149,6 +150,22 @@ fn tools() -> Value {
             },
             "annotations": read_only,
         },
+        {
+            "name": "check_filing",
+            "title": "Was it filed?",
+            "description": "Whether a return of one of the person's TINs is on Buwiz's filing record: its state (being_filed, filed, confirmed, maybe_filed), whether it was an amended return, who filed it and when. A yearly income tax form that replaces it is listed too. An empty list means that Buwiz has no record of it, not that it was never filed: it may have been filed another way. Never tell the person to file again from this alone.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "tax_profile_id": { "type": "string", "format": "uuid", "description": "The TIN's id from list_tax_profiles" },
+                    "form": { "type": "string", "description": "The form with its version, as list_submissions names it, such as 1701Qv2018" },
+                    "period": { "type": "string", "description": "The period as list_submissions names it, such as 2026Q1" },
+                },
+                "required": ["tax_profile_id", "form", "period"],
+                "additionalProperties": false,
+            },
+            "annotations": read_only,
+        },
     ])
 }
 
@@ -216,6 +233,26 @@ async fn call_tool(state: &AppState, bearer: &Bearer, params: &Value) -> Result<
                 Some(view) => serde_json::to_value(view.for_bearer(bearer))
                     .map_err(|_| (INTERNAL_ERROR, "encoding".to_owned()))?,
                 None => return Ok(tool_error("no submission with that id on this account")),
+            }
+        }
+        "check_filing" => {
+            let text = |key: &str| arguments.get(key).and_then(Value::as_str).unwrap_or_default();
+            let Ok(profile_id) = text("tax_profile_id").parse::<Uuid>() else {
+                return Ok(tool_error("tax_profile_id must be a TIN's id from list_tax_profiles"));
+            };
+            let own = claims::active_profiles(&state.db, account_id, false).await.map_err(internal)?;
+            if !own.iter().any(|profile| profile["id"] == json!(profile_id)) {
+                return Ok(tool_error("no active TIN with that id on this account"));
+            }
+            let found =
+                filings::of_return(&state.db, &state.config, account_id, profile_id, text("form"), text("period"));
+            match found.await.map_err(internal)? {
+                Some(filings) => {
+                    json!({ "recorded": state.config.filing_record != FilingRecord::Off, "filings": filings })
+                }
+                None => {
+                    return Ok(tool_error("no BIR form writes that form and period; copy both from list_submissions"));
+                }
             }
         }
         _ => return Err((INVALID_PARAMS, format!("unknown tool {name}"))),

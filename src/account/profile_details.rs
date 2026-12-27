@@ -731,7 +731,8 @@ pub struct ProfileListEntry {
 /// profile of a tax-profile list. Rows are fetched and decrypted once per
 /// list, not once per profile. One row that cannot be decrypted leaves only
 /// that profile's details out: the list itself and every other profile
-/// still answer.
+/// still answer. A row shared with this account also gets `owner_details`
+/// ([`add_owner_details`]).
 pub async fn add_details_to_profiles(
     db: &PgPool,
     key: &[u8; 32],
@@ -766,7 +767,7 @@ pub async fn add_details_to_profiles(
         );
         stored.insert(key_tuple, details);
     }
-    for profile in profiles {
+    for profile in profiles.iter_mut() {
         let details = match stored.remove(&(profile.tin_root.clone(), profile.branch_code.clone())) {
             Some(Ok(details)) => details,
             Some(Err(error)) => {
@@ -784,8 +785,73 @@ pub async fn add_details_to_profiles(
         profile.json["details_version"] = json!(details.version);
         profile.json["details_updated_at"] = json!(details.updated_at.map(OffsetDateTime::unix_timestamp));
     }
+    add_owner_details(db, key, profiles).await
+}
+
+/// `owner_details` on every row a live share joins to an owner's, with what
+/// `GET /api/tax-profiles/{id}/owner-details` answers for it. A row that
+/// cannot be decrypted goes without.
+async fn add_owner_details(db: &PgPool, key: &[u8; 32], profiles: &mut [ProfileListEntry]) -> Result<(), ApiError> {
+    let shared: Vec<Uuid> =
+        profiles.iter().filter(|profile| !profile.json["shared"].is_null()).map(|profile| profile.id).collect();
+    if shared.is_empty() {
+        return Ok(());
+    }
+    #[derive(sqlx::FromRow)]
+    struct Owner {
+        grantee_claim_id: Uuid,
+        account_id: Uuid,
+        tin_root: String,
+        branch_code: String,
+        registered_name: String,
+        trade_name: Option<String>,
+        version: Option<i32>,
+        nonce: Option<Vec<u8>>,
+        ciphertext: Option<Vec<u8>>,
+        updated_at: Option<OffsetDateTime>,
+    }
+    let owners: Vec<Owner> = sqlx::query_as(&format!(
+        "SELECT DISTINCT ON (g.grantee_claim_id) g.grantee_claim_id, oc.account_id, oc.tin_root, oc.branch_code,
+                oc.registered_name, oc.trade_name, d.version, d.nonce, d.ciphertext, d.updated_at
+         FROM claim_grants g
+         JOIN tin_claims oc ON oc.id = g.owner_claim_id
+         JOIN tin_claims gc ON gc.id = g.grantee_claim_id
+         JOIN accounts oa ON oa.id = oc.account_id AND oa.banned_at IS NULL
+         LEFT JOIN claim_details d ON d.account_id = oc.account_id AND d.tin_root = oc.tin_root
+              AND d.branch_code = oc.branch_code
+         WHERE g.grantee_claim_id = ANY($1) AND g.revoked_at IS NULL AND g.left_at IS NULL
+           AND oc.status = 'approved' AND gc.{}
+         ORDER BY g.grantee_claim_id, g.created_at DESC",
+        gate::LIVE_SQL
+    ))
+    .bind(&shared)
+    .fetch_all(db)
+    .await?;
+    for owner in owners {
+        let Some(profile) = profiles.iter_mut().find(|profile| profile.id == owner.grantee_claim_id) else { continue };
+        let mut details = match (owner.version, owner.nonce, owner.ciphertext, owner.updated_at) {
+            (Some(version), Some(nonce), Some(ciphertext), Some(updated_at)) => {
+                let sealed = Sealed { version, nonce, ciphertext, updated_at };
+                match decrypt(key, owner.account_id, &owner.tin_root, &owner.branch_code, sealed) {
+                    Ok(details) => details,
+                    Err(error) => {
+                        tracing::warn!(profile_id = %profile.id, error = ?error, "an owner's details left out of the list");
+                        continue;
+                    }
+                }
+            }
+            _ => Details::empty(),
+        };
+        details.fields.retain(|key, _| !OWNERS_ALONE.contains(&key.as_str()));
+        profile.json["owner_details"] =
+            answer_json(&owner.registered_name, owner.trade_name.as_deref().unwrap_or(""), &details);
+    }
     Ok(())
 }
+
+/// The details an owner keeps from the accounts a TIN is shared with: no
+/// return asks for them.
+pub(crate) const OWNERS_ALONE: &[&str] = &["gender"];
 
 /// The hourly upkeep: details go once the account has no live row for
 /// their TIN root and branch. Account deletion itself uses the foreign-key

@@ -625,7 +625,7 @@ device or account of the TIN sent the first. `FILING_RECORD`
 | `already_filed` | It was sent, or the BIR's confirmation arrived |
 | `maybe_filed` | A send of it broke off: the BIR may have it |
 | `being_filed` | It has another ticket that still works, this device's own too, or is being sent now |
-| `other_form_filed` | Another yearly income tax form was filed for that year. A warning only |
+| `other_form_filed` | Another yearly income tax form was filed for that year, or is being filed: `filing.state` says which. A warning only |
 
 `filing` is `{"form","period","amended","state","by","filed_at"}`: `state`
 is `being_filed`, `maybe_filed`, `filed` or `confirmed`; `amended` is

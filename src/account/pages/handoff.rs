@@ -197,7 +197,7 @@ pub async fn handoff_page(cx: &Cx) -> Result<impl View> {
                                 }
                             </div>
                             if asks_selfie {
-                                <p class="fine">(super::tins::SELFIE_NOTE) " " <a href=(super::tins::POLICY_URL)>"How we keep and delete it"</a></p>
+                                <p class="fine"><span>(super::tins::SELFIE_NOTE) " " <a href=(super::tins::POLICY_URL)>"How we keep and delete it"</a></span></p>
                             }
                             <p><button type="submit" class="btn btn-solid">"Upload the photos"</button></p>
                         </form>

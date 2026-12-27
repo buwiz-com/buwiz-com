@@ -683,7 +683,7 @@ pub async fn new_tin_page(cx: &Cx) -> Result<impl View> {
                                 doc_zone(field: "tin_id", title: "TIN ID", hint: "Card or the digital TIN ID from ORUS", icon_name: "badge", required: true)
                                 doc_zone(field: "selfie", title: "Selfie", hint: "Face the camera in good light", icon_name: "face", selfie: true, required: true)
                             </div>
-                            <p class="fine">icon(name: "face") (SELFIE_NOTE) " " <a href=(POLICY_URL)>"How we keep and delete it"</a></p>
+                            <p class="fine">icon(name: "face") <span>(SELFIE_NOTE) " " <a href=(POLICY_URL)>"How we keep and delete it"</a></span></p>
                             <div class="extras">
                                 <div class="extras-head">
                                     <h3 class="extras-title" id="extras-personal">"Make the check faster " <span class="optional">"(optional)"</span></h3>
@@ -1128,7 +1128,7 @@ pub mod claim_id {
                                 }
                             </div>
                             if personal {
-                                <p class="fine">icon(name: "face") (SELFIE_NOTE) " " <a href=(POLICY_URL)>"How we keep and delete it"</a></p>
+                                <p class="fine">icon(name: "face") <span>(SELFIE_NOTE) " " <a href=(POLICY_URL)>"How we keep and delete it"</a></span></p>
                             }
                         </div>
                         <div class="send-bar">
@@ -1236,7 +1236,7 @@ pub mod claim_id {
                                 file_slot(field: "supporting", title: "Other papers", hint: "Added to the claim.", icon_name: "attach_file", multiple: true)
                             </div>
                             if personal {
-                                <p class="fine">icon(name: "face") (SELFIE_NOTE) " " <a href=(POLICY_URL)>"How we keep and delete it"</a></p>
+                                <p class="fine">icon(name: "face") <span>(SELFIE_NOTE) " " <a href=(POLICY_URL)>"How we keep and delete it"</a></span></p>
                             }
                         </div>
                         <div class="send-bar">

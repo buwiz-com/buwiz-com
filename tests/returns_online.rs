@@ -48,7 +48,7 @@ async fn save(site: &Site, token: &str, id: Uuid, body: &Value) -> (u16, Value) 
 
 /// The person keeps returns online from now on.
 async fn turn_on(db: &PgPool, account: Uuid) {
-    sqlx::query("UPDATE accounts SET returns_online_at = now() WHERE id = $1").bind(account).execute(db).await.unwrap();
+    sqlx::query("UPDATE accounts SET returns_online = true WHERE id = $1").bind(account).execute(db).await.unwrap();
 }
 
 async fn ana(site: &Site) -> (Uuid, Uuid, String) {
@@ -369,6 +369,26 @@ async fn a_save_never_brings_a_deleted_return_back(db: PgPool) {
             assert_eq!((deleted, live().await), wanted, "{all} {save_first} {saved}");
             call(&site, &token, "DELETE", "/api/returns", None).await;
         }
+    }
+}
+
+/// With `RETURNS_ONLINE_START` on, who has not chosen keeps returns online,
+/// and who stopped does not.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_setting_says_how_an_account_starts(db: PgPool) {
+    let site = Site::with_config(db.clone(), |config| {
+        config.returns_online = ReturnsOnline::On;
+        config.returns_online_start = true;
+    });
+    let (ana, claim, token) = ana(&site).await;
+    sqlx::query("UPDATE accounts SET returns_online = NULL WHERE id = $1").bind(ana).execute(&db).await.unwrap();
+    assert_eq!(call(&site, &token, "GET", "/api/returns", None).await.1["on"], true);
+    assert_eq!(save(&site, &token, Uuid::new_v4(), &a_return(claim, 0)).await.0, 200);
+    for (method, body) in [("DELETE", None), ("PUT", Some(json!({ "on": false })))] {
+        assert_eq!(call(&site, &token, method, "/api/returns", body.as_ref()).await.0, 200);
+        assert_eq!(call(&site, &token, "GET", "/api/returns", None).await.1["on"], false);
+        assert_eq!(save(&site, &token, Uuid::new_v4(), &a_return(claim, 0)).await.0, 403, "stopped stays stopped");
+        turn_on(&db, ana).await;
     }
 }
 

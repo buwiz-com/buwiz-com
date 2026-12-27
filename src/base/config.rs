@@ -113,6 +113,9 @@ pub struct Config {
     /// Whose returns are kept online (`RETURNS_ONLINE`): `off` the
     /// default, `test` or `on`.
     pub returns_online: ReturnsOnline,
+    /// Whether an account whose person has not chosen keeps its returns
+    /// online (`RETURNS_ONLINE_START`: `on`, or unset for no).
+    pub returns_online_start: bool,
 }
 
 /// `RETURNS_ONLINE`: whole returns kept online ([`crate::filing::returns`]).
@@ -230,6 +233,7 @@ impl std::fmt::Debug for Config {
             .field("filing_record", &self.filing_record)
             .field("filing_record_firms", &self.filing_record_firms)
             .field("returns_online", &self.returns_online)
+            .field("returns_online_start", &self.returns_online_start)
             .finish()
     }
 }
@@ -336,6 +340,7 @@ impl Config {
             filing_record: filing_record(optional("FILING_RECORD").as_deref())?,
             filing_record_firms: on_or_off("FILING_RECORD_FIRMS", optional("FILING_RECORD_FIRMS").as_deref())?,
             returns_online: returns_online(optional("RETURNS_ONLINE").as_deref())?,
+            returns_online_start: on_or_off("RETURNS_ONLINE_START", optional("RETURNS_ONLINE_START").as_deref())?,
         })
     }
 
@@ -843,6 +848,7 @@ mod tests {
             filing_record: FilingRecord::Refuse,
             filing_record_firms: true,
             returns_online: ReturnsOnline::On,
+            returns_online_start: false,
         };
         let printed = format!("{config:?}");
         assert!(!printed.contains("SECRET-"), "a secret printed: {printed}");

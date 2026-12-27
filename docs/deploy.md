@@ -2196,7 +2196,7 @@ and for a person's word that a send never arrived.
 
 The release with [returns kept online](relay-protocol.md#56-returns-kept-online)
 runs migration 37 when it starts. It adds the table `saved_returns` and the
-column `accounts.returns_online_at`, when the person turned it on, in one
+column `accounts.returns_online`, what the person chose, in one
 transaction under the 10-second lock timeout. The release before keeps working
 beside it, and does not start again on a database at 37.
 
@@ -2206,7 +2206,9 @@ with the test label and never for a practice account, which the stores'
 reviewers use. Leave it unset too while a store reviews the app. Set `on` only once the privacy policy that says whole returns are
 stored is live, the store answers match it, and the app that asks the person
 first is out. Going back to `off` keeps what is stored and lets people delete
-it. The hourly log line `returns kept online` says how many and how large:
+it. `RETURNS_ONLINE_START` says how an account starts whose person has not
+chosen; the policy and the app must say the same as it does. The hourly log
+line `returns kept online` says how many and how large:
 watch the disk of the database.
 
 **Rolling back.** The down file refuses, changing nothing, while a return is

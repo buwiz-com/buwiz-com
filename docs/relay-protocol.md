@@ -806,7 +806,9 @@ every device. Before that, and after the person stopped, every save answers
 not turn it on by itself. `GET /api/returns` has `"on"` beside the list.
 `{"on":false}` stops and leaves what is stored, to be read and deleted;
 `DELETE /api/returns` stops and deletes all of it. Both work at any time,
-without a limit.
+without a limit. With `RETURNS_ONLINE_START=on` an account whose person has
+not chosen yet counts as turned on: `"on"` is then `true` from the start, and
+who stopped stays stopped.
 
 ```json
 PUT /api/returns/{id}
@@ -942,6 +944,7 @@ Gatekeeper (`buwiz-cloud`):
 | `FILING_RECORD` | What a return that is on record already does to a ticket ([section 5.2](#52-ticket)): `off` (default), `warn` or `refuse`. Another value stops the start |
 | `FILING_RECORD_FIRMS` | `on`: an account a TIN is shared with is told of the owner's and others' filings too. `off` (default): only of its own |
 | `RETURNS_ONLINE` | Whose returns are kept online ([section 5.6](#56-returns-kept-online)): `off` (default), nobody's; `test`, accounts with the test label but for practice accounts; `on`, everybody's. Another value stops the start |
+| `RETURNS_ONLINE_START` | `on`: an account keeps returns online until its person stops it. `off` (default): only once its person turned it on |
 | `TIN_TEST_SENDER` | The one address whose mail to a test TIN is kept, as a test letter (design D53, [section 11.2](#112-the-answers)): one plain address, never one at `bir.gov.ph`; another value stops the start. Unset, a test TIN takes no mail. The mail server has the same value |
 
 Sender (`buwiz-sender`):

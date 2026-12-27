@@ -167,10 +167,12 @@ async fn turn(db: &PgPool, account_id: Uuid) -> Result<sqlx::Transaction<'static
     }
 }
 
-/// Whether the person keeps returns online now.
-async fn turned_on(db: impl sqlx::PgExecutor<'_>, account_id: Uuid) -> sqlx::Result<bool> {
-    sqlx::query_scalar("SELECT returns_online_at IS NOT NULL FROM accounts WHERE id = $1")
+/// Whether the person keeps returns online now: what they chose, and before
+/// that `RETURNS_ONLINE_START`.
+async fn turned_on(db: impl sqlx::PgExecutor<'_>, config: &Config, account_id: Uuid) -> sqlx::Result<bool> {
+    sqlx::query_scalar("SELECT coalesce(returns_online, $2) FROM accounts WHERE id = $1")
         .bind(account_id)
+        .bind(config.returns_online_start)
         .fetch_one(db)
         .await
 }
@@ -193,7 +195,7 @@ pub async fn choose(State(state): State<AppState>, bearer: Bearer, body: Bytes) 
         bearer.require_app()?;
     }
     let mut tx = turn(&state.db, bearer.account.id).await?;
-    sqlx::query("UPDATE accounts SET returns_online_at = CASE WHEN $2 THEN coalesce(returns_online_at, now()) END WHERE id = $1")
+    sqlx::query("UPDATE accounts SET returns_online = $2 WHERE id = $1")
         .bind(bearer.account.id)
         .bind(asked.on)
         .execute(&mut *tx)
@@ -328,7 +330,7 @@ pub async fn list(
     let last = saved.last().map(|saved| (saved.changed_at, saved.id));
     let next = cursor::encode(cursor::next(last, since, more, OffsetDateTime::now_utc()));
     let returns: Vec<Value> = saved.iter().map(Saved::json).collect();
-    let on = turned_on(&state.db, bearer.account.id).await?;
+    let on = turned_on(&state.db, &state.config, bearer.account.id).await?;
     Ok(no_store_json(json!({ "returns": returns, "next": next, "more": more, "on": on })))
 }
 
@@ -449,7 +451,7 @@ pub async fn save(
     }
     let account_id = bearer.account.id;
     let mut tx = turn(&state.db, account_id).await?;
-    if !turned_on(&mut *tx, account_id).await? {
+    if !turned_on(&mut *tx, &state.config, account_id).await? {
         return Err(ApiError::forbidden("returns_not_on", "Returns are kept online once you turn that on."));
     }
     let tin: Option<(String, String, bool)> = sqlx::query_as(&format!(
@@ -625,7 +627,7 @@ pub async fn delete(
 pub async fn delete_all(State(state): State<AppState>, bearer: Bearer) -> Result<Response, ApiError> {
     bearer.require_app()?;
     let mut tx = turn(&state.db, bearer.account.id).await?;
-    sqlx::query("UPDATE accounts SET returns_online_at = NULL WHERE id = $1")
+    sqlx::query("UPDATE accounts SET returns_online = false WHERE id = $1")
         .bind(bearer.account.id)
         .execute(&mut *tx)
         .await?;

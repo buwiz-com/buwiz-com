@@ -38,7 +38,8 @@ sees one.
 
 - The email address and an account id; any staff action on the account (a ban, for example), with the staff member who
   took it; and a history of the changes to your TINs and their documents and of each completed PIN reset: what was
-  done, when and by whom, with a TIN in masked form and, for a PIN reset, the name and id of the device.
+  done, when and by whom, for a personal TIN also that our staff checked it with the BIR and whether it matched, with
+  a TIN in masked form and, for a PIN reset, the name and id of the device.
 - A record of each code you asked for (to sign in, to reset a forgotten lock PIN, to delete the account or to confirm
   a copy address): the email address, the times, the number of attempts, and the code only in scrambled form; for a
   PIN reset also the device. These records are deleted after about 30 days.

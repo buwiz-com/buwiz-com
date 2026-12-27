@@ -723,7 +723,7 @@ class PublishDownloadsTests(unittest.TestCase):
         for name in ("R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY"):
             self.assertIn(f"Missing required secret: {name}", workflow)
         self.assertIn("--require macos,windows,linux", workflow)
-        self.assertIn("eBIRForms/eBIRForms", publisher.DEFAULT_REPO)
+        self.assertIn("BuwizForms/BuwizForms", publisher.DEFAULT_REPO)
         self.assertIn("--make-latest", workflow)
         self.assertIn("make_latest", workflow)
         self.assertIn("args+=(--replace-in-latest)", workflow)

@@ -148,6 +148,7 @@ fn config() -> Config {
         filing_record: Default::default(),
         filing_record_firms: false,
         returns_online: Default::default(),
+        returns_online_start: false,
         trust_list: None,
         downloads_url: "http://127.0.0.1:9".into(),
         forms_origin: "https://buwiz.com".into(),

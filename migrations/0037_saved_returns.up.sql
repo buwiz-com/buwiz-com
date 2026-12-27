@@ -9,9 +9,9 @@
 -- that the other devices learn of it.
 SET LOCAL lock_timeout = '10s';
 
--- Since when the person keeps returns online; NULL until they turn it on,
--- and again once they stop.
-ALTER TABLE accounts ADD COLUMN returns_online_at timestamptz;
+-- Whether the person keeps returns online. NULL until they choose: then the
+-- setting RETURNS_ONLINE_START says it.
+ALTER TABLE accounts ADD COLUMN returns_online boolean;
 
 CREATE TABLE saved_returns (
     account_id  uuid NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,

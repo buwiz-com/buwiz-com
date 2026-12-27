@@ -166,6 +166,12 @@ pub fn router(state: AppState, pages: topcoat::router::Router) -> Router {
         .route("/hooks/bir-confirmations", post(crate::filing::confirmations::push))
         .route("/api/filings", signed(&state, get(crate::filing::filings::list)))
         .route("/api/filings/{id}/not-arrived", signed(&state, post(crate::filing::filings::not_arrived)))
+        .route("/api/filings/to-hand-over", signed(&state, get(crate::filing::hand_over::list)))
+        .route(
+            "/api/filings/{id}/return",
+            signed(&state, put(crate::filing::hand_over::give))
+                .layer(DefaultBodyLimit::max(crate::filing::returns::BODY_LIMIT)),
+        )
         .route("/api/tax-profiles/{id}/filings", signed(&state, get(crate::filing::filings::one_return)))
         .route(
             "/api/returns",

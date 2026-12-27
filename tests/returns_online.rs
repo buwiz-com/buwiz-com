@@ -575,8 +575,8 @@ async fn a_view_ends_with_whatever_it_stands_on(db: PgPool) {
             claim,
         ),
         (
-            "UPDATE tin_claims SET status = 'removed', removed_at = now() WHERE id = $1",
-            "UPDATE tin_claims SET status = 'unverified', removed_at = NULL WHERE id = $1",
+            "UPDATE tin_claims SET status = 'removed', removed_at = now(), verified_by = 'staff' WHERE id = $1",
+            "UPDATE tin_claims SET status = 'unverified', removed_at = NULL, verified_by = NULL WHERE id = $1",
             row,
         ),
         (

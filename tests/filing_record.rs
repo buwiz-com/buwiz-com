@@ -505,6 +505,6 @@ async fn the_reads_are_the_apps_alone_and_empty_when_off(db: PgPool) {
         read(&site, &laptop, "/api/filings").await,
         (StatusCode::OK, json!({ "filings": [], "next": null, "more": false }))
     );
-    let agent = token(&db, account, "buwiz-mcp", "agent").await;
+    let agent = token(&db, account, "an-agent", "mcp").await;
     assert_eq!(app_get(&site, &agent, "/api/filings").await.status(), StatusCode::FORBIDDEN);
 }

@@ -2167,7 +2167,7 @@ version must then be 34) and put the previous binaries back.
 ## Migration 36 (the filing record)
 
 The release with the filing record
-([relay-protocol.md](relay-protocol.md#52-ask-for-a-ticket)) runs migration
+([relay-protocol.md](relay-protocol.md#52-ticket)) runs migration
 36 when it starts. It adds the table `filed_returns` and triggers on
 `submissions` and `tin_confirmations` that keep it in step, in one
 transaction under the 10-second lock timeout. The release before keeps

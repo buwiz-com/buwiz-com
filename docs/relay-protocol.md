@@ -809,7 +809,7 @@ Gatekeeper (`buwiz-cloud`):
 | `BIR_UPTIME`, `BIR_UPTIME_UPLOAD_PORTS` | The BIR uptime record and sign: [bir-uptime.md](bir-uptime.md#13-server-settings) |
 | `TIN_PUSH_SECRET` | HMAC key of the mail server's pushes, 32+ characters ([section 11](#11-bir-confirmations-from-the-mail-server-s4)). Unset, the push answers `503 not_ready` |
 | `TIN_MAIL` | Who has Mail, the TIN's Buwiz address and copies (design D47, [section 14](#14-mail)): `off` (default), nobody; `test`, practice accounts have Mail with their test TIN's box, and nobody's TIN list has an address (`confirmation_email`) or a copy; `staff`, also accounts with a staff role, `ADMIN_EMAILS` included, with their address and copies; `on`, everybody. In all three a practice account has its test TIN's box alone, which names that TIN's address, and its TIN list has none. Another value stops the start. Receiving never depends on it |
-| `FILING_RECORD` | What a return that is on record already does to a ticket ([section 5.2](#52-ask-for-a-ticket)): `off` (default), `warn` or `refuse`. Another value stops the start |
+| `FILING_RECORD` | What a return that is on record already does to a ticket ([section 5.2](#52-ticket)): `off` (default), `warn` or `refuse`. Another value stops the start |
 | `FILING_RECORD_FIRMS` | `on`: an account a TIN is shared with is told of the owner's and others' filings too. `off` (default): only of its own |
 | `TIN_TEST_SENDER` | The one address whose mail to a test TIN is kept, as a test letter (design D53, [section 11.2](#112-the-answers)): one plain address, never one at `bir.gov.ph`; another value stops the start. Unset, a test TIN takes no mail. The mail server has the same value |
 

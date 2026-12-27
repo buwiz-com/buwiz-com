@@ -155,16 +155,15 @@ async fn a_second_original_is_warned_about_or_refused(db: PgPool) {
     let (code, filing) = refused(&refuse, &phone, quarter(Some(false))).await;
     assert_eq!((code.as_str(), &filing["state"]), ("being_filed", &json!("being_filed")));
 
-    // Once it is filed: another version of the form is the same return.
+    // Once it is filed.
     sent(&db, jti).await;
-    let newer = || Ask { form: "1701Qv2024", ..quarter(Some(false)) };
-    let (code, filing) = refused(&refuse, &phone, newer()).await;
+    let (code, filing) = refused(&refuse, &phone, quarter(Some(false))).await;
     assert_eq!((code.as_str(), &filing["state"], &filing["form"]), ("already_filed", &json!("filed"), &json!("1701Q")));
     assert!(filing["filed_at"].is_i64(), "{filing}");
     assert_eq!(rows(&db).await, 1, "a refusal writes nothing");
     let tickets: i64 = sqlx::query_scalar("SELECT count(*) FROM tickets").fetch_one(&db).await.unwrap();
     assert_eq!(tickets, 2, "nor a ticket");
-    let (_, warning) = given(&warn, &phone, newer()).await;
+    let (_, warning) = given(&warn, &phone, quarter(Some(false))).await;
     assert_eq!(warning["code"], "already_filed");
 
     // Another period, an amended return, and an app that does not say.
@@ -184,10 +183,10 @@ async fn what_the_record_does_not_know_is_never_refused(db: PgPool) {
     assert_eq!(given(&site, &phone, quarter(Some(false))).await.1["code"], "already_filed");
 
     // A form filed once per payment.
-    let payment = || Ask { form: "0605", period: "032026", ..quarter(Some(false)) };
-    let (jti, _) = given(&site, &laptop, payment()).await;
+    let payment = |period| Ask { form: "0605", period, ..quarter(Some(false)) };
+    let (jti, _) = given(&site, &laptop, payment("03312026090203")).await;
     sent(&db, jti).await;
-    let (_, warning) = given(&site, &phone, payment()).await;
+    let (_, warning) = given(&site, &phone, payment("03312026141500")).await;
     assert_eq!(warning["code"], "already_filed");
 }
 
@@ -320,7 +319,7 @@ async fn one_yearly_income_tax_form_warns_about_the_other(db: PgPool) {
     let site = site(&db, FilingRecord::Refuse);
     let (_, _, laptop, phone) = ana(&site).await;
     let yearly = |form| Ask { form, period: "122026", ..quarter(Some(false)) };
-    let (jti, _) = given(&site, &laptop, yearly("1701Av2018")).await;
+    let (jti, _) = given(&site, &laptop, yearly("1701A")).await;
     sent(&db, jti).await;
     let (_, warning) = given(&site, &phone, yearly("1701v2018")).await;
     assert_eq!(

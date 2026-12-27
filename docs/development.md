@@ -113,7 +113,7 @@ About `scripts/v6.sh`:
 - It needs Docker and the BIR files.
 
 About `e2e-mail/`, a workspace of its own too:
-- The client (`bir-submit`) is the one in [eBIRForms/eBIRForms](https://github.com/eBIRForms/eBIRForms), at the commit that the job `app-client` of `.github/workflows/ci.yml` names. The job puts it in `e2e-mail/client/`, which is not committed. By hand, from a checkout of the app at that commit:
+- The client (`bir-submit`) is the one in [BuwizForms/BuwizForms](https://github.com/BuwizForms/BuwizForms), at the commit that the job `app-client` of `.github/workflows/ci.yml` names. The job puts it in `e2e-mail/client/`, which is not committed. By hand, from a checkout of the app at that commit:
   ```sh
   mkdir -p e2e-mail/client
   git -C <the app's checkout> archive <commit> Cargo.toml crates/bir-submit | tar x -C e2e-mail/client

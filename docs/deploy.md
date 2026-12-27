@@ -2175,11 +2175,14 @@ working beside it, and does not start again on a database at 36.
 
 **Switching it on.** `FILING_RECORD` is off until set (`/buwiz/FILING_RECORD`,
 then a restart). At `warn` the start writes the earlier live sends down, and
-every ticket for a return that seems filed carries a warning. Set `refuse`
-only once the app that shows `already_filed` is out in every store and lets the
-person say that a send which broke off never arrived: until then such a send,
-a firm's too, refuses the return. To go
-back a level, set the one below and restart: at `off` nothing is looked at.
+every ticket for a return that seems filed carries a warning.
+
+**Never set `refuse`** before both are true: this server answers
+`POST /api/filings/{id}/not-arrived`, and the app that shows `already_filed`
+and has the button for it is out in every store. A send that broke off, a
+firm's too, refuses the return until the person says that it did not arrive.
+
+To go back a level, set the one below and restart: at `off` nothing is looked at.
 `FILING_RECORD_FIRMS=on` waits for the notice to the owners who share a TIN.
 
 **Rolling back.** Stop the service, run the down file as for

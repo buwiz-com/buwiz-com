@@ -40,6 +40,7 @@ pub async fn delete_page(cx: &Cx) -> Result<impl View> {
                             <li>"Every TIN on your account, with the files you sent for it and what was read from them. If a file cannot be deleted at that moment, our server tries again every hour until it is gone."</li>
                             <li>"The details kept for each TIN (its address, RDO and ZIP codes, phone, email, line of business, taxpayer type and, for a person, birth date), stored sealed."</li>
                             <li>"The records of every return you sent through Buwiz, with their receipts and the send permissions (tickets) issued for them, and the filing record of your TINs."</li>
+                            <li>"Every return kept online, drafts too. What is stored on your devices stays there."</li>
                             <li>"Every share: the invites you made, the requests to file you made or got, and the access you gave or were given. An account you shared a TIN with loses that access at once."</li>
                             <li>"The BIR confirmations received at your TINs' Buwiz addresses, and the settings for copies to another address."</li>
                             <li>"The records of the codes mailed to you."</li>

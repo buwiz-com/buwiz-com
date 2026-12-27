@@ -2207,7 +2207,9 @@ reviewers use. Leave it unset too while a store reviews the app. Set `on` only o
 stored is live, the store answers match it, and the app that asks the person
 first is out. Going back to `off` keeps what is stored and lets people delete
 it. `RETURNS_ONLINE_START` says how an account starts whose person has not
-chosen; the policy and the app must say the same as it does. The hourly log
+chosen; the policy and the app must say the same as it does. The policy's
+"only after you turn it on" is true only while it stays off: never turn it on
+without other policy texts. The hourly log
 line `returns kept online` says how many and how large:
 watch the disk of the database.
 

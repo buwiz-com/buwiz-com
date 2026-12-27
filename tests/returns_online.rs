@@ -395,7 +395,8 @@ async fn a_firm_views_what_the_owner_chose_and_changes_nothing(db: PgPool) {
 async fn only_the_owner_chooses_and_only_what_there_is(db: PgPool) {
     let site = site(&db, ReturnsOnline::On);
     let (_, claim, token) = ana(&site).await;
-    let (_, row, grant, firm) = shared(&site, claim).await;
+    let (ben, row, grant, firm) = shared(&site, claim).await;
+    turn_on(&db, ben).await;
     let path = format!("/api/tax-profiles/{claim}/grants/{grant}/returns");
     let all = json!({ "view": "all" });
     assert_eq!(call(&site, &firm, "PUT", &path, Some(&all)).await.0, 404);

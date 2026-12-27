@@ -153,15 +153,19 @@ users cannot send each other messages.
   `r***@example.com` (its first letter and its domain); the owner's list of invitations shows the hint, not the
   address itself.
 - While a share is live, the owner sees the receiving account's email address.
-- Each account's sign-in, devices, verification papers, locks and returns remain separate. The BIR's confirmation of a
+- Each account's sign-in, devices, verification papers, locks and returns remain separate. The filing record of the
+  TIN (section 3) is common to them while the share is live: the owner sees which returns the other account filed for
+  the TIN, and the other account can see which returns were filed for it, each with its form, period, state and date.
+  It shows no amounts, and says only that the owner or another account filed, not who. The BIR's confirmation of a
   return that carries the TIN's Buwiz address goes to the owner's account, also when the other account sent the return
   (section 4). A share never hands over the owner's passwordless sign-in, device keys, verification documents or local
   database.
 
 Sharing can be ended by the owner or the receiving account. The other account can then no longer read the synced
-details or the TIN's letters, or send for the TIN. Its own entry for the TIN, with the TIN and the registered name,
-stays on that account until it is removed there, and the profiles and returns already on its devices stay there. Our
-record that a share or a request existed stays as well; it names the accounts by an id, not by their email address.
+details, the TIN's letters or its filing record, or send for the TIN. Its own entry for the TIN, with the TIN and the
+registered name, stays on that account until it is removed there, and the profiles and returns already on its devices
+stay there. Our record that a share or a request existed stays as well; it names the accounts by an id, not by their
+email address.
 
 **What the app keeps on your device:** the saved sign-in (tokens, your email address and account id) and the device's
 key and id. On iPhone, iPad and Android they are in files in the app's own storage. On a computer they are in the
@@ -175,7 +179,8 @@ code, the email address you typed and the secret of that request are kept in the
   it where needed;
 - while it is open and unlocked, to check that you are still signed in (every five minutes, every minute while a
   return is queued, and when its window comes back);
-- when it syncs the account's TINs, the profile details and the requests from others to file for your TINs;
+- when it syncs the account's TINs, the profile details, the filing record (section 3) and the requests from others to
+  file for your TINs;
 - when it asks whether Mail is on for you and whether new letters came: when the app starts, when you sign in or
   unlock it, when you open Mail, about every ten minutes while the app is running (two minutes after a try that
   failed), about a minute after you open a letter, and every minute while a sent return waits for its confirmation;
@@ -268,11 +273,12 @@ servers, and seals nothing unless the sending service's key is on a list signed 
 
 1. **The app asks our server for permission to send.** That request carries your sign-in, the device's id and a
    signature made with the device's key, the app's name and version and the operating system's name, the TIN, the
-   form, the period, the email address the BIR should confirm to, a check code calculated from the return (a hash),
-   and a request id. Our server checks that the TIN can send on your account — your own approved TIN, or one shared
-   with filing permission — and that you are within the send limits. It refuses a practice account before any ticket
-   is issued, so that refusal leaves no ticket and no send record; asking can register the device on the account
-   (section 1). Otherwise the server answers with a signed permission for this one return (a ticket).
+   form, the period, whether it is an amended return, the email address the BIR should confirm to, a check code
+   calculated from the return (a hash), and a request id. Our server checks that the TIN can send on your account —
+   your own approved TIN, or one shared with filing permission — and that you are within the send limits. It refuses a
+   practice account before any ticket is issued, so that refusal leaves no ticket and no send record; asking can
+   register the device on the account (section 1). Otherwise the server answers with a signed permission for this one
+   return (a ticket).
 2. **The app seals the return on your device** (encrypts it so that only Buwiz's sending service can open it) and
    hands it to our server. Our server stores it sealed and cannot open it; only the sending service, a separate
    program that we run, holds the key that opens it.
@@ -298,6 +304,11 @@ servers, and seals nothing unless the sending service's key is on a list signed 
   as long as the account exists, and delete them when the account is deleted.
 - The permission from step 1 is kept in the same way, also when no return follows it: with the TIN, the form, the
   period, the confirmation email address and the check code of the return.
+- A filing record for each approved TIN, made from the records of its sends: which form was filed for which period,
+  whether it was an original or an amended return, how the send stands (under way, sent, confirmed by the BIR, or cut
+  off), when, and which account and device sent it. It holds no amounts, no file name and no email address. With it
+  the app shows the same state on all your devices, and our server warns you, or says no, before the same return is
+  filed twice. It belongs to the TIN's owner and is deleted with the owner's account.
 - The sealed return itself is deleted from our database as soon as the send ends, whether it succeeded or failed. A
   return that was handed over but never sent is deleted within about 70 minutes.
 - Our database provider keeps a history of changes for 6 hours, so the database can be restored after a fault. A
@@ -437,10 +448,11 @@ no part in that.
 
 If you allow an AI agent to connect to your account on the account site, it can read your account's email address and
 id, the list of your devices and sign-ins, your TINs in masked form (only the last three digits and the branch code
-show), their registered names and review status, with the reason a request was sent back or rejected, and the records
-of the returns you sent, but not the full TIN, the email address the BIR confirms to, or the receipt. It cannot send a
-return, see your documents or read your letters. What it reads goes to the company that runs the agent, under that
-company's own terms. You can end the connection on the account site.
+show), their registered names and review status, with the reason a request was sent back or rejected, the records of
+the returns you sent, and whether a return is on the filing record of your TINs, but not the full TIN, the email
+address the BIR confirms to, or the receipt. It cannot send a return, see your documents or read your letters. What it
+reads goes to the company that runs the agent, under that company's own terms. You can end the connection on the
+account site.
 
 The BIR receives the return you send, its file name (with the TIN and the confirmation email address), the short
 request before it that section 3 describes, and your IP address. When our staff check a personal TIN on the BIR's
@@ -479,7 +491,7 @@ The page `https://forms.buwiz.com/delete-account` explains the steps and needs n
 - the sharing invitations you made, the requests to file you made or got, and the access you gave or were given;
 - confirmation-copy settings and queued copies, the BIR's letters that came to those TINs' Buwiz addresses, and your
   marks for the letters you opened;
-- the records of the returns you sent, with their tickets and receipts;
+- the records of the returns you sent, with their tickets and receipts, and the filing record of your TINs;
 - the records of the codes we sent to the account's email address.
 
 If a stored document cannot be deleted at that moment, our server tries again every hour until it is gone.
@@ -502,6 +514,7 @@ If a stored document cannot be deleted at that moment, our server tries again ev
   the returns it sent for it;
 - the BIR's confirmations of returns you sent for a TIN that another account shared with you, which belong to that
   account;
+- that account's filing record of those returns, which then no longer says which account sent them;
 - the records of whether the BIR's servers could be reached (section 1), which hold scrambled codes instead of your
   account;
 - the mails you wrote to support, with your address, and our answers (section 12);

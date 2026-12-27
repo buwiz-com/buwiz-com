@@ -240,6 +240,35 @@ async fn bir_lines(db: &PgPool, account: Uuid) -> Vec<(String, String)> {
     lines.into_iter().filter(|line| line.0.starts_with("bir_")).map(|line| (line.0, line.2)).collect()
 }
 
+/// A name with a quote, an ampersand and a less-than sign is shown whole, and
+/// its Copy button holds it as typed.
+#[sqlx::test(migrations = "./migrations")]
+async fn staff_copy_a_name_with_marks_as_it_was_typed(db: PgPool) {
+    const NAME: &str = "Ana \"Nena\" & Lia <Marie";
+    let site = Site::new(db);
+    let (_, support) = site.staff_with_role("support@example.test", "support").await;
+    let (ana, cookie) = site.person("ana@example.test").await;
+    let named = PERSON.map(|(name, value)| (name, Part::Text(if name == "first_name" { NAME } else { value })));
+    let parts: Vec<(&str, Part)> = PERSONAL.iter().copied().chain(named).collect();
+    site.upload("/tins/claims", &cookie, &parts).await;
+    let claim = site.newest_claim(ana).await;
+    let shown = text(site.get(&format!("/staff/claims/{claim}"), &support).await).await;
+
+    // The value as a browser reads it: up to the closing quote, unescaped.
+    let read = |escaped: &str| {
+        [("&quot;", "\""), ("&#34;", "\""), ("&lt;", "<"), ("&gt;", ">"), ("&amp;", "&")]
+            .iter()
+            .fold(escaped.to_owned(), |text, (mark, plain)| text.replace(mark, plain))
+    };
+    let copied: Vec<String> =
+        shown.split("data-copy=\"").skip(1).map(|rest| read(rest.split('"').next().unwrap())).collect();
+    assert!(copied.iter().any(|value| value == NAME), "{copied:?}");
+    let shown_as: Vec<String> =
+        shown.split("<span>").skip(1).map(|rest| read(rest.split('<').next().unwrap())).collect();
+    assert!(shown_as.iter().any(|value| value == NAME), "{shown_as:?}");
+    assert!(!shown.contains("<Marie"), "{shown}");
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn staff_copy_the_details_and_record_the_birs_answer(db: PgPool) {
     let site = Site::new(db);

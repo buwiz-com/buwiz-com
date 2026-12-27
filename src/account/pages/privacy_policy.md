@@ -327,7 +327,9 @@ servers, and seals nothing unless the sending service's key is on a list signed 
   whether it was an original or an amended return, how the send stands (under way, sent, confirmed by the BIR, or cut
   off), when, and which account and device sent it. It holds no amounts, no file name and no email address. With it
   the app shows the same state on all your devices, and our server warns you, or says no, before the same return is
-  filed twice. It belongs to the TIN's owner and is deleted with the owner's account.
+  filed twice. It belongs to the TIN's owner. When the owner removes the TIN from the account, the record stays, is
+  shown to nobody, and counts again if the owner adds the TIN again, so that a return is not filed twice. It is
+  deleted with the owner's account.
 - The sealed return itself is deleted from our database as soon as the send ends, whether it succeeded or failed. A
   return that was handed over but never sent is deleted within about 70 minutes.
 - Our database provider keeps a history of changes for 6 hours, so the database can be restored after a fault. A

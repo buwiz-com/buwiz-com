@@ -247,6 +247,13 @@ async fn the_same_device_asks_again_and_only_the_new_ticket_counts(db: PgPool) {
         sqlx::query_scalar("SELECT status FROM submissions WHERE id = $1").bind(waiting).fetch_one(&db).await.unwrap();
     assert_eq!(status, "failed", "the first try can no longer be sent");
 
+    // With `warn` the first ticket goes on working, and the second says so.
+    let warn = self::site(&db, FilingRecord::Warn);
+    let april = || Ask { form: "1601Cv2018", period: "042026", ..quarter(Some(false)) };
+    let (held, _) = given(&warn, &laptop, april()).await;
+    assert_eq!(given(&warn, &laptop, april()).await.1["code"], "being_filed");
+    assert_eq!(state(&db, held).await.as_deref(), Some("held"));
+
     // Once it is being sent it is not taken over.
     let sending = sealed(&db, second).await;
     stands(&db, sending, "sending", None).await;
@@ -327,6 +334,50 @@ async fn one_yearly_income_tax_form_warns_about_the_other(db: PgPool) {
         (&json!("other_form_filed"), &json!("1701A")),
         "{warning}"
     );
+}
+
+/// Asking for one yearly form leaves the other one's waiting send alone.
+#[sqlx::test(migrations = "./migrations")]
+async fn another_yearly_form_is_never_taken_over(db: PgPool) {
+    let site = site(&db, FilingRecord::Refuse);
+    let (_, claim, laptop, _) = ana(&site).await;
+    let (_, firm_device) = firm(&site, claim).await;
+    let yearly = |form| Ask { form, period: "122026", ..quarter(Some(false)) };
+    let (own, _) = given(&site, &laptop, yearly("1701v2018")).await;
+    let waiting = sealed(&db, own).await;
+    let (_, warning) = given(&site, &laptop, yearly("1701A")).await;
+    assert_eq!(warning["code"], "other_form_filed");
+    assert_eq!(state(&db, own).await.as_deref(), Some("held"));
+    let status: String =
+        sqlx::query_scalar("SELECT status FROM submissions WHERE id = $1").bind(waiting).fetch_one(&db).await.unwrap();
+    assert_eq!(status, "ready", "it can still be sent");
+
+    let company = |form| Ask { form, period: "122026", ..quarter(Some(false)) };
+    let (firms, _) = given(&site, &firm_device, company("1702RTv2018C")).await;
+    assert_eq!(given(&site, &laptop, company("1702EXv2018C")).await.1["code"], "other_form_filed");
+    assert_eq!(state(&db, firms).await.as_deref(), Some("held"));
+}
+
+/// A send that starts while its ticket is being taken over wins.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_send_that_starts_meanwhile_is_not_taken_over(db: PgPool) {
+    let site = site(&db, FilingRecord::Refuse);
+    let (_, _, laptop, _) = ana(&site).await;
+    let (jti, _) = given(&site, &laptop, quarter(Some(false))).await;
+    let waiting = sealed(&db, jti).await;
+    let mut start = db.begin().await.unwrap();
+    sqlx::query("UPDATE submissions SET status = 'sending', sending_since = now() WHERE id = $1")
+        .bind(waiting)
+        .execute(&mut *start)
+        .await
+        .unwrap();
+    let starting = async {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        start.commit().await.unwrap();
+    };
+    let ((status, body), ()) = tokio::join!(ask(&site, &laptop, quarter(Some(false))), starting);
+    assert_eq!((status, &body["error"]["code"]), (StatusCode::CONFLICT, &json!("being_filed")), "{body}");
+    assert_eq!(state(&db, jti).await.as_deref(), Some("sending"));
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -495,6 +546,50 @@ async fn a_send_that_broke_off_is_freed_by_the_person(db: PgPool) {
     // The upkeep does not bring it back.
     record::upkeep(&db, &site.state.config).await.unwrap();
     assert_eq!(given(&site, &phone, quarter(Some(false))).await.1, Value::Null);
+}
+
+/// A TIN taken off the account hides its record; added again, it counts.
+#[sqlx::test(migrations = "./migrations")]
+async fn the_record_of_a_removed_tin_waits_unseen(db: PgPool) {
+    let site = site(&db, FilingRecord::Warn);
+    let (account, claim, laptop, _) = ana(&site).await;
+    let (jti, _) = given(&site, &laptop, quarter(Some(false))).await;
+    sent(&db, jti).await;
+    let count = async || read(&site, &laptop, "/api/filings").await.1["filings"].as_array().unwrap().len();
+    assert_eq!(count().await, 1);
+    sqlx::query("UPDATE tin_claims SET status = 'removed', removed_at = now(), verified_by = 'staff' WHERE id = $1")
+        .bind(claim)
+        .execute(&db)
+        .await
+        .unwrap();
+    assert_eq!((count().await, rows(&db).await), (0, 1), "kept, not shown");
+    add_claim(&db, account, ROOT, "approved").await;
+    assert_eq!(count().await, 1);
+    assert_eq!(given(&site, &laptop, quarter(Some(false))).await.1["code"], "already_filed");
+}
+
+/// A firm that sees the owner's filings still answers for its own alone.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_firm_never_frees_the_owners_send(db: PgPool) {
+    let site = Site::with_config(db.clone(), |config| {
+        config.filing_record = FilingRecord::Warn;
+        config.filing_record_firms = true;
+    });
+    let (account, claim, laptop, _) = ana(&site).await;
+    let (_, firm_device) = firm(&site, claim).await;
+    let (jti, _) = given(&site, &laptop, quarter(Some(false))).await;
+    let submission = sealed(&db, jti).await;
+    stands(&db, submission, "unknown", None).await;
+    let id = read(&site, &firm_device, "/api/filings").await.1["filings"][0]["id"].clone();
+    assert!(id.is_string(), "the firm sees it");
+    assert_eq!(not_arrived(&site, &firm_device, &id).await.0, StatusCode::NOT_FOUND);
+    let mut agent = laptop;
+    agent.token = token(&db, account, "an-agent", "mcp").await;
+    assert_eq!(not_arrived(&site, &agent, &id).await.0, StatusCode::FORBIDDEN);
+    let off = self::site(&db, FilingRecord::Off);
+    let laptop = TestDevice::new(&db, account).await;
+    assert_eq!(not_arrived(&off, &laptop, &id).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(state(&db, jti).await.as_deref(), Some("maybe"), "nobody changed it");
 }
 
 #[sqlx::test(migrations = "./migrations")]

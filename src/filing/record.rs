@@ -111,7 +111,7 @@ fn message(code: &str) -> &'static str {
         "maybe_filed" => {
             "This return may have been filed: its last send broke off. Check for the BIR's confirmation email first."
         }
-        "being_filed" => "This return is being filed from another device now. Try again in a few minutes.",
+        "being_filed" => "This return is being filed already. Wait a few minutes to see how that ends.",
         _ => "Another income tax form was already filed for this year.",
     }
 }
@@ -242,17 +242,16 @@ async fn weigh(
     known.sort_by_key(|row| std::cmp::Reverse((same(row), row.weight())));
     let mut warning = None;
     for row in known {
-        if row.state == "held" {
+        // Another yearly form that is being filed only warns: it is another
+        // return, and its ticket goes on working.
+        if row.state == "held" && same(&row) {
             // This device asks again, with a corrected file or after its
-            // answer was lost: its own hold is no other filing. The same for
-            // a firm's that has not started: it never keeps the owner back.
-            // Where a ticket is refused for a hold, the old ticket stops
-            // working first, so only one of the two can be sent.
+            // answer was lost, or the owner asks while a firm's ticket has
+            // not started: where a hold refuses, the old ticket stops
+            // working first, so only one of the two can be sent. Elsewhere
+            // both work, and the second one says so.
             let own = row.device_id == Some(asked.device_id);
             let owners_turn = asked.account_id == owner && row.filer_account_id != Some(owner);
-            if own && !refuses {
-                continue;
-            }
             if refuses
                 && (own || owners_turn)
                 && let Some(ticket) = row.ticket_jti

@@ -850,7 +850,7 @@ PUT /api/returns/{id}
 `GET /api/returns?since=` answers `{"returns":[…],"next","more","on"}`, read as
 the filings of [section 5.5](#55-the-filing-record), 200 a page, without the
 content: `{"id","deleted":false,"tax_profile_id","form","period","state",
-"version","size","changed_at"}`, or for a deleted one `{"id","deleted":true,
+"version","size","handed_over","changed_at"}`, or for a deleted one `{"id","deleted":true,
 "version","changed_at"}`. `GET /api/returns/{id}` answers one with its
 `content`.
 
@@ -870,9 +870,48 @@ the document key; the account, the id and the version are the associated
 data, so it cannot stand in for another. Readable beside it are the TIN, form,
 period, state, size and times. A return belongs to the account that saved it: an
 account a TIN is shared with keeps its own, which the owner does not read.
-It views the owner's as far as the owner chose, below. The returns of a TIN that left the account are not listed, and are
+What it filed for the owner it hands over, and it views the owner's as far as
+the owner chose, both below. The returns of a TIN that left the account are not listed, and are
 deleted 30 days later unless it was added again; an account's go with it at
 once.
+
+**A return filed for the owner.** An account that files for a TIN shared with
+it hands the owner the whole return, once it went to the BIR:
+
+```json
+PUT /api/filings/{id}/return
+
+{"form": "1701Qv2018", "period": "2026Q1",
+ "content": {"record": { … }, "filed": {"submitted_payload": "…", … }, "form": { … }}}
+```
+
+- `id` is the filing's in [section 5.5](#55-the-filing-record). The answer is
+  `200 {"handed_over":true}`, also when it was handed over before: what the
+  owner changed or deleted since stays as it is.
+- The return is then the owner's own, as if the owner had saved it: `filed`,
+  with the filing's id as its id, version 1 and `"handed_over": true` in the
+  owner's list, where every other return has `false`. It counts against the
+  owner's space and stays when the share ends. The account that filed it reads
+  it there only as far as the owner shows returns; its own copy is its own
+  affair.
+- `content` is as in a save. `filed.submitted_payload` must be the very file
+  that was sent, and `form` and `period` the filing's:
+  `409 not_what_was_sent` otherwise. `409 not_filed` for a filing that is
+  neither `filed` nor `confirmed`.
+- It lands only while the **owner** keeps returns online:
+  `403 owner_returns_off` otherwise, and the owner has the filing record alone.
+  What the filing account chose for its own returns does not matter, and none
+  of its own calls has to be on. `409 owner_storage_full` when the owner has no
+  room for it.
+- `404` for a filing that this account did not send, that is not for another
+  owner, or whose share ended or no longer lets it file.
+
+`GET /api/filings/to-hand-over?since=` lists the filings that wait for this,
+as `GET /api/filings` does: those of owners who keep returns online now. The
+app reads it from the start, without `since`, when it starts and after a send,
+and hands over those it still has. So a return filed before the owner turned
+returns on follows later, while the share lives. It has the limit of the
+filings; handing over counts as a save.
 
 **What another account of a share may view.** Nothing, until the owner
 chooses, whatever the role:

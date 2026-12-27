@@ -1,0 +1,334 @@
+//! A return filed for the owner of a shared TIN, handed over whole
+//! (docs/relay-protocol.md, section 5.6): what lands in the owner's account,
+//! when it does not, and that nothing of the owner's is written over.
+//! Each test gets its own database from `#[sqlx::test]`.
+
+mod common;
+
+use axum::body::Body;
+use axum::http::Request;
+use buwiz_cloud::base::config::{FilingRecord, ReturnsOnline};
+use buwiz_cloud::base::crypto;
+use buwiz_cloud::filing::returns;
+use serde_json::{Value, json};
+use sqlx::PgPool;
+use uuid::Uuid;
+
+use common::*;
+
+const ROOT: &str = "000555001";
+const SENT: &str = "<?xml version='1.0'?><made-up>7</made-up>";
+
+fn site(db: &PgPool, online: ReturnsOnline) -> Site {
+    Site::with_config(db.clone(), |config| {
+        config.returns_online = online;
+        config.filing_record = FilingRecord::Warn;
+    })
+}
+
+async fn call(site: &Site, token: &str, method: &str, path: &str, body: Option<&Value>) -> (u16, Value) {
+    let request = Request::builder()
+        .method(method)
+        .uri(path)
+        .header("authorization", format!("Bearer {token}"))
+        .header("content-type", "application/json")
+        .body(body.map_or_else(Body::empty, |body| Body::from(body.to_string())))
+        .unwrap();
+    let response = site.send(request).await;
+    let status = response.status().as_u16();
+    (status, serde_json::from_str(&text(response).await).unwrap_or_default())
+}
+
+async fn run(db: &PgPool, sql: &str, id: Uuid) {
+    sqlx::query(sql).bind(id).execute(db).await.unwrap();
+}
+
+const ONLINE: &str = "UPDATE accounts SET returns_online = true WHERE id = $1";
+const NOT_ONLINE: &str = "UPDATE accounts SET returns_online = false WHERE id = $1";
+
+/// Ana owns the TIN and keeps returns online; Ben files for it through a
+/// live share and keeps none of his own online.
+struct People {
+    ana: Uuid,
+    ana_claim: Uuid,
+    ana_token: String,
+    ben: Uuid,
+    ben_row: Uuid,
+    ben_token: String,
+    grant: Uuid,
+}
+
+async fn people(site: &Site) -> People {
+    let (ana, _) = site.person("ana@example.test").await;
+    run(&site.db, ONLINE, ana).await;
+    let ana_claim = add_claim(&site.db, ana, ROOT, "approved").await;
+    let (ben, _) = site.person("ben@example.test").await;
+    let ben_row = add_claim(&site.db, ben, ROOT, "unverified").await;
+    let grant = sqlx::query_scalar(
+        "INSERT INTO claim_grants (owner_claim_id, grantee_claim_id, role) VALUES ($1, $2, 'file') RETURNING id",
+    )
+    .bind(ana_claim)
+    .bind(ben_row)
+    .fetch_one(&site.db)
+    .await
+    .unwrap();
+    let (ana_token, ben_token) = (app_token(&site.db, ana).await, app_token(&site.db, ben).await);
+    People { ana, ana_claim, ana_token, ben, ben_row, ben_token, grant }
+}
+
+/// A return for ana's TIN on record, sent by `filer` as [`SENT`].
+async fn filing(db: &PgPool, people: &People, filer: Uuid, state: &str) -> Uuid {
+    let submission: Uuid = sqlx::query_scalar(
+        "INSERT INTO submissions (id, account_id, claim_id, form_type, period, filename, xml_sha256, status)
+         VALUES (gen_random_uuid(), $1, $2, '1701Qv2018', '2026Q1', 'made-up.xml', $3, 'failed') RETURNING id",
+    )
+    .bind(filer)
+    .bind(people.ana_claim)
+    .bind(crypto::sha256(SENT.as_bytes()))
+    .fetch_one(db)
+    .await
+    .unwrap();
+    sqlx::query_scalar(
+        "INSERT INTO filed_returns (owner_claim_id, filer_account_id, form_family, period, state, submission_id, filed_at)
+         VALUES ($1, $2, '1701Q', '2026Q1', $3, $4, now()) RETURNING id",
+    )
+    .bind(people.ana_claim)
+    .bind(filer)
+    .bind(state)
+    .bind(submission)
+    .fetch_one(db)
+    .await
+    .unwrap()
+}
+
+fn the_return() -> Value {
+    json!({
+        "form": "1701Qv2018", "period": "2026Q1",
+        "content": { "record": { "created_at": 1 }, "filed": { "submitted_at": 2, "submitted_payload": SENT },
+            "form": { "name": "ANA SAMPLE", "tax_due": "1234.56" } },
+    })
+}
+
+async fn give(site: &Site, token: &str, filing: Uuid, body: &Value) -> (u16, Value) {
+    call(site, token, "PUT", &format!("/api/filings/{filing}/return"), Some(body)).await
+}
+
+/// The filings this account is asked to hand over.
+async fn asked_for(site: &Site, token: &str) -> Vec<Value> {
+    let (status, page) = call(site, token, "GET", "/api/filings/to-hand-over", None).await;
+    assert_eq!(status, 200, "{page}");
+    page["filings"].as_array().unwrap().iter().map(|filing| filing["id"].clone()).collect()
+}
+
+async fn stored(db: &PgPool) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM saved_returns").fetch_one(db).await.unwrap()
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn the_owner_has_the_whole_return_a_firm_filed(db: PgPool) {
+    let site = site(&db, ReturnsOnline::On);
+    let people = people(&site).await;
+    let filing = filing(&db, &people, people.ben, "filed").await;
+    let (_, page) = call(&site, &people.ben_token, "GET", "/api/filings/to-hand-over", None).await;
+    assert_eq!(
+        (&page["filings"][0]["id"], &page["filings"][0]["tax_profile_id"], &page["filings"][0]["by"]),
+        (&json!(filing), &json!(people.ben_row), &json!("you")),
+        "{page}"
+    );
+    let done = (200, json!({ "handed_over": true }));
+    assert_eq!(give(&site, &people.ben_token, filing, &the_return()).await, done);
+    assert_eq!(asked_for(&site, &people.ben_token).await, [] as [Value; 0]);
+
+    let (_, page) = call(&site, &people.ana_token, "GET", "/api/returns", None).await;
+    let listed = &page["returns"][0];
+    assert_eq!(
+        (&listed["id"], &listed["tax_profile_id"], &listed["state"], &listed["handed_over"], &listed["version"]),
+        (&json!(filing), &json!(people.ana_claim), &json!("filed"), &json!(true), &json!(1)),
+        "{page}"
+    );
+    let path = format!("/api/returns/{filing}");
+    let (_, whole) = call(&site, &people.ana_token, "GET", &path, None).await;
+    assert_eq!(whole["return"]["content"], the_return()["content"]);
+
+    // It is the owner's alone from then on, and stays when the share ends
+    // and when the account that filed goes.
+    assert_eq!(call(&site, &people.ben_token, "GET", &path, None).await.0, 404);
+    assert_eq!(call(&site, &people.ben_token, "GET", "/api/returns", None).await.1["returns"], json!([]));
+    run(&db, "UPDATE claim_grants SET revoked_at = now() WHERE id = $1", people.grant).await;
+    run(&db, "DELETE FROM accounts WHERE id = $1", people.ben).await;
+    assert_eq!(call(&site, &people.ana_token, "GET", &path, None).await.0, 200);
+}
+
+/// Handing over a second time changes nothing: not what the owner changed,
+/// and not that the owner deleted it.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_return_is_handed_over_once(db: PgPool) {
+    let site = site(&db, ReturnsOnline::On);
+    let people = people(&site).await;
+    let filing = filing(&db, &people, people.ben, "confirmed").await;
+    assert_eq!(give(&site, &people.ben_token, filing, &the_return()).await.0, 200);
+    let path = format!("/api/returns/{filing}");
+    let mut noted = the_return();
+    noted["tax_profile_id"] = json!(people.ana_claim);
+    noted["state"] = json!("filed");
+    noted["version"] = json!(1);
+    noted["content"]["form"]["note"] = json!("checked");
+    let (status, saved) = call(&site, &people.ana_token, "PUT", &path, Some(&noted)).await;
+    assert_eq!((status, &saved["return"]["handed_over"]), (200, &json!(true)), "{saved}");
+    let done = (200, json!({ "handed_over": true }));
+    assert_eq!(give(&site, &people.ben_token, filing, &the_return()).await, done);
+    let (_, whole) = call(&site, &people.ana_token, "GET", &path, None).await;
+    assert_eq!(
+        (&whole["return"]["version"], &whole["return"]["content"]["form"]["note"]),
+        (&json!(2), &json!("checked"))
+    );
+
+    call(&site, &people.ana_token, "DELETE", &format!("{path}?version=2"), None).await;
+    run(&db, "UPDATE saved_returns SET deleted_at = now() - interval '91 days' WHERE id = $1", filing).await;
+    returns::upkeep(&db).await.unwrap();
+    assert_eq!(stored(&db).await, 0);
+    assert_eq!(give(&site, &people.ben_token, filing, &the_return()).await, done);
+    assert_eq!((stored(&db).await, asked_for(&site, &people.ben_token).await.len()), (0, 0));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn it_waits_until_the_owner_keeps_returns_online(db: PgPool) {
+    let site = site(&db, ReturnsOnline::On);
+    let people = people(&site).await;
+    let filing = filing(&db, &people, people.ben, "filed").await;
+    run(&db, NOT_ONLINE, people.ana).await;
+    // What the firm chose for itself makes no difference.
+    run(&db, ONLINE, people.ben).await;
+    assert_eq!(asked_for(&site, &people.ben_token).await.len(), 0);
+    let (status, body) = give(&site, &people.ben_token, filing, &the_return()).await;
+    assert_eq!((status, &body["error"]["code"]), (403, &json!("owner_returns_off")), "{body}");
+
+    let off = self::site(&db, ReturnsOnline::Off);
+    let test = self::site(&db, ReturnsOnline::Test);
+    run(&db, ONLINE, people.ana).await;
+    run(&db, NOT_ONLINE, people.ben).await;
+    for site in [&off, &test] {
+        assert_eq!(asked_for(site, &people.ben_token).await.len(), 0);
+        let (_, body) = give(site, &people.ben_token, filing, &the_return()).await;
+        assert_eq!(body["error"]["code"], "owner_returns_off");
+    }
+    assert_eq!(stored(&db).await, 0);
+    run(&db, "UPDATE accounts SET test_account = true WHERE id = $1", people.ana).await;
+    assert_eq!(asked_for(&test, &people.ben_token).await, [json!(filing)]);
+    make_practice(&db, people.ana).await;
+    assert_eq!(asked_for(&test, &people.ben_token).await.len(), 0);
+
+    assert_eq!(asked_for(&site, &people.ben_token).await, [json!(filing)]);
+    assert_eq!(give(&site, &people.ben_token, filing, &the_return()).await.0, 200);
+}
+
+/// Only the return that went out with this filing, only by who sent it, and
+/// only while the share lets it file.
+#[sqlx::test(migrations = "./migrations")]
+async fn nothing_else_lands_in_the_owners_account(db: PgPool) {
+    let site = site(&db, ReturnsOnline::On);
+    let people = people(&site).await;
+    let filing_id = filing(&db, &people, people.ben, "filed").await;
+    let changed = |change: &dyn Fn(&mut Value)| {
+        let mut body = the_return();
+        change(&mut body);
+        body
+    };
+    for (status, code, body) in [
+        (409, "not_what_was_sent", changed(&|body| body["content"]["filed"]["submitted_payload"] = json!("<other/>"))),
+        (409, "not_what_was_sent", changed(&|body| body["content"]["filed"] = json!({ "submitted_at": 2 }))),
+        (409, "not_what_was_sent", changed(&|body| body["period"] = json!("2026Q2"))),
+        (409, "not_what_was_sent", changed(&|body| body["form"] = json!("2551Qv2018"))),
+        (400, "device_field", changed(&|body| body["content"]["form"]["relay_pending"] = json!(1))),
+        (400, "bad_request", changed(&|body| body["version"] = json!(1))),
+        (
+            413,
+            "return_too_large",
+            changed(&|body| body["content"]["form"]["note"] = json!("x".repeat(returns::MAX_BYTES))),
+        ),
+    ] {
+        let (got, answer) = give(&site, &people.ben_token, filing_id, &body).await;
+        assert_eq!((got, answer["error"]["code"].as_str()), (status, Some(code)), "{answer}");
+    }
+    let own = filing(&db, &people, people.ana, "filed").await;
+    for (token, id) in [
+        (&people.ana_token, filing_id),
+        (&people.ana_token, own),
+        (&people.ben_token, own),
+        (&people.ben_token, Uuid::new_v4()),
+    ] {
+        assert_eq!(give(&site, token, id, &the_return()).await.0, 404);
+    }
+    assert_eq!(asked_for(&site, &people.ana_token).await.len(), 0);
+    let agent = common::token(&db, people.ben, "an-agent", "mcp").await;
+    assert_eq!(give(&site, &agent, filing_id, &the_return()).await.0, 403);
+    assert_eq!(call(&site, &agent, "GET", "/api/filings/to-hand-over", None).await.0, 403);
+    for state in ["maybe", "not_filed", "sending"] {
+        let id = filing(&db, &people, people.ben, state).await;
+        let (status, body) = give(&site, &people.ben_token, id, &the_return()).await;
+        assert_eq!((status, &body["error"]["code"]), (409, &json!("not_filed")), "{state}");
+    }
+    for (ending, undoing, id) in [
+        (
+            "UPDATE claim_grants SET role = 'view' WHERE id = $1",
+            "UPDATE claim_grants SET role = 'file' WHERE id = $1",
+            people.grant,
+        ),
+        (
+            "UPDATE claim_grants SET left_at = now() WHERE id = $1",
+            "UPDATE claim_grants SET left_at = NULL WHERE id = $1",
+            people.grant,
+        ),
+        (
+            "UPDATE tin_claims SET status = 'pending' WHERE id = $1",
+            "UPDATE tin_claims SET status = 'approved' WHERE id = $1",
+            people.ana_claim,
+        ),
+        (
+            "UPDATE accounts SET banned_at = now(), banned_by = id, ban_reason = 'spam' WHERE id = $1",
+            "UPDATE accounts SET banned_at = NULL, banned_by = NULL, ban_reason = NULL WHERE id = $1",
+            people.ana,
+        ),
+    ] {
+        run(&db, ending, id).await;
+        assert_eq!(give(&site, &people.ben_token, filing_id, &the_return()).await.0, 404, "{ending}");
+        assert_eq!(asked_for(&site, &people.ben_token).await.len(), 0, "{ending}");
+        run(&db, undoing, id).await;
+        assert_eq!(asked_for(&site, &people.ben_token).await, [json!(filing_id)], "{undoing}");
+    }
+    assert_eq!(stored(&db).await, 0);
+}
+
+/// It counts as the owner's own returns do, and one the owner has under the
+/// same id stays as it is.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_handed_over_return_takes_the_owners_room(db: PgPool) {
+    let site = site(&db, ReturnsOnline::On);
+    let people = people(&site).await;
+    let filing = filing(&db, &people, people.ben, "filed").await;
+    let own = async |id: Uuid, size: i64| {
+        sqlx::query("DELETE FROM saved_returns").execute(&db).await.unwrap();
+        sqlx::query(
+            "INSERT INTO saved_returns (account_id, id, tin_root, branch_code, form_type, period, form_family,
+                 period_key, state, version, size_bytes, nonce, ciphertext, written_by)
+             VALUES ($1, $2, $3, '00000', '1601C', '012026', '1601C', '012026', 'draft', 1, $4,
+                     decode(repeat('01', 12), 'hex'), '\\x02', $1)",
+        )
+        .bind(people.ana)
+        .bind(id)
+        .bind(ROOT)
+        .bind(size as i32)
+        .execute(&db)
+        .await
+        .unwrap();
+    };
+    own(Uuid::new_v4(), returns::MAX_ACCOUNT_BYTES).await;
+    let (status, body) = give(&site, &people.ben_token, filing, &the_return()).await;
+    assert_eq!((status, &body["error"]["code"]), (409, &json!("owner_storage_full")), "{body}");
+
+    own(filing, 1).await;
+    assert_eq!(give(&site, &people.ben_token, filing, &the_return()).await.0, 200);
+    let kept: (String, bool) =
+        sqlx::query_as("SELECT form_type, handed_over FROM saved_returns").fetch_one(&db).await.unwrap();
+    assert_eq!(kept, ("1601C".to_owned(), false));
+}

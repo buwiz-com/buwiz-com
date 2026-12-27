@@ -8,7 +8,8 @@
 //! `RETURNS_ONLINE` says who may use it ([`ReturnsOnline`]). A return belongs
 //! to the account that saved it: an account a TIN is shared with keeps its
 //! own. It views the owner's only as far as the owner chose on the share
-//! (`claim_grants.returns_view`), and never changes them.
+//! (`claim_grants.returns_view`), and never changes them. What it filed for
+//! the owner it can hand over whole ([`super::hand_over`]).
 
 use std::time::Duration;
 
@@ -97,7 +98,7 @@ const DEVICE_FIELDS: [&str; 24] = [
     "profile_resolution_error",
 ];
 
-fn refuse(status: StatusCode, code: &'static str, message: &str, fields: Map<String, Value>) -> ApiError {
+pub(super) fn refuse(status: StatusCode, code: &'static str, message: &str, fields: Map<String, Value>) -> ApiError {
     ApiError::WithFields { status, code, message: message.to_owned(), fields }
 }
 
@@ -153,7 +154,10 @@ async fn check_write(state: &AppState, bearer: &Bearer) -> Result<(), ApiError> 
 /// writes, so it never brings back what a delete took meanwhile. Whoever
 /// waits holds no connection of the pool, so the changes of one account
 /// never keep the others waiting; after [`TURN_WAIT`] it is `503 busy`.
-async fn turn(db: &PgPool, account_id: Uuid) -> Result<sqlx::Transaction<'static, sqlx::Postgres>, ApiError> {
+pub(super) async fn turn(
+    db: &PgPool,
+    account_id: Uuid,
+) -> Result<sqlx::Transaction<'static, sqlx::Postgres>, ApiError> {
     let end = tokio::time::Instant::now() + TURN_WAIT;
     loop {
         let mut tx = db.begin().await?;
@@ -235,6 +239,7 @@ struct Saved {
     state: String,
     version: i32,
     size_bytes: i32,
+    handed_over: bool,
     deleted: bool,
     changed_at: OffsetDateTime,
 }
@@ -254,6 +259,7 @@ impl Saved {
             "state": self.state,
             "version": self.version,
             "size": self.size_bytes,
+            "handed_over": self.handed_over,
             "changed_at": self.changed_at.unix_timestamp(),
         })
     }
@@ -263,7 +269,7 @@ impl Saved {
 /// TIN; those of a TIN that is no longer on the account are left out.
 fn saved_sql(columns: &str) -> String {
     format!(
-        "SELECT s.id, c.id AS profile_id, s.form_type, s.period, s.state, s.version, s.size_bytes,
+        "SELECT s.id, c.id AS profile_id, s.form_type, s.period, s.state, s.version, s.size_bytes, s.handed_over,
                 s.deleted_at IS NOT NULL AS deleted, s.changed_at{columns}
          FROM saved_returns s
          JOIN LATERAL (SELECT c.id FROM tin_claims c
@@ -309,7 +315,7 @@ pub struct Since {
     since: Option<String>,
 }
 
-fn parse_since(query: &Since) -> Result<Option<cursor::Cursor>, ApiError> {
+pub(super) fn parse_since(query: &Since) -> Result<Option<cursor::Cursor>, ApiError> {
     let decode = |raw: &String| {
         cursor::decode(raw).ok_or(ApiError::bad_request("bad_request", "This page marker is not one Buwiz gave."))
     };
@@ -504,6 +510,117 @@ fn device_name(name: &str, value: &Value) -> Option<&'static str> {
     })
 }
 
+/// The content as it is stored, once nothing in it has to stay on a device.
+pub(super) fn checked(content: &Value, state: &str) -> Result<Vec<u8>, ApiError> {
+    let parts = Content::deserialize(content).map_err(|_| {
+        ApiError::bad_request("bad_request", "content must hold record and form, and filed once filed.")
+    })?;
+    if let Some(field) = device_field(&parts, state) {
+        return Err(refuse(
+            StatusCode::BAD_REQUEST,
+            "device_field",
+            "This part of a return stays on its device.",
+            Map::from_iter([("field".to_owned(), json!(field))]),
+        ));
+    }
+    let content = serde_json::to_vec(content).map_err(anyhow::Error::from)?;
+    if content.len() > MAX_BYTES {
+        return Err(refuse(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "return_too_large",
+            "This return is too large to keep online.",
+            Map::from_iter([("limit".to_owned(), json!(MAX_BYTES))]),
+        ));
+    }
+    Ok(content)
+}
+
+/// Which end of what an account keeps this return would pass, if one.
+pub(super) enum Full {
+    Returns,
+    Bytes,
+}
+
+pub(super) async fn full(
+    db: impl sqlx::PgExecutor<'_>,
+    account_id: Uuid,
+    (tin_root, branch_code): (&str, &str),
+    id: Uuid,
+    size: usize,
+) -> sqlx::Result<Option<Full>> {
+    let (kept, rows, bytes): (i64, i64, i64) = sqlx::query_as(
+        "SELECT count(*) FILTER (WHERE deleted_at IS NULL AND tin_root = $2 AND branch_code = $3),
+                count(*) FILTER (WHERE tin_root = $2 AND branch_code = $3),
+                coalesce(sum(size_bytes), 0)::bigint
+         FROM saved_returns WHERE account_id = $1 AND id <> $4",
+    )
+    .bind(account_id)
+    .bind(tin_root)
+    .bind(branch_code)
+    .bind(id)
+    .fetch_one(db)
+    .await?;
+    Ok(if kept >= PER_TIN || rows >= ROWS_PER_TIN {
+        Some(Full::Returns)
+    } else if bytes + size as i64 > MAX_ACCOUNT_BYTES {
+        Some(Full::Bytes)
+    } else {
+        None
+    })
+}
+
+/// One version of a return, to be sealed and stored.
+pub(super) struct Version<'a> {
+    pub account_id: Uuid,
+    pub id: Uuid,
+    pub version: i32,
+    pub tin_root: &'a str,
+    pub branch_code: &'a str,
+    pub form: &'a str,
+    pub period: &'a str,
+    pub family: &'a str,
+    pub period_key: &'a str,
+    pub state: &'a str,
+    pub content: &'a [u8],
+    pub written_by: Uuid,
+    /// Whether another account hands it over; it stays what the first
+    /// version said.
+    pub handed_over: bool,
+}
+
+/// Stores it over the version before, if there is one. The caller holds the
+/// account's [`turn`] and has compared the versions.
+pub(super) async fn write(db: impl sqlx::PgExecutor<'_>, config: &Config, new: &Version<'_>) -> anyhow::Result<()> {
+    let context = context(new.account_id, new.id, new.version);
+    let (nonce, ciphertext) = crypto::seal(&sealing_key(config), &context, new.content)?;
+    sqlx::query(
+        "INSERT INTO saved_returns (account_id, id, tin_root, branch_code, form_type, period, form_family, period_key,
+             state, version, size_bytes, nonce, ciphertext, written_by, handed_over)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+         ON CONFLICT (account_id, id) DO UPDATE SET tin_root = $3, branch_code = $4, form_type = $5, period = $6,
+             form_family = $7, period_key = $8, state = $9, version = $10, size_bytes = $11, nonce = $12,
+             ciphertext = $13, written_by = $14, deleted_at = NULL, changed_at = clock_timestamp()",
+    )
+    .bind(new.account_id)
+    .bind(new.id)
+    .bind(new.tin_root)
+    .bind(new.branch_code)
+    .bind(new.form)
+    .bind(new.period)
+    .bind(new.family)
+    .bind(new.period_key)
+    .bind(new.state)
+    .bind(new.version)
+    .bind(i32::try_from(new.content.len())?)
+    .bind(&nonce)
+    .bind(&ciphertext)
+    .bind(new.written_by)
+    .bind(new.handed_over)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
 /// The form's code and the period as the app may name them. Drafts and
 /// certificates too, so no form's own spelling is asked for.
 fn names_return(form: &str, period: &str) -> bool {
@@ -533,26 +650,7 @@ pub async fn save(
     if asked.version < 0 {
         return Err(ApiError::bad_request("bad_version", "version must be a whole number from 0 up"));
     }
-    let parts = Content::deserialize(&asked.content).map_err(|_| {
-        ApiError::bad_request("bad_request", "content must hold record and form, and filed once filed.")
-    })?;
-    if let Some(field) = device_field(&parts, &asked.state) {
-        return Err(refuse(
-            StatusCode::BAD_REQUEST,
-            "device_field",
-            "This part of a return stays on its device.",
-            Map::from_iter([("field".to_owned(), json!(field))]),
-        ));
-    }
-    let content = serde_json::to_vec(&asked.content).map_err(anyhow::Error::from)?;
-    if content.len() > MAX_BYTES {
-        return Err(refuse(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "return_too_large",
-            "This return is too large to keep online.",
-            Map::from_iter([("limit".to_owned(), json!(MAX_BYTES))]),
-        ));
-    }
+    let content = checked(&asked.content, &asked.state)?;
     let account_id = bearer.account.id;
     let mut tx = turn(&state.db, account_id).await?;
     if !turned_on(&mut *tx, &state.config, account_id).await? {
@@ -593,23 +691,14 @@ pub async fn save(
     if stored.as_ref().map_or(0, |stored| stored.version) != asked.version {
         return Err(conflict(open(&mut *tx, &state.config, account_id, id).await?));
     }
-    let (kept, rows, bytes): (i64, i64, i64) = sqlx::query_as(
-        "SELECT count(*) FILTER (WHERE deleted_at IS NULL AND tin_root = $2 AND branch_code = $3),
-                count(*) FILTER (WHERE tin_root = $2 AND branch_code = $3),
-                coalesce(sum(size_bytes), 0)::bigint
-         FROM saved_returns WHERE account_id = $1 AND id <> $4",
-    )
-    .bind(account_id)
-    .bind(&tin_root)
-    .bind(&branch_code)
-    .bind(id)
-    .fetch_one(&mut *tx)
-    .await?;
-    if kept >= PER_TIN || rows >= ROWS_PER_TIN {
-        return Err(ApiError::conflict("too_many_returns", "This TIN has as many returns as Buwiz keeps online."));
-    }
-    if bytes + content.len() as i64 > MAX_ACCOUNT_BYTES {
-        return Err(ApiError::conflict("storage_full", "This account keeps as much online as Buwiz allows."));
+    match full(&mut *tx, account_id, (&tin_root, &branch_code), id, content.len()).await? {
+        Some(Full::Returns) => {
+            return Err(ApiError::conflict("too_many_returns", "This TIN has as many returns as Buwiz keeps online."));
+        }
+        Some(Full::Bytes) => {
+            return Err(ApiError::conflict("storage_full", "This account keeps as much online as Buwiz allows."));
+        }
+        None => {}
     }
 
     let family = ReturnKey::family_of(&asked.form);
@@ -624,32 +713,22 @@ pub async fn save(
             "A saved return keeps its TIN and form; save this one as new.",
         ));
     }
-    let version = asked.version + 1;
-    let (nonce, ciphertext) = crypto::seal(&sealing_key(&state.config), &context(account_id, id, version), &content)?;
-    sqlx::query(
-        "INSERT INTO saved_returns (account_id, id, tin_root, branch_code, form_type, period, form_family, period_key,
-             state, version, size_bytes, nonce, ciphertext, written_by)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
-         ON CONFLICT (account_id, id) DO UPDATE SET tin_root = $3, branch_code = $4, form_type = $5, period = $6,
-             form_family = $7, period_key = $8, state = $9, version = $10, size_bytes = $11, nonce = $12,
-             ciphertext = $13, written_by = $14, deleted_at = NULL, changed_at = clock_timestamp()",
-    )
-    .bind(account_id)
-    .bind(id)
-    .bind(&tin_root)
-    .bind(&branch_code)
-    .bind(&asked.form)
-    .bind(&asked.period)
-    .bind(family)
-    .bind(&period_key)
-    .bind(&asked.state)
-    .bind(version)
-    .bind(i32::try_from(content.len()).expect("checked against MAX_BYTES"))
-    .bind(&nonce)
-    .bind(&ciphertext)
-    .bind(bearer.grant_id)
-    .execute(&mut *tx)
-    .await?;
+    let new = Version {
+        account_id,
+        id,
+        version: asked.version + 1,
+        tin_root: &tin_root,
+        branch_code: &branch_code,
+        form: &asked.form,
+        period: &asked.period,
+        family,
+        period_key: &period_key,
+        state: &asked.state,
+        content: &content,
+        written_by: bearer.grant_id,
+        handed_over: false,
+    };
+    write(&mut *tx, &state.config, &new).await?;
     // Two devices may each have made this return before they met: both stay,
     // and the app asks the person.
     let same: Vec<Uuid> = sqlx::query_scalar(
@@ -675,7 +754,7 @@ pub async fn save(
 }
 
 #[derive(Deserialize)]
-pub struct Version {
+pub struct Read {
     version: i32,
 }
 
@@ -684,7 +763,7 @@ pub struct Version {
 pub async fn delete(
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
-    Query(read): Query<Version>,
+    Query(read): Query<Read>,
     bearer: Bearer,
 ) -> Result<Response, ApiError> {
     // Deleting works while returns are off too: it only ever takes away.

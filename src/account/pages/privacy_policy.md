@@ -9,7 +9,8 @@ Three things it describes are in the app from version 1.0.2, and not in versions
 details with your account, sharing a TIN, and sending papers to verify a TIN. The Buwiz address of a TIN, and Mail,
 the page that shows the BIR's letters sent there (section 4), are in the app from version 1.0.3. The name in parts,
 the suffix and the gender (section 1) are in the app from version 1.0.4. Keeping whole returns online (section 1) is
-in the app from version 1.0.5, and only for a person who turns it on.
+in the app from version 1.0.5, and only for a person who turns it on; a return filed for a TIN that another account
+shares goes online when that TIN's owner turned it on.
 
 ## In short
 
@@ -138,10 +139,12 @@ returns stay on the device.
 
 **Returns kept online.** From version 1.0.5 the app can keep your returns on your account, drafts and filed ones, so
 that each of your devices has the same ones and a lost device does not lose them. It does so only after you turn it
-on, and only for a TIN that is verified on your account or shared with it. The app then sends each return when you
-save it: everything you entered in it, such as names, TINs, addresses and tax amounts (section 3 says what a return
-can hold), and for a filed return the file that was sent. It does not send a payment receipt's place on your device or
-anything that could send the return from another device.
+on, and only for a TIN that is verified on your account or shared with it. There is one exception: a return you file
+for a TIN that another account shares with you is also given to that owner, if the owner turned it on (the part on
+sharing a TIN, below). The app then sends each return when you save it: everything you entered in it, such as names,
+TINs, addresses and tax amounts (section 3 says what a return can hold), and for a filed return the file that was
+sent. It does not send a payment receipt's place on your device or anything that could send the return from another
+device.
 
 Our server encrypts each return before it stores it (sealed with AES-256-GCM) and ties it to your account. The server
 holds the key, so that a new device needs only your sign-in; it opens a return only to give it to you, or to an
@@ -176,14 +179,16 @@ users cannot send each other messages.
   online can choose, for each account a TIN is shared with, to show it none of them (the setting until the owner
   changes it), those of chosen forms, or all, drafts included; that account can then read them, but not change or
   delete them. When an account files a return for a TIN shared with it and the owner keeps returns online, the app
-  also gives the owner that whole return, with the file that was sent; this does not depend on whether the filing
-  account keeps its own returns online. It is stored in the owner's account and is the owner's from then on, also
-  after the share has ended. The filing record of the TIN (section 3) is common to both while the share is live: the
-  owner sees which returns the other account filed for the TIN, and the other account can see which returns were filed
-  for it, each with its form, period, state and date. It shows no amounts, and says only that the owner or another
-  account filed, not who. The BIR's confirmation of a return that carries the TIN's Buwiz address goes to the owner's
-  account, also when the other account sent the return (section 4). A share never hands over the owner's passwordless
-  sign-in, device keys, verification documents or local database.
+  also gives the owner that whole return: everything the filing account entered in it, and the file that was sent.
+  That includes returns it filed before the owner turned this on, while the share lasts. It does not depend on whether
+  the filing account keeps its own returns online, and that account can tell whether the owner does. It is stored in
+  the owner's account and is the owner's from then on, also after the share has ended. The filing record of the TIN
+  (section 3) is common to both while the share is live: the owner sees which returns the other account filed for the
+  TIN, and the other account can see which returns were filed for it, each with its form, period, state and date. It
+  shows no amounts, and says only that the owner or another account filed, not who. The BIR's confirmation of a return
+  that carries the TIN's Buwiz address goes to the owner's account, also when the other account sent the return
+  (section 4). A share never hands over the owner's passwordless sign-in, device keys, verification documents or local
+  database.
 
 Sharing can be ended by the owner or the receiving account. The other account can then no longer read the synced
 details, the TIN's letters, the owner's returns kept online or the filing record, or send for the TIN. Its own entry

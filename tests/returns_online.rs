@@ -46,8 +46,14 @@ async fn save(site: &Site, token: &str, id: Uuid, body: &Value) -> (u16, Value) 
     call(site, token, "PUT", &format!("/api/returns/{id}"), Some(body)).await
 }
 
+/// The person keeps returns online from now on.
+async fn turn_on(db: &PgPool, account: Uuid) {
+    sqlx::query("UPDATE accounts SET returns_online_at = now() WHERE id = $1").bind(account).execute(db).await.unwrap();
+}
+
 async fn ana(site: &Site) -> (Uuid, Uuid, String) {
     let (ana, _) = site.person("ana@example.test").await;
+    turn_on(&site.db, ana).await;
     let claim = add_claim(&site.db, ana, ROOT, "approved").await;
     (ana, claim, app_token(&site.db, ana).await)
 }
@@ -168,6 +174,7 @@ async fn an_account_reads_its_own_returns_alone(db: PgPool) {
         .await
         .unwrap();
     let ben_token = app_token(&db, ben).await;
+    turn_on(&db, ben).await;
     assert_eq!(call(&site, &ben_token, "GET", "/api/returns", None).await.1["returns"], json!([]));
     assert_eq!(call(&site, &ben_token, "GET", &format!("/api/returns/{id}"), None).await.0, 404);
     assert_eq!(call(&site, &ben_token, "DELETE", &format!("/api/returns/{id}?version=1"), None).await.0, 404);
@@ -176,8 +183,55 @@ async fn an_account_reads_its_own_returns_alone(db: PgPool) {
     assert_eq!(save(&site, &ben_token, id, &a_return(row, 0)).await.0, 200);
     assert_eq!(call(&site, &token, "GET", &format!("/api/returns/{id}"), None).await.1["return"]["version"], 1);
 
+    // An owner whose TIN is not verified opens no place for his either.
+    sqlx::query("UPDATE tin_claims SET status = 'pending' WHERE id = $1").bind(claim).execute(&db).await.unwrap();
+    let (status, body) = save(&site, &ben_token, id, &a_return(row, 1)).await;
+    assert_eq!((status, &body["error"]["code"]), (403, &json!("tin_not_verified")));
+
     let agent = common::token(&db, ben, "an-agent", "mcp").await;
     assert_eq!(call(&site, &agent, "GET", "/api/returns", None).await.0, 403);
+}
+
+/// Nothing is kept before the person says so, and nothing after they stop,
+/// from any device.
+#[sqlx::test(migrations = "./migrations")]
+async fn returns_are_kept_only_while_the_person_wants_it(db: PgPool) {
+    let site = site(&db, ReturnsOnline::On);
+    let (ana, claim, laptop) = ana(&site).await;
+    let phone = app_token(&db, ana).await;
+    let stop = json!({ "on": false });
+    let refused = async |token: &str, id: Uuid, version: i64| {
+        let (status, body) = save(&site, token, id, &a_return(claim, version)).await;
+        assert_eq!((status, &body["error"]["code"]), (403, &json!("returns_not_on")), "{body}");
+    };
+    assert_eq!(call(&site, &laptop, "PUT", "/api/returns", Some(&stop)).await, (200, json!({ "on": false })));
+    refused(&laptop, Uuid::new_v4(), 0).await;
+    for _ in 0..2 {
+        assert_eq!(call(&site, &laptop, "PUT", "/api/returns", Some(&json!({ "on": true }))).await.0, 200);
+    }
+    let id = Uuid::new_v4();
+    assert_eq!(save(&site, &laptop, id, &a_return(claim, 0)).await.0, 200);
+
+    // Stopped with what is stored left there: read and deleted, not saved.
+    call(&site, &laptop, "PUT", "/api/returns", Some(&stop)).await;
+    refused(&phone, id, 1).await;
+    let (_, page) = call(&site, &phone, "GET", "/api/returns", None).await;
+    assert_eq!((&page["on"], page["returns"].as_array().unwrap().len()), (&json!(false), 1));
+
+    // Stopped with a delete: a device that has not heard stores nothing.
+    turn_on(&db, ana).await;
+    assert_eq!(call(&site, &laptop, "DELETE", "/api/returns", None).await.1, json!({ "deleted": 1 }));
+    refused(&phone, Uuid::new_v4(), 0).await;
+    refused(&phone, id, 2).await;
+
+    let off = self::site(&db, ReturnsOnline::Off);
+    assert_eq!(call(&off, &laptop, "PUT", "/api/returns", Some(&json!({ "on": true }))).await.0, 403);
+    assert_eq!(call(&off, &laptop, "PUT", "/api/returns", Some(&stop)).await.0, 200, "stopping always works");
+    assert_eq!(call(&site, &laptop, "PUT", "/api/returns", Some(&json!({}))).await.0, 400);
+    let agent = common::token(&db, ana, "an-agent", "mcp").await;
+    for body in [json!({ "on": true }), stop] {
+        assert_eq!(call(&site, &agent, "PUT", "/api/returns", Some(&body)).await.0, 403);
+    }
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -394,6 +448,7 @@ async fn a_save_never_brings_a_deleted_return_back(db: PgPool) {
     for all in [true, false] {
         for save_first in [true, false] {
             let id = Uuid::new_v4();
+            turn_on(&db, ana).await;
             assert_eq!(save(&site, &token, id, &a_return(claim, 0)).await.0, 200);
             // Another change of the account's returns is under way: both wait.
             let mut turn = db.begin().await.unwrap();
@@ -419,13 +474,44 @@ async fn a_save_never_brings_a_deleted_return_back(db: PgPool) {
             };
             let (saved, deleted, waiting) = tokio::join!(saving, deleting, ending);
             assert_eq!(waiting, 1, "the delete waits for its turn");
-            assert_eq!(saved, if save_first { 200 } else { 409 });
-            // One return's delete names the version it read.
-            let stays = !all && save_first;
-            assert_eq!((deleted, live().await), if stays { (409, 1) } else { (200, 0) }, "{all} {save_first}");
+            // Whichever had its turn first. One return's delete names the
+            // version it read, so a save before it keeps the return.
+            let wanted = match (all, saved) {
+                (false, 200) => (409, 1),
+                (true, 200 | 403) | (false, 409) => (200, 0),
+                other => panic!("{other:?}"),
+            };
+            assert_eq!((deleted, live().await), wanted, "{all} {save_first} {saved}");
             call(&site, &token, "DELETE", "/api/returns", None).await;
         }
     }
+}
+
+/// Changes that wait for their turn hold no connection, so everybody else is
+/// served meanwhile, and they end with `busy`.
+#[sqlx::test(migrations = "./migrations")]
+async fn many_saves_of_one_account_keep_nobody_waiting(db: PgPool) {
+    let site = site(&db, ReturnsOnline::On);
+    let (ana, claim, token) = ana(&site).await;
+    let mut turn = db.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 37))")
+        .bind(ana.to_string())
+        .execute(&mut *turn)
+        .await
+        .unwrap();
+    let body = a_return(claim, 0);
+    let saves = futures_util::future::join_all((0..20).map(|_| save(&site, &token, Uuid::new_v4(), &body)));
+    let reading = async {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        let asked = std::time::Instant::now();
+        let (status, _) = call(&site, &token, "GET", "/api/returns", None).await;
+        (status, asked.elapsed() < std::time::Duration::from_secs(3))
+    };
+    let (saved, read) = tokio::join!(saves, reading);
+    assert_eq!(read, (200, true), "read while the saves wait");
+    assert!(saved.iter().all(|(status, body)| (*status, &body["error"]["code"]) == (503, &json!("busy"))), "{saved:?}");
+    turn.rollback().await.unwrap();
+    assert_eq!(save(&site, &token, Uuid::new_v4(), &body).await.0, 200);
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -444,6 +530,13 @@ async fn a_return_keeps_its_tin_and_form(db: PgPool) {
     let mut period = a_return(claim, 1);
     period["period"] = json!("2026Q2");
     assert_eq!(save(&site, &token, id, &period).await.0, 200, "the period of a draft may change");
+
+    // Its mark keeps them too.
+    call(&site, &token, "DELETE", &format!("/api/returns/{id}?version=2"), None).await;
+    let mut other = a_return(claim, 3);
+    other["form"] = json!("2550Qv2024");
+    assert_eq!(save(&site, &token, id, &other).await.1["error"]["code"], "another_return");
+    assert_eq!(save(&site, &token, id, &a_return(claim, 3)).await.0, 200, "back as what it was");
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -490,10 +583,17 @@ async fn an_account_has_one_limit_of_saves(db: PgPool) {
     for _ in 0..2_000 {
         site.state.profile_limits.return_saves.check(ana, now).unwrap();
     }
+    let id = Uuid::new_v4();
     for token in [&laptop, &phone] {
-        assert_eq!(save(&site, token, Uuid::new_v4(), &a_return(claim, 0)).await.0, 429);
-        assert_eq!(call(&site, token, "DELETE", "/api/returns", None).await.0, 429);
+        assert_eq!(save(&site, token, id, &a_return(claim, 0)).await.0, 429);
     }
+    // Taking back never waits for that hour.
+    assert_eq!(call(&site, &phone, "DELETE", &format!("/api/returns/{id}?version=1"), None).await.0, 404);
+    for _ in 0..2_000 {
+        let _ = site.state.profile_limits.return_deletes.check(ana, now);
+    }
+    assert_eq!(call(&site, &phone, "DELETE", &format!("/api/returns/{id}?version=1"), None).await.0, 429);
+    assert_eq!(call(&site, &phone, "DELETE", "/api/returns", None).await.0, 200);
     let grant: Uuid = sqlx::query_scalar("SELECT grant_id FROM oauth_access_tokens WHERE token_hash = $1")
         .bind(buwiz_cloud::base::crypto::hash(&laptop))
         .fetch_one(&db)
@@ -565,6 +665,11 @@ async fn a_view_ends_with_whatever_it_stands_on(db: PgPool) {
 
     for (ending, undoing, id) in [
         (
+            "UPDATE accounts SET returns_online_at = NULL WHERE id = $1",
+            "UPDATE accounts SET returns_online_at = now() WHERE id = $1",
+            ana,
+        ),
+        (
             "UPDATE accounts SET banned_at = now(), banned_by = id, ban_reason = 'spam' WHERE id = $1",
             "UPDATE accounts SET banned_at = NULL, banned_by = NULL, ban_reason = NULL WHERE id = $1",
             ana,
@@ -591,6 +696,9 @@ async fn a_view_ends_with_whatever_it_stands_on(db: PgPool) {
         answers(&site, &firm, 200, undoing).await;
     }
 
+    run("UPDATE accounts SET returns_online_at = NULL WHERE id = $1", ana).await;
+    assert_eq!(call(&site, &token, "PUT", &choice, Some(&all)).await.1["error"]["code"], "returns_not_on");
+    turn_on(&db, ana).await;
     make_practice(&db, ana).await;
     assert_eq!(call(&site, &token, "PUT", &choice, Some(&all)).await.0, 403, "a practice account shows nothing");
     assert_eq!(call(&site, &token, "PUT", &choice, Some(&json!({ "view": "none" }))).await.0, 200, "but takes it back");

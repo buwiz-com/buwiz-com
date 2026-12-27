@@ -16,5 +16,6 @@ BEGIN
 END
 $$;
 DROP TABLE saved_returns;
+ALTER TABLE accounts DROP COLUMN returns_online_at;
 
 DELETE FROM _sqlx_migrations WHERE version = 37;

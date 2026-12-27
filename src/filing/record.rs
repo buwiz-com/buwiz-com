@@ -112,7 +112,7 @@ fn message(code: &str) -> &'static str {
             "This return may have been filed: its last send broke off. Check for the BIR's confirmation email first."
         }
         "being_filed" => "This return is being filed already. Wait a few minutes to see how that ends.",
-        _ => "Another income tax form was already filed for this year.",
+        _ => "Another income tax form was filed for this year, or is being filed now.",
     }
 }
 

@@ -329,6 +329,50 @@ async fn one_yearly_income_tax_form_warns_about_the_other(db: PgPool) {
     );
 }
 
+/// Asking for one yearly form leaves the other one's waiting send alone.
+#[sqlx::test(migrations = "./migrations")]
+async fn another_yearly_form_is_never_taken_over(db: PgPool) {
+    let site = site(&db, FilingRecord::Refuse);
+    let (_, claim, laptop, _) = ana(&site).await;
+    let (_, firm_device) = firm(&site, claim).await;
+    let yearly = |form| Ask { form, period: "122026", ..quarter(Some(false)) };
+    let (own, _) = given(&site, &laptop, yearly("1701v2018")).await;
+    let waiting = sealed(&db, own).await;
+    let (_, warning) = given(&site, &laptop, yearly("1701A")).await;
+    assert_eq!(warning["code"], "other_form_filed");
+    assert_eq!(state(&db, own).await.as_deref(), Some("held"));
+    let status: String =
+        sqlx::query_scalar("SELECT status FROM submissions WHERE id = $1").bind(waiting).fetch_one(&db).await.unwrap();
+    assert_eq!(status, "ready", "it can still be sent");
+
+    let company = |form| Ask { form, period: "122026", ..quarter(Some(false)) };
+    let (firms, _) = given(&site, &firm_device, company("1702RTv2018C")).await;
+    assert_eq!(given(&site, &laptop, company("1702EXv2018C")).await.1["code"], "other_form_filed");
+    assert_eq!(state(&db, firms).await.as_deref(), Some("held"));
+}
+
+/// A send that starts while its ticket is being taken over wins.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_send_that_starts_meanwhile_is_not_taken_over(db: PgPool) {
+    let site = site(&db, FilingRecord::Refuse);
+    let (_, _, laptop, _) = ana(&site).await;
+    let (jti, _) = given(&site, &laptop, quarter(Some(false))).await;
+    let waiting = sealed(&db, jti).await;
+    let mut start = db.begin().await.unwrap();
+    sqlx::query("UPDATE submissions SET status = 'sending', sending_since = now() WHERE id = $1")
+        .bind(waiting)
+        .execute(&mut *start)
+        .await
+        .unwrap();
+    let starting = async {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        start.commit().await.unwrap();
+    };
+    let ((status, body), ()) = tokio::join!(ask(&site, &laptop, quarter(Some(false))), starting);
+    assert_eq!((status, &body["error"]["code"]), (StatusCode::CONFLICT, &json!("being_filed")), "{body}");
+    assert_eq!(state(&db, jti).await.as_deref(), Some("sending"));
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn a_test_tin_is_never_on_record(db: PgPool) {
     let site = site(&db, FilingRecord::Refuse);

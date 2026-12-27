@@ -637,8 +637,9 @@ ticket given again for its key carries no warning.
 An amended return is never held back. A device that asks again, with a
 corrected file, takes over its own waiting ticket, and the owner takes over
 one of an account the TIN is shared with: with `refuse` the ticket taken
-over, and the sealed return waiting under it, can no longer be sent. A
-return that is being sent is never taken over. Test TINs, dry runs and lab
+over, and the sealed return waiting under it, can no longer be sent; with
+`warn` both tickets work until they expire, so the app sends with the newest
+alone. A return that is being sent is never taken over, nor is another form's. Test TINs, dry runs and lab
 sends are never on record.
 
 **Planned, not built yet**

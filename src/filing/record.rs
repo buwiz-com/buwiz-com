@@ -242,7 +242,9 @@ async fn weigh(
     known.sort_by_key(|row| std::cmp::Reverse((same(row), row.weight())));
     let mut warning = None;
     for row in known {
-        if row.state == "held" {
+        // Another yearly form that is being filed only warns: it is another
+        // return, and its ticket goes on working.
+        if row.state == "held" && same(&row) {
             // This device asks again, with a corrected file or after its
             // answer was lost: its own hold is no other filing. The same for
             // a firm's that has not started: it never keeps the owner back.

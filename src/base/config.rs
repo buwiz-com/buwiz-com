@@ -120,7 +120,7 @@ pub struct Config {
 pub enum ReturnsOnline {
     #[default]
     Off,
-    /// Accounts with the test label alone.
+    /// Accounts with the test label alone, but for practice accounts.
     Test,
     /// Every account.
     On,

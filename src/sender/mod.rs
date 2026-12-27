@@ -502,6 +502,11 @@ impl Sender {
                 if let Some(jti) = send.jti {
                     claims["jti"] = json!(jti);
                 }
+                // What the return says of itself, which its name need not:
+                // reported, never compared or refused.
+                if let Some(amended) = identity::marked_amended(&send.xml, &send.form_type) {
+                    claims["amended"] = json!(amended);
+                }
                 let receipt = jws::sign(&self.config.receipt_key, RECEIPT_TYP, &claims);
                 // Ids only: the remote path is the file name, which holds the TIN and
                 // the taxpayer's email. The receipt carries it.
@@ -782,6 +787,23 @@ mod tests {
         let claims = jws::verify(&keys, RECEIPT_TYP, receipt).expect("signed with the receipt key");
         assert_eq!(claims["status"], json!(status));
         (claims["mode"].as_str().unwrap().to_owned(), status.clone())
+    }
+
+    /// The receipt carries what the return's "Amended Return" box says, and
+    /// nothing when the return leaves the box out.
+    #[tokio::test]
+    async fn the_receipt_says_whether_the_return_is_marked_amended() {
+        let plain = return_1601c(["123", "456", "789", "00000"]);
+        let boxed = |ticked: &str| format!("{plain}<div>frm1601c:AmendedRtn_1={ticked}frm1601c:AmendedRtn_1=</div>");
+        for (xml, amended) in
+            [(boxed("true"), Some(json!(true))), (boxed("false"), Some(json!(false))), (plain.clone(), None)]
+        {
+            let (result, _) = asked(Mode::Lab, v1_job(&xml)).await;
+            let Control::Result { receipt: Some(Value::String(receipt)), .. } = &result else {
+                panic!("no receipt: {result:?}");
+            };
+            assert_eq!(jws::claims_unverified(receipt).unwrap().get("amended"), amended.as_ref());
+        }
     }
 
     const BLANKED: Plan = Plan { mode: Mode::DryRun, given: Given::Blanked };

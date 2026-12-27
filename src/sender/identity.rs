@@ -258,6 +258,17 @@ pub fn check_named(xml: &[u8], name: &IafName) -> Result<(), String> {
     check_against(xml, &Expected { tin: &tin, form: &name.form_type, period: &name.period, named_by: "file name" })
 }
 
+/// Whether the return's own "Amended Return" box says yes. None when its
+/// form has no such box (0605), or the return leaves it out. For a return
+/// that passed [`check_against`], which refuses a box given twice with
+/// different values.
+pub fn marked_amended(xml: &[u8], form_type: &str) -> Option<bool> {
+    let name = forms::find(form_type)?.amended?;
+    let fields = fields(std::str::from_utf8(xml).ok()?);
+    let marked = fields.iter().find(|field| field.name.eq_ignore_ascii_case(name))?;
+    Some(marked.value.trim() == "true")
+}
+
 /// The return names `expected`'s TIN, form and period. Errors say which
 /// does not, in words for the person sending.
 pub fn check_against(xml: &[u8], expected: &Expected<'_>) -> Result<(), String> {
@@ -563,6 +574,25 @@ mod tests {
             let kind = key.period.strip_prefix(&spelled.text).unwrap_or_else(|| panic!("{}: {key:?}", case.name));
             assert!(kind.is_empty() || matches!(kind, "WB" | "WF"), "{}: {key:?}", case.name);
         }
+    }
+
+    /// The box of every form that has one, as the app writes it, ticked,
+    /// not ticked and left out.
+    #[test]
+    fn the_amended_box_of_every_form_is_read() {
+        for case in first_of_each_form() {
+            let read = |xml: &str| marked_amended(xml.as_bytes(), &case.form);
+            let Some(name) = forms::find(&case.form).unwrap().amended else {
+                assert_eq!((case.form.as_str(), read(&case.xml)), ("0605", None));
+                continue;
+            };
+            assert!(read(&case.xml).is_some(), "{}: the app's return has the box", case.form);
+            assert_eq!(read(&case.with(name, "true")), Some(true), "{}", case.form);
+            assert_eq!(read(&case.with(name, "false")), Some(false), "{}", case.form);
+            assert_eq!(read(&case.without(name)), None, "{}", case.form);
+        }
+        assert_eq!(marked_amended(b"<div>", "1701Qv2018"), None);
+        assert_eq!(marked_amended(b"<div>", "9999"), None);
     }
 
     /// The same over whole returns, from the file the app's export wrote

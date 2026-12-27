@@ -602,6 +602,45 @@ and idempotency:
   `dry_run`, `unknown`): `409 already_submitted`;
 - after a send that `failed` or `expired`: a new ticket.
 
+**The filing record.** The optional field `"amended": true|false` says
+whether the return is marked amended. The server keeps, for each TIN and
+branch, which returns were filed: the form without its version, the period,
+original or amended, and how the send stands, never an amount, a file name
+or an email. A second return for the same form and period is found whichever
+device or account of the TIN sent the first. `FILING_RECORD`
+([section 7](#7-server-settings)) decides what then happens:
+
+- `off`: nothing is recorded and `amended` is ignored.
+- `warn`: the ticket is given, with
+  `"warning": {"code","message","filing"}` beside it. The app shows it and
+  asks before it sends.
+- `refuse`: `409 {"error":{"code","message"},"filing":{…}}` and no ticket,
+  but only for a second original of a form filed once for its period, where
+  the app said `"amended": false` and the return on record is known to be an
+  original too. Everything else is given with the warning, so an app that
+  sends no `amended` is never refused.
+
+| `code` | When |
+|---|---|
+| `already_filed` | It was sent, or the BIR's confirmation arrived |
+| `maybe_filed` | A send of it broke off: the BIR may have it |
+| `being_filed` | Another device has a ticket for it that still works, or is sending it now |
+| `other_form_filed` | Another yearly income tax form was filed for that year. A warning only |
+
+`filing` is `{"form","period","amended","state","by","filed_at"}`: `state`
+is `being_filed`, `maybe_filed`, `filed` or `confirmed`; `amended` is
+`null` when not known; `by` is `you`, `owner` or `another_account`, never
+who; `filed_at` is Unix seconds or `null`. The codes are not worth a retry
+by the app itself, but for `being_filed`, after a few minutes. The same
+ticket given again for its key carries no warning.
+
+An amended return is never held back. A device that asks again, with a
+corrected file, takes over its own waiting ticket, and the owner takes over
+one of an account the TIN is shared with: with `refuse` the ticket taken
+over, and the sealed return waiting under it, can no longer be sent. A
+return that is being sent is never taken over. Test TINs, dry runs and lab
+sends are never on record.
+
 **Planned, not built yet**
 ([bir-uptime.md](bir-uptime.md#6-turns-queue-reports-and-scouts)): two
 optional request fields, `"bir_turn": "t_…"` to spend a turn the server
@@ -770,6 +809,8 @@ Gatekeeper (`buwiz-cloud`):
 | `BIR_UPTIME`, `BIR_UPTIME_UPLOAD_PORTS` | The BIR uptime record and sign: [bir-uptime.md](bir-uptime.md#13-server-settings) |
 | `TIN_PUSH_SECRET` | HMAC key of the mail server's pushes, 32+ characters ([section 11](#11-bir-confirmations-from-the-mail-server-s4)). Unset, the push answers `503 not_ready` |
 | `TIN_MAIL` | Who has Mail, the TIN's Buwiz address and copies (design D47, [section 14](#14-mail)): `off` (default), nobody; `test`, practice accounts have Mail with their test TIN's box, and nobody's TIN list has an address (`confirmation_email`) or a copy; `staff`, also accounts with a staff role, `ADMIN_EMAILS` included, with their address and copies; `on`, everybody. In all three a practice account has its test TIN's box alone, which names that TIN's address, and its TIN list has none. Another value stops the start. Receiving never depends on it |
+| `FILING_RECORD` | What a return that is on record already does to a ticket ([section 5.2](#52-ask-for-a-ticket)): `off` (default), `warn` or `refuse`. Another value stops the start |
+| `FILING_RECORD_FIRMS` | `on`: an account a TIN is shared with is told of the owner's and others' filings too. `off` (default): only of its own |
 | `TIN_TEST_SENDER` | The one address whose mail to a test TIN is kept, as a test letter (design D53, [section 11.2](#112-the-answers)): one plain address, never one at `bir.gov.ph`; another value stops the start. Unset, a test TIN takes no mail. The mail server has the same value |
 
 Sender (`buwiz-sender`):

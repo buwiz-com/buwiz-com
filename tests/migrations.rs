@@ -3553,3 +3553,45 @@ async fn migration_35_up_and_down(db: PgPool) {
     MIGRATOR.run(&db).await.unwrap();
     assert_eq!(versions(&db).await, embedded());
 }
+
+/// Migration 36 (the filing record): the down file goes back to migration
+/// 35's schema exactly, with a record or without: the sends it was made
+/// from stay.
+#[sqlx::test(migrations = false)]
+async fn migration_36_up_and_down(db: PgPool) {
+    let release_before = || Migrator {
+        migrations: Cow::Owned(MIGRATOR.iter().filter(|migration| migration.version <= 35).cloned().collect()),
+        ..Migrator::DEFAULT
+    };
+    let down = include_str!("../migrations/0036_filed_returns.down.sql");
+    release_before().run(&db).await.unwrap();
+    let schema_before = schema(&db).await;
+    let ana = id(&db, "INSERT INTO accounts (email) VALUES ('ana@example.test') RETURNING id").await;
+    let claim = id(
+        &db,
+        &format!(
+            "INSERT INTO tin_claims (account_id, kind, tin_root, branch_code, registered_name, status, decided_at, verified_by)
+             VALUES ('{ana}', 'business', '000777001', '00000', 'ANA CORP', 'approved', now(), 'staff') RETURNING id"
+        ),
+    )
+    .await;
+    MIGRATOR.run(&db).await.unwrap();
+    MIGRATOR.undo(&db, 36).await.unwrap();
+    assert_eq!(versions(&db).await, embedded_through(36));
+    exec(
+        &db,
+        &format!(
+            "INSERT INTO filed_returns (owner_claim_id, form_family, period, state) VALUES ('{claim}', '1701Q', '2026Q1', 'filed')"
+        ),
+    )
+    .await;
+
+    let mut tx = db.begin().await.unwrap();
+    sqlx::raw_sql(down).execute(&mut *tx).await.unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(versions(&db).await, embedded_through(35));
+    assert_eq!(schema(&db).await, schema_before, "the schema before 36 is restored exactly");
+    release_before().run(&db).await.unwrap();
+    MIGRATOR.run(&db).await.unwrap();
+    assert_eq!(versions(&db).await, embedded());
+}

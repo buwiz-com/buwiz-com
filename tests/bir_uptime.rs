@@ -801,6 +801,39 @@ async fn assert_no_one_in_the_record(db: &PgPool, world: &World) {
     }
 }
 
+/// What the sent return says of itself (the receipt's `amended`) goes on the
+/// filing record, over what the app said.
+#[sqlx::test]
+async fn the_receipt_says_whether_the_filed_return_is_amended(db: PgPool) {
+    let world = World::new(db.clone()).await;
+    let gatekeeper = Gatekeeper::new(&world, Level::Off).await;
+    let id = world.v2(None).await;
+    sqlx::query(
+        "INSERT INTO filed_returns (owner_claim_id, filer_account_id, form_family, period, amended, state,
+             held_until, submission_id)
+         VALUES ($1, $2, '1601C', '102026', false, 'held', now(), $3)",
+    )
+    .bind(world.claim)
+    .bind(world.account)
+    .bind(id)
+    .execute(&db)
+    .await
+    .unwrap();
+    let key = ed25519_dalek::SigningKey::from_bytes(&[3; 32]);
+    let claims = json!({ "mode": "live", "status": "sent", "remote_path": "/1601C/made-up.xml",
+        "payload_sha256": "ab", "amended": true });
+    let receipt = buwiz_cloud::filing::jws::sign(&key, sender::RECEIPT_TYP, &claims);
+    let script = vec![hello(RelayMode::Live), result("sent", None, Some(receipt))];
+    gatekeeper.send(&world, id, script, &[], HOME).await;
+    let kept: (String, Option<bool>, bool) =
+        sqlx::query_as("SELECT state, amended, filed_at IS NOT NULL FROM filed_returns WHERE submission_id = $1")
+            .bind(id)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    assert_eq!(kept, ("filed".to_owned(), Some(true), true));
+}
+
 /// The ticket's admission goes into the row; a v1 return's is `open`.
 #[sqlx::test]
 async fn the_tickets_admission_is_recorded(db: PgPool) {

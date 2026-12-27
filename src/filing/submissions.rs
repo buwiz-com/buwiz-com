@@ -713,6 +713,15 @@ async fn record(
     match (status, receipt) {
         ("sent" | "dry_run", Some(receipt)) => {
             let claims = jws::claims_unverified(receipt).unwrap_or_default();
+            let mut tx = db.begin().await?;
+            // What the return says of itself, over what the app said.
+            if let Some(amended) = claims["amended"].as_bool() {
+                sqlx::query("UPDATE filed_returns SET amended = $2 WHERE submission_id = $1")
+                    .bind(id)
+                    .bind(amended)
+                    .execute(&mut *tx)
+                    .await?;
+            }
             sqlx::query(
                 "UPDATE submissions SET status = $2, sent_at = now(), remote_path = $3, payload_sha256 = $4,
                      receipt_jws = $5, mode = $6, error = NULL, xml_nonce = NULL, xml_ciphertext = NULL,
@@ -725,8 +734,9 @@ async fn record(
             .bind(claims["payload_sha256"].as_str())
             .bind(receipt)
             .bind(claims["mode"].as_str())
-            .execute(db)
+            .execute(&mut *tx)
             .await?;
+            tx.commit().await?;
             tracing::info!(submission = %id, status, "submission sent");
         }
         // A v1 submission may be tried again; a v2 one needs a new ticket.

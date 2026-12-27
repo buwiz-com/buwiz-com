@@ -104,6 +104,25 @@ pub struct Config {
     /// `TIN_TEST_SENDER`: the one address whose mail to a test TIN is kept
     /// as a test letter (D53). Unset, a test TIN takes no mail at all.
     pub tin_test_sender: Option<String>,
+    /// What a return that seems filed already does to a ticket
+    /// (`FILING_RECORD`): `off` the default, `warn` or `refuse`.
+    pub filing_record: FilingRecord,
+    /// Whether an account a TIN is shared with sees what others filed for
+    /// it (`FILING_RECORD_FIRMS`: `on`, or unset for no).
+    pub filing_record_firms: bool,
+}
+
+/// `FILING_RECORD`: the filing record ([`crate::filing::record`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FilingRecord {
+    /// No record is written or looked at.
+    #[default]
+    Off,
+    /// Every send is written down; a ticket for a return that seems filed
+    /// already is given with a warning.
+    Warn,
+    /// As `warn`, and a second original is refused.
+    Refuse,
 }
 
 /// `TIN_MAIL` (D47): who the TIN's Buwiz address, its letters and Mail
@@ -297,6 +316,8 @@ impl Config {
             tin_push_secret: tin_push_secret()?,
             tin_mail: tin_mail()?,
             tin_test_sender: tin_test_sender(optional("TIN_TEST_SENDER"))?,
+            filing_record: filing_record(optional("FILING_RECORD").as_deref())?,
+            filing_record_firms: on_or_off("FILING_RECORD_FIRMS", optional("FILING_RECORD_FIRMS").as_deref())?,
         })
     }
 
@@ -713,6 +734,25 @@ pub fn tin_mail() -> anyhow::Result<TinMail> {
     })
 }
 
+/// `FILING_RECORD`: `off` (default), `warn` or `refuse`.
+pub fn filing_record(raw: Option<&str>) -> anyhow::Result<FilingRecord> {
+    Ok(match raw.unwrap_or("off") {
+        "off" => FilingRecord::Off,
+        "warn" => FilingRecord::Warn,
+        "refuse" => FilingRecord::Refuse,
+        other => bail!("FILING_RECORD must be off, warn or refuse, not `{other}`"),
+    })
+}
+
+/// A setting that is `on` or `off`, off when unset.
+fn on_or_off(name: &str, raw: Option<&str>) -> anyhow::Result<bool> {
+    match raw.unwrap_or("off") {
+        "off" => Ok(false),
+        "on" => Ok(true),
+        other => bail!("{name} must be on or off, not `{other}`"),
+    }
+}
+
 /// `TIN_TEST_SENDER`, empty as unset: one plain address. The BIR's own is
 /// refused, so a test TIN never takes a real letter.
 pub fn tin_test_sender(raw: Option<String>) -> anyhow::Result<Option<String>> {
@@ -728,6 +768,16 @@ pub fn tin_test_sender(raw: Option<String>) -> anyhow::Result<Option<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_filing_record_is_off_unless_a_setting_says_otherwise() {
+        assert_eq!(filing_record(None).unwrap(), FilingRecord::Off);
+        assert_eq!(filing_record(Some("warn")).unwrap(), FilingRecord::Warn);
+        assert_eq!(filing_record(Some("refuse")).unwrap(), FilingRecord::Refuse);
+        assert!(filing_record(Some("on")).is_err());
+        assert!(!on_or_off("X", None).unwrap() && on_or_off("X", Some("on")).unwrap());
+        assert!(on_or_off("X", Some("yes")).is_err());
+    }
 
     #[test]
     fn debug_prints_every_secret_as_redacted() {
@@ -759,6 +809,8 @@ mod tests {
             tin_push_secret: Some(Zeroizing::new("SECRET-push-secret-of-32-characters!".into())),
             tin_mail: TinMail::On,
             tin_test_sender: Some("SECRET-tester@example.test".into()),
+            filing_record: FilingRecord::Refuse,
+            filing_record_firms: true,
         };
         let printed = format!("{config:?}");
         assert!(!printed.contains("SECRET-"), "a secret printed: {printed}");

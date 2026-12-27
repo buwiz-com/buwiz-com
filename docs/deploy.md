@@ -2164,6 +2164,29 @@ this release and bring the fix in a new one. If it is 0, stop the service,
 run the down file as for [migration 33](#migration-33-mail-boxes) (the
 version must then be 34) and put the previous binaries back.
 
+## Migration 36 (the filing record)
+
+The release with the filing record
+([relay-protocol.md](relay-protocol.md#52-ask-for-a-ticket)) runs migration
+36 when it starts. It adds the table `filed_returns` and triggers on
+`submissions` and `tin_confirmations` that keep it in step, in one
+transaction under the 10-second lock timeout. The release before keeps
+working beside it, and does not start again on a database at 36.
+
+**Switching it on.** `FILING_RECORD` is off until set (`/buwiz/FILING_RECORD`,
+then a restart). At `warn` the start writes the earlier live sends down, and
+every ticket for a return that seems filed carries a warning. Set `refuse`
+only once the app that shows `already_filed` is out in every store. To go
+back a level, set the one below and restart: at `off` nothing is looked at.
+`FILING_RECORD_FIRMS=on` waits for the notice to the owners who share a TIN.
+
+**Rolling back.** Stop the service, run the down file as for
+[migration 33](#migration-33-mail-boxes) (the version must then be 35) and
+put the previous binaries back. The record goes, the sends and letters it
+was made from stay: the next start at `warn` makes it again, but for whether
+the app said a return was an original and for sends of accounts deleted
+since.
+
 ## Cloudflare rules for sign-in
 
 Set in the Cloudflare dashboard on the buwiz.com zone, not by this

@@ -22,6 +22,7 @@ use crate::base::state::AppState;
 use crate::filing::devices::Signed;
 use crate::filing::gate;
 use crate::filing::jws;
+use crate::filing::record;
 use crate::filing::submissions::parse_filename;
 
 pub const TYP: &str = "buwiz-ticket+jwt";
@@ -92,6 +93,9 @@ pub struct TicketRequest {
     payload_sha256: String,
     email: String,
     idempotency_key: String,
+    /// Whether the return is marked amended. Apps from before the filing
+    /// record leave it out.
+    amended: Option<bool>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -169,7 +173,7 @@ pub async fn issue(State(state): State<AppState>, signed: Signed<TicketRequest>)
             ));
         }
         if previous.used_at.is_none() && live && previous.device_id == device.id {
-            return Ok(Json(ticket_answer(&previous.jws, previous.expires_at)).into_response());
+            return Ok(Json(ticket_answer(&previous.jws, previous.expires_at, None)).into_response());
         }
     }
 
@@ -214,6 +218,22 @@ pub async fn issue(State(state): State<AppState>, signed: Signed<TicketRequest>)
     // The ticket and its grant audit write in one transaction: neither
     // lands without the other.
     let mut tx = state.db.begin().await?;
+    let warning = record::hold(
+        &mut tx,
+        &state.config,
+        &record::Asked {
+            account_id: bearer.account.id,
+            device_id: device.id,
+            claim_id,
+            tin: &tin,
+            form: &request.form,
+            period: &request.period,
+            amended: request.amended,
+            jti,
+            expires_at,
+        },
+    )
+    .await?;
     sqlx::query(
         "INSERT INTO tickets (jti, account_id, device_id, claim_id, form_type, period, payload_sha256, email,
              idempotency_key, jws, expires_at)
@@ -264,12 +284,16 @@ pub async fn issue(State(state): State<AppState>, signed: Signed<TicketRequest>)
     }
     tx.commit().await?;
     tracing::info!(%jti, account = %bearer.account.id, device = %device.id, form = %request.form, "ticket issued");
-    Ok((StatusCode::CREATED, Json(ticket_answer(&ticket, expires_at))).into_response())
+    Ok((StatusCode::CREATED, Json(ticket_answer(&ticket, expires_at, warning))).into_response())
 }
 
-fn ticket_answer(ticket: &str, expires_at: OffsetDateTime) -> serde_json::Value {
+fn ticket_answer(ticket: &str, expires_at: OffsetDateTime, warning: Option<serde_json::Value>) -> serde_json::Value {
     let claims = jws::claims_unverified(ticket).unwrap_or_default();
-    json!({ "ticket": ticket, "jti": claims["jti"], "expires_at": expires_at.unix_timestamp() })
+    let mut answer = json!({ "ticket": ticket, "jti": claims["jti"], "expires_at": expires_at.unix_timestamp() });
+    if let Some(warning) = warning {
+        answer["warning"] = warning;
+    }
+    answer
 }
 
 #[cfg(test)]

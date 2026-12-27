@@ -46,6 +46,12 @@ impl ReturnKey {
         forms::families().any(|family| family == code)
     }
 
+    /// The form without its version, also of a form that is not filed here:
+    /// for a known one the `family` of its keys, whatever the period.
+    pub fn family_of(form_type: &str) -> &str {
+        forms::unversioned(form_type)
+    }
+
     /// The key of a return of `form_type` for `period`, as a ticket and a
     /// file name write them. None for a form that is not filed here, or a
     /// period its form does not write: nothing is guessed.
@@ -155,6 +161,14 @@ mod tests {
         assert_eq!(key("1701Qv2018", "2025Q1V12").version, Some(12));
         assert_eq!(key("1701Qv2018", "2025Q1").version, None);
         assert_eq!(key("1701Qv2018", "2025Q1").family, "1701Q");
+    }
+
+    #[test]
+    fn a_forms_family_needs_no_period() {
+        for (form, period) in [("1701Qv2018", "2025Q1"), ("1702RTv2018C", "122025"), ("1701A", "122025")] {
+            assert_eq!(ReturnKey::family_of(form), key(form, period).family);
+        }
+        assert_eq!(ReturnKey::family_of("2307"), "2307");
     }
 
     #[test]

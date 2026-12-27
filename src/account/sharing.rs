@@ -1220,6 +1220,9 @@ pub async fn change_returns(
         if !crate::filing::returns::kept_for(&state, bearer.account.id).await? {
             return Err(ApiError::forbidden("returns_off", "Returns are not kept online for this account."));
         }
+        if !crate::filing::returns::turned_on(&state.db, bearer.account.id).await? {
+            return Err(ApiError::forbidden("returns_not_on", "Turn on keeping your returns online first."));
+        }
     }
     if !set_returns_view(&state.db, bearer.account.id, claim_id, grant_id, &body.view, &body.forms).await? {
         return Err(ApiError::not_found());

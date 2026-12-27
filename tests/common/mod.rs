@@ -515,6 +515,7 @@ fn test_config(downloads_url: &str, admin_emails: Vec<String>) -> Config {
         tin_test_sender: None,
         filing_record: Default::default(),
         filing_record_firms: false,
+        returns_online: Default::default(),
     }
 }
 

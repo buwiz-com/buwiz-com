@@ -10,7 +10,6 @@
 use axum::extract::{Path, Query, State};
 use axum::http::header;
 use axum::response::{IntoResponse as _, Response};
-use base64::Engine as _;
 use serde_json::{Value, json};
 use time::OffsetDateTime;
 use uuid::Uuid;
@@ -18,34 +17,12 @@ use uuid::Uuid;
 use crate::account::oauth::Bearer;
 use crate::base::error::ApiError;
 use crate::base::state::AppState;
+use crate::filing::cursor;
 use crate::filing::mail_box::{self, Order, Page, no_store_json};
 use crate::filing::tin_mail;
 
 /// One page's size: 50 items at most (§12.1).
 pub const PAGE: i64 = 50;
-
-/// The cursor's codec: `<stored_at unix microseconds>:<id>`, standard
-/// base64 with padding (§12.1). Microseconds, as `created_at` carries
-/// them: two confirmations stored in the same second must still page.
-pub(super) fn cursor_encode(stored_at: OffsetDateTime, id: Uuid) -> String {
-    base64::engine::general_purpose::STANDARD.encode(format!("{}:{id}", stored_at.unix_timestamp_nanos() / 1_000))
-}
-
-pub(super) fn cursor_decode(raw: &str) -> Option<(OffsetDateTime, Uuid)> {
-    let decoded = base64::engine::general_purpose::STANDARD.decode(raw).ok()?;
-    let text = String::from_utf8(decoded).ok()?;
-    let (micros, id) = text.split_once(':')?;
-    let nanos = micros.parse::<i128>().ok()?.checked_mul(1_000)?;
-    let at = OffsetDateTime::from_unix_timestamp_nanos(nanos).ok()?;
-    // Outside what a Postgres timestamptz holds a cursor can never match
-    // a row, so it is no cursor of ours: bad_request. Postgres starts at
-    // 4714-11-24 BC — most of year -4713 fails to bind it, so only -4712
-    // on is safe; the time crate's own end at 9999 caps the other side.
-    if at.year() < -4712 {
-        return None;
-    }
-    Some((at, Uuid::parse_str(id).ok()?))
-}
 
 /// One account's reads checked against the limit, as the TIN list's
 /// (D17, §12.3).
@@ -66,7 +43,7 @@ pub async fn feed(
     let after = match query.get("cursor") {
         None => None,
         Some(raw) => {
-            let Some(cursor) = cursor_decode(raw) else {
+            let Some(cursor) = cursor::decode(raw) else {
                 return Err(ApiError::bad_request("bad_request", "This page marker is not one Buwiz gave."));
             };
             Some(cursor)
@@ -86,7 +63,7 @@ pub async fn feed(
     let mut letters = mail_box::letters(&state.db, &state.config, reader, &page).await?;
     let more = letters.len() as i64 > PAGE;
     letters.truncate(PAGE as usize);
-    let next_cursor = letters.last().filter(|_| more).map(|last| cursor_encode(last.created_at, last.id));
+    let next_cursor = letters.last().filter(|_| more).map(|last| cursor::encode((last.created_at, last.id)));
     let items: Vec<Value> =
         letters.iter().map(|letter| if mail { letter.mail_json(reader) } else { letter.json(reader) }).collect();
     Ok(no_store_json(json!({ "confirmations": items, "next_cursor": next_cursor })))

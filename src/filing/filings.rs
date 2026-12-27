@@ -8,25 +8,20 @@ use axum::response::Response;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use time::{Duration, OffsetDateTime};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::account::oauth::Bearer;
 use crate::base::config::{Config, FilingRecord};
 use crate::base::error::ApiError;
 use crate::base::state::AppState;
-use crate::filing::confirmations_feed::{cursor_decode, cursor_encode};
+use crate::filing::cursor;
 use crate::filing::mail_box::no_store_json;
 use crate::filing::record;
 use crate::sender::identity::ReturnKey;
 
 /// One page's size.
 const PAGE: i64 = 100;
-
-/// A change is dated when it is written and seen when it is committed, so
-/// the last page's cursor stays this far behind: a change may come twice,
-/// none is missed.
-const SETTLED: Duration = Duration::seconds(30);
 
 /// The filings `$1` may read, as `f`, each with the reader's own row of the
 /// TIN as `r` and the owner's as `oc`: everything on record for a TIN active
@@ -100,7 +95,7 @@ pub async fn list(
     let since = match &query.since {
         None => None,
         Some(raw) => Some(
-            cursor_decode(raw)
+            cursor::decode(raw)
                 .ok_or(ApiError::bad_request("bad_request", "This page marker is not one Buwiz gave."))?,
         ),
     };
@@ -121,15 +116,10 @@ pub async fn list(
     .await?;
     let more = filings.len() as i64 > PAGE;
     filings.truncate(PAGE as usize);
-    let settled = (OffsetDateTime::now_utc() - SETTLED, Uuid::nil());
     let last = filings.last().map(|filing| (filing.changed_at, filing.id));
-    let next = match last {
-        Some(last) if more => last,
-        // Never back behind where the reader already was.
-        last => last.or(since).map_or(settled, |at| at.min(settled)).max(since.unwrap_or(settled).min(settled)),
-    };
+    let next = cursor::encode(cursor::next(last, since, more, OffsetDateTime::now_utc()));
     let items: Vec<Value> = filings.iter().map(|filing| filing.json(reader)).collect();
-    Ok(no_store_json(json!({ "filings": items, "next": cursor_encode(next.0, next.1), "more": more })))
+    Ok(no_store_json(json!({ "filings": items, "next": next, "more": more })))
 }
 
 /// The filings on record for one return of the TIN of `profile_id`, those

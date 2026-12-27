@@ -2187,6 +2187,31 @@ was made from stay: the next start at `warn` makes it again, but for whether
 the app said a return was an original and for sends of accounts deleted
 since.
 
+## Migration 37 (returns kept online)
+
+The release with [returns kept online](relay-protocol.md#56-returns-kept-online)
+runs migration 37 when it starts. It adds the table `saved_returns`, in one
+transaction under the 10-second lock timeout. The release before keeps working
+beside it, and does not start again on a database at 37.
+
+**Switching it on.** `RETURNS_ONLINE` is off until set
+(`/buwiz/RETURNS_ONLINE`, then a restart). `test` is for our own test
+accounts. Set `on` only once the privacy policy that says whole returns are
+stored is live, the store answers match it, and the app that asks the person
+first is out. Going back to `off` keeps what is stored and lets people delete
+it. The hourly log line `returns kept online` says how many and how large:
+watch the disk of the database.
+
+**Rolling back.** The down file refuses, changing nothing, while a return is
+kept: for a lost device it may be the only copy. Read-only, the count:
+```sql
+SELECT count(*) FROM saved_returns WHERE deleted_at IS NULL;   -- 0
+```
+If it is not 0, set `RETURNS_ONLINE` to `off`, keep this release and bring the
+fix in a new one. If it is 0, stop the service, run the down file as for
+[migration 33](#migration-33-mail-boxes) (the version must then be 36) and
+put the previous binaries back.
+
 ## Cloudflare rules for sign-in
 
 Set in the Cloudflare dashboard on the buwiz.com zone, not by this

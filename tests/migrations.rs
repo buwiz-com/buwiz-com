@@ -3595,3 +3595,45 @@ async fn migration_36_up_and_down(db: PgPool) {
     MIGRATOR.run(&db).await.unwrap();
     assert_eq!(versions(&db).await, embedded());
 }
+
+/// Migration 37 (returns kept online): the down file refuses while a return
+/// is kept and not for the mark of a deleted one; then it restores migration
+/// 36's schema exactly.
+#[sqlx::test(migrations = false)]
+async fn migration_37_up_and_down(db: PgPool) {
+    let release_before = || Migrator {
+        migrations: Cow::Owned(MIGRATOR.iter().filter(|migration| migration.version <= 36).cloned().collect()),
+        ..Migrator::DEFAULT
+    };
+    let down = include_str!("../migrations/0037_saved_returns.down.sql");
+    release_before().run(&db).await.unwrap();
+    let schema_before = schema(&db).await;
+    MIGRATOR.run(&db).await.unwrap();
+    MIGRATOR.undo(&db, 37).await.unwrap();
+    assert_eq!(versions(&db).await, embedded_through(37));
+    let ana = id(&db, "INSERT INTO accounts (email) VALUES ('ana@example.test') RETURNING id").await;
+    exec(
+        &db,
+        &format!(
+            "INSERT INTO saved_returns (account_id, id, tin_root, branch_code, form_type, period, form_family, period_key,
+                 state, version, size_bytes, nonce, ciphertext, written_by)
+             VALUES ('{ana}', gen_random_uuid(), '000777001', '00000', '1701Qv2018', '2026Q1', '1701Q', '2026Q1',
+                 'draft', 1, 1, decode(repeat('01', 12), 'hex'), '\\x02', gen_random_uuid())"
+        ),
+    )
+    .await;
+    let mut tx = db.begin().await.unwrap();
+    let refused = sqlx::raw_sql(down).execute(&mut *tx).await.unwrap_err();
+    assert!(refused.to_string().contains("refusing to roll back"), "{refused}");
+    tx.rollback().await.unwrap();
+    exec(&db, "UPDATE saved_returns SET deleted_at = now(), nonce = NULL, ciphertext = NULL").await;
+
+    let mut tx = db.begin().await.unwrap();
+    sqlx::raw_sql(down).execute(&mut *tx).await.unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(versions(&db).await, embedded_through(36));
+    assert_eq!(schema(&db).await, schema_before, "the schema before 37 is restored exactly");
+    release_before().run(&db).await.unwrap();
+    MIGRATOR.run(&db).await.unwrap();
+    assert_eq!(versions(&db).await, embedded());
+}

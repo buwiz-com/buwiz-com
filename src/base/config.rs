@@ -110,6 +110,20 @@ pub struct Config {
     /// Whether an account a TIN is shared with sees what others filed for
     /// it (`FILING_RECORD_FIRMS`: `on`, or unset for no).
     pub filing_record_firms: bool,
+    /// Whose returns are kept online (`RETURNS_ONLINE`): `off` the
+    /// default, `test` or `on`.
+    pub returns_online: ReturnsOnline,
+}
+
+/// `RETURNS_ONLINE`: whole returns kept online ([`crate::filing::returns`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ReturnsOnline {
+    #[default]
+    Off,
+    /// Accounts with the test label alone.
+    Test,
+    /// Every account.
+    On,
 }
 
 /// `FILING_RECORD`: the filing record ([`crate::filing::record`]).
@@ -215,6 +229,7 @@ impl std::fmt::Debug for Config {
             .field("tin_test_sender", &self.tin_test_sender.as_ref().map(|_| Redacted))
             .field("filing_record", &self.filing_record)
             .field("filing_record_firms", &self.filing_record_firms)
+            .field("returns_online", &self.returns_online)
             .finish()
     }
 }
@@ -320,6 +335,7 @@ impl Config {
             tin_test_sender: tin_test_sender(optional("TIN_TEST_SENDER"))?,
             filing_record: filing_record(optional("FILING_RECORD").as_deref())?,
             filing_record_firms: on_or_off("FILING_RECORD_FIRMS", optional("FILING_RECORD_FIRMS").as_deref())?,
+            returns_online: returns_online(optional("RETURNS_ONLINE").as_deref())?,
         })
     }
 
@@ -746,6 +762,16 @@ pub fn filing_record(raw: Option<&str>) -> anyhow::Result<FilingRecord> {
     })
 }
 
+/// `RETURNS_ONLINE`: `off` (default), `test` or `on`.
+pub fn returns_online(raw: Option<&str>) -> anyhow::Result<ReturnsOnline> {
+    Ok(match raw.unwrap_or("off") {
+        "off" => ReturnsOnline::Off,
+        "test" => ReturnsOnline::Test,
+        "on" => ReturnsOnline::On,
+        other => bail!("RETURNS_ONLINE must be off, test or on, not `{other}`"),
+    })
+}
+
 /// A setting that is `on` or `off`, off when unset.
 fn on_or_off(name: &str, raw: Option<&str>) -> anyhow::Result<bool> {
     match raw.unwrap_or("off") {
@@ -777,6 +803,9 @@ mod tests {
         assert_eq!(filing_record(Some("warn")).unwrap(), FilingRecord::Warn);
         assert_eq!(filing_record(Some("refuse")).unwrap(), FilingRecord::Refuse);
         assert!(filing_record(Some("on")).is_err());
+        assert_eq!(returns_online(None).unwrap(), ReturnsOnline::Off);
+        assert_eq!(returns_online(Some("test")).unwrap(), ReturnsOnline::Test);
+        assert!(returns_online(Some("staff")).is_err());
         assert!(!on_or_off("X", None).unwrap() && on_or_off("X", Some("on")).unwrap());
         assert!(on_or_off("X", Some("yes")).is_err());
     }
@@ -813,6 +842,7 @@ mod tests {
             tin_test_sender: Some("SECRET-tester@example.test".into()),
             filing_record: FilingRecord::Refuse,
             filing_record_firms: true,
+            returns_online: ReturnsOnline::On,
         };
         let printed = format!("{config:?}");
         assert!(!printed.contains("SECRET-"), "a secret printed: {printed}");

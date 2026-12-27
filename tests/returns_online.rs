@@ -1,0 +1,253 @@
+//! Whole returns kept online (docs/relay-protocol.md, section 5.6): saving
+//! at a version, two devices, deleting, whose returns an account reads, the
+//! setting, and what the upkeep drops. Each test gets its own database from
+//! `#[sqlx::test]`.
+
+mod common;
+
+use axum::body::Body;
+use axum::http::Request;
+use buwiz_cloud::base::config::ReturnsOnline;
+use buwiz_cloud::filing::returns;
+use serde_json::{Value, json};
+use sqlx::PgPool;
+use uuid::Uuid;
+
+use common::*;
+
+const ROOT: &str = "000444001";
+
+fn site(db: &PgPool, online: ReturnsOnline) -> Site {
+    Site::with_config(db.clone(), |config| config.returns_online = online)
+}
+
+async fn call(site: &Site, token: &str, method: &str, path: &str, body: Option<&Value>) -> (u16, Value) {
+    let request = Request::builder()
+        .method(method)
+        .uri(path)
+        .header("authorization", format!("Bearer {token}"))
+        .header("content-type", "application/json")
+        .body(body.map_or_else(Body::empty, |body| Body::from(body.to_string())))
+        .unwrap();
+    let response = site.send(request).await;
+    let status = response.status().as_u16();
+    (status, serde_json::from_str(&text(response).await).unwrap_or_default())
+}
+
+fn a_return(profile: Uuid, version: i64) -> Value {
+    json!({
+        "tax_profile_id": profile, "form": "1701Qv2018", "period": "2026Q1", "state": "draft", "version": version,
+        "content": { "name": "ANA SAMPLE", "tax_due": "1234.56", "rows": [{ "amount": 7 }] },
+    })
+}
+
+async fn save(site: &Site, token: &str, id: Uuid, body: &Value) -> (u16, Value) {
+    call(site, token, "PUT", &format!("/api/returns/{id}"), Some(body)).await
+}
+
+async fn ana(site: &Site) -> (Uuid, Uuid, String) {
+    let (ana, _) = site.person("ana@example.test").await;
+    let claim = add_claim(&site.db, ana, ROOT, "approved").await;
+    (ana, claim, app_token(&site.db, ana).await)
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_second_device_reads_what_the_first_saved(db: PgPool) {
+    let site = site(&db, ReturnsOnline::On);
+    let (ana, claim, laptop) = ana(&site).await;
+    let phone = app_token(&db, ana).await;
+    let id = Uuid::new_v4();
+    let body = a_return(claim, 0);
+    let (status, saved) = save(&site, &laptop, id, &body).await;
+    assert_eq!((status, &saved["return"]["version"], &saved["same_return"]), (200, &json!(1), &json!([])), "{saved}");
+
+    let (_, page) = call(&site, &phone, "GET", "/api/returns", None).await;
+    let listed = &page["returns"][0];
+    assert_eq!(
+        (&listed["id"], &listed["tax_profile_id"], &listed["form"], &listed["period"], &listed["state"]),
+        (&json!(id), &json!(claim), &json!("1701Qv2018"), &json!("2026Q1"), &json!("draft"))
+    );
+    assert!(listed.get("content").is_none() && page["more"] == false, "{page}");
+    let (_, whole) = call(&site, &phone, "GET", &format!("/api/returns/{id}"), None).await;
+    assert_eq!(whole["return"]["content"], body["content"]);
+
+    // At rest nothing of it reads.
+    let row: (Vec<u8>, String) =
+        sqlx::query_as("SELECT s.ciphertext, to_jsonb(s)::text FROM saved_returns s").fetch_one(&db).await.unwrap();
+    assert!(!String::from_utf8_lossy(&row.0).contains("ANA") && !row.1.contains("ANA") && !row.1.contains("1234.56"));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_save_on_an_older_version_is_refused_with_the_newer_one(db: PgPool) {
+    let site = site(&db, ReturnsOnline::On);
+    let (_, claim, token) = ana(&site).await;
+    let id = Uuid::new_v4();
+    assert_eq!(save(&site, &token, id, &a_return(claim, 0)).await.0, 200);
+    let mut second = a_return(claim, 1);
+    second["content"]["tax_due"] = json!("99.00");
+    assert_eq!(save(&site, &token, id, &second).await.1["return"]["version"], 2);
+    for stale in [0, 1, 3] {
+        let (status, body) = save(&site, &token, id, &a_return(claim, stale)).await;
+        assert_eq!((status, &body["error"]["code"]), (409, &json!("version_conflict")), "{body}");
+        assert_eq!((&body["current"]["version"], &body["current"]["content"]["tax_due"]), (&json!(2), &json!("99.00")));
+    }
+    // One that is not here at all was deleted long ago.
+    let (status, body) = save(&site, &token, Uuid::new_v4(), &a_return(claim, 4)).await;
+    assert_eq!((status, &body["current"]), (409, &Value::Null));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn the_same_return_made_on_two_devices_is_kept_twice_and_said(db: PgPool) {
+    let site = site(&db, ReturnsOnline::On);
+    let (_, claim, token) = ana(&site).await;
+    let (one, two) = (Uuid::new_v4(), Uuid::new_v4());
+    save(&site, &token, one, &a_return(claim, 0)).await;
+    let mut amended = a_return(claim, 0);
+    amended["period"] = json!("2026Q1V1");
+    let (status, body) = save(&site, &token, two, &amended).await;
+    assert_eq!((status, &body["same_return"]), (200, &json!([one])));
+    assert_eq!(call(&site, &token, "GET", "/api/returns", None).await.1["returns"].as_array().unwrap().len(), 2);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_deleted_return_leaves_a_mark_and_no_content(db: PgPool) {
+    let site = site(&db, ReturnsOnline::On);
+    let (_, claim, token) = ana(&site).await;
+    let (id, other) = (Uuid::new_v4(), Uuid::new_v4());
+    save(&site, &token, id, &a_return(claim, 0)).await;
+    save(&site, &token, other, &a_return(claim, 0)).await;
+    let path = |version: i32| format!("/api/returns/{id}?version={version}");
+    assert_eq!(call(&site, &token, "DELETE", &path(7), None).await.0, 409);
+    for _ in 0..2 {
+        let (status, body) = call(&site, &token, "DELETE", &path(1), None).await;
+        assert_eq!((status, &body["return"]["version"]), (200, &json!(2)), "{body}");
+    }
+    let sealed: Option<Vec<u8>> =
+        sqlx::query_scalar("SELECT ciphertext FROM saved_returns WHERE id = $1").bind(id).fetch_one(&db).await.unwrap();
+    assert_eq!(sealed, None);
+    let (_, page) = call(&site, &token, "GET", "/api/returns", None).await;
+    let marks: Vec<bool> =
+        page["returns"].as_array().unwrap().iter().map(|saved| saved["deleted"].as_bool().unwrap()).collect();
+    assert_eq!(marks, [false, true], "the deleted one changed last");
+
+    // A device that was away saves its old copy: told, not brought back.
+    let (status, body) = save(&site, &token, id, &a_return(claim, 1)).await;
+    assert_eq!((status, &body["current"]["deleted"]), (409, &json!(true)));
+
+    // All at once.
+    let (_, body) = call(&site, &token, "DELETE", "/api/returns", None).await;
+    assert_eq!(body, json!({ "deleted": 1 }));
+    sqlx::query("UPDATE saved_returns SET deleted_at = now() - interval '91 days' WHERE id = $1")
+        .bind(id)
+        .execute(&db)
+        .await
+        .unwrap();
+    returns::upkeep(&db).await.unwrap();
+    let left: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM saved_returns").fetch_all(&db).await.unwrap();
+    assert_eq!(left, [other], "marks go after 90 days");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn an_account_reads_its_own_returns_alone(db: PgPool) {
+    let site = site(&db, ReturnsOnline::On);
+    let (_, claim, token) = ana(&site).await;
+    let id = Uuid::new_v4();
+    save(&site, &token, id, &a_return(claim, 0)).await;
+
+    // Ben files for the TIN through a share: his returns are his, hers hers.
+    let (ben, _) = site.person("ben@example.test").await;
+    let row = add_claim(&db, ben, ROOT, "unverified").await;
+    sqlx::query("INSERT INTO claim_grants (owner_claim_id, grantee_claim_id, role) VALUES ($1, $2, 'file')")
+        .bind(claim)
+        .bind(row)
+        .execute(&db)
+        .await
+        .unwrap();
+    let ben_token = app_token(&db, ben).await;
+    assert_eq!(call(&site, &ben_token, "GET", "/api/returns", None).await.1["returns"], json!([]));
+    assert_eq!(call(&site, &ben_token, "GET", &format!("/api/returns/{id}"), None).await.0, 404);
+    assert_eq!(call(&site, &ben_token, "DELETE", &format!("/api/returns/{id}?version=1"), None).await.0, 404);
+    assert_eq!(save(&site, &ben_token, Uuid::new_v4(), &a_return(claim, 0)).await.0, 404, "not his row");
+    // The same id in two accounts is two returns.
+    assert_eq!(save(&site, &ben_token, id, &a_return(row, 0)).await.0, 200);
+    assert_eq!(call(&site, &token, "GET", &format!("/api/returns/{id}"), None).await.1["return"]["version"], 1);
+
+    let agent = common::token(&db, ben, "an-agent", "mcp").await;
+    assert_eq!(call(&site, &agent, "GET", "/api/returns", None).await.0, 403);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_save_the_server_cannot_keep_is_refused(db: PgPool) {
+    let site = site(&db, ReturnsOnline::On);
+    let (_, claim, token) = ana(&site).await;
+    let changed = |change: &dyn Fn(&mut Value)| {
+        let mut body = a_return(claim, 0);
+        change(&mut body);
+        body
+    };
+    let cases = [
+        (400, "bad_state", changed(&|body| body["state"] = json!("sending"))),
+        (400, "bad_return", changed(&|body| body["period"] = json!("first quarter"))),
+        (400, "bad_version", changed(&|body| body["version"] = json!(-1))),
+        (400, "bad_request", changed(&|body| body["content"] = json!("text"))),
+        (400, "bad_request", changed(&|body| body["more"] = json!(1))),
+        (400, "device_field", changed(&|body| body["content"]["queue_authorization"] = json!({ "at": 1 }))),
+        (413, "return_too_large", changed(&|body| body["content"]["note"] = json!("x".repeat(returns::MAX_BYTES)))),
+    ];
+    for (status, code, body) in cases {
+        let (got, answer) = save(&site, &token, Uuid::new_v4(), &body).await;
+        assert_eq!((got, answer["error"]["code"].as_str()), (status, Some(code)), "{answer}");
+    }
+    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM saved_returns").fetch_one(&db).await.unwrap();
+    assert_eq!(rows, 0);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn the_setting_says_whose_returns_are_kept_and_deleting_always_works(db: PgPool) {
+    let (off, test, on) = (site(&db, ReturnsOnline::Off), site(&db, ReturnsOnline::Test), site(&db, ReturnsOnline::On));
+    let (ana, claim, token) = ana(&on).await;
+    let id = Uuid::new_v4();
+    assert_eq!(save(&on, &token, id, &a_return(claim, 0)).await.0, 200);
+    for site in [&off, &test] {
+        let (status, body) = call(site, &token, "GET", "/api/returns", None).await;
+        assert_eq!((status, &body["error"]["code"]), (403, &json!("returns_off")));
+        assert_eq!(save(site, &token, id, &a_return(claim, 1)).await.0, 403);
+    }
+    assert_eq!(call(&off, &token, "DELETE", &format!("/api/returns/{id}?version=1"), None).await.0, 200);
+    sqlx::query("UPDATE accounts SET test_account = true WHERE id = $1").bind(ana).execute(&db).await.unwrap();
+    assert_eq!(call(&test, &token, "GET", "/api/returns", None).await.0, 200);
+    assert_eq!(call(&off, &token, "GET", "/api/returns", None).await.0, 403);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn returns_wait_30_days_for_a_removed_tin_and_go_with_the_account(db: PgPool) {
+    let site = site(&db, ReturnsOnline::On);
+    let (ana, claim, token) = ana(&site).await;
+    let id = Uuid::new_v4();
+    save(&site, &token, id, &a_return(claim, 0)).await;
+    sqlx::query("UPDATE tin_claims SET status = 'removed', removed_at = now() WHERE id = $1")
+        .bind(claim)
+        .execute(&db)
+        .await
+        .unwrap();
+    returns::upkeep(&db).await.unwrap();
+    assert_eq!(call(&site, &token, "GET", "/api/returns", None).await.1["returns"], json!([]), "not shown");
+    // Added again: there as before.
+    let again = add_claim(&db, ana, ROOT, "unverified").await;
+    returns::upkeep(&db).await.unwrap();
+    let (_, page) = call(&site, &token, "GET", "/api/returns", None).await;
+    assert_eq!(page["returns"][0]["tax_profile_id"], json!(again));
+
+    sqlx::query("DELETE FROM tin_claims WHERE id = $1").bind(again).execute(&db).await.unwrap();
+    returns::upkeep(&db).await.unwrap();
+    sqlx::query("UPDATE saved_returns SET tin_gone_at = tin_gone_at - interval '31 days'").execute(&db).await.unwrap();
+    returns::upkeep(&db).await.unwrap();
+    let rows =
+        async || -> i64 { sqlx::query_scalar("SELECT count(*) FROM saved_returns").fetch_one(&db).await.unwrap() };
+    assert_eq!(rows().await, 0);
+
+    let row = add_claim(&db, ana, ROOT, "approved").await;
+    assert_eq!(save(&site, &token, id, &a_return(row, 0)).await.0, 200);
+    sqlx::query("DELETE FROM accounts WHERE id = $1").bind(ana).execute(&db).await.unwrap();
+    assert_eq!(rows().await, 0);
+}

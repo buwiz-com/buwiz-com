@@ -130,6 +130,9 @@ pub async fn run() -> anyhow::Result<()> {
                 if let Err(error) = filing::record::upkeep(&state.db, &state.config).await {
                     tracing::error!(error = ?error, "filing record upkeep failed");
                 }
+                if let Err(error) = filing::returns::upkeep(&state.db).await {
+                    tracing::error!(error = ?error, "returns kept online upkeep failed");
+                }
                 if let Err(error) = account::verify::upkeep(&state.db).await {
                     tracing::error!(error = ?error, "automatic activation upkeep failed");
                 }

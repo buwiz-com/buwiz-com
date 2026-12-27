@@ -104,7 +104,6 @@ async fn filing(db: &PgPool, people: &People, filer: Uuid, state: &str) -> Uuid 
 
 fn the_return() -> Value {
     json!({
-        "form": "1701Qv2018", "period": "2026Q1",
         "content": { "record": { "created_at": 1 }, "filed": { "submitted_at": 2, "submitted_payload": SENT },
             "form": { "name": "ANA SAMPLE", "tax_due": "1234.56" } },
     })
@@ -155,7 +154,18 @@ async fn the_owner_has_the_whole_return_a_firm_filed(db: PgPool) {
     );
     let path = format!("/api/returns/{filing}");
     let (_, whole) = call(&site, &people.ana_token, "GET", &path, None).await;
-    assert_eq!(whole["return"]["content"], the_return()["content"]);
+    let mut wanted = the_return()["content"].clone();
+    // The file and its name are the send's; the sender's own times are not kept.
+    wanted["filed"] = json!({ "submitted_payload": SENT, "submission_filename": "made-up.xml" });
+    assert_eq!(whole["return"]["content"], wanted);
+    assert_eq!((&whole["return"]["form"], &whole["return"]["period"]), (&json!("1701Qv2018"), &json!("2026Q1")));
+    let given: Vec<(Option<Uuid>, Option<Uuid>, Option<Uuid>)> = sqlx::query_as(
+        "SELECT owner_account_id, grantee_account_id, grant_id FROM grant_audit WHERE action = 'return_given'",
+    )
+    .fetch_all(&db)
+    .await
+    .unwrap();
+    assert_eq!(given, [(Some(people.ana), Some(people.ben), Some(people.grant))]);
 
     // It is the owner's alone from then on, and stays when the share ends
     // and when the account that filed goes.
@@ -194,6 +204,8 @@ async fn a_return_is_handed_over_once(db: PgPool) {
     assert_eq!(give(&site, &people.ben_token, filing, &the_return()).await.0, 200);
     let path = format!("/api/returns/{filing}");
     let mut noted = the_return();
+    noted["form"] = json!("1701Qv2018");
+    noted["period"] = json!("2026Q1");
     noted["tax_profile_id"] = json!(people.ana_claim);
     noted["state"] = json!("filed");
     noted["version"] = json!(1);
@@ -226,7 +238,7 @@ async fn it_waits_until_the_owner_keeps_returns_online(db: PgPool) {
     run(&db, ONLINE, people.ben).await;
     assert_eq!(asked_for(&site, &people.ben_token).await.len(), 0);
     let (status, body) = give(&site, &people.ben_token, filing, &the_return()).await;
-    assert_eq!((status, &body["error"]["code"]), (403, &json!("owner_returns_off")), "{body}");
+    assert_eq!((status, &body["error"]["code"]), (403, &json!("owner_takes_none")), "{body}");
 
     let off = self::site(&db, ReturnsOnline::Off);
     let test = self::site(&db, ReturnsOnline::Test);
@@ -235,7 +247,7 @@ async fn it_waits_until_the_owner_keeps_returns_online(db: PgPool) {
     for site in [&off, &test] {
         assert_eq!(asked_for(site, &people.ben_token).await.len(), 0);
         let (_, body) = give(site, &people.ben_token, filing, &the_return()).await;
-        assert_eq!(body["error"]["code"], "owner_returns_off");
+        assert_eq!(body["error"]["code"], "owner_takes_none");
     }
     assert_eq!(stored(&db).await, 0);
     run(&db, "UPDATE accounts SET test_account = true WHERE id = $1", people.ana).await;
@@ -262,8 +274,8 @@ async fn nothing_else_lands_in_the_owners_account(db: PgPool) {
     for (status, code, body) in [
         (409, "not_what_was_sent", changed(&|body| body["content"]["filed"]["submitted_payload"] = json!("<other/>"))),
         (409, "not_what_was_sent", changed(&|body| body["content"]["filed"] = json!({ "submitted_at": 2 }))),
-        (409, "not_what_was_sent", changed(&|body| body["period"] = json!("2026Q2"))),
-        (409, "not_what_was_sent", changed(&|body| body["form"] = json!("2551Qv2018"))),
+        (400, "bad_request", changed(&|body| body["period"] = json!("2026Q2"))),
+        (400, "bad_request", changed(&|body| body["form"] = json!("2551Qv2018"))),
         (400, "device_field", changed(&|body| body["content"]["form"]["relay_pending"] = json!(1))),
         (400, "bad_request", changed(&|body| body["version"] = json!(1))),
         (
@@ -349,11 +361,36 @@ async fn a_handed_over_return_takes_the_owners_room(db: PgPool) {
     };
     own(Uuid::new_v4(), returns::MAX_ACCOUNT_BYTES).await;
     let (status, body) = give(&site, &people.ben_token, filing, &the_return()).await;
-    assert_eq!((status, &body["error"]["code"]), (409, &json!("owner_storage_full")), "{body}");
+    assert_eq!((status, &body["error"]["code"]), (403, &json!("owner_takes_none")), "{body}");
 
     own(filing, 1).await;
+    assert_eq!(asked_for(&site, &people.ben_token).await, [json!(filing)]);
     assert_eq!(give(&site, &people.ben_token, filing, &the_return()).await.0, 200);
     let kept: (String, bool) =
         sqlx::query_as("SELECT form_type, handed_over FROM saved_returns").fetch_one(&db).await.unwrap();
     assert_eq!(kept, ("1601C".to_owned(), false));
+    assert_eq!(asked_for(&site, &people.ben_token).await.len(), 0);
+}
+
+/// The owner stops while a hand-over waits for its turn: nothing lands.
+#[sqlx::test(migrations = "./migrations")]
+async fn an_owner_who_stops_meanwhile_gets_nothing(db: PgPool) {
+    let site = site(&db, ReturnsOnline::On);
+    let people = people(&site).await;
+    let filing = filing(&db, &people, people.ben, "filed").await;
+    let mut stopping = db.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 37))")
+        .bind(people.ana.to_string())
+        .execute(&mut *stopping)
+        .await
+        .unwrap();
+    let body = the_return();
+    let stop = async {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        sqlx::query(NOT_ONLINE).bind(people.ana).execute(&mut *stopping).await.unwrap();
+        stopping.commit().await.unwrap();
+    };
+    let ((status, answer), ()) = tokio::join!(give(&site, &people.ben_token, filing, &body), stop);
+    assert_eq!((status, &answer["error"]["code"]), (403, &json!("owner_takes_none")), "{answer}");
+    assert_eq!(stored(&db).await, 0);
 }

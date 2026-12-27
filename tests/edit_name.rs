@@ -48,7 +48,7 @@ async fn an_admin_corrects_the_name_and_the_app_reads_it(db: PgPool) {
         let now = names(&site.db, claim).await;
         assert_eq!(now, ("Juan Santos Dela Cruz".to_owned(), None, status.to_owned()));
         let list = profiles(&site, &token, "/api/tax-profiles?include=all").await;
-        let row = list["profiles"]
+        let row = list
             .as_array()
             .unwrap()
             .iter()

@@ -900,9 +900,8 @@ PUT /api/filings/{id}/return
   neither `filed` nor `confirmed`.
 - It lands only while the **owner** keeps returns online:
   `403 owner_returns_off` otherwise, and the owner has the filing record alone.
-  What the filing account chose for its own returns does not matter, and none
-  of its own calls has to be on. `409 owner_storage_full` when the owner has no
-  room for it.
+  What the filing account chose for its own returns does not matter.
+  `409 owner_storage_full` when the owner has no room for it.
 - `404` for a filing that this account did not send, that is not for another
   owner, or whose share ended or no longer lets it file.
 

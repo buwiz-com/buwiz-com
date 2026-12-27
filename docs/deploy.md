@@ -2212,6 +2212,25 @@ fix in a new one. If it is 0, stop the service, run the down file as for
 [migration 33](#migration-33-mail-boxes) (the version must then be 36) and
 put the previous binaries back.
 
+## Migration 38 (what a share shows of returns)
+
+The release that lets an owner show returns to an account of a share runs
+migration 38 when it starts: two columns on `claim_grants`, where every share
+there is shows nothing, and one more action in the check of
+`grant_audit.action`. The release before keeps working beside it, and does not
+start again on a database at 38.
+
+**Rolling back.** The down file refuses, changing nothing, once an owner has
+chosen: those lines are the record of who could view returns. Read-only, the
+count:
+```sql
+SELECT count(*) FROM grant_audit WHERE action = 'returns_view';   -- 0
+```
+If it is not 0, keep this release and bring the fix in a new one. If it is 0,
+stop the service, run the down file as for
+[migration 33](#migration-33-mail-boxes) (the version must then be 37) and
+put the previous binaries back.
+
 ## Cloudflare rules for sign-in
 
 Set in the Cloudflare dashboard on the buwiz.com zone, not by this

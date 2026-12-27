@@ -251,3 +251,118 @@ async fn returns_wait_30_days_for_a_removed_tin_and_go_with_the_account(db: PgPo
     sqlx::query("DELETE FROM accounts WHERE id = $1").bind(ana).execute(&db).await.unwrap();
     assert_eq!(rows().await, 0);
 }
+
+/// Ben's own row of ana's TIN and the live share to file that joins them.
+async fn shared(site: &Site, owner_claim: Uuid) -> (Uuid, Uuid, Uuid, String) {
+    let (ben, _) = site.person("ben@example.test").await;
+    let row = add_claim(&site.db, ben, ROOT, "unverified").await;
+    let grant: Uuid = sqlx::query_scalar(
+        "INSERT INTO claim_grants (owner_claim_id, grantee_claim_id, role) VALUES ($1, $2, 'file') RETURNING id",
+    )
+    .bind(owner_claim)
+    .bind(row)
+    .fetch_one(&site.db)
+    .await
+    .unwrap();
+    (ben, row, grant, app_token(&site.db, ben).await)
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_firm_views_what_the_owner_chose_and_changes_nothing(db: PgPool) {
+    let site = site(&db, ReturnsOnline::On);
+    let (_, claim, token) = ana(&site).await;
+    let (income, vat) = (Uuid::new_v4(), Uuid::new_v4());
+    save(&site, &token, income, &a_return(claim, 0)).await;
+    let mut other = a_return(claim, 0);
+    other["form"] = json!("2550Qv2024");
+    other["period"] = json!("122026Q1");
+    save(&site, &token, vat, &other).await;
+    let (_, row, grant, firm) = shared(&site, claim).await;
+    let list = format!("/api/tax-profiles/{row}/owner-returns");
+    let choose = async |body: Value| {
+        call(&site, &token, "PUT", &format!("/api/tax-profiles/{claim}/grants/{grant}/returns"), Some(&body)).await
+    };
+    let seen = async || -> Vec<Uuid> {
+        let (status, page) = call(&site, &firm, "GET", &list, None).await;
+        assert_eq!(status, 200, "{page}");
+        page["returns"].as_array().unwrap().iter().map(|saved| saved["id"].as_str().unwrap().parse().unwrap()).collect()
+    };
+    assert_eq!(call(&site, &firm, "GET", &list, None).await.0, 404, "a share alone shows nothing");
+
+    let (status, body) = choose(json!({ "view": "forms", "forms": ["1701Q"] })).await;
+    assert_eq!((status, &body["grant"]["returns"]), (200, &json!({ "view": "forms", "forms": ["1701Q"] })), "{body}");
+    assert_eq!(seen().await, [income]);
+    let (_, whole) = call(&site, &firm, "GET", &format!("{list}/{income}"), None).await;
+    assert_eq!(
+        (&whole["return"]["tax_profile_id"], &whole["return"]["content"]["name"]),
+        (&json!(row), &json!("ANA SAMPLE"))
+    );
+    assert_eq!(call(&site, &firm, "GET", &format!("{list}/{vat}"), None).await.0, 404, "as if it did not exist");
+    let (_, profiles) = call(&site, &firm, "GET", "/api/tax-profiles?include=all", None).await;
+    assert_eq!(profiles["profiles"][0]["shared"]["returns"]["forms"], json!(["1701Q"]));
+
+    // View only: the firm's own calls never reach the owner's return.
+    assert_eq!(call(&site, &firm, "DELETE", &format!("/api/returns/{income}?version=1"), None).await.0, 404);
+    assert_eq!(call(&site, &firm, "GET", &format!("/api/returns/{income}"), None).await.0, 404);
+
+    assert_eq!(choose(json!({ "view": "all" })).await.0, 200);
+    assert_eq!(choose(json!({ "view": "all" })).await.0, 200, "again, which writes no second line");
+    assert_eq!(seen().await, [income, vat]);
+    assert_eq!(choose(json!({ "view": "none" })).await.1["grant"]["returns"], Value::Null);
+    assert_eq!(call(&site, &firm, "GET", &format!("{list}/{income}"), None).await.0, 404);
+    let lines: Vec<String> =
+        sqlx::query_scalar("SELECT detail FROM grant_audit WHERE action = 'returns_view' ORDER BY created_at")
+            .fetch_all(&db)
+            .await
+            .unwrap();
+    assert_eq!(lines, ["1701Q", "all", "none"]);
+
+    // The end of the share ends the view.
+    choose(json!({ "view": "all" })).await;
+    sqlx::query("UPDATE claim_grants SET revoked_at = now()").execute(&db).await.unwrap();
+    assert_eq!(call(&site, &firm, "GET", &list, None).await.0, 404);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn only_the_owner_chooses_and_only_what_there_is(db: PgPool) {
+    let site = site(&db, ReturnsOnline::On);
+    let (_, claim, token) = ana(&site).await;
+    let (_, row, grant, firm) = shared(&site, claim).await;
+    let path = format!("/api/tax-profiles/{claim}/grants/{grant}/returns");
+    let all = json!({ "view": "all" });
+    assert_eq!(call(&site, &firm, "PUT", &path, Some(&all)).await.0, 404);
+    let own_row = format!("/api/tax-profiles/{row}/grants/{grant}/returns");
+    assert_eq!(call(&site, &firm, "PUT", &own_row, Some(&all)).await.0, 404);
+    for (code, body) in [
+        ("bad_view", json!({ "view": "some" })),
+        ("bad_view", json!({ "view": "forms" })),
+        ("bad_view", json!({ "view": "all", "forms": ["1701Q"] })),
+        ("bad_form", json!({ "view": "forms", "forms": ["1701Qv2018"] })),
+        ("bad_request", json!({ "forms": ["1701Q"] })),
+    ] {
+        let (status, answer) = call(&site, &token, "PUT", &path, Some(&body)).await;
+        assert_eq!((status, answer["error"]["code"].as_str()), (400, Some(code)), "{body}");
+    }
+
+    // While returns are off nothing is given, and what was given can go.
+    let off = self::site(&db, ReturnsOnline::Off);
+    assert_eq!(call(&off, &token, "PUT", &path, Some(&all)).await.0, 403);
+    assert_eq!(call(&off, &token, "PUT", &path, Some(&json!({ "view": "none" }))).await.0, 200);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn my_tins_shows_who_views_returns_and_stops_it(db: PgPool) {
+    let site = site(&db, ReturnsOnline::On);
+    let (ana, claim, token) = ana(&site).await;
+    let (_, _, grant, _) = shared(&site, claim).await;
+    let cookie = site.person_session(ana).await;
+    let page = async || text(site.get("/tins", &cookie).await).await;
+    assert!(!page().await.contains("Stop showing returns"));
+    let path = format!("/api/tax-profiles/{claim}/grants/{grant}/returns");
+    call(&site, &token, "PUT", &path, Some(&json!({ "view": "forms", "forms": ["2550Q", "1701Q"] }))).await;
+    let shown = page().await;
+    assert!(shown.contains("Can view your returns: 1701Q, 2550Q") && shown.contains("Stop showing returns"));
+    let answer = site.post(&format!("/tins/claims/{claim}/grants/{grant}/returns/stop"), &cookie, "").await;
+    assert!(location(&answer).contains("share_returns_off"));
+    assert!(!page().await.contains("Stop showing returns"));
+}

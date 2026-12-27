@@ -840,11 +840,39 @@ then `429 rate_limited` with `Retry-After`.
 A return is sealed at rest with AES-256-GCM, with a key of its own made from
 the document key; the account, the id and the version are the associated
 data, so it cannot stand in for another. Readable beside it are the TIN, form,
-period, state, size and times. A return belongs to the account that saved it:
-an account a TIN is shared with does not read the owner's, nor the owner
-theirs. The returns of a TIN that left the account are not listed, and are
+period, state, size and times. A return belongs to the account that saved it: an
+account a TIN is shared with keeps its own, which the owner does not read.
+It views the owner's as far as the owner chose, below. The returns of a TIN that left the account are not listed, and are
 deleted 30 days later unless it was added again; an account's go with it at
 once.
+
+**What another account of a share may view.** Nothing, until the owner
+chooses, whatever the role:
+
+```json
+PUT /api/tax-profiles/{id}/grants/{grant_id}/returns
+
+{"view": "forms", "forms": ["1701Q", "2550Q"]}
+```
+
+- `view` is `none`, `forms` (codes without the version, at least one) or
+  `all`. Another shape is `400 bad_view`, an unknown code `400 bad_form`.
+  The answer is `200 {"grant":{…}}`. Only the owner; a practice account and
+  one whose returns are not kept online can only take it back.
+- The grant in the owner's list, and `shared` on the other account's row in
+  the TIN list, have `"returns": {"view","forms"}` while something is shown;
+  without the field nothing is.
+- Each change is in the share's history. My TINs shows who views returns and
+  stops it with one press.
+
+The other account reads on its **own** row:
+`GET /api/tax-profiles/{id}/owner-returns?since=` lists them as `GET
+/api/returns` does, and `…/owner-returns/{return_id}` answers one with its
+content. Drafts of a shown form are among them. There is no call that changes
+or deletes them. `404` when nothing is shown, the share ended, or the form is
+not shown: a return that is not shown reads as one that does not exist. When
+`returns` on its row changes or goes, the app drops the copies it no longer
+may view and reads again without `since`.
 
 ## 6. The Sender
 

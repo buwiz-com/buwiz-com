@@ -257,7 +257,6 @@ pub(super) fn find(form_type: &str) -> Option<&'static Form> {
 }
 
 /// Every form without its version.
-#[cfg(test)]
 pub(super) fn families() -> impl Iterator<Item = &'static str> {
     FORMS.iter().map(|form| unversioned(form.form_type))
 }

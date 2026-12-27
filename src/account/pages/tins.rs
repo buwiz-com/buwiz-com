@@ -1312,6 +1312,13 @@ async fn share_grant_row(grant: sharing::WebGrant, mail_on: bool) -> Result<impl
             "Off until you switch it on. Then this person can read the BIR's letters for this TIN, the older ones too.",
         )
     };
+    let stop_returns = format!("/tins/claims/{}/grants/{}/returns/stop", grant.owner_claim_id, grant.id);
+    let returns_line = match grant.returns_view.as_str() {
+        "all" => Some("Can view all your returns of this TIN".to_owned()),
+        "forms" => Some(format!("Can view your returns: {}", grant.returns_forms.join(", "))),
+        _ => None,
+    };
+    let shows_returns = returns_line.is_some();
     Ok(view! {
         <li class="device-row share-row">
             <span class="device-icon">icon(name: "group")</span>
@@ -1319,8 +1326,16 @@ async fn share_grant_row(grant: sharing::WebGrant, mail_on: bool) -> Result<impl
                 <strong>(grant.grantee_email.clone())</strong>
                 <span>(role_label) " · " (tin.masked()) " · " (grant.registered_name.clone())</span>
                 <span>(format!("since {}", short_date(grant.created_at)))</span>
+                if let Some(line) = returns_line {
+                    <span>(line)</span>
+                }
             </span>
             <span class="share-actions">
+                if shows_returns {
+                    <form method="post" action=(stop_returns)>
+                        <button class="btn btn-ghost device-remove" type="submit">"Stop showing returns"</button>
+                    </form>
+                }
                 <form method="post" action=(role)>
                     <input type="hidden" name="role" value=(other) />
                     <button class="btn btn-ghost device-remove" type="submit">(other_label)</button>

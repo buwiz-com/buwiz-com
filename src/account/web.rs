@@ -206,6 +206,12 @@ pub fn router(state: AppState, pages: topcoat::router::Router) -> Router {
         .route("/api/tax-profiles/{id}/grants", get(sharing::list_grants))
         .route("/api/tax-profiles/{id}/grants/{grant_id}", put(sharing::change_grant).delete(sharing::revoke_grant))
         .route("/api/tax-profiles/{id}/grants/{grant_id}/mail", put(sharing::change_mail))
+        .route("/api/tax-profiles/{id}/grants/{grant_id}/returns", put(sharing::change_returns))
+        .route("/api/tax-profiles/{id}/owner-returns", signed(&state, get(crate::filing::returns::list_shown)))
+        .route(
+            "/api/tax-profiles/{id}/owner-returns/{return_id}",
+            signed(&state, get(crate::filing::returns::show_shown)),
+        )
         .route("/api/tax-profiles/{id}/grant", delete(sharing::leave_grant))
         .route("/api/tax-profiles/{id}/invites", post(sharing::create_invite).get(sharing::list_invites))
         .route("/api/tax-profiles/{id}/invites/{invite_id}", delete(sharing::revoke_invite))
@@ -313,6 +319,7 @@ pub fn router(state: AppState, pages: topcoat::router::Router) -> Router {
         .route("/tins/claims/{claim_id}/grants/{grant_id}/revoke", post(revoke_grant_web))
         .route("/tins/claims/{claim_id}/grants/{grant_id}/role", post(change_grant_web))
         .route("/tins/claims/{claim_id}/grants/{grant_id}/mail", post(change_mail_web))
+        .route("/tins/claims/{claim_id}/grants/{grant_id}/returns/stop", post(stop_returns_web))
         .route("/apps/{grant_id}/sign-out", post(sign_out_own_app));
     // BIR uptime's reads exist from `public`; below it they are not routed,
     // so they answer the site's own 404 as before.
@@ -2115,6 +2122,28 @@ async fn change_mail_web(
 #[derive(Deserialize)]
 pub struct ChangeMailForm {
     read: String,
+}
+
+/// My TINs, the People section: the owner takes the view of its returns back.
+/// It is given in the app, where the returns are.
+async fn stop_returns_web(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((claim_id, grant_id)): Path<(Uuid, Uuid)>,
+) -> Response {
+    if let Err(refused) = same_origin(&state, &headers) {
+        return refused;
+    }
+    let account = match require_session(&state, &headers, "/tins").await {
+        Ok(account) => account,
+        Err(redirect) => return redirect,
+    };
+    let notice = match sharing::set_returns_view(&state.db, account.id, claim_id, grant_id, "none", &[]).await {
+        Ok(true) => Notice::ShareReturnsOff,
+        Ok(false) => Notice::ShareGone,
+        Err(error) => return internal(error),
+    };
+    see_other(link("/tins", Some(notice), &[]))
 }
 
 /// The person logs out one of their app sign-ins that has no device yet

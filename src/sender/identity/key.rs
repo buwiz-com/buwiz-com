@@ -40,6 +40,12 @@ const PERSONS_YEAR: [&str; 4] = ["1700", "1701", "1701A", "1701MS"];
 const COMPANYS_YEAR: [&str; 3] = ["1702RT", "1702EX", "1702MX"];
 
 impl ReturnKey {
+    /// Whether `code` is a form's code without its version, as [`Self::of`]
+    /// writes it.
+    pub fn is_family(code: &str) -> bool {
+        forms::families().any(|family| family == code)
+    }
+
     /// The key of a return of `form_type` for `period`, as a ticket and a
     /// file name write them. None for a form that is not filed here, or a
     /// period its form does not write: nothing is guessed.

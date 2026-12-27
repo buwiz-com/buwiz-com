@@ -3004,8 +3004,19 @@ async fn sharing_of(db: &PgPool, ids: &[Uuid]) -> sqlx::Result<std::collections:
     // live. The grantee side matters where a row is read ended, as the
     // single-row read reads it: an ended row never reads sendable through
     // a grant that outlived it, so the list and the gate agree.
-    let grants: Vec<(Uuid, String, OffsetDateTime, String, bool)> = sqlx::query_as(&format!(
-        "SELECT g.grantee_claim_id, g.role, g.created_at, oc.status, oc.paused_at IS NOT NULL
+    #[derive(sqlx::FromRow)]
+    struct Shared {
+        grantee_claim_id: Uuid,
+        role: String,
+        created_at: OffsetDateTime,
+        owner_status: String,
+        owner_paused: bool,
+        returns_view: String,
+        returns_forms: Vec<String>,
+    }
+    let grants: Vec<Shared> = sqlx::query_as(&format!(
+        "SELECT g.grantee_claim_id, g.role, g.created_at, oc.status AS owner_status,
+                oc.paused_at IS NOT NULL AS owner_paused, g.returns_view, g.returns_forms
          FROM claim_grants g
          JOIN tin_claims oc ON oc.id = g.owner_claim_id
          JOIN tin_claims gc ON gc.id = g.grantee_claim_id
@@ -3036,15 +3047,18 @@ async fn sharing_of(db: &PgPool, ids: &[Uuid]) -> sqlx::Result<std::collections:
                 "answered_at": answered_at.map(OffsetDateTime::unix_timestamp),
             });
         }
-        if let Some((_, role, since, owner_status, owner_paused)) = grants.iter().find(|(cid, _, _, _, _)| cid == id) {
+        if let Some(grant) = grants.iter().find(|grant| grant.grantee_claim_id == *id) {
             // The grant counts as shared only while its rows live: the
             // row itself is live here (it is listed), so ask the owner's.
             // The standing override applies exactly when the grant makes
             // the row sendable — anything less and the row keeps its own
             // fix or wait state, so the list and the send never disagree.
-            if owner_status == "approved" {
-                sharing.shared = json!({ "role": role, "since": since.unix_timestamp() });
-                if role == "file" && !owner_paused {
+            if grant.owner_status == "approved" {
+                sharing.shared = json!({ "role": grant.role, "since": grant.created_at.unix_timestamp() });
+                if grant.returns_view != "none" {
+                    sharing.shared["returns"] = json!({ "view": grant.returns_view, "forms": grant.returns_forms });
+                }
+                if grant.role == "file" && !grant.owner_paused {
                     sharing.standing = Some(gate::Standing::Sendable { claim_id: *id });
                 }
             }

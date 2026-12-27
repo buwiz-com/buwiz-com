@@ -7,7 +7,8 @@
 //! read; a save on an older one is refused with the newer one beside it.
 //! `RETURNS_ONLINE` says who may use it ([`ReturnsOnline`]). A return belongs
 //! to the account that saved it: an account a TIN is shared with keeps its
-//! own, and neither reads the other's.
+//! own. It views the owner's only as far as the owner chose on the share
+//! (`claim_grants.returns_view`), and never changes them.
 
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
@@ -63,20 +64,28 @@ fn conflict(current: Option<Value>) -> ApiError {
     )
 }
 
+/// Whether returns are kept online for the account (`RETURNS_ONLINE`).
+pub async fn kept_for(state: &AppState, account_id: Uuid) -> sqlx::Result<bool> {
+    match state.config.returns_online {
+        ReturnsOnline::Off => Ok(false),
+        ReturnsOnline::Test => {
+            sqlx::query_scalar("SELECT test_account FROM accounts WHERE id = $1")
+                .bind(account_id)
+                .fetch_one(&state.db)
+                .await
+        }
+        ReturnsOnline::On => Ok(true),
+    }
+}
+
 /// The app alone, and only where returns are kept online for the account.
 async fn check(state: &AppState, bearer: &Bearer) -> Result<(), ApiError> {
     bearer.require_app()?;
-    let on = match state.config.returns_online {
-        ReturnsOnline::Off => false,
-        ReturnsOnline::Test => {
-            sqlx::query_scalar("SELECT test_account FROM accounts WHERE id = $1")
-                .bind(bearer.account.id)
-                .fetch_one(&state.db)
-                .await?
-        }
-        ReturnsOnline::On => true,
-    };
-    if on { Ok(()) } else { Err(ApiError::forbidden("returns_off", "Returns are not kept online for this account.")) }
+    if kept_for(state, bearer.account.id).await? {
+        Ok(())
+    } else {
+        Err(ApiError::forbidden("returns_off", "Returns are not kept online for this account."))
+    }
 }
 
 async fn check_read(state: &AppState, bearer: &Bearer) -> Result<(), ApiError> {
@@ -185,6 +194,23 @@ pub struct Since {
     since: Option<String>,
 }
 
+fn parse_since(query: &Since) -> Result<Option<cursor::Cursor>, ApiError> {
+    let decode = |raw: &String| {
+        cursor::decode(raw).ok_or(ApiError::bad_request("bad_request", "This page marker is not one Buwiz gave."))
+    };
+    query.since.as_ref().map(decode).transpose()
+}
+
+/// A page of the rows read, one more than fits when there is more.
+fn page(mut saved: Vec<Saved>, since: Option<cursor::Cursor>) -> Response {
+    let more = saved.len() as i64 > PAGE;
+    saved.truncate(PAGE as usize);
+    let last = saved.last().map(|saved| (saved.changed_at, saved.id));
+    let next = cursor::encode(cursor::next(last, since, more, OffsetDateTime::now_utc()));
+    let returns: Vec<Value> = saved.iter().map(Saved::json).collect();
+    no_store_json(json!({ "returns": returns, "next": next, "more": more }))
+}
+
 /// `GET /api/returns`: what changed after `since`, without the content.
 pub async fn list(
     State(state): State<AppState>,
@@ -192,14 +218,8 @@ pub async fn list(
     bearer: Bearer,
 ) -> Result<Response, ApiError> {
     check_read(&state, &bearer).await?;
-    let since = match &query.since {
-        None => None,
-        Some(raw) => Some(
-            cursor::decode(raw)
-                .ok_or(ApiError::bad_request("bad_request", "This page marker is not one Buwiz gave."))?,
-        ),
-    };
-    let mut saved: Vec<Saved> = sqlx::query_as(&format!(
+    let since = parse_since(&query)?;
+    let saved: Vec<Saved> = sqlx::query_as(&format!(
         "{} AND ($2::timestamptz IS NULL OR (s.changed_at, s.id) > ($2, $3))
          ORDER BY s.changed_at, s.id LIMIT $4",
         saved_sql("")
@@ -210,18 +230,98 @@ pub async fn list(
     .bind(PAGE + 1)
     .fetch_all(&state.db)
     .await?;
-    let more = saved.len() as i64 > PAGE;
-    saved.truncate(PAGE as usize);
-    let last = saved.last().map(|saved| (saved.changed_at, saved.id));
-    let next = cursor::encode(cursor::next(last, since, more, OffsetDateTime::now_utc()));
-    let returns: Vec<Value> = saved.iter().map(Saved::json).collect();
-    Ok(no_store_json(json!({ "returns": returns, "next": next, "more": more })))
+    Ok(page(saved, since))
 }
 
 /// `GET /api/returns/{id}`: one return with its content.
 pub async fn show(State(state): State<AppState>, Path(id): Path<Uuid>, bearer: Bearer) -> Result<Response, ApiError> {
     check_read(&state, &bearer).await?;
     let found = open(&state.db, &state.config, bearer.account.id, id).await?.ok_or_else(ApiError::not_found)?;
+    Ok(no_store_json(json!({ "return": found })))
+}
+
+/// What the owner of the TIN of the reader's own row lets the reader view,
+/// while the share lives: the owner's account and the forms, none for all.
+/// The same `404` for a row that is not the reader's, one that is not
+/// shared, and one whose owner shows no returns.
+async fn shown_to(state: &AppState, reader: Uuid, profile_id: Uuid) -> Result<(Uuid, Option<Vec<String>>), ApiError> {
+    let shown: Option<(Uuid, String, Vec<String>)> = sqlx::query_as(&format!(
+        "SELECT oc.account_id, g.returns_view, g.returns_forms
+         FROM claim_grants g
+         JOIN tin_claims gc ON gc.id = g.grantee_claim_id AND gc.account_id = $1 AND gc.{live}
+         JOIN tin_claims oc ON oc.id = g.owner_claim_id AND oc.status = 'approved'
+         JOIN accounts oa ON oa.id = oc.account_id AND oa.banned_at IS NULL
+         WHERE g.grantee_claim_id = $2 AND g.revoked_at IS NULL AND g.left_at IS NULL AND g.returns_view <> 'none'
+         ORDER BY g.created_at DESC LIMIT 1",
+        live = gate::LIVE_SQL
+    ))
+    .bind(reader)
+    .bind(profile_id)
+    .fetch_optional(&state.db)
+    .await?;
+    let (owner, view, forms) = shown.ok_or_else(ApiError::not_found)?;
+    Ok((owner, (view == "forms").then_some(forms)))
+}
+
+/// The owner's returns `$1` of the TIN of the reader's row `$2`, of the
+/// forms `$3` or all: added to [`saved_sql`].
+const SHOWN: &str = "AND EXISTS (SELECT 1 FROM tin_claims rc WHERE rc.id = $2 AND rc.tin_root = s.tin_root
+                                   AND rc.branch_code = s.branch_code)
+         AND ($3::text[] IS NULL OR s.form_family = ANY($3))";
+
+/// `GET /api/tax-profiles/{id}/owner-returns`: the owner's returns that the
+/// reader may view, on the reader's own row, as [`list`] lists one's own.
+pub async fn list_shown(
+    State(state): State<AppState>,
+    Path(profile_id): Path<Uuid>,
+    Query(query): Query<Since>,
+    bearer: Bearer,
+) -> Result<Response, ApiError> {
+    check_read(&state, &bearer).await?;
+    let since = parse_since(&query)?;
+    let (owner, forms) = shown_to(&state, bearer.account.id, profile_id).await?;
+    let saved: Vec<Saved> = sqlx::query_as(&format!(
+        "{} {SHOWN} AND ($4::timestamptz IS NULL OR (s.changed_at, s.id) > ($4, $5))
+         ORDER BY s.changed_at, s.id LIMIT $6",
+        saved_sql("")
+    ))
+    .bind(owner)
+    .bind(profile_id)
+    .bind(&forms)
+    .bind(since.map(|(at, _)| at))
+    .bind(since.map(|(_, id)| id))
+    .bind(PAGE + 1)
+    .fetch_all(&state.db)
+    .await?;
+    let saved = saved.into_iter().map(|saved| Saved { profile_id: Some(profile_id), ..saved }).collect();
+    Ok(page(saved, since))
+}
+
+/// `GET /api/tax-profiles/{id}/owner-returns/{return_id}`: one of them with
+/// its content. There is no way to change or delete it.
+pub async fn show_shown(
+    State(state): State<AppState>,
+    Path((profile_id, id)): Path<(Uuid, Uuid)>,
+    bearer: Bearer,
+) -> Result<Response, ApiError> {
+    check_read(&state, &bearer).await?;
+    let (owner, forms) = shown_to(&state, bearer.account.id, profile_id).await?;
+    let shown: bool = sqlx::query_scalar(&format!(
+        "SELECT EXISTS (SELECT 1 FROM saved_returns s WHERE s.account_id = $1 AND s.id = $4 {SHOWN})"
+    ))
+    .bind(owner)
+    .bind(profile_id)
+    .bind(&forms)
+    .bind(id)
+    .fetch_one(&state.db)
+    .await?;
+    if !shown {
+        return Err(ApiError::not_found());
+    }
+    let mut found = open(&state.db, &state.config, owner, id).await?.ok_or_else(ApiError::not_found)?;
+    if found["deleted"] == false {
+        found["tax_profile_id"] = json!(profile_id);
+    }
     Ok(no_store_json(json!({ "return": found })))
 }
 

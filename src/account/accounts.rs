@@ -222,15 +222,14 @@ pub(crate) async fn lock_address(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
 /// The sign-in code `email` gets, in the caller's transaction, which holds
 /// [`lock_address`]: its hash, for [`add_code`], and the code to mail, or
 /// that it is the account's fixed one. Or [`CodeError::TooMany`], when the
-/// address had its five codes this hour. Writes nothing.
+/// address had its five codes this hour. An account with a fixed code has no
+/// such limit: several people sign in to it from their own devices, and
+/// nothing is mailed. Writes nothing.
 pub(crate) async fn plan_code(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     email: &str,
     admin_emails: &[String],
 ) -> Result<(Vec<u8>, IssuedCode), CodeError> {
-    if codes_this_hour(tx, email).await? >= CODES_PER_HOUR {
-        return Err(CodeError::TooMany);
-    }
     let fixed: Option<Vec<u8>> = sqlx::query_scalar::<_, Option<Vec<u8>>>(&format!(
         "SELECT a.fixed_code_hash FROM accounts a WHERE a.email = $1 AND {}",
         roles::fixed_code_sql("a", "$2")
@@ -240,6 +239,9 @@ pub(crate) async fn plan_code(
     .fetch_optional(&mut **tx)
     .await?
     .flatten();
+    if fixed.is_none() && codes_this_hour(tx, email).await? >= CODES_PER_HOUR {
+        return Err(CodeError::TooMany);
+    }
     Ok(match fixed {
         Some(hash) => (hash, IssuedCode::Fixed),
         None => {

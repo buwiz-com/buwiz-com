@@ -11,12 +11,6 @@ use crate::base::crypto;
 
 pub const CODE_TTL: Duration = Duration::minutes(10);
 pub(crate) const CODES_PER_HOUR: i64 = 5;
-/// Sign-in codes an hour for an account with a fixed code
-/// ([`roles::fixed_code_sql`]): several people sign in to it from their own
-/// devices, and nothing is mailed. Far above what they need, and still a
-/// bound on guessing the code from many networks at once: each one takes
-/// [`CODE_ATTEMPTS`] tries.
-const FIXED_CODES_PER_HOUR: i64 = 100;
 /// How many of the web's codes may stay unused ([`UNUSED`]), those to every
 /// address together, in an hour and in a day, before an address without an
 /// account gets no more. Whoever gets past the form's other checks
@@ -228,8 +222,9 @@ pub(crate) async fn lock_address(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
 /// The sign-in code `email` gets, in the caller's transaction, which holds
 /// [`lock_address`]: its hash, for [`add_code`], and the code to mail, or
 /// that it is the account's fixed one. Or [`CodeError::TooMany`], when the
-/// address had its five codes this hour ([`FIXED_CODES_PER_HOUR`] with a
-/// fixed one). Writes nothing.
+/// address had its five codes this hour. An account with a fixed code has no
+/// such limit: several people sign in to it from their own devices, and
+/// nothing is mailed. Writes nothing.
 pub(crate) async fn plan_code(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     email: &str,
@@ -244,8 +239,7 @@ pub(crate) async fn plan_code(
     .fetch_optional(&mut **tx)
     .await?
     .flatten();
-    let most = if fixed.is_some() { FIXED_CODES_PER_HOUR } else { CODES_PER_HOUR };
-    if codes_this_hour(tx, email).await? >= most {
+    if fixed.is_none() && codes_this_hour(tx, email).await? >= CODES_PER_HOUR {
         return Err(CodeError::TooMany);
     }
     Ok(match fixed {

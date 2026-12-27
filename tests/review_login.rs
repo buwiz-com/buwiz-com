@@ -327,17 +327,15 @@ async fn the_limits_on_codes_and_guesses_hold_for_the_fixed_code(db: PgPool) {
     }
     assert!(!signed_in(&verify(&site, REVIEWER, CODE).await), "the code was closed by the wrong guesses");
 
-    // Asking again opens it, up to 100 an hour: the sixth and the
-    // twentieth sign in too.
-    for asked in 2..=100 {
+    // Asking again opens it, with no limit an hour: the sixth, the
+    // twentieth and the last sign in too.
+    for asked in 2..=120 {
         let answer = ask(&site, REVIEWER).await;
         assert!(location(&answer).starts_with("/login/verify"), "{asked}: {}", location(&answer));
-        if asked == 6 || asked == 20 {
+        if [6, 20, 120].contains(&asked) {
             assert!(signed_in(&verify(&site, REVIEWER, CODE).await));
         }
     }
-    let past = ask(&site, REVIEWER).await;
-    assert!(location(&past).contains("notice=code_too_many"), "{}", location(&past));
     assert!(mailed(&site, REVIEWER).is_empty());
 
     // Any other account has five, one with the test label too, and so has

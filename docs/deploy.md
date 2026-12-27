@@ -2452,7 +2452,8 @@ up to 12 hours), then runs:
 
 1. `bir-env-from-forms.sh`: reads the BIR settings from the old buwiz-forms
    app (the IAF and dispatcher passphrases are eBIRForms protocol constants
-   in its code, and the upload host is in its `.env`), checks the IAF
+   in its code, read at the tag `v1.0.3`; the upload host is in the
+   checkout's `.env`), checks the IAF
    passphrase against BIR's sample files, and reads the upload server's SSH
    key. It writes them to `~/buwiz-trust/bir-live.env`.
 2. `bir-live.sh`: stores them in `/buwiz/*`, sets `BIR_RELAY_MODE=live` and

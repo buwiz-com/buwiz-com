@@ -4,7 +4,11 @@
 #
 #   deploy/ec2/bir-env-from-forms.sh [FORMS_DIR] [OUT]
 #
-# FORMS_DIR (default /Volumes/goldcoders/hexuria/buwiz-forms) gives:
+# FORMS_DIR (default /Volumes/goldcoders/hexuria/buwiz-forms) is a checkout of
+# the app. The two constants come from its release v1.0.3, whatever it has
+# checked out: later versions need not have them. The host comes from its own
+# .env, which git does not keep. Nothing else of the app is read, and a value
+# that is missing stops the script before anything is written.
 #   BIR_IAF_PASSPHRASE         crates/bir-core/src/crypto.rs (eBIRForms' Encrypt.exe constant)
 #   BIR_DISPATCHER_PASSPHRASE  crates/bir-core/src/transport.rs (ebfSFTP.exe constant)
 #   BIR_SFTP_HOSTS             .env BIR_SFTP_HOST
@@ -21,12 +25,16 @@ mkdir -p "$(dirname "$out")"
 printf '\033[1m%s\033[0m\n' "Reading the old app's BIR settings ($forms)"
 # Prints "host port"; writes the passphrases and host to $out.
 read -r host port < <(python3 - "$forms" "$out" <<'PY'
-import re, sys
+import re, subprocess, sys
 forms, out = sys.argv[1:3]
+TAG = "v1.0.3"
 def const(path, name):
-    m = re.search(r"const\s+" + name + r'\s*:\s*&str\s*=\s*"([^"]+)"', open(f"{forms}/{path}").read())
+    shown = subprocess.run(["git", "-C", forms, "show", f"refs/tags/{TAG}:{path}"], capture_output=True, text=True)
+    if shown.returncode:
+        sys.exit(f"{path} of {TAG} cannot be read in {forms}: fetch its tags (git fetch --tags)")
+    m = re.search(r"const\s+" + name + r'\s*:\s*&str\s*=\s*"([^"]+)"', shown.stdout)
     if not m:
-        sys.exit(f"{name} not found in {path}")
+        sys.exit(f"{name} not found in {path} of {TAG}")
     return m.group(1)
 def env(name, default=None):
     for line in open(f"{forms}/.env"):

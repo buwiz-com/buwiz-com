@@ -600,7 +600,9 @@ and idempotency:
 - the same key while its ticket is live and unused: the same ticket again;
 - the same key after a send that may have reached BIR (`sending`, `sent`,
   `dry_run`, `unknown`): `409 already_submitted`;
-- after a send that `failed` or `expired`: a new ticket.
+- after a send that `failed` or `expired`, or one the filing record set
+  aside (its unused ticket was taken over, see below, or the person marked it
+  as not arrived, section 5.5): a new ticket.
 
 **The filing record.** The optional field `"amended": true|false` says
 whether the return is marked amended. The server keeps, for each TIN and
@@ -634,7 +636,10 @@ who; `filed_at` is Unix seconds or `null`. The codes are not worth a retry
 by the app itself, but for `being_filed`, after a few minutes. The same
 ticket given again for its key carries no warning.
 
-An amended return is never held back. A device that asks again, with a
+An amended return is never held back; once it was sent, a later original of
+the same return is warned about, never refused. A ticket counts while it
+works: not past its five minutes, and not when its device was removed. A send
+that nothing ended for 10 minutes is `maybe_filed`. A device that asks again, with a
 corrected file, takes over its own waiting ticket, and the owner takes over
 one of an account the TIN is shared with: with `refuse` the ticket taken
 over, and the sealed return waiting under it, can no longer be sent; with
@@ -756,12 +761,17 @@ GET /api/filings?since=<next of the last read>
 {"filings": [{"id": "…", "tax_profile_id": "…", "form": "1701Q", "period": "2026Q1",
               "amended": false, "state": "filed", "by": "you",
               "until": null, "filed_at": 1777777777, "changed_at": 1777777777}],
- "next": "…", "more": false}
+ "next": "…", "more": false, "from_start": true}
 ```
 
 - Oldest change first, 100 a page. With `more` true read again at once with
   `next`; else keep `next` (it may be `null` while the record is off) for
   the next read. A filing may come twice: keep the newest by `id`.
+- `from_start` true: this page begins the list, and what the app holds is
+  replaced by it and the pages that follow. So it is without `since`, and
+  when what the account may read changed since that `since` was given (a TIN
+  added, active or gone, a share begun or ended, the firms' setting): the
+  server then starts over by itself. `next` is opaque.
 - `form` is without its version, `period` as a ticket writes it, without the
   clock of 0605 and 2200S and without `V1` to `V99`.
 - `amended` is `null` when not known. `by` is `you`, `owner` or
@@ -773,8 +783,8 @@ GET /api/filings?since=<next of the last read>
 - The owner reads all of an active TIN's filings. An account the TIN is shared
   with, to view or to file, reads what it sent itself; with
   `FILING_RECORD_FIRMS=on` all of them. When the share ends it reads none.
-  Read without `since` when a TIN is added or a share begins. The filings of
-  a TIN that left the owner's account are kept unseen until the account is
+  A share counts while both accounts have the TIN live and the owner's
+  account is not banned. The filings of a TIN that left the owner's account are kept unseen until the account is
   deleted, and count again when the TIN is added again.
 
 `GET /api/tax-profiles/{id}/filings?form=1701Qv2018&period=2026Q1`, with the
@@ -785,7 +795,9 @@ texts no form writes.
 
 `POST /api/filings/{id}/not-arrived` (no body): the person says that a
 `maybe_filed` send never reached the BIR. It becomes `not_filed` and the
-return can be filed again: `{"filing":{…}}`. Only the owner of the TIN and
+return can be filed again, also with the same `idempotency_key`:
+`{"filing":{…}}`. A send the server lost counts as `maybe_filed` after 10
+minutes. Only the owner of the TIN and
 the account that sent it; `404` for anyone else, `409 not_maybe_filed` for
 another state. The app asks first whether the BIR's email came, and never
 calls it by itself. A letter of the BIR's that arrives later still makes the

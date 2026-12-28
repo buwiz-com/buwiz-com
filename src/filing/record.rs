@@ -24,6 +24,7 @@ use crate::account::sharing;
 use crate::account::tin::{self, Tin};
 use crate::base::config::{Config, FilingRecord};
 use crate::base::error::ApiError;
+use crate::filing::gate;
 use crate::sender::identity::ReturnKey;
 
 /// A return a ticket is asked for.
@@ -186,9 +187,16 @@ pub async fn hold(tx: &mut sqlx::PgConnection, config: &Config, asked: &Asked<'_
     Ok(warning)
 }
 
+/// The state of the filing `f` now: a send that nothing ended for 10 minutes
+/// broke off, also before the upkeep writes that down
+/// ([`crate::filing::submissions::mark_stale_unknown`]).
+pub(super) const STATE_NOW: &str = "CASE WHEN f.state = 'sending' AND EXISTS (
+        SELECT 1 FROM submissions s WHERE s.id = f.submission_id AND s.status = 'sending'
+          AND s.sending_since < now() - interval '10 minutes') THEN 'maybe' ELSE f.state END";
+
 /// The returns on record that are the asked one or replace it, and still
-/// count: a hold only while its ticket works and its sender may send, a
-/// failed send never. With `FILING_RECORD_FIRMS` off, an account the TIN is
+/// count: a hold only while its ticket works and its sender and device may
+/// send, a failed send never, an amended return once it was sent. With `FILING_RECORD_FIRMS` off, an account the TIN is
 /// shared with is shown only what it sent itself.
 async fn known(
     tx: &mut sqlx::PgConnection,
@@ -199,21 +207,24 @@ async fn known(
 ) -> sqlx::Result<Vec<Known>> {
     let (instead, instead_year) = key.instead.clone().unzip();
     let own_only = asked.account_id != owner && !config.filing_record_firms;
-    sqlx::query_as(
-        "SELECT f.form_family, f.period, f.amended, f.state, f.filer_account_id, f.device_id, f.ticket_jti, f.filed_at
+    sqlx::query_as(&format!(
+        "SELECT f.form_family, f.period, f.amended, {STATE_NOW} AS state, f.filer_account_id, f.device_id,
+                f.ticket_jti, f.filed_at
          FROM filed_returns f JOIN tin_claims oc ON oc.id = f.owner_claim_id
          WHERE oc.account_id = $1 AND oc.tin_root = $2 AND oc.branch_code = $3
            AND ((f.form_family = $4 AND f.period = $5) OR (f.instead = $6 AND f.instead_year = $7))
-           AND f.amended IS DISTINCT FROM true
+           AND (f.amended IS DISTINCT FROM true OR f.state <> 'held')
            AND (NOT $8 OR f.filer_account_id = $9)
            AND (f.state IN ('sending', 'filed', 'confirmed', 'maybe')
                 OR (f.state = 'held' AND f.held_until > now()
+                    AND NOT EXISTS (SELECT 1 FROM devices d WHERE d.id = f.device_id AND d.revoked_at IS NOT NULL)
                     AND (f.filer_account_id = $1 OR EXISTS (
                           SELECT 1 FROM claim_grants g JOIN tin_claims gc ON gc.id = g.grantee_claim_id
                           WHERE g.owner_claim_id = f.owner_claim_id AND gc.account_id = f.filer_account_id
-                            AND g.role = 'file' AND g.revoked_at IS NULL AND g.left_at IS NULL))))
+                            AND gc.{live} AND g.role = 'file' AND g.revoked_at IS NULL AND g.left_at IS NULL))))
          ORDER BY f.created_at DESC",
-    )
+        live = gate::LIVE_SQL
+    ))
     .bind(owner)
     .bind(asked.tin.root())
     .bind(asked.tin.branch())

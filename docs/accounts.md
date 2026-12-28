@@ -524,9 +524,8 @@ for the next, so the helper asks `/auth/device/poll` over both in turn while
 it waits; each place it asks from counts. The places are kept in memory only,
 as hashes, until the code expires; after a restart the helper starts again.
 
-Asking for a code counts towards the network's hour of
-app sign-in tries, and 60 an hour are given in all (`429
-too_many_requests`).
+One network (an IPv4 /24 or IPv6 /48) is given 20 codes an hour (`429
+too_many_requests`); what other networks ask for does not count.
 
 **Reading.** `GET /api/staff/claims/waiting` is all the token opens (and
 signing out). One claim a call, the oldest first, in the queue's order;

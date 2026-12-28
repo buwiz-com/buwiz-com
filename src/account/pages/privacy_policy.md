@@ -15,19 +15,21 @@ shares goes online when that TIN's owner turned it on.
 ## In short
 
 - Your taxpayer profiles and returns are stored on your own device. If you turn on keeping returns online, your
-  returns are also stored on our server, encrypted, so that your other devices have them. The registration details of
-  a profile on your Buwiz account also sync to that account by themselves, so they come back on your other devices.
-  Our server encrypts these details (such as the address, phone, email, birth date and gender) before it stores them;
-  the TIN, the registered name and the trade name are in a list that is not encrypted in this way.
-- You need a Buwiz account to use the app. Goldcoders holds the account's email address, your devices and sign-ins with
-  an id for the app on each device, the TINs registered with it, the documents and personal details sent to verify a
-  TIN, such as a TIN ID, a selfie and your birth date (until the request is decided or you remove them; see section 1),
-  sharing and permission records, the BIR's confirmation letters that came to a TIN's Buwiz address, with a mark for
-  each one you opened, and a record of each return sent.
+  returns are also stored on our server, encrypted, so that your other devices have them. A return you file for a TIN
+  that another account shares with you is also stored, whole, in that owner's account, if the owner keeps returns
+  online. The registration details of a profile on your Buwiz account also sync to that account by themselves, so they
+  come back on your other devices. Our server encrypts these details (such as the address, phone, email, birth date
+  and gender) before it stores them; the TIN, the registered name and the trade name are in a list that is not
+  encrypted in this way.
+- You need a Buwiz account to use the app. Goldcoders holds the account's email address, your devices and sign-ins
+  with an id for the app on each device, the TINs registered with it, the documents and personal details sent to
+  verify a TIN, such as a TIN ID, a selfie and your birth date (until the request is decided or you remove them; see
+  section 1), sharing and permission records, the BIR's confirmation letters that came to a TIN's Buwiz address, with
+  a mark for each one you opened, a record of each return sent, and the returns kept online.
 - When you send a return, it travels through Buwiz's sending service on its way to the Bureau of Internal Revenue
   (BIR). That service opens the return in memory to check it and to encrypt it the way the BIR requires. It does not
   keep the return's contents after the send.
-- A return is sent only when you press Queue.
+- A return is sent to the BIR only when you press Queue.
 - The app has no analytics, no advertising, no crash reporting and no usage tracking.
 
 ## 1. Your Buwiz account
@@ -152,9 +154,11 @@ account you chose to show it to. Beside it, not sealed, we keep the TIN, the for
 queued or filed, its size and the times. We keep a return until you delete it, there is no other end date. A deleted
 return's content is gone from our server at once, and a mark that it was deleted stays for 90 days, so that your other
 devices learn of it. When you turn this off, the app asks whether to delete what is stored, and our server takes no
-more returns from any of your devices until you turn it on again. Returns of a TIN that you remove from your account
-are deleted 30 days later, unless you add the TIN again before that; all of them are deleted at once with your
-account.
+more returns from any of your devices until you turn it on again. The copies on your devices stay either way, and an
+account you showed your returns to can no longer read them until you choose that again. When a TIN is no longer on
+your account, because you removed it or our staff ended or rejected it, its returns cannot be read online, and they
+are deleted 30 days later, unless the TIN is on your account again before that; all of them are deleted at once with
+your account.
 
 **Sharing a TIN.** Sharing happens only when one account asks to file for a TIN and its owner approves, or when an
 owner invites another account, where the app or the website offers invitations. There is no public list of users, and
@@ -193,8 +197,8 @@ users cannot send each other messages.
 Sharing can be ended by the owner or the receiving account. The other account can then no longer read the synced
 details, the TIN's letters, the owner's returns kept online or the filing record, or send for the TIN. Its own entry
 for the TIN, with the TIN and the registered name, stays on that account until it is removed there, and the profiles
-and returns already on its devices stay there. Our record that a share or a request existed stays as well; it names
-the accounts by an id, not by their email address.
+and returns already on its devices, and its own returns for the TIN that it keeps online, stay there. Our record that
+a share or a request existed stays as well; it names the accounts by an id, not by their email address.
 
 **What the app keeps on your device:** the saved sign-in (tokens, your email address and account id) and the device's
 key and id. On iPhone, iPad and Android they are in files in the app's own storage. On a computer they are in the
@@ -297,8 +301,9 @@ or a lawyer's roll number, the location and title number of a property, shares o
 1801 also asks for the date of death, the administrator's name and TIN and what the estate owns, and can hold a bank
 account number.
 
-Nothing from a return is sent until you press Queue on it. The app first downloads our signed list of trusted keys and
-servers, and seals nothing unless the sending service's key is on a list signed by the key built into the app. Then:
+Nothing from a return is sent to the BIR until you press Queue on it. While you keep returns online, each save of a
+return also goes to our server (section 1). The app first downloads our signed list of trusted keys and servers, and
+seals nothing unless the sending service's key is on a list signed by the key built into the app. Then:
 
 1. **The app asks our server for permission to send.** That request carries your sign-in, the device's id and a
    signature made with the device's key, the app's name and version and the operating system's name, the TIN, the
@@ -466,7 +471,7 @@ ask GitHub for updates (section 7).
 
 | Company | What it does for us | What it receives |
 | --- | --- | --- |
-| Cloudflare | Carries all traffic to our servers and protects sign-in from abuse; stores the encrypted TIN documents; receives mail sent to `buwiz.com` addresses and runs our confirmation mail service | Everything the app and your browser send to our server passes through it, including TIN documents and the permission request in step 1 of section 3, and with it your IP address (your network address). The sealed return stays sealed, and the upload to the BIR stays encrypted. For the check against robots at sign-in, your browser runs a script from Cloudflare, which reads technical details of the browser. Where a TIN has a Buwiz address, each BIR confirmation sent there passes through it, with the TIN and the return's file name in it, and is held there until our server has taken it or finally refused it, for at most 30 days. Cloudflare's own list of received messages (sender, address, subject, time, the result of its checks, accepted or not) is kept for about a month. Mails you write to support@buwiz.com arrive there too, with your address, your message and what you attach. |
+| Cloudflare | Carries all traffic to our servers and protects sign-in from abuse; stores the encrypted TIN documents; receives mail sent to `buwiz.com` addresses and runs our confirmation mail service | Everything the app and your browser send to our server passes through it, including TIN documents and the permission request in step 1 of section 3, and with it your IP address (your network address). A return on its way to the BIR passes through it sealed, and the upload to the BIR stays encrypted. A return kept online, and one given to the owner of a shared TIN, is not sealed in that way: it passes through Cloudflare, encrypted on its way to Cloudflare and from there to our server, as the documents do. For the check against robots at sign-in, your browser runs a script from Cloudflare, which reads technical details of the browser. Where a TIN has a Buwiz address, each BIR confirmation sent there passes through it, with the TIN and the return's file name in it, and is held there until our server has taken it or finally refused it, for at most 30 days. Cloudflare's own list of received messages (sender, address, subject, time, the result of its checks, accepted or not) is kept for about a month. Mails you write to support@buwiz.com arrive there too, with your address, your message and what you attach. |
 | Neon | Our database (hosted in Singapore) | Everything listed in sections 1, 3 and 4 as held by us, including encrypted profile details, the encrypted returns kept online, the encrypted personal details sent to verify a TIN, verification-paper records, sharing records and encrypted confirmations, but not the TIN documents themselves or the server logs |
 | Amazon Web Services | The servers that run our service (Singapore) | The same data and the TIN documents while they are being processed, the return itself while the sending service has it open in memory, and server logs |
 | Amazon Web Services, its mail service | Sends our account mails, from Singapore: the codes (sign-in, account deletion, PIN reset, confirmation copy), notices about your account (a new device, a repeated sign-in, a PIN reset, a changed copy address), and the optional confirmation copies | The email address and what the mail says: the code, or for a notice the device, the time or the hint of the new address; for a copy, the confirmed copy address and the BIR confirmation attached as an email message; in an alert to our own staff, only ids (of an account, a confirmation or a request). Before it sends a mail, Amazon checks whether the address can receive it; if not, the mail is not sent. Amazon can archive the mails it sends for us; we have not turned that on. An address that could not be reached, or whose owner reported a mail as spam, goes on our list there, so that no more mail is sent to it, and stays on it until we remove it; an address that could not be reached is also on a list of Amazon's own for up to 14 days. When a mail is not delivered or is reported as spam, Amazon also sends us a notice about it, with the address; we do not keep these notices. Resend, which sent these mails before, keeps its log of them for its own retention period. |
@@ -480,10 +485,11 @@ no part in that.
 If you allow an AI agent to connect to your account on the account site, it can read your account's email address and
 id, the list of your devices and sign-ins, your TINs in masked form (only the last three digits and the branch code
 show), their registered names and review status, with the reason a request was sent back or rejected, the records of
-the returns you sent, and whether a return is on the filing record of your TINs, but not the full TIN, the email
-address the BIR confirms to, or the receipt. It cannot send a return, see your documents or the returns kept online,
-or read your letters. What it reads goes to the company that runs the agent, under that company's own terms. You can
-end the connection on the account site.
+the returns you sent, and what the filing record says of a return of a TIN on your account or shared with it: how its
+send stands, whether it was an amended return, when it was filed, and whether you, the owner of the TIN or another
+account filed it, but not the full TIN, the email address the BIR confirms to, or the receipt. It cannot send a
+return, see your documents or the returns kept online, or read your letters. What it reads goes to the company that
+runs the agent, under that company's own terms. You can end the connection on the account site.
 
 The BIR receives the return you send, its file name (with the TIN and the confirmation email address), the short
 request before it that section 3 describes, and your IP address. When our staff check a personal TIN on the BIR's
@@ -542,8 +548,8 @@ If a stored document cannot be deleted at that moment, our server tries again ev
   hint of it;
 - if another account sends or sent copies of its BIR confirmations to your address: your address, encrypted, in that
   setting and with each confirmation that was copied, until that confirmation is deleted;
-- if you shared a TIN, the other account's own entry for it, with the TIN and the registered name, and its records of
-  the returns it sent for it;
+- if you shared a TIN, the other account's own entry for it, with the TIN and the registered name, its records of the
+  returns it sent for it, and the returns for it that the other account keeps online;
 - the BIR's confirmations of returns you sent for a TIN that another account shared with you, which belong to that
   account;
 - that account's filing record of those returns, which then no longer says which account sent them;

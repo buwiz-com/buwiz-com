@@ -1287,6 +1287,38 @@ pub async fn set_returns_view(
     Ok(true)
 }
 
+/// The owner stopped keeping returns online: every live share of the
+/// account's TINs shows none from now on, also after a new start.
+pub async fn show_no_returns(tx: &mut sqlx::PgConnection, account_id: Uuid) -> sqlx::Result<()> {
+    let hidden: Vec<(Uuid, Uuid, Uuid, Uuid)> = sqlx::query_as(
+        "UPDATE claim_grants g SET returns_view = 'none', returns_forms = '{}'
+         FROM tin_claims oc, tin_claims gc
+         WHERE oc.id = g.owner_claim_id AND oc.account_id = $1 AND gc.id = g.grantee_claim_id
+           AND g.revoked_at IS NULL AND g.left_at IS NULL AND g.returns_view <> 'none'
+         RETURNING g.id, oc.id, gc.id, gc.account_id",
+    )
+    .bind(account_id)
+    .fetch_all(&mut *tx)
+    .await?;
+    for (grant_id, owner_claim_id, grantee_claim_id, grantee_account_id) in hidden {
+        audit(
+            &mut *tx,
+            "returns_view",
+            Audit {
+                owner_account_id: Some(account_id),
+                grantee_account_id: Some(grantee_account_id),
+                owner_claim_id: Some(owner_claim_id),
+                grantee_claim_id: Some(grantee_claim_id),
+                grant_id: Some(grant_id),
+                detail: "none".to_owned(),
+                ..Audit::default()
+            },
+        )
+        .await?;
+    }
+    Ok(())
+}
+
 /// `DELETE /api/tax-profiles/{id}/grants/{grant_id}`: the owner revokes a
 /// live grant of its own row. `204`.
 pub async fn revoke_grant(

@@ -745,6 +745,7 @@ pub async fn confirm(
     .bind(claim_id)
     .fetch_all(&mut *tx)
     .await?;
+    crate::account::person::purge(&mut *tx, claim_id).await?;
     let masked = Tin::parse_any(&root, &branch).map_err(|_| anyhow::anyhow!("stored TIN"))?.masked();
     let mut lines = vec![("auto_confirmed", own.as_deref())];
     if let Some(reason) = resumed.as_deref() {

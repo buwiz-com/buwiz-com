@@ -26,6 +26,7 @@ pub mod ses;
 pub mod sharing;
 pub mod staff;
 pub mod tin;
+pub mod tin_check;
 pub mod tin_claims_api;
 pub mod verify;
 pub mod web;

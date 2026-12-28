@@ -816,7 +816,13 @@ after `public` is switched on, a change shows on `/bir-status` at the next
 mark.
 
 **Cloudflare.** The per-address limits count `CF-Connecting-IP`, an IPv6
-address by its /64. Keep the zone's Pseudo IPv4 setting at "Off" (or "Add
+address by its /64, and the approval of the TIN check helper's code compares
+it ([accounts.md](accounts.md#the-tin-check-helper)). Cloudflare sets the
+header on every request, over whatever the caller sent, so it is true only
+for requests that come through the tunnel. That is the one way in: the
+Gatekeeper listens on 127.0.0.1:8080 and nothing on the instance listens
+publicly ([top of this page](#deploy)). Keep it so: a server that can be
+reached around Cloudflare would believe any address a caller names. Keep the zone's Pseudo IPv4 setting at "Off" (or "Add
 header"): with "Overwrite headers", IPv6 visitors arrive as made-up IPv4
 addresses, one per IPv6 address, so a household's /64 would no longer
 count once, and every network key of the uptime record would be wrong.
@@ -2120,8 +2126,11 @@ widens the check of `tin_claims.fix_reasons` by `person_details_missing`
 transaction under the 10-second lock timeout. The release before keeps
 working beside it, and does not start again on a database at 34.
 
-**Before you deploy.** The privacy policy that names these details is live,
-or goes live with this release.
+**Before you deploy.** The boxes ask for gender and birth date from the
+minute they show, so this release never goes live without two others in the
+same deploy: the privacy policy that names these details (`/privacy`,
+`/delete-account`), and the staff claim page that shows them. Set the date of
+both pages, and of the sitemap, to that day.
 
 **Rolling back.** The down file refuses, changing nothing, while a claim's
 details are kept or a claim was sent back for them. Read-only, the count:
@@ -2133,6 +2142,27 @@ If it is not 0, stop: do not delete or change those rows. Keep this release
 and bring the fix in a new one. If it is 0, stop the service, run the down
 file as for [migration 33](#migration-33-mail-boxes) (the version must then
 be 33) and put the previous binaries back.
+
+## Migration 35 (the TIN check helper)
+
+The release with the staff's TIN check helper
+([accounts.md](accounts.md#the-tin-check-helper)) runs migration 35 when it
+starts. It widens the check of `claim_audit.action` by `tin_check_read`,
+`bir_matched` and `bir_differs`
+(added `NOT VALID`, validated, then the old one dropped), in one
+transaction under the 10-second lock timeout. The release before keeps
+working beside it, and does not start again on a database at 35.
+
+**Rolling back.** The down file refuses, changing nothing, once a claim was
+given to the helper or checked with the BIR. Read-only, the count:
+```sql
+SELECT count(*) FROM claim_audit
+WHERE action IN ('tin_check_read', 'bir_matched', 'bir_differs');   -- 0
+```
+If it is not 0, stop: those lines are the record of who read or checked a claim. Keep
+this release and bring the fix in a new one. If it is 0, stop the service,
+run the down file as for [migration 33](#migration-33-mail-boxes) (the
+version must then be 34) and put the previous binaries back.
 
 ## Cloudflare rules for sign-in
 

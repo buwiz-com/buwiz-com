@@ -2555,6 +2555,7 @@ fn audit_text(line: &AuditRow, account_id: Uuid) -> String {
         "auto_confirmed" => format!("confirmed the automatic activation of {tin}"),
         "paused" => format!("paused {tin}"),
         "resumed" => format!("resumed {tin}"),
+        "tin_check_read" => format!("read the claim on {tin} with the TIN check helper"),
         _ => format!("removed the {file} from {tin}"),
     };
     // Staff acting on their own TIN act as staff, not as its owner: these
@@ -2568,10 +2569,11 @@ fn audit_text(line: &AuditRow, account_id: Uuid) -> String {
         "paused" => Some(format!("paused their own TIN {tin}")),
         "resumed" => Some(format!("resumed their own TIN {tin}")),
         "revoked" => Some(format!("revoked their own ownership of {tin}")),
+        "tin_check_read" => Some(format!("read their own claim on {tin} with the TIN check helper")),
         "auto_confirmed" => Some(format!("confirmed the automatic activation of their own TIN {tin}")),
         _ => None,
     }
-    .filter(|_| line.source == "web" && line.actor_id == account_id);
+    .filter(|_| (line.source == "web" || line.action == "tin_check_read") && line.actor_id == account_id);
     let (who, what) = match own {
         Some(own) => (format!("Staff {}", line.actor_email), own),
         None => (actor_text(line.actor_id, &line.actor_email, &line.source, Some(account_id)), what),

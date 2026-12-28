@@ -503,6 +503,56 @@ An Admin can also:
   paused TIN. A "Paused before" card shows every pause of the TIN, on any
   account, to whoever reviews it next.
 
+### The TIN check helper
+
+A small program on a staff member's own computer that helps them check a
+waiting TIN with the BIR (`src/account/tin_check.rs`). It reads and never
+decides: approving, rejecting and sending back stay on the claim's page.
+
+**Signing in.** The device flow of [App sign-in](#app-sign-in) with the
+client `buwiz-tin-check`. Its code is approved on a page of its own,
+`/device/tin-check`, by Support or an Admin; `/device` does not take it, and
+that page takes no app's code. The token has the scope `tin_check`, lasts 15
+minutes and comes without a refresh token. A new sign-in by the same person
+ends the last one.
+
+A code is approved only from the connection the helper itself asks from: the
+same IPv4 address, or the same IPv6 /64. Otherwise the page says to start the
+helper on this computer, and the code stays unapproved, so a code sent by
+somebody else lets nobody in. A computer may use IPv4 for one call and IPv6
+for the next, so the helper asks `/auth/device/poll` over both in turn while
+it waits; each place it asks from counts. The places are kept in memory only,
+as hashes, until the code expires; after a restart the helper starts again.
+
+One network (an IPv4 /24 or IPv6 /48) is given 20 codes an hour (`429
+too_many_requests`); what other networks ask for does not count.
+
+**Reading.** `GET /api/staff/claims/waiting` is all the token opens (and
+signing out). One claim a call, the oldest first, in the queue's order;
+`?after=<claim id>` gives the one after that claim:
+```json
+{"waiting": 2,
+ "claim": {"id": "…", "kind": "personal", "tin": "123-456-789-00000",
+   "registered_name": "SANTOS, ANA MARIE", "waiting_since": 1798300800,
+   "test_account": false,
+   "person": {"first_name": "Ana Marie", "middle_name": "Reyes",
+     "no_middle_name": false, "last_name": "Santos", "name_suffix": "none",
+     "gender": "female", "birth_date": "1990-01-15"},
+   "read": {"document": "tin_id", "tin": "123-456-789",
+     "name": "SANTOS ANA MARIE", "birth_date": null},
+   "page": "https://account.buwiz.com/staff/claims/…"}}
+```
+- `claim` is `null` when none is left. `waiting` counts every waiting claim.
+- `404 claim_not_found` when `after` names no claim (it was deleted
+  meanwhile): ask again without it.
+- `person` is what the claimant typed ([Personal details](#personal-details)),
+  `null` for a business and for a claim without them. `read` is what our
+  server read from the TIN ID or form 2303, `null` when nothing was read.
+- No paper is in the answer: `page` is where staff look at them.
+- `403 not_staff` once the person who approved it no longer reviews claims,
+  asked at every read. Every claim given out leaves the line
+  `tin_check_read` in the claim's history, with that person.
+
 ### Automatic activation (`AUTO_VERIFY`)
 
 **Off unless `AUTO_VERIFY=on`** (`src/account/verify.rs`). While off, no
@@ -630,6 +680,7 @@ The clients and their scopes are in `CLIENTS` in `src/account/oauth.rs`:
 | `buwiz-desktop` | `app` |
 | `buwiz-ebirforms` | `app` |
 | `buwiz-books` | `books` |
+| `buwiz-tin-check` | `tin_check` (staff only, [the TIN check helper](#the-tin-check-helper)) |
 
 ## In-app sign-in
 

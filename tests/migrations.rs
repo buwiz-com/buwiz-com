@@ -3509,3 +3509,47 @@ async fn migration_34_up_and_down(db: PgPool) {
     MIGRATOR.run(&db).await.unwrap();
     assert_eq!(versions(&db).await, embedded());
 }
+
+/// Migration 35 (the TIN check helper): the claim history takes its line and
+/// still no unknown one. The down file refuses while there is such a line;
+/// without one it restores migration 34's schema exactly.
+#[sqlx::test(migrations = false)]
+async fn migration_35_up_and_down(db: PgPool) {
+    let release_before = || Migrator {
+        migrations: Cow::Owned(MIGRATOR.iter().filter(|migration| migration.version <= 34).cloned().collect()),
+        ..Migrator::DEFAULT
+    };
+    let down = include_str!("../migrations/0035_tin_check.down.sql");
+    let line = |action: &str| {
+        format!(
+            "INSERT INTO claim_audit (claim_id, account_id, tin_masked, action, claim_status, actor_id, actor_email, source)
+             VALUES (gen_random_uuid(), gen_random_uuid(), '***-***-789-00000', '{action}', 'pending',
+                     gen_random_uuid(), 'staff@example.test', 'app')"
+        )
+    };
+    release_before().run(&db).await.unwrap();
+    let schema_before = schema(&db).await;
+    MIGRATOR.run(&db).await.unwrap();
+    MIGRATOR.undo(&db, 35).await.unwrap();
+    fails_with(&db, &line("other"), "claim_audit_action_check").await;
+    exec(&db, &line("file_added")).await;
+    for action in ["tin_check_read", "bir_matched", "bir_differs"] {
+        exec(&db, "DELETE FROM claim_audit WHERE action <> 'file_added'").await;
+        exec(&db, &line(action)).await;
+        let mut tx = db.begin().await.unwrap();
+        let refused = sqlx::raw_sql(down).execute(&mut *tx).await.unwrap_err();
+        assert!(refused.to_string().contains("refusing to roll back"), "{action}: {refused}");
+        tx.rollback().await.unwrap();
+    }
+
+    exec(&db, "DELETE FROM claim_audit WHERE action <> 'file_added'").await;
+
+    let mut tx = db.begin().await.unwrap();
+    sqlx::raw_sql(down).execute(&mut *tx).await.unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(versions(&db).await, embedded_through(34));
+    assert_eq!(schema(&db).await, schema_before, "the schema before 35 is restored exactly");
+    release_before().run(&db).await.unwrap();
+    MIGRATOR.run(&db).await.unwrap();
+    assert_eq!(versions(&db).await, embedded());
+}

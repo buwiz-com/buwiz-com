@@ -106,9 +106,18 @@ says where the caller's **own** row for that TIN stands; another account's
 row is never looked at, so "someone else owns it", "never added" and "it
 ended" all read `tin_not_active`, word for word alike. These codes are a
 closed set: a code an app does not know (such as the `503` holds of
-[bir-uptime.md](bir-uptime.md#10-codes)) is not a TIN refusal, and every
-app that can send treats it as a plain failed try (not sent), never as
-`tin_not_active`.
+[bir-uptime.md](bir-uptime.md#10-codes)) is not a TIN refusal and is never
+read as `tin_not_active`. Nothing was sent, and what an app does next goes
+by the status:
+
+- from app 1.0.4, a `4xx` with an unknown code puts the return back to a
+  draft with the `message` shown, and is not tried again (`401`, `408`, `425`
+  and `429` are tried again);
+- a `5xx`, a `503` hold among them, is a failed try, and is tried again;
+- older apps try both again.
+
+So a new `4xx` code needs a `message` a person can act on, and a refusal
+that passes by itself is a `5xx`, `425` or `429`.
 
 | `code` | When | `message` |
 |---|---|---|
@@ -596,7 +605,10 @@ quotas (30 tickets an
 hour per account and per device, 50 a day per TIN: `429 quota_exceeded`),
 and idempotency:
 
-- the same key for a different return: `409 idempotency_mismatch`;
+- the same key for a different return (another TIN, form, period, email or
+  content): `409 idempotency_mismatch`. A TIN removed and added again is the
+  same TIN: the lines below apply, and an unused ticket from before stops
+  working;
 - the same key while its ticket is live and unused: the same ticket again;
 - the same key after a send that may have reached BIR (`sending`, `sent`,
   `dry_run`, `unknown`): `409 already_submitted`;

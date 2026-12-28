@@ -208,6 +208,28 @@ async fn staff_can_ask_an_apps_claim_for_the_details(db: PgPool) {
     assert_eq!(person(&site, &token, claim).await["last_name"], "Santos-Cruz");
 }
 
+/// "Personal details missing" is a reason for a personal TIN only.
+#[sqlx::test(migrations = "./migrations")]
+async fn staff_ask_only_a_personal_claim_for_the_details(db: PgPool) {
+    const REASON: &str = "value=\"person_details_missing\"";
+    let site = Site::new(db);
+    let (ana, _) = site.person("ana@example.test").await;
+    let (_, staff) = site.person(STAFF).await;
+    let claim = add_claim(&site.db, ana, "223456789", "pending").await;
+    let page = format!("/staff/claims/{claim}");
+    let decide = format!("{page}/decision");
+    let shown = text(site.get(&page, &staff).await).await;
+    assert!(shown.contains("value=\"authority_missing\"") && !shown.contains(REASON), "{shown}");
+    let refused = site.post(&decide, &staff, "decision=fix&reasons=person_details_missing").await;
+    assert!(location(&refused).ends_with("notice=person_not_asked"), "{}", location(&refused));
+    assert_eq!(site.claim_status(claim).await, "pending");
+
+    sqlx::query("UPDATE tin_claims SET kind = 'personal' WHERE id = $1").bind(claim).execute(&site.db).await.unwrap();
+    assert!(text(site.get(&page, &staff).await).await.contains(REASON));
+    site.post(&decide, &staff, "decision=fix&reasons=person_details_missing").await;
+    assert_eq!(site.claim_status(claim).await, "needs_fix");
+}
+
 /// `person` on adding a TIN: kept for a personal one, refused for a
 /// business one or when a part is wrong, and a draft goes after 30 days.
 #[sqlx::test(migrations = "./migrations")]

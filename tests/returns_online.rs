@@ -397,6 +397,166 @@ async fn returns_wait_30_days_for_a_removed_tin_and_go_with_the_account(db: PgPo
     assert_eq!(rows().await, 0);
 }
 
+/// Ben's own row of ana's TIN and the live share to file that joins them.
+async fn shared(site: &Site, owner_claim: Uuid) -> (Uuid, Uuid, Uuid, String) {
+    let (ben, _) = site.person("ben@example.test").await;
+    let row = add_claim(&site.db, ben, ROOT, "unverified").await;
+    let grant: Uuid = sqlx::query_scalar(
+        "INSERT INTO claim_grants (owner_claim_id, grantee_claim_id, role) VALUES ($1, $2, 'file') RETURNING id",
+    )
+    .bind(owner_claim)
+    .bind(row)
+    .fetch_one(&site.db)
+    .await
+    .unwrap();
+    (ben, row, grant, app_token(&site.db, ben).await)
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_firm_views_what_the_owner_chose_and_changes_nothing(db: PgPool) {
+    let site = site(&db, ReturnsOnline::On);
+    let (_, claim, token) = ana(&site).await;
+    let (income, vat) = (Uuid::new_v4(), Uuid::new_v4());
+    save(&site, &token, income, &a_return(claim, 0)).await;
+    let mut other = a_return(claim, 0);
+    other["form"] = json!("2550Qv2024");
+    other["period"] = json!("122026Q1");
+    save(&site, &token, vat, &other).await;
+    let (_, row, grant, firm) = shared(&site, claim).await;
+    let list = format!("/api/tax-profiles/{row}/owner-returns");
+    let choose = async |body: Value| {
+        call(&site, &token, "PUT", &format!("/api/tax-profiles/{claim}/grants/{grant}/returns"), Some(&body)).await
+    };
+    let seen = async || -> Vec<Uuid> {
+        let (status, page) = call(&site, &firm, "GET", &list, None).await;
+        assert_eq!(status, 200, "{page}");
+        page["returns"].as_array().unwrap().iter().map(|saved| saved["id"].as_str().unwrap().parse().unwrap()).collect()
+    };
+    assert_eq!(call(&site, &firm, "GET", &list, None).await.0, 404, "a share alone shows nothing");
+
+    let (status, body) = choose(json!({ "view": "forms", "forms": ["1701Q"] })).await;
+    assert_eq!((status, &body["grant"]["returns"]), (200, &json!({ "view": "forms", "forms": ["1701Q"] })), "{body}");
+    assert_eq!(seen().await, [income]);
+    let (_, whole) = call(&site, &firm, "GET", &format!("{list}/{income}"), None).await;
+    assert_eq!(
+        (&whole["return"]["tax_profile_id"], &whole["return"]["content"]["form"]["name"]),
+        (&json!(row), &json!("ANA SAMPLE"))
+    );
+    assert_eq!(call(&site, &firm, "GET", &format!("{list}/{vat}"), None).await.0, 404, "as if it did not exist");
+    let (_, profiles) = call(&site, &firm, "GET", "/api/tax-profiles?include=all", None).await;
+    assert_eq!(profiles["profiles"][0]["shared"]["returns"]["forms"], json!(["1701Q"]));
+
+    // View only: the firm's own calls never reach the owner's return.
+    assert_eq!(call(&site, &firm, "DELETE", &format!("/api/returns/{income}?version=1"), None).await.0, 404);
+    assert_eq!(call(&site, &firm, "GET", &format!("/api/returns/{income}"), None).await.0, 404);
+
+    assert_eq!(choose(json!({ "view": "all" })).await.0, 200);
+    assert_eq!(choose(json!({ "view": "all" })).await.0, 200, "again, which writes no second line");
+    assert_eq!(seen().await, [income, vat]);
+    assert_eq!(choose(json!({ "view": "none" })).await.1["grant"]["returns"], Value::Null);
+    assert_eq!(call(&site, &firm, "GET", &format!("{list}/{income}"), None).await.0, 404);
+    let lines: Vec<String> =
+        sqlx::query_scalar("SELECT detail FROM grant_audit WHERE action = 'returns_view' ORDER BY created_at")
+            .fetch_all(&db)
+            .await
+            .unwrap();
+    assert_eq!(lines, ["1701Q", "all", "none"]);
+
+    // The end of the share ends the view.
+    choose(json!({ "view": "all" })).await;
+    sqlx::query("UPDATE claim_grants SET revoked_at = now()").execute(&db).await.unwrap();
+    assert_eq!(call(&site, &firm, "GET", &list, None).await.0, 404);
+}
+
+/// Who stops shows returns to nobody, also after a new start.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_new_start_shows_nothing_until_the_owner_chooses_again(db: PgPool) {
+    let site = site(&db, ReturnsOnline::On);
+    let (ana, claim, token) = ana(&site).await;
+    let (_, row, grant, firm) = shared(&site, claim).await;
+    let choice = format!("/api/tax-profiles/{claim}/grants/{grant}/returns");
+    let list = format!("/api/tax-profiles/{row}/owner-returns");
+    for (method, body) in [("PUT", Some(json!({ "on": false }))), ("DELETE", None)] {
+        assert_eq!(call(&site, &token, "PUT", &choice, Some(&json!({ "view": "all" }))).await.0, 200);
+        assert_eq!(call(&site, &firm, "GET", &list, None).await.0, 200);
+        assert_eq!(call(&site, &token, method, "/api/returns", body.as_ref()).await.0, 200);
+        turn_on(&db, ana).await;
+        assert_eq!(call(&site, &firm, "GET", &list, None).await.0, 404, "{method}");
+    }
+    let lines: Vec<String> =
+        sqlx::query_scalar("SELECT detail FROM grant_audit WHERE action = 'returns_view' ORDER BY created_at")
+            .fetch_all(&db)
+            .await
+            .unwrap();
+    assert_eq!(lines, ["all", "none", "all", "none"]);
+}
+
+/// Returns of a form that the owner adds did not change.
+#[sqlx::test(migrations = "./migrations")]
+async fn the_shown_list_starts_over_when_the_owner_shows_more(db: PgPool) {
+    let site = site(&db, ReturnsOnline::On);
+    let (_, claim, token) = ana(&site).await;
+    save(&site, &token, Uuid::new_v4(), &a_return(claim, 0)).await;
+    sqlx::query("UPDATE saved_returns SET changed_at = now() - interval '1 day'").execute(&db).await.unwrap();
+    let (_, row, grant, firm) = shared(&site, claim).await;
+    let choice = format!("/api/tax-profiles/{claim}/grants/{grant}/returns");
+    call(&site, &token, "PUT", &choice, Some(&json!({ "view": "forms", "forms": ["2550Q"] }))).await;
+    let list = format!("/api/tax-profiles/{row}/owner-returns");
+    let (_, page) = call(&site, &firm, "GET", &list, None).await;
+    let since = |page: &Value| format!("{list}?since={}", page["next"].as_str().unwrap().replace('=', "%3D"));
+    let (_, page) = call(&site, &firm, "GET", &since(&page), None).await;
+    assert_eq!(page["returns"], json!([]));
+    call(&site, &token, "PUT", &choice, Some(&json!({ "view": "forms", "forms": ["2550Q", "1701Q"] }))).await;
+    let (_, page) = call(&site, &firm, "GET", &since(&page), None).await;
+    assert_eq!(page["returns"].as_array().unwrap().len(), 1);
+    assert_eq!(call(&site, &firm, "GET", &since(&page), None).await.1["returns"], json!([]));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn only_the_owner_chooses_and_only_what_there_is(db: PgPool) {
+    let site = site(&db, ReturnsOnline::On);
+    let (_, claim, token) = ana(&site).await;
+    let (ben, row, grant, firm) = shared(&site, claim).await;
+    turn_on(&db, ben).await;
+    let path = format!("/api/tax-profiles/{claim}/grants/{grant}/returns");
+    let all = json!({ "view": "all" });
+    assert_eq!(call(&site, &firm, "PUT", &path, Some(&all)).await.0, 404);
+    let own_row = format!("/api/tax-profiles/{row}/grants/{grant}/returns");
+    assert_eq!(call(&site, &firm, "PUT", &own_row, Some(&all)).await.0, 404);
+    for (code, body) in [
+        ("bad_view", json!({ "view": "some" })),
+        ("bad_view", json!({ "view": "forms" })),
+        ("bad_view", json!({ "view": "all", "forms": ["1701Q"] })),
+        ("bad_form", json!({ "view": "forms", "forms": ["1701Qv2018"] })),
+        ("bad_request", json!({ "forms": ["1701Q"] })),
+    ] {
+        let (status, answer) = call(&site, &token, "PUT", &path, Some(&body)).await;
+        assert_eq!((status, answer["error"]["code"].as_str()), (400, Some(code)), "{body}");
+    }
+
+    // While returns are off nothing is given, and what was given can go.
+    let off = self::site(&db, ReturnsOnline::Off);
+    assert_eq!(call(&off, &token, "PUT", &path, Some(&all)).await.0, 403);
+    assert_eq!(call(&off, &token, "PUT", &path, Some(&json!({ "view": "none" }))).await.0, 200);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn my_tins_shows_who_views_returns_and_stops_it(db: PgPool) {
+    let site = site(&db, ReturnsOnline::On);
+    let (ana, claim, token) = ana(&site).await;
+    let (_, _, grant, _) = shared(&site, claim).await;
+    let cookie = site.person_session(ana).await;
+    let page = async || text(site.get("/tins", &cookie).await).await;
+    assert!(!page().await.contains("Stop showing returns"));
+    let path = format!("/api/tax-profiles/{claim}/grants/{grant}/returns");
+    call(&site, &token, "PUT", &path, Some(&json!({ "view": "forms", "forms": ["2550Q", "1701Q"] }))).await;
+    let shown = page().await;
+    assert!(shown.contains("Can view your returns: 1701Q, 2550Q") && shown.contains("Stop showing returns"));
+    let answer = site.post(&format!("/tins/claims/{claim}/grants/{grant}/returns/stop"), &cookie, "").await;
+    assert!(location(&answer).contains("share_returns_off"));
+    assert!(!page().await.contains("Stop showing returns"));
+}
+
 /// Saves and deletes take turns, so nothing deleted is stored again,
 /// whichever comes first.
 #[sqlx::test(migrations = "./migrations")]
@@ -607,4 +767,81 @@ async fn no_agent_and_no_practice_account_keeps_returns(db: PgPool) {
     make_practice(&db, ana).await;
     let test = self::site(&db, ReturnsOnline::Test);
     assert_eq!(call(&test, &token, "GET", "/api/returns", None).await.1["error"]["code"], "returns_off");
+}
+
+/// What ends or narrows a view: the switch for either account, the owner's
+/// or the reader's row or account, and leaving. An agent never reads one.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_view_ends_with_whatever_it_stands_on(db: PgPool) {
+    let site = site(&db, ReturnsOnline::On);
+    let (ana, claim, token) = ana(&site).await;
+    let id = Uuid::new_v4();
+    save(&site, &token, id, &a_return(claim, 0)).await;
+    let (ben, row, grant, firm) = shared(&site, claim).await;
+    let choice = format!("/api/tax-profiles/{claim}/grants/{grant}/returns");
+    let all = json!({ "view": "all" });
+    let agents = common::token(&db, ana, "an-agent", "mcp").await;
+    assert_eq!(call(&site, &agents, "PUT", &choice, Some(&all)).await.0, 403);
+    assert_eq!(call(&site, &token, "PUT", &choice, Some(&all)).await.0, 200);
+
+    let list = format!("/api/tax-profiles/{row}/owner-returns");
+    let paths = [list.clone(), format!("{list}/{id}")];
+    let answers = async |site: &Site, token: &str, wanted: u16, why: &str| {
+        for path in &paths {
+            assert_eq!(call(site, token, "GET", path, None).await.0, wanted, "{why}: {path}");
+        }
+    };
+    let run = async |sql: &str, id: Uuid| {
+        sqlx::query(sql).bind(id).execute(&db).await.unwrap();
+    };
+    answers(&site, &firm, 200, "shown").await;
+    answers(&site, &common::token(&db, ben, "an-agent", "mcp").await, 403, "an agent").await;
+    answers(&self::site(&db, ReturnsOnline::Off), &firm, 403, "off").await;
+
+    let test = self::site(&db, ReturnsOnline::Test);
+    answers(&test, &firm, 403, "no test account").await;
+    run("UPDATE accounts SET test_account = true WHERE id = $1", ben).await;
+    answers(&test, &firm, 404, "the owner is no test account").await;
+    run("UPDATE accounts SET test_account = true WHERE id = $1", ana).await;
+    answers(&test, &firm, 200, "both are").await;
+
+    for (ending, undoing, id) in [
+        (
+            "UPDATE accounts SET returns_online = false WHERE id = $1",
+            "UPDATE accounts SET returns_online = true WHERE id = $1",
+            ana,
+        ),
+        (
+            "UPDATE accounts SET banned_at = now(), banned_by = id, ban_reason = 'spam' WHERE id = $1",
+            "UPDATE accounts SET banned_at = NULL, banned_by = NULL, ban_reason = NULL WHERE id = $1",
+            ana,
+        ),
+        (
+            "UPDATE tin_claims SET status = 'pending' WHERE id = $1",
+            "UPDATE tin_claims SET status = 'approved' WHERE id = $1",
+            claim,
+        ),
+        (
+            "UPDATE tin_claims SET status = 'removed', removed_at = now(), verified_by = 'staff' WHERE id = $1",
+            "UPDATE tin_claims SET status = 'unverified', removed_at = NULL, verified_by = NULL WHERE id = $1",
+            row,
+        ),
+        (
+            "UPDATE claim_grants SET left_at = now() WHERE id = $1",
+            "UPDATE claim_grants SET left_at = NULL WHERE id = $1",
+            grant,
+        ),
+    ] {
+        run(ending, id).await;
+        answers(&site, &firm, 404, ending).await;
+        run(undoing, id).await;
+        answers(&site, &firm, 200, undoing).await;
+    }
+
+    run("UPDATE accounts SET returns_online = false WHERE id = $1", ana).await;
+    assert_eq!(call(&site, &token, "PUT", &choice, Some(&all)).await.1["error"]["code"], "returns_not_on");
+    turn_on(&db, ana).await;
+    make_practice(&db, ana).await;
+    assert_eq!(call(&site, &token, "PUT", &choice, Some(&all)).await.0, 403, "a practice account shows nothing");
+    assert_eq!(call(&site, &token, "PUT", &choice, Some(&json!({ "view": "none" }))).await.0, 200, "but takes it back");
 }

@@ -137,6 +137,7 @@ notices! {
     ShareRoleChanged = "share_role_changed" => info "Access changed.",
     ShareMailOn = "share_mail_on" => info "They can read the mail of this TIN now.",
     ShareMailOff = "share_mail_off" => info "They can no longer read the mail of this TIN.",
+    ShareReturnsOff = "share_returns_off" => info "They can no longer view your returns of this TIN.",
     ShareGone = "share_gone" => error "That request or access is no longer open.",
     ShareTooMany = "share_too_many" => error "This TIN is shared with too many accounts already.",
     TestUnmarked = "test_unmarked" => info "No longer marked as a test account.",

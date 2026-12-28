@@ -7,7 +7,8 @@
 //! read; a save on an older one is refused with the newer one beside it.
 //! `RETURNS_ONLINE` says who may use it ([`ReturnsOnline`]). A return belongs
 //! to the account that saved it: an account a TIN is shared with keeps its
-//! own, and neither reads the other's.
+//! own. It views the owner's only as far as the owner chose on the share
+//! (`claim_grants.returns_view`), and never changes them.
 
 use std::time::Duration;
 
@@ -23,6 +24,7 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::account::oauth::Bearer;
+use crate::account::sharing;
 use crate::base::config::{Config, ReturnsOnline};
 use crate::base::crypto;
 use crate::base::error::ApiError;
@@ -129,21 +131,29 @@ pub(super) fn body_of(body: Result<Bytes, BytesRejection>) -> Result<Bytes, ApiE
     })
 }
 
-/// The app alone, and only where returns are kept online for the account.
-async fn check(state: &AppState, bearer: &Bearer) -> Result<(), ApiError> {
-    bearer.require_app()?;
-    let on = match state.config.returns_online {
-        ReturnsOnline::Off => false,
+/// Whether returns are kept online for the account (`RETURNS_ONLINE`).
+pub async fn kept_for(state: &AppState, account_id: Uuid) -> sqlx::Result<bool> {
+    match state.config.returns_online {
+        ReturnsOnline::Off => Ok(false),
         ReturnsOnline::Test => {
             // Not a practice account, whose code store reviewers use.
             sqlx::query_scalar("SELECT test_account AND fixed_code_hash IS NULL FROM accounts WHERE id = $1")
-                .bind(bearer.account.id)
+                .bind(account_id)
                 .fetch_one(&state.db)
-                .await?
+                .await
         }
-        ReturnsOnline::On => true,
-    };
-    if on { Ok(()) } else { Err(ApiError::forbidden("returns_off", "Returns are not kept online for this account.")) }
+        ReturnsOnline::On => Ok(true),
+    }
+}
+
+/// The app alone, and only where returns are kept online for the account.
+async fn check(state: &AppState, bearer: &Bearer) -> Result<(), ApiError> {
+    bearer.require_app()?;
+    if kept_for(state, bearer.account.id).await? {
+        Ok(())
+    } else {
+        Err(ApiError::forbidden("returns_off", "Returns are not kept online for this account."))
+    }
 }
 
 async fn check_read(state: &AppState, bearer: &Bearer) -> Result<(), ApiError> {
@@ -189,7 +199,7 @@ async fn turn(db: &PgPool, account_id: Uuid) -> Result<sqlx::Transaction<'static
 
 /// Whether the person keeps returns online now: what they chose, and before
 /// that `RETURNS_ONLINE_START`.
-async fn turned_on(db: impl sqlx::PgExecutor<'_>, config: &Config, account_id: Uuid) -> sqlx::Result<bool> {
+pub async fn turned_on(db: impl sqlx::PgExecutor<'_>, config: &Config, account_id: Uuid) -> sqlx::Result<bool> {
     sqlx::query_scalar("SELECT coalesce(returns_online, $2) FROM accounts WHERE id = $1")
         .bind(account_id)
         .bind(config.returns_online_start)
@@ -204,7 +214,8 @@ pub struct Choice {
 }
 
 /// `PUT /api/returns`: the person starts keeping returns online, or stops
-/// and leaves what is stored. No device saves one before this said so.
+/// and leaves what is stored. No device saves one before this said so. Who
+/// stops shows them to nobody either, and chooses again after a new start.
 pub async fn choose(State(state): State<AppState>, bearer: Bearer, body: Bytes) -> Result<Response, ApiError> {
     let asked: Choice = serde_json::from_slice(&body)
         .map_err(|_| ApiError::bad_request("bad_request", "Send a JSON object with on, true or false."))?;
@@ -220,6 +231,9 @@ pub async fn choose(State(state): State<AppState>, bearer: Bearer, body: Bytes) 
         .bind(asked.on)
         .execute(&mut *tx)
         .await?;
+    if !asked.on {
+        sharing::show_no_returns(&mut tx, bearer.account.id).await?;
+    }
     tx.commit().await?;
     Ok(no_store_json(json!({ "on": asked.on })))
 }
@@ -323,6 +337,24 @@ pub struct Since {
     since: Option<String>,
 }
 
+/// Where the reader was, and what decided which returns it could see then.
+fn parse_since(query: &Since) -> Result<(Option<cursor::Cursor>, &str), ApiError> {
+    let Some(raw) = &query.since else { return Ok((None, "")) };
+    let (place, seen) = cursor::decode_with(raw)
+        .ok_or(ApiError::bad_request("bad_request", "This page marker is not one Buwiz gave."))?;
+    Ok((Some(place), seen))
+}
+
+/// A page of the rows read, one more than fits when there is more.
+fn page(mut saved: Vec<Saved>, since: Option<cursor::Cursor>, sight: &str) -> Value {
+    let more = saved.len() as i64 > PAGE;
+    saved.truncate(PAGE as usize);
+    let last = saved.last().map(|saved| (saved.changed_at, saved.id));
+    let next = cursor::encode_with(cursor::next(last, since, more, OffsetDateTime::now_utc()), sight);
+    let returns: Vec<Value> = saved.iter().map(Saved::json).collect();
+    json!({ "returns": returns, "next": next, "more": more })
+}
+
 /// The live TINs of the account, as a short text that changes with them: the
 /// returns of a TIN that is added again come back unchanged
 /// ([`cursor::encode_with`]).
@@ -345,17 +377,10 @@ pub async fn list(
     bearer: Bearer,
 ) -> Result<Response, ApiError> {
     check_read(&state, &bearer).await?;
-    let (place, seen) = match &query.since {
-        None => (None, ""),
-        Some(raw) => {
-            let (place, seen) = cursor::decode_with(raw)
-                .ok_or(ApiError::bad_request("bad_request", "This page marker is not one Buwiz gave."))?;
-            (Some(place), seen)
-        }
-    };
+    let (place, seen) = parse_since(&query)?;
     let sight = sight(&state.db, bearer.account.id).await?;
     let since = place.filter(|_| seen == sight);
-    let mut saved: Vec<Saved> = sqlx::query_as(&format!(
+    let saved: Vec<Saved> = sqlx::query_as(&format!(
         "{} AND ($2::timestamptz IS NULL OR (s.changed_at, s.id) > ($2, $3))
          ORDER BY s.changed_at, s.id LIMIT $4",
         saved_sql("")
@@ -366,19 +391,106 @@ pub async fn list(
     .bind(PAGE + 1)
     .fetch_all(&state.db)
     .await?;
-    let more = saved.len() as i64 > PAGE;
-    saved.truncate(PAGE as usize);
-    let last = saved.last().map(|saved| (saved.changed_at, saved.id));
-    let next = cursor::encode_with(cursor::next(last, since, more, OffsetDateTime::now_utc()), &sight);
-    let returns: Vec<Value> = saved.iter().map(Saved::json).collect();
-    let on = turned_on(&state.db, &state.config, bearer.account.id).await?;
-    Ok(no_store_json(json!({ "returns": returns, "next": next, "more": more, "on": on })))
+    let mut answer = page(saved, since, &sight);
+    answer["on"] = json!(turned_on(&state.db, &state.config, bearer.account.id).await?);
+    Ok(no_store_json(answer))
 }
 
 /// `GET /api/returns/{id}`: one return with its content.
 pub async fn show(State(state): State<AppState>, Path(id): Path<Uuid>, bearer: Bearer) -> Result<Response, ApiError> {
     check_read(&state, &bearer).await?;
     let found = open(&state.db, &state.config, bearer.account.id, id).await?.ok_or_else(ApiError::not_found)?;
+    Ok(no_store_json(json!({ "return": found })))
+}
+
+/// What the owner of the TIN of the reader's own row lets the reader view,
+/// while the share lives: the owner's account and the forms, none for all.
+/// The same `404` for a row that is not the reader's, one that is not
+/// shared, and one whose owner shows no returns or keeps none online.
+async fn shown_to(state: &AppState, reader: Uuid, profile_id: Uuid) -> Result<(Uuid, Option<Vec<String>>), ApiError> {
+    let shown: Option<(Uuid, String, Vec<String>)> = sqlx::query_as(&format!(
+        "SELECT oc.account_id, g.returns_view, g.returns_forms
+         FROM claim_grants g
+         JOIN tin_claims gc ON gc.id = g.grantee_claim_id AND gc.account_id = $1 AND gc.{live}
+         JOIN tin_claims oc ON oc.id = g.owner_claim_id AND oc.status = 'approved'
+         JOIN accounts oa ON oa.id = oc.account_id AND oa.banned_at IS NULL
+         WHERE g.grantee_claim_id = $2 AND g.revoked_at IS NULL AND g.left_at IS NULL AND g.returns_view <> 'none'
+         ORDER BY g.created_at DESC LIMIT 1",
+        live = gate::LIVE_SQL
+    ))
+    .bind(reader)
+    .bind(profile_id)
+    .fetch_optional(&state.db)
+    .await?;
+    let (owner, view, forms) = shown.ok_or_else(ApiError::not_found)?;
+    if !kept_for(state, owner).await? || !turned_on(&state.db, &state.config, owner).await? {
+        return Err(ApiError::not_found());
+    }
+    Ok((owner, (view == "forms").then_some(forms)))
+}
+
+/// The owner's returns `$1` of the TIN of the reader's row `$2`, of the
+/// forms `$3` or all: added to [`saved_sql`].
+const SHOWN: &str = "AND EXISTS (SELECT 1 FROM tin_claims rc WHERE rc.id = $2 AND rc.tin_root = s.tin_root
+                                   AND rc.branch_code = s.branch_code)
+         AND ($3::text[] IS NULL OR s.form_family = ANY($3))";
+
+/// `GET /api/tax-profiles/{id}/owner-returns`: the owner's returns that the
+/// reader may view, on the reader's own row, as [`list`] lists one's own.
+pub async fn list_shown(
+    State(state): State<AppState>,
+    Path(profile_id): Path<Uuid>,
+    Query(query): Query<Since>,
+    bearer: Bearer,
+) -> Result<Response, ApiError> {
+    check_read(&state, &bearer).await?;
+    let (place, seen) = parse_since(&query)?;
+    let (owner, forms) = shown_to(&state, bearer.account.id, profile_id).await?;
+    // Returns of a form that the owner adds come into sight unchanged.
+    let sight = crypto::hex(&crypto::sha256(format!("{owner} {forms:?}").as_bytes())[..6]);
+    let since = place.filter(|_| seen == sight);
+    let saved: Vec<Saved> = sqlx::query_as(&format!(
+        "{} {SHOWN} AND ($4::timestamptz IS NULL OR (s.changed_at, s.id) > ($4, $5))
+         ORDER BY s.changed_at, s.id LIMIT $6",
+        saved_sql("")
+    ))
+    .bind(owner)
+    .bind(profile_id)
+    .bind(&forms)
+    .bind(since.map(|(at, _)| at))
+    .bind(since.map(|(_, id)| id))
+    .bind(PAGE + 1)
+    .fetch_all(&state.db)
+    .await?;
+    let saved = saved.into_iter().map(|saved| Saved { profile_id: Some(profile_id), ..saved }).collect();
+    Ok(no_store_json(page(saved, since, &sight)))
+}
+
+/// `GET /api/tax-profiles/{id}/owner-returns/{return_id}`: one of them with
+/// its content. There is no way to change or delete it.
+pub async fn show_shown(
+    State(state): State<AppState>,
+    Path((profile_id, id)): Path<(Uuid, Uuid)>,
+    bearer: Bearer,
+) -> Result<Response, ApiError> {
+    check_read(&state, &bearer).await?;
+    let (owner, forms) = shown_to(&state, bearer.account.id, profile_id).await?;
+    let shown: bool = sqlx::query_scalar(&format!(
+        "SELECT EXISTS (SELECT 1 FROM saved_returns s WHERE s.account_id = $1 AND s.id = $4 {SHOWN})"
+    ))
+    .bind(owner)
+    .bind(profile_id)
+    .bind(&forms)
+    .bind(id)
+    .fetch_one(&state.db)
+    .await?;
+    if !shown {
+        return Err(ApiError::not_found());
+    }
+    let mut found = open(&state.db, &state.config, owner, id).await?.ok_or_else(ApiError::not_found)?;
+    if found["deleted"] == false {
+        found["tax_profile_id"] = json!(profile_id);
+    }
     Ok(no_store_json(json!({ "return": found })))
 }
 
@@ -676,6 +788,7 @@ pub async fn delete_all(State(state): State<AppState>, bearer: Bearer) -> Result
         .bind(bearer.account.id)
         .execute(&mut *tx)
         .await?;
+    sharing::show_no_returns(&mut tx, bearer.account.id).await?;
     let deleted = sqlx::query(
         "UPDATE saved_returns SET version = version + 1, size_bytes = 0, nonce = NULL, ciphertext = NULL,
              deleted_at = now(), stopped = true, written_by = $2, changed_at = clock_timestamp()

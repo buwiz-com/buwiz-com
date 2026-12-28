@@ -34,6 +34,7 @@ use crate::account::tin::{self, Tin};
 use crate::base::error::ApiError;
 use crate::base::state::AppState;
 use crate::filing::{gate, mail_box};
+use crate::sender::identity::ReturnKey;
 use crate::uptime::keys::{RateLimiter, hmac_sha256};
 
 // ---------------------------------------------------------------------
@@ -954,7 +955,7 @@ pub async fn answer(
 /// One grant as the owner's list shows it (the grantee's email is the
 /// owner's own data: they chose it or answered the ask). `can_read_mail`
 /// is there only while the owner has Mail (`mail_on`), and never on a test
-/// TIN.
+/// TIN. `returns` is there while the account may view returns kept online.
 async fn grant_json(db: &PgPool, grant_id: Uuid, mail_on: bool) -> sqlx::Result<Option<Value>> {
     #[derive(sqlx::FromRow)]
     struct Grant {
@@ -966,10 +967,12 @@ async fn grant_json(db: &PgPool, grant_id: Uuid, mail_on: bool) -> sqlx::Result<
         tin_root: String,
         branch_code: String,
         can_read_mail: bool,
+        returns_view: String,
+        returns_forms: Vec<String>,
     }
     let grant: Option<Grant> = sqlx::query_as(
         "SELECT g.id, g.role, g.created_at, g.grantee_claim_id, a.email, gc.tin_root, gc.branch_code,
-                g.mail_since IS NOT NULL AS can_read_mail
+                g.mail_since IS NOT NULL AS can_read_mail, g.returns_view, g.returns_forms
          FROM claim_grants g
          JOIN tin_claims gc ON gc.id = g.grantee_claim_id
          JOIN accounts a ON a.id = gc.account_id
@@ -990,6 +993,9 @@ async fn grant_json(db: &PgPool, grant_id: Uuid, mail_on: bool) -> sqlx::Result<
         });
         if mail_on && !tin.is_test() {
             json["can_read_mail"] = json!(grant.can_read_mail);
+        }
+        if grant.returns_view != "none" {
+            json["returns"] = json!({ "view": grant.returns_view, "forms": grant.returns_forms });
         }
         json
     }))
@@ -1168,6 +1174,149 @@ pub async fn set_mail(
     }
     tx.commit().await?;
     Ok(true)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReturnsBody {
+    view: String,
+    #[serde(default)]
+    forms: Vec<String>,
+}
+
+/// `PUT /api/tax-profiles/{id}/grants/{grant_id}/returns`: the owner chooses
+/// which of its returns kept online the other account of a live grant may
+/// view: `none`, `forms` with their codes, or `all`. `200 {"grant": …}`. A
+/// practice account takes it back, never gives it.
+pub async fn change_returns(
+    State(state): State<AppState>,
+    bearer: Bearer,
+    Path((claim_id, grant_id)): Path<(Uuid, Uuid)>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    bearer.require_app()?;
+    let mut body: ReturnsBody = serde_json::from_slice(&body)
+        .map_err(|_| ApiError::bad_request("bad_request", "Send a JSON object with view and forms."))?;
+    body.forms.sort_unstable();
+    body.forms.dedup();
+    let fits = match body.view.as_str() {
+        "none" | "all" => body.forms.is_empty(),
+        "forms" => !body.forms.is_empty(),
+        _ => false,
+    };
+    if !fits {
+        return Err(ApiError::bad_request("bad_view", "view must be none, all, or forms with at least one form"));
+    }
+    if !body.forms.iter().all(|form| ReturnKey::is_family(form)) {
+        return Err(ApiError::bad_request(
+            "bad_form",
+            "a form is named by its code without the version, such as 1701Q",
+        ));
+    }
+    if body.view != "none" {
+        practice_check(&state.db, bearer.account.id).await?;
+        // Not given while there is nothing to view: the person would think
+        // that it works.
+        if !crate::filing::returns::kept_for(&state, bearer.account.id).await? {
+            return Err(ApiError::forbidden("returns_off", "Returns are not kept online for this account."));
+        }
+        if !crate::filing::returns::turned_on(&state.db, &state.config, bearer.account.id).await? {
+            return Err(ApiError::forbidden("returns_not_on", "Turn on keeping your returns online first."));
+        }
+    }
+    if !set_returns_view(&state.db, bearer.account.id, claim_id, grant_id, &body.view, &body.forms).await? {
+        return Err(ApiError::not_found());
+    }
+    let mail_on = mail_box::is_on(&state.db, &state.config, bearer.account.id).await?;
+    let grant = grant_json(&state.db, grant_id, mail_on).await?.ok_or_else(ApiError::not_found)?;
+    Ok(Json(json!({ "grant": grant })).into_response())
+}
+
+/// Sets what the other account of a grant may view of the returns kept
+/// online, for the app and the website. `false`, and nothing changes, when
+/// the grant is not the account's or not live.
+pub async fn set_returns_view(
+    db: &PgPool,
+    account_id: Uuid,
+    claim_id: Uuid,
+    grant_id: Uuid,
+    view: &str,
+    forms: &[String],
+) -> sqlx::Result<bool> {
+    let mut tx = db.begin().await?;
+    let found: Option<(bool, Uuid, Uuid)> = sqlx::query_as(&format!(
+        "UPDATE claim_grants g SET returns_view = $4, returns_forms = $5
+         FROM (SELECT s.id, (s.returns_view, s.returns_forms) IS DISTINCT FROM ($4, $5) AS changed,
+                      s.grantee_claim_id, gc.account_id
+               FROM claim_grants s
+               JOIN tin_claims oc ON oc.id = s.owner_claim_id AND oc.account_id = $3 AND oc.{live}
+               JOIN tin_claims gc ON gc.id = s.grantee_claim_id AND gc.{live}
+               WHERE s.id = $1 AND s.owner_claim_id = $2 AND s.revoked_at IS NULL AND s.left_at IS NULL
+               FOR UPDATE OF s) was
+         WHERE g.id = was.id
+         RETURNING was.changed, was.grantee_claim_id, was.account_id",
+        live = gate::LIVE_SQL
+    ))
+    .bind(grant_id)
+    .bind(claim_id)
+    .bind(account_id)
+    .bind(view)
+    .bind(forms)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some((changed, grantee_claim_id, grantee_account_id)) = found else {
+        return Ok(false);
+    };
+    if changed {
+        audit(
+            &mut *tx,
+            "returns_view",
+            Audit {
+                owner_account_id: Some(account_id),
+                grantee_account_id: Some(grantee_account_id),
+                owner_claim_id: Some(claim_id),
+                grantee_claim_id: Some(grantee_claim_id),
+                grant_id: Some(grant_id),
+                detail: if view == "forms" { forms.join(",") } else { view.to_owned() },
+                ..Audit::default()
+            },
+        )
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(true)
+}
+
+/// The owner stopped keeping returns online: every live share of the
+/// account's TINs shows none from now on, also after a new start.
+pub async fn show_no_returns(tx: &mut sqlx::PgConnection, account_id: Uuid) -> sqlx::Result<()> {
+    let hidden: Vec<(Uuid, Uuid, Uuid, Uuid)> = sqlx::query_as(
+        "UPDATE claim_grants g SET returns_view = 'none', returns_forms = '{}'
+         FROM tin_claims oc, tin_claims gc
+         WHERE oc.id = g.owner_claim_id AND oc.account_id = $1 AND gc.id = g.grantee_claim_id
+           AND g.revoked_at IS NULL AND g.left_at IS NULL AND g.returns_view <> 'none'
+         RETURNING g.id, oc.id, gc.id, gc.account_id",
+    )
+    .bind(account_id)
+    .fetch_all(&mut *tx)
+    .await?;
+    for (grant_id, owner_claim_id, grantee_claim_id, grantee_account_id) in hidden {
+        audit(
+            &mut *tx,
+            "returns_view",
+            Audit {
+                owner_account_id: Some(account_id),
+                grantee_account_id: Some(grantee_account_id),
+                owner_claim_id: Some(owner_claim_id),
+                grantee_claim_id: Some(grantee_claim_id),
+                grant_id: Some(grant_id),
+                detail: "none".to_owned(),
+                ..Audit::default()
+            },
+        )
+        .await?;
+    }
+    Ok(())
 }
 
 /// `DELETE /api/tax-profiles/{id}/grants/{grant_id}`: the owner revokes a
@@ -1888,6 +2037,8 @@ pub struct WebGrant {
     pub registered_name: String,
     pub created_at: OffsetDateTime,
     pub can_read_mail: bool,
+    pub returns_view: String,
+    pub returns_forms: Vec<String>,
 }
 
 /// The live grants of this account's rows, oldest first.
@@ -1895,7 +2046,7 @@ pub async fn web_grants(db: &PgPool, account_id: Uuid) -> sqlx::Result<Vec<WebGr
     sqlx::query_as(&format!(
         "SELECT g.id, g.owner_claim_id, g.role, a.email AS grantee_email,
                 oc.tin_root, oc.branch_code, oc.registered_name, g.created_at,
-                g.mail_since IS NOT NULL AS can_read_mail
+                g.mail_since IS NOT NULL AS can_read_mail, g.returns_view, g.returns_forms
          FROM claim_grants g
          JOIN tin_claims oc ON oc.id = g.owner_claim_id AND oc.account_id = $1
          JOIN tin_claims gc ON gc.id = g.grantee_claim_id

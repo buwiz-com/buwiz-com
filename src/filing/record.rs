@@ -313,6 +313,29 @@ async fn take_over(tx: &mut sqlx::PgConnection, ticket: Uuid) -> sqlx::Result<bo
     Ok(ended.rows_affected() == 1)
 }
 
+/// Spends a ticket whose TIN row ended, so that only the one given in its
+/// place can be sent. False when a return was sealed under it meanwhile.
+pub async fn let_go(tx: &mut sqlx::PgConnection, ticket: Uuid) -> sqlx::Result<bool> {
+    // Waits for a send that is spending the ticket now; the next line then
+    // sees its return.
+    sqlx::query("UPDATE tickets SET used_at = coalesce(used_at, now()) WHERE jti = $1")
+        .bind(ticket)
+        .execute(&mut *tx)
+        .await?;
+    let sealed: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM submissions WHERE ticket_jti = $1)")
+        .bind(ticket)
+        .fetch_one(&mut *tx)
+        .await?;
+    if sealed {
+        return Ok(false);
+    }
+    sqlx::query("UPDATE filed_returns SET state = 'not_filed' WHERE ticket_jti = $1 AND state = 'held'")
+        .bind(ticket)
+        .execute(&mut *tx)
+        .await?;
+    Ok(true)
+}
+
 /// Startup and hourly upkeep, while the record is on: live sends from before
 /// it are written down, as neither original nor amended unless their name
 /// says amended, and holds nothing came of are dropped after a day.

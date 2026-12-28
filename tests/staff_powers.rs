@@ -181,6 +181,7 @@ const MATRIX: &[&str] = &[
     "/staff/claims/{claim_id}/pause",
     "/staff/claims/{claim_id}/resume",
     "/staff/claims/{claim_id}/confirm",
+    "/staff/claims/{claim_id}/bir-check",
     "/staff/documents/{document_id}",
     "/staff/users",
     "/staff/users/{account_id}",
@@ -284,6 +285,12 @@ async fn roles_on_the_account_decide_staff_powers(db: PgPool) {
 
         // Review: Support and Admins.
         let claim_page = format!("/staff/claims/{}", t.open);
+
+        // Record what a check with the BIR found: Support and Admins.
+        let done = format!("{claim_page}?notice=bir_check_saved");
+        let check = format!("{claim_page}/bir-check");
+        expect_post(site, (who, &cookie), &check, "result=match", false, &claim_page, &done).await;
+
         let path = format!("{claim_page}/decision");
         expect_post(
             site,
@@ -1206,6 +1213,7 @@ fn staff_posts(t: &Target, user: &str) -> Vec<(String, String)> {
         (claim(t.active, "pause"), "reason=Check".into()),
         (claim(t.active, "resume"), "reason=Ok".into()),
         (claim(t.active, "confirm"), String::new()),
+        (claim(t.open, "bir-check"), "result=match".into()),
         (format!("{user}/sign-out"), "reason=Lost+laptop".into()),
         (format!("{user}/apps/{}/sign-out", t.grant), "reason=Lost+phone".into()),
         (format!("{user}/devices/{}/sign-out", t.device), "reason=Lost+phone".into()),

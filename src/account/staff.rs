@@ -398,7 +398,7 @@ pub async fn recent_activity(db: &PgPool, limit: i64) -> sqlx::Result<Vec<Activi
               WHERE (l.source IN ('web', 'seed')
                      AND (l.actor_id <> l.account_id
                           OR l.action IN ('approved', 'rejected', 'sent_back', 'activated', 'paused', 'resumed',
-                                          'revoked', 'auto_confirmed')))
+                                          'revoked', 'auto_confirmed', 'bir_matched', 'bir_differs')))
                  OR (l.source = 'app' AND l.action <> 'tin_check_read')
               ORDER BY l.created_at DESC LIMIT $1)
              UNION ALL

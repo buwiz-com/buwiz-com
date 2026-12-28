@@ -255,3 +255,113 @@ async fn the_app_can_add_a_tin_with_its_person(db: PgPool) {
     buwiz_cloud::account::person::upkeep(&db).await.unwrap();
     assert_eq!(kept(&db).await, 0);
 }
+
+/// (action, who) of the checks with the BIR in an account's history.
+async fn bir_lines(db: &PgPool, account: Uuid) -> Vec<(String, String)> {
+    let lines = claim_audit_lines(db, account).await;
+    lines.into_iter().filter(|line| line.0.starts_with("bir_")).map(|line| (line.0, line.2)).collect()
+}
+
+/// A name with a quote, an ampersand and a less-than sign is shown whole, and
+/// its Copy button holds it as typed.
+#[sqlx::test(migrations = "./migrations")]
+async fn staff_copy_a_name_with_marks_as_it_was_typed(db: PgPool) {
+    const NAME: &str = "Ana \"Nena\" & Lia <Marie";
+    let site = Site::new(db);
+    let (_, support) = site.staff_with_role("support@example.test", "support").await;
+    let (ana, cookie) = site.person("ana@example.test").await;
+    let named = PERSON.map(|(name, value)| (name, Part::Text(if name == "first_name" { NAME } else { value })));
+    let parts: Vec<(&str, Part)> = PERSONAL.iter().copied().chain(named).collect();
+    site.upload("/tins/claims", &cookie, &parts).await;
+    let claim = site.newest_claim(ana).await;
+    let shown = text(site.get(&format!("/staff/claims/{claim}"), &support).await).await;
+
+    // The value as a browser reads it: up to the closing quote, unescaped.
+    let read = |escaped: &str| {
+        [("&quot;", "\""), ("&#34;", "\""), ("&lt;", "<"), ("&gt;", ">"), ("&amp;", "&")]
+            .iter()
+            .fold(escaped.to_owned(), |text, (mark, plain)| text.replace(mark, plain))
+    };
+    let copied: Vec<String> =
+        shown.split("data-copy=\"").skip(1).map(|rest| read(rest.split('"').next().unwrap())).collect();
+    assert!(copied.iter().any(|value| value == NAME), "{copied:?}");
+    let shown_as: Vec<String> =
+        shown.split("<span>").skip(1).map(|rest| read(rest.split('<').next().unwrap())).collect();
+    assert!(shown_as.iter().any(|value| value == NAME), "{shown_as:?}");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn staff_copy_the_details_and_record_the_birs_answer(db: PgPool) {
+    let site = Site::new(db);
+    let (_, support) = site.staff_with_role("support@example.test", "support").await;
+    let (ana, cookie) = site.person("ana@example.test").await;
+    site.upload("/tins/claims", &cookie, &PERSONAL).await;
+    let claim = site.newest_claim(ana).await;
+    let page = format!("/staff/claims/{claim}");
+    let shown = text(site.get(&page, &support).await).await;
+    for copied in ["123456789", "Ana Marie", "Reyes", "Santos", "1990-01-15"] {
+        assert!(shown.contains(&format!("data-copy=\"{copied}\"")), "{copied}: {shown}");
+    }
+    assert!(shown.contains("Female") && shown.contains("N/A"), "{shown}");
+    assert!(!shown.contains("has not typed their personal details") && !shown.contains("Not asked"), "{shown}");
+
+    // Nobody but staff, and only one of the two answers.
+    let check = format!("{page}/bir-check");
+    assert_eq!(site.post(&check, &cookie, "result=match").await.status(), 404);
+    assert_eq!(site.post(&check, &support, "result=maybe").await.status(), 400);
+    assert_eq!(bir_lines(&site.db, ana).await, []);
+
+    let saved = format!("{page}?notice=bir_check_saved");
+    assert_eq!(location(&site.post(&check, &support, "result=differs").await), saved);
+    assert_eq!(location(&site.post(&check, &support, "result=match").await), saved);
+    let by = "support@example.test".to_owned();
+    assert_eq!(
+        bir_lines(&site.db, ana).await,
+        [("bir_differs".to_owned(), by.clone()), ("bir_matched".to_owned(), by)]
+    );
+    assert_eq!(site.claim_status(claim).await, "pending", "the answer decides nothing");
+    let shown = text(site.get(&page, &support).await).await;
+    assert!(shown.contains("Does not match at the BIR") && shown.contains("Matches at the BIR"), "{shown}");
+    assert!(!shown.contains("check again"), "{shown}");
+
+    // The person's own change comes after both.
+    sqlx::query("UPDATE claim_people SET typed_at = now() + interval '1 minute' WHERE claim_id = $1")
+        .bind(claim)
+        .execute(&site.db)
+        .await
+        .unwrap();
+    let shown = text(site.get(&page, &support).await).await;
+    assert_eq!(shown.matches("check again").count(), 2, "{shown}");
+
+    // Decided: no more checks, and the details are gone from the page.
+    site.post(&format!("{page}/decision"), &support, "decision=approve").await;
+    assert_eq!(location(&site.post(&check, &support, "result=match").await), format!("{page}?notice=already_decided"));
+    let shown = text(site.get(&page, &support).await).await;
+    assert!(!shown.contains("Check with the BIR") && !shown.contains("Ana Marie\""), "{shown}");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_claim_without_details_says_so_and_support_leave_their_own(db: PgPool) {
+    let site = Site::new(db);
+    let (support_id, support) = site.staff_with_role("support@example.test", "support").await;
+    let (ana, _) = site.person("ana@example.test").await;
+    let business = add_claim(&site.db, ana, "223456789", "pending").await;
+    let shown = text(site.get(&format!("/staff/claims/{business}"), &support).await).await;
+    assert!(shown.contains("Check with the BIR") && shown.contains("Registered name"), "{shown}");
+    assert!(!shown.contains("has not typed their personal details"), "{shown}");
+
+    sqlx::query("UPDATE tin_claims SET kind = 'personal' WHERE id = $1")
+        .bind(business)
+        .execute(&site.db)
+        .await
+        .unwrap();
+    let shown = text(site.get(&format!("/staff/claims/{business}"), &support).await).await;
+    assert!(shown.contains("has not typed their personal details"), "{shown}");
+
+    let own = add_claim(&site.db, support_id, "323456789", "pending").await;
+    let page = format!("/staff/claims/{own}");
+    assert!(!text(site.get(&page, &support).await).await.contains("The BIR says it matches"));
+    let response = site.post(&format!("{page}/bir-check"), &support, "result=match").await;
+    assert_eq!(location(&response), format!("{page}?notice=own_claim"));
+    assert_eq!(bir_lines(&site.db, support_id).await, []);
+}

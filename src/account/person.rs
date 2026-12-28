@@ -24,6 +24,11 @@ pub const SUFFIXES: &[(&str, &str)] =
 /// The genders: (as stored and sent, as shown).
 pub const GENDERS: &[(&str, &str)] = &[("male", "Male"), ("female", "Female")];
 
+/// How the choice `value` is shown.
+pub fn choice_label(choices: &[(&str, &'static str)], value: &str) -> &'static str {
+    choices.iter().find(|(code, _)| *code == value).map_or("", |(_, label)| label)
+}
+
 /// Whether `value` is one of the codes of `choices`.
 pub fn is_choice(choices: &[(&str, &str)], value: &str) -> bool {
     choices.iter().any(|(code, _)| *code == value)

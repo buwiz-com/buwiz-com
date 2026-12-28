@@ -74,6 +74,7 @@ reads the list.
 |---|---|---|
 | See the queue, claims, their files, and every account | ✓ | ✓ |
 | Approve, reject, send back | ✓ (not one's own claim; approving a TIN that was ever paused is an Admin's) | ✓ (one's own too) |
+| Record what a check of a claim with the BIR found | ✓ (not one's own) | ✓ (one's own too) |
 | Confirm a TIN activated automatically | ✓ (not one's own, nor while it is paused) | ✓ (one's own too; lifting Buwiz's pause takes a reason) |
 | Sign an account out everywhere, or out of one app (never an Admin) | ✓ | ✓ |
 | Revoke an ownership, activate without papers, pause and resume (one's own TINs too) | – | ✓ |
@@ -502,6 +503,16 @@ An Admin can also:
   but nothing sends (`tin_paused`) until resumed. The owner cannot remove a
   paused TIN. A "Paused before" card shows every pause of the TIN, on any
   account, to whoever reviews it next.
+
+**Checking with the BIR.** While a claim is still to decide, its page has
+"Check with the BIR": the TIN and the personal details the person typed (for a
+business, or a claim without them, the registered name), each with a Copy
+button, and two buttons that say what the BIR's own TIN verification answered.
+The answer is a line in the claim's history (`bir_matched`, `bir_differs`) with
+who and when; the page shows every one, and marks those from before the person
+last sent or typed something. It decides nothing and is not needed to approve.
+Support do not record one on their own claim. The typed birth date also stands
+beside the one read from the TIN ID.
 
 ### The TIN check helper
 

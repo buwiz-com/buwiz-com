@@ -274,6 +274,7 @@ pub fn router(state: AppState, pages: topcoat::router::Router) -> Router {
         .route("/staff/claims/{claim_id}/pause", post(pause_claim))
         .route("/staff/claims/{claim_id}/resume", post(resume_claim))
         .route("/staff/claims/{claim_id}/confirm", post(confirm_auto))
+        .route("/staff/claims/{claim_id}/bir-check", post(bir_check))
         .route("/staff/documents/{document_id}", get(staff_document))
         .route("/staff/users/new", post(create_login))
         .route("/staff/users/{account_id}/sign-out", post(sign_out_user))
@@ -2321,6 +2322,35 @@ async fn confirm_auto(
     )
     .await;
     staff_outcome(&back_to, outcome)
+}
+
+#[derive(Deserialize)]
+struct BirCheck {
+    /// `match` or `differs`.
+    result: String,
+}
+
+/// Support or an Admin says what a check of the claim with the BIR found.
+async fn bir_check(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(claim_id): Path<Uuid>,
+    Form(form): Form<BirCheck>,
+) -> Response {
+    if let Err(refused) = same_origin(&state, &headers) {
+        return refused;
+    }
+    let back_to = format!("/staff/claims/{claim_id}");
+    let staff = match require_staff(&state, &headers, &back_to, Power::Review).await {
+        Ok(staff) => staff,
+        Err(response) => return response,
+    };
+    let matched = match form.result.as_str() {
+        "match" => true,
+        "differs" => false,
+        _ => return StatusCode::BAD_REQUEST.into_response(),
+    };
+    staff_outcome(&back_to, claims::record_bir_check(&state.db, &state.config, claim_id, &staff.account, matched).await)
 }
 
 /// A claim document, shown inline to staff only.

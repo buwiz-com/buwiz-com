@@ -15,6 +15,7 @@ pub mod gate;
 pub mod jws;
 pub mod link;
 pub mod mail_box;
+pub mod record;
 pub mod submissions;
 pub mod test_letters;
 pub mod tickets;

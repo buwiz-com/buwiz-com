@@ -451,10 +451,11 @@ no part in that.
 If you allow an AI agent to connect to your account on the account site, it can read your account's email address and
 id, the list of your devices and sign-ins, your TINs in masked form (only the last three digits and the branch code
 show), their registered names and review status, with the reason a request was sent back or rejected, the records of
-the returns you sent, and whether a return is on the filing record of your TINs, but not the full TIN, the email
-address the BIR confirms to, or the receipt. It cannot send a return, see your documents or read your letters. What it
-reads goes to the company that runs the agent, under that company's own terms. You can end the connection on the
-account site.
+the returns you sent, and what the filing record says of a return of a TIN on your account or shared with it: how its
+send stands, whether it was an amended return, when it was filed, and whether you, the owner of the TIN or another
+account filed it, but not the full TIN, the email address the BIR confirms to, or the receipt. It cannot send a
+return, see your documents or read your letters. What it reads goes to the company that runs the agent, under that
+company's own terms. You can end the connection on the account site.
 
 The BIR receives the return you send, its file name (with the TIN and the confirmation email address), the short
 request before it that section 3 describes, and your IP address. When our staff check a personal TIN on the BIR's

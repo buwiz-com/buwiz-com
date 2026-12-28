@@ -460,6 +460,7 @@ matched by `kid`.
 | `iat` | Time sent (Unix seconds) |
 | `iss` | The server |
 | `jti` | v2 only: the ticket the send used |
+| `amended` | Whether the return's own "Amended Return" box says yes. Absent for a form without the box (0605) and for a return that leaves it out |
 
 ## 5. Version 2: device keys, tickets, sealed returns
 

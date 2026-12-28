@@ -123,6 +123,11 @@ async fn papers(db: &PgPool, claim: Uuid) -> (i64, i64) {
     .unwrap()
 }
 
+/// The claim's rows of personal details.
+async fn people(db: &PgPool, claim: Uuid) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM claim_people WHERE claim_id = $1").bind(claim).fetch_one(db).await.unwrap()
+}
+
 async fn consider(site: &Site, document: Uuid) -> Outcome {
     verify::consider(&site.db, site.state.verification, document).await.unwrap()
 }
@@ -164,6 +169,7 @@ async fn a_clear_tin_id_activates_by_itself_and_waits_for_a_staff_check(db: PgPo
     assert_eq!(check["document_id"], document.to_string());
     // The papers are kept for a person to look at.
     assert_eq!(papers(&site.db, claim).await, (2, 1));
+    assert_eq!(people(&site.db, claim).await, 1);
     let lines = claim_audit_lines(&site.db, ana).await;
     assert_eq!(
         lines,
@@ -187,11 +193,13 @@ async fn a_clear_tin_id_activates_by_itself_and_waits_for_a_staff_check(db: PgPo
     assert!(page.contains("TIN and name matched the TIN ID read on our server (97% and 97% sure)"), "{page}");
     assert!(page.contains(&format!("action=\"/staff/claims/{claim}/confirm\"")), "{page}");
 
-    // Support confirms: the papers and their reading are deleted.
+    // Support confirms: the papers, their reading and the personal details
+    // are deleted.
     let response = site.post(&format!("/staff/claims/{claim}/confirm"), &support_cookie, "").await;
     assert_eq!(location(&response), format!("/staff/claims/{claim}?notice=auto_confirmed"));
     assert_eq!(row(&site.db, claim).await, ("approved".into(), Some("auto".into()), true, false, true));
     assert_eq!(papers(&site.db, claim).await, (0, 0));
+    assert_eq!(people(&site.db, claim).await, 0);
     let confirmed_by: Option<Uuid> = sqlx::query_scalar("SELECT auto_confirmed_by FROM tin_claims WHERE id = $1")
         .bind(claim)
         .fetch_one(&site.db)

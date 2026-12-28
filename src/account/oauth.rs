@@ -31,8 +31,6 @@ pub const CLIENTS: &[(&str, &str, &str)] = &[
 /// The staff's helper for checking a waiting TIN with the BIR
 /// ([`crate::account::tin_check`]). Staff approve it on a page of its own.
 pub const TIN_CHECK_CLIENT: &str = "buwiz-tin-check";
-/// How many codes the helper may be given in an hour, everyone together.
-const TIN_CHECK_CODES_PER_HOUR: i64 = 60;
 
 const DEVICE_TTL: Duration = Duration::minutes(15);
 const DEVICE_INTERVAL: i32 = 5;
@@ -101,8 +99,13 @@ pub async fn device_start(
 ) -> Result<Json<Value>, OAuthFailure> {
     known_client(&request.client_id)?;
     let tin_check = request.client_id == TIN_CHECK_CLIENT;
-    if tin_check {
-        tin_check_code_allowed(&state, &headers).await?;
+    if tin_check && !state.sign_in_guard.count_helper_code(&headers) {
+        return Err(OAuthError {
+            status: http::StatusCode::TOO_MANY_REQUESTS,
+            error: "too_many_requests",
+            description: "too many sign-in codes were asked for; try again in an hour",
+        }
+        .into());
     }
     if request.install_id.as_deref().is_some_and(|id| !crate::account::app_sign_in::is_install_id(id)) {
         return Err(OAuthError::new(
@@ -144,27 +147,6 @@ pub async fn device_start(
         "expires_in": DEVICE_TTL.whole_seconds(),
         "interval": DEVICE_INTERVAL,
     })))
-}
-
-/// The TIN check helper's codes have limits of their own: its network's hour,
-/// counted with the apps' tries at a sign-in, and
-/// [`TIN_CHECK_CODES_PER_HOUR`]. `429` past either.
-async fn tin_check_code_allowed(state: &AppState, headers: &http::HeaderMap) -> Result<(), OAuthFailure> {
-    let too_many = || OAuthError {
-        status: http::StatusCode::TOO_MANY_REQUESTS,
-        error: "too_many_requests",
-        description: "too many sign-in codes were asked for; try again in an hour",
-    };
-    if state.sign_in_guard.count_app_attempt(headers).is_err() {
-        return Err(too_many().into());
-    }
-    let given: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM device_authorizations WHERE client_id = $1 AND created_at > now() - interval '1 hour'",
-    )
-    .bind(TIN_CHECK_CLIENT)
-    .fetch_one(&state.db)
-    .await?;
-    if given >= TIN_CHECK_CODES_PER_HOUR { Err(too_many().into()) } else { Ok(()) }
 }
 
 #[derive(Deserialize)]

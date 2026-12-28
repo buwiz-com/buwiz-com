@@ -7,7 +7,7 @@
 //! state works without script; staff.js swaps the inspector in place.
 
 use super::*;
-use crate::account::claims::FIX_REASONS;
+use crate::account::claims::fix_reasons_for;
 use crate::account::roles::Role;
 use crate::account::staff::{
     self as queries, AccountAuditRow, AppRow, AuditRow, IdStatus, QueueFilter, QueueRow, UserFilter,
@@ -743,6 +743,7 @@ async fn claim_body(view: ClaimView, wide: bool, #[default] review: Option<Strin
     let confirm = format!("/staff/claims/{claim_id}/confirm");
     let files = viewer_files(documents);
     let kind = claim.kind.clone();
+    let offered_reasons: Vec<_> = fix_reasons_for(&kind).collect();
     let (email, account_id) = (claim.email.clone(), claim.account_id);
     let preview = review.is_some();
     let review = review.unwrap_or_default();
@@ -919,7 +920,7 @@ async fn claim_body(view: ClaimView, wide: bool, #[default] review: Option<Strin
                     <fieldset class="sx-sub sx-plain">
                         <legend class="sx-text">"Or send it back with a reason"</legend>
                         <div class="sx-reasons">
-                            for (code, label, _) in FIX_REASONS {
+                            for (code, label, _) in offered_reasons {
                                 <label class="sx-reason">
                                     <input type="checkbox" name="reasons" value=(*code)>
                                     <span>(*label)</span>

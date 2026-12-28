@@ -231,6 +231,13 @@ pub const FIX_REASONS: &[(&str, &str, &str)] = &[
     ),
 ];
 
+/// The [`FIX_REASONS`] staff may give for a claim of `kind` (as stored):
+/// only a personal TIN is asked for a [`Person`].
+pub fn fix_reasons_for(kind: &str) -> impl Iterator<Item = &'static (&'static str, &'static str, &'static str)> {
+    let personal = kind == ClaimKind::Personal.as_str();
+    FIX_REASONS.iter().filter(move |(code, ..)| personal || *code != PERSON_DETAILS_MISSING)
+}
+
 /// The reasons that flag a paper itself. A fix sent back for one must carry
 /// at least one file uploaded since it was sent back, here or on the files
 /// page, so the flagged paper cannot simply go back with a new name. The
@@ -1098,6 +1105,9 @@ pub async fn decide(
         }
         if reasons.iter().any(|reason| fix_reason(reason).is_none()) {
             return Err(DecideError::Refused(Notice::FixNeedsReason));
+        }
+        if reasons.iter().any(|reason| !fix_reasons_for(&claim.kind).any(|(code, ..)| code == reason)) {
+            return Err(DecideError::Refused(Notice::PersonNotAsked));
         }
         if reasons.is_empty() && note.is_empty() {
             return Err(DecideError::Refused(Notice::FixNeedsReason));

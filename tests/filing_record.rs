@@ -635,13 +635,13 @@ async fn the_list_starts_over_when_the_account_may_read_other_filings(db: PgPool
     // Nothing is read through a row that ended or an owner who is banned.
     for (end, again, id) in [
         (
-            "UPDATE tin_claims SET status = 'removed', removed_at = now() WHERE id = $1",
-            "UPDATE tin_claims SET status = 'unverified', removed_at = NULL WHERE id = $1",
+            "UPDATE tin_claims SET status = 'removed', removed_at = now(), verified_by = 'staff' WHERE id = $1",
+            "UPDATE tin_claims SET status = 'unverified', removed_at = NULL, verified_by = NULL WHERE id = $1",
             row,
         ),
         (
-            "UPDATE accounts SET banned_at = now() WHERE id = $1",
-            "UPDATE accounts SET banned_at = NULL WHERE id = $1",
+            "UPDATE accounts SET banned_at = now(), banned_by = id, ban_reason = 'spam' WHERE id = $1",
+            "UPDATE accounts SET banned_at = NULL, banned_by = NULL, ban_reason = NULL WHERE id = $1",
             ana,
         ),
     ] {

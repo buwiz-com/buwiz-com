@@ -280,6 +280,71 @@ async fn a_return_whose_ticket_was_taken_over_is_asked_for_again_with_its_key(db
     assert_ne!(tickets[0], tickets[2], "a new ticket");
 }
 
+/// A TIN removed and added again has a new row; the unchanged return keeps
+/// its key.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_tin_added_again_sends_the_unchanged_return(db: PgPool) {
+    let site = site(&db, FilingRecord::Warn);
+    let (account, _, laptop, _) = ana(&site).await;
+    let again = async || {
+        sqlx::query("UPDATE tin_claims SET status = 'removed', removed_at = now() WHERE account_id = $1 AND status = 'approved'")
+            .bind(account)
+            .execute(&db)
+            .await
+            .unwrap();
+        add_claim(&db, account, ROOT, "approved").await
+    };
+    let ask = async |tin: &str| -> (StatusCode, Value) {
+        let body = json!({
+            "tin": format!("{tin}00000"), "form": "1701Qv2018", "period": "2026Q1", "amended": false,
+            "payload_sha256": "ab".repeat(32), "email": "ana@example.test", "idempotency_key": "one",
+        });
+        let response = laptop.post(&site, "/api/tickets", &body).await;
+        (response.status(), serde_json::from_str(&text(response).await).unwrap())
+    };
+    let jti = |answer: &Value| -> Uuid { answer["jti"].as_str().unwrap().parse().unwrap() };
+
+    let (_, first) = ask(ROOT).await;
+    let claim = again().await;
+    let (status, second) = ask(ROOT).await;
+    assert_eq!(status, StatusCode::CREATED, "{second}");
+    assert_ne!(first["jti"], second["jti"], "a ticket of the new row");
+    assert_eq!(second["warning"], Value::Null, "the old ticket holds nothing");
+    assert_eq!(state(&db, jti(&first)).await.as_deref(), Some("not_filed"));
+    let (used, row): (bool, Uuid) = sqlx::query_as(
+        "SELECT (SELECT used_at IS NOT NULL FROM tickets WHERE jti = $1), (SELECT claim_id FROM tickets WHERE jti = $2)",
+    )
+    .bind(jti(&first))
+    .bind(jti(&second))
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert!(used, "the old ticket works no more");
+    assert_eq!(row, claim);
+
+    // A failed send may be tried again, one that may have arrived never.
+    let submission = sealed(&db, jti(&second)).await;
+    sqlx::query("UPDATE tickets SET submission_id = $2 WHERE jti = $1")
+        .bind(jti(&second))
+        .bind(submission)
+        .execute(&db)
+        .await
+        .unwrap();
+    again().await;
+    for status in ["sending", "unknown", "sent"] {
+        stands(&db, submission, status, Some("live")).await;
+        let (code, answer) = ask(ROOT).await;
+        assert_eq!((code, &answer["error"]["code"]), (StatusCode::CONFLICT, &json!("already_submitted")), "{status}");
+    }
+    stands(&db, submission, "failed", None).await;
+    assert_eq!(ask(ROOT).await.0, StatusCode::CREATED);
+
+    // The same key for another TIN is another return.
+    add_claim(&db, account, "000333002", "approved").await;
+    let (code, answer) = ask("000333002").await;
+    assert_eq!((code, &answer["error"]["code"]), (StatusCode::CONFLICT, &json!("idempotency_mismatch")));
+}
+
 /// What counts beside a return that was sent and one whose ticket works.
 #[sqlx::test(migrations = "./migrations")]
 async fn a_send_that_cannot_go_on_does_not_keep_the_next_one_waiting(db: PgPool) {

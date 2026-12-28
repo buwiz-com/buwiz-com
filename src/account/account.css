@@ -234,7 +234,7 @@
 /* Form fields */
 .field { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .field label { display: flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 700; }
-.page input[type="text"], .page input[type="email"], .page input[type="search"], .page textarea {
+.page input[type="text"], .page input[type="email"], .page input[type="search"], .page input[type="date"], .page select, .page textarea {
   width: 100%;
   height: 48px;
   padding: 0 14px;
@@ -247,7 +247,7 @@
   transition: border-color 0.15s, box-shadow 0.15s;
 }
 .page textarea { height: auto; min-height: 80px; padding: 10px 12px; font-size: 14px; resize: vertical; }
-.page input:focus, .page textarea:focus { outline: none; border-color: var(--brand); box-shadow: 0 0 0 3px var(--soft); }
+.page input:focus, .page select:focus, .page textarea:focus { outline: none; border-color: var(--brand); box-shadow: 0 0 0 3px var(--soft); }
 .page input::placeholder, .page textarea::placeholder { color: var(--faint); opacity: 1; }
 .page input.mono { font-family: var(--mono); font-size: 18px; font-weight: 600; letter-spacing: 0.04em; }
 .field-help { color: var(--muted); font-size: 12.5px; line-height: 1.5; }
@@ -255,6 +255,13 @@
 .field-row { display: flex; flex-wrap: wrap; gap: 12px; }
 .field-tin { flex: 3 1 220px; }
 .field-branch { flex: 1 1 150px; }
+.person { display: flex; flex-direction: column; gap: 16px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.person-title { margin-bottom: 4px; padding: 0; font-size: 15px; font-weight: 700; }
+.person-half { flex: 1 1 200px; }
+.person-third { flex: 1 1 140px; }
+.field .person-tick { font-weight: 500; }
+.person-tick input { width: 18px; height: 18px; margin: 0; accent-color: var(--brand); }
+.page input:disabled { opacity: 0.5; }
 
 /* My TINs */
 .tin-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 330px), 1fr)); gap: 16px; }

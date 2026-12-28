@@ -454,6 +454,28 @@ and the app watches them arrive on `GET …/handoff` or the row detail. Done
 uses the link up; the last page says to go back to the computer. The phone
 pages send `no-store` and `noindex`, and no log line carries the token.
 
+### Personal details
+
+A personal TIN's claim carries the details BIR's own TIN verification asks
+for: first name, middle name or "no middle name", last name, suffix (N/A,
+Jr., Sr., I, II, III), gender (male or female) and date of birth
+(`src/account/person.rs`). The person types them; they are never made from
+the registered name, nor it from them. A business TIN has none.
+
+- **On the site** they are needed on Add a TIN and on the verify page. With
+  "Skip for now" they are kept when whole and otherwise asked for with the
+  papers. The fix page shows what the claim has; empty boxes leave a claim
+  without them as it is, unless the reviewer asked for them.
+- **From the app** they are optional
+  ([relay-protocol.md](relay-protocol.md#81-read-one-row)).
+- **Staff** can send a personal claim back for them ("Personal details missing").
+  Such a claim comes back only with them. A claim without them can still be
+  decided on its papers.
+
+They are sealed with the document key and kept as the papers are: deleted
+once the claim is decided or withdrawn, with the claim or the account, and
+30 days after they were typed on a TIN never sent for review.
+
 ### Staff review
 
 Staff review each claim by hand at `/staff/queue` (`src/account/staff.rs`). They can:

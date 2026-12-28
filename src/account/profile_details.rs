@@ -22,12 +22,13 @@ use uuid::Uuid;
 use crate::account::claims::{MAX_NAME_BYTES, check_names};
 use crate::account::notice::Notice;
 use crate::account::oauth::Bearer;
+use crate::account::person::{GENDERS, SUFFIXES, is_choice};
 use crate::base::crypto;
 use crate::base::error::ApiError;
 use crate::base::state::AppState;
 use crate::filing::gate;
 
-const FIELDS: [&str; 10] = [
+const FIELDS: [&str; 16] = [
     "taxpayer_type",
     "registered_name",
     "trade_name",
@@ -38,7 +39,18 @@ const FIELDS: [&str; 10] = [
     "email",
     "line_of_business",
     "birth_date",
+    "first_name",
+    "middle_name",
+    "no_middle_name",
+    "last_name",
+    "name_suffix",
+    "gender",
 ];
+
+/// The person behind an individual's profile, beside `birth_date`. An app
+/// from before them replaces the details without naming them, so one left
+/// out of a `PUT` keeps its value; `null` or an empty value clears it.
+const PERSON_FIELDS: [&str; 6] = ["first_name", "middle_name", "no_middle_name", "last_name", "name_suffix", "gender"];
 
 /// The facts a branch can take from its head office. On a branch row an
 /// empty string for one of these is a deliberate blank, kept as `""` and
@@ -144,17 +156,18 @@ fn answer(registered_name: &str, trade_name: &str, details: &Details) -> Respons
 /// shape of `GET /api/tax-profiles/{id}/details`. No stored row is an empty
 /// answer (`version` 0, `updated_at` null), never a 404; a row that cannot
 /// be decrypted is an internal error rather than a partial answer. Sharing
-/// uses this for the owner's row.
+/// uses this for the owner's row, `without` the fields that stay the owner's.
 pub(crate) async fn details_response(
     db: impl sqlx::PgExecutor<'_>,
     key: &[u8; 32],
     account_id: Uuid,
     tin_root: &str,
     branch_code: &str,
-    registered_name: &str,
-    trade_name: &str,
+    (registered_name, trade_name): (&str, &str),
+    without: &[&str],
 ) -> Result<Response, ApiError> {
-    let details = read_details(db, key, account_id, tin_root, branch_code).await?;
+    let mut details = read_details(db, key, account_id, tin_root, branch_code).await?;
+    details.fields.retain(|key, _| !without.contains(&key.as_str()));
     Ok(([(CACHE_CONTROL, "no-store")], Json(answer_json(registered_name, trade_name, &details))).into_response())
 }
 
@@ -181,7 +194,7 @@ fn unknown_field(field: &str) -> ApiError {
     )
 }
 
-fn bad_field(field: &str, message: impl Into<String>) -> ApiError {
+pub(crate) fn bad_field(field: &str, message: impl Into<String>) -> ApiError {
     with_fields(StatusCode::BAD_REQUEST, "bad_field", message, [("field", json!(field))])
 }
 
@@ -240,8 +253,8 @@ pub async fn get_details(
         bearer.account.id,
         &row.tin_root,
         &row.branch_code,
-        &row.registered_name,
-        row.trade_name.as_deref().unwrap_or(""),
+        (&row.registered_name, row.trade_name.as_deref().unwrap_or("")),
+        &[],
     )
     .await
 }
@@ -340,7 +353,7 @@ fn leap(year: i64) -> bool {
     year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
 }
 
-fn valid_birth_date(raw: &str) -> bool {
+pub(crate) fn valid_birth_date(raw: &str) -> bool {
     let bytes = raw.as_bytes();
     if bytes.len() != 10
         || bytes[4] != b'-'
@@ -388,6 +401,29 @@ struct ValidatedDetails {
     blanks: Vec<String>,
 }
 
+fn is_individual(fields: &Map<String, Value>) -> bool {
+    fields.get("taxpayer_type").and_then(Value::as_str) == Some("individual")
+}
+
+/// Carries the [`PERSON_FIELDS`] that `input` does not name over from
+/// `stored`, for an individual; any other type has none. A middle name just
+/// sent ends a stored "no middle name", and the other way round.
+fn keep_person_fields(fields: &mut Map<String, Value>, stored: &Map<String, Value>, input: &Map<String, Value>) {
+    if !is_individual(fields) {
+        return;
+    }
+    for key in PERSON_FIELDS {
+        let ended = match key {
+            "middle_name" => fields.contains_key("no_middle_name"),
+            "no_middle_name" => fields.contains_key("middle_name"),
+            _ => false,
+        };
+        if let Some(value) = stored.get(key).filter(|_| !ended && !input.contains_key(key)) {
+            fields.insert(key.to_owned(), value.clone());
+        }
+    }
+}
+
 fn validate_details(input: &Map<String, Value>) -> Result<ValidatedDetails, ApiError> {
     for key in input.keys() {
         if !FIELDS.contains(&key.as_str()) {
@@ -406,6 +442,16 @@ fn validate_details(input: &Map<String, Value>) -> Result<ValidatedDetails, ApiE
                 }
                 "trade_name" => trade_name = Some(None),
                 _ => {}
+            }
+            continue;
+        }
+        if key == "no_middle_name" {
+            match value.as_bool() {
+                Some(true) => {
+                    output.insert(key.clone(), json!(true));
+                }
+                Some(false) => {}
+                None => return Err(bad_field(key, "no_middle_name must be true, false or null.")),
             }
             continue;
         }
@@ -481,6 +527,19 @@ fn validate_details(input: &Map<String, Value>) -> Result<ValidatedDetails, ApiE
                     return Err(bad_field(key, "The birth date must be a real YYYY-MM-DD not in the future."));
                 }
             }
+            "first_name" | "middle_name" | "last_name" => text(raw, key, MAX_NAME_BYTES)?,
+            "name_suffix" | "gender" => {
+                let (choices, message) = if key == "gender" {
+                    (GENDERS, "The gender must be male or female.")
+                } else {
+                    (SUFFIXES, "The suffix must be none, jr, sr, i, ii or iii.")
+                };
+                match raw.trim() {
+                    "" => None,
+                    choice if is_choice(choices, choice) => Some(choice.to_owned()),
+                    _ => return Err(bad_field(key, message)),
+                }
+            }
             _ => unreachable!("unknown fields were refused first"),
         };
         match stored {
@@ -491,8 +550,16 @@ fn validate_details(input: &Map<String, Value>) -> Result<ValidatedDetails, ApiE
             None => {}
         }
     }
-    if output.contains_key("birth_date") && output.get("taxpayer_type").and_then(Value::as_str) != Some("individual") {
-        return Err(bad_field("birth_date", "A birth date is only for an individual taxpayer type."));
+    if !is_individual(&output) {
+        if output.contains_key("birth_date") {
+            return Err(bad_field("birth_date", "A birth date is only for an individual taxpayer type."));
+        }
+        if let Some(field) = PERSON_FIELDS.iter().find(|field| output.contains_key(**field)) {
+            return Err(bad_field(field, "This detail is only for an individual taxpayer type."));
+        }
+    }
+    if output.contains_key("middle_name") && output.contains_key("no_middle_name") {
+        return Err(bad_field("no_middle_name", "Send a middle name or no_middle_name, not both."));
     }
     Ok(ValidatedDetails { fields: output, registered_name, trade_name, blanks })
 }
@@ -599,6 +666,7 @@ pub async fn put_details(
             fields.insert(key, Value::String(String::new()));
         }
     }
+    keep_person_fields(&mut fields, &stored.fields, &input);
     let plaintext = serde_json::to_vec(&fields).expect("serializing a JSON object cannot fail");
     let (nonce, ciphertext) = crypto::seal(
         &state.config.document_key,

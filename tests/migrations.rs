@@ -3450,3 +3450,62 @@ async fn migration_33_up_and_down(db: PgPool) {
     MIGRATOR.run(&db).await.unwrap();
     assert_eq!(versions(&db).await, embedded());
 }
+
+/// Migration 34 (the person behind a claim): up takes the new reason and
+/// still no unknown one. The down file refuses while details are kept or a
+/// claim was sent back for them; without them it restores migration 33's
+/// schema exactly.
+#[sqlx::test(migrations = false)]
+async fn migration_34_up_and_down(db: PgPool) {
+    let release_before = || Migrator {
+        migrations: Cow::Owned(MIGRATOR.iter().filter(|migration| migration.version <= 33).cloned().collect()),
+        ..Migrator::DEFAULT
+    };
+    let down = include_str!("../migrations/0034_claim_people.down.sql");
+    release_before().run(&db).await.unwrap();
+    let schema_before = schema(&db).await;
+    let ana = id(&db, "INSERT INTO accounts (email) VALUES ('ana@example.test') RETURNING id").await;
+    let claim = id(
+        &db,
+        &format!(
+            "INSERT INTO tin_claims (account_id, kind, tin_root, branch_code, registered_name, status, fix_reasons)
+             VALUES ('{ana}', 'personal', '123456789', '00000', 'ANA', 'needs_fix', ARRAY['blurry']) RETURNING id"
+        ),
+    )
+    .await;
+    MIGRATOR.run(&db).await.unwrap();
+    MIGRATOR.undo(&db, 34).await.unwrap();
+    assert_eq!(versions(&db).await, embedded_through(34));
+
+    fails_with(&db, "UPDATE tin_claims SET fix_reasons = ARRAY['other']", "tin_claims_fix_reasons_check").await;
+    let blocks = [
+        (
+            "UPDATE tin_claims SET fix_reasons = ARRAY['person_details_missing']".to_owned(),
+            "UPDATE tin_claims SET fix_reasons = ARRAY['blurry']",
+        ),
+        (
+            format!(
+                "INSERT INTO claim_people (claim_id, nonce, ciphertext) VALUES ('{claim}', decode(repeat('01', 12), 'hex'), '\\x02')"
+            ),
+            "DELETE FROM claim_people",
+        ),
+    ];
+    for (block, unblock) in blocks {
+        exec(&db, &block).await;
+        let mut tx = db.begin().await.unwrap();
+        let refused = sqlx::raw_sql(down).execute(&mut *tx).await.unwrap_err();
+        assert!(refused.to_string().contains("refusing to roll back"), "{block}: {refused}");
+        tx.rollback().await.unwrap();
+        assert_eq!(versions(&db).await, embedded_through(34));
+        exec(&db, unblock).await;
+    }
+
+    let mut tx = db.begin().await.unwrap();
+    sqlx::raw_sql(down).execute(&mut *tx).await.unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(versions(&db).await, embedded_through(33));
+    assert_eq!(schema(&db).await, schema_before, "the schema before 34 is restored exactly");
+    release_before().run(&db).await.unwrap();
+    MIGRATOR.run(&db).await.unwrap();
+    assert_eq!(versions(&db).await, embedded());
+}

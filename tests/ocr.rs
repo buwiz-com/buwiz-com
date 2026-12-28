@@ -179,6 +179,7 @@ async fn a_claim_is_read_after_it_is_sent(db: PgPool) {
         tin: Tin::parse("123-456-789", "").unwrap(),
         registered_name: "Juan Santos Dela Cruz".into(),
         trade_name: String::new(),
+        person: None,
         uploads: vec![
             Upload { kind: DocumentKind::TinId, filename: "id.png".into(), bytes: tin_card() },
             Upload { kind: DocumentKind::Selfie, filename: "me.png".into(), bytes: tin_card() },
@@ -237,6 +238,7 @@ async fn the_drawn_card_activates_when_auto_verify_is_on(db: PgPool) {
         tin: Tin::parse("123-456-789", "").unwrap(),
         registered_name: "Juan Santos Dela Cruz".into(),
         trade_name: String::new(),
+        person: None,
         uploads: vec![
             Upload { kind: DocumentKind::TinId, filename: "id.png".into(), bytes: tin_card() },
             Upload { kind: DocumentKind::Selfie, filename: "me.png".into(), bytes: tin_card() },

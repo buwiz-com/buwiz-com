@@ -5,6 +5,7 @@
 //! or a business TIN follows the chosen radio button in CSS (`:has()`).
 
 use super::*;
+use crate::account::person::{self, GENDERS, Person, SUFFIXES};
 use crate::account::sharing;
 
 #[page("/tins")]
@@ -644,6 +645,7 @@ pub async fn new_tin_page(cx: &Cx) -> Result<impl View> {
                                     <span class="field-help for-personal">"Your name as printed on your TIN ID."</span>
                                     <span class="field-help for-business">"The taxpayer name on the 2303, usually last name first."</span>
                                 </div>
+                                <div class="for-personal">person_boxes(stepped: true)</div>
                                 <div class="field for-business">
                                     <label for="trade_name">"Trade name " <span class="optional">"(optional)"</span></label>
                                     <input id="trade_name" type="text" name="trade_name" maxlength="200" autocomplete="organization">
@@ -681,7 +683,7 @@ pub async fn new_tin_page(cx: &Cx) -> Result<impl View> {
                                 doc_zone(field: "tin_id", title: "TIN ID", hint: "Card or the digital TIN ID from ORUS", icon_name: "badge", required: true)
                                 doc_zone(field: "selfie", title: "Selfie", hint: "Face the camera in good light", icon_name: "face", selfie: true, required: true)
                             </div>
-                            <p class="fine">icon(name: "face") (SELFIE_NOTE) " " <a href=(POLICY_URL)>"How we keep and delete it"</a></p>
+                            <p class="fine">icon(name: "face") <span>(SELFIE_NOTE) " " <a href=(POLICY_URL)>"How we keep and delete it"</a></span></p>
                             <div class="extras">
                                 <div class="extras-head">
                                     <h3 class="extras-title" id="extras-personal">"Make the check faster " <span class="optional">"(optional)"</span></h3>
@@ -757,6 +759,83 @@ pub async fn new_tin_page(cx: &Cx) -> Result<impl View> {
                 </form>
             </div>
         </main>
+    })
+}
+
+/// The person behind a personal TIN: the name in parts, the suffix, the
+/// gender and the birth date, as the BIR's own TIN verification asks for
+/// them. `required` marks each box needed; `stepped` leaves that to
+/// `src/account/account.js`, which marks them on the step that shows. The
+/// middle name is needed only with JavaScript, which switches it off while
+/// "no middle name" is ticked; the server checks either way.
+#[component]
+async fn person_boxes(
+    #[default] person: Option<Person>,
+    #[default] required: bool,
+    #[default] stepped: bool,
+) -> Result<impl View> {
+    let given = person.is_some();
+    let (first, middle, no_middle, last, suffix, gender, birth) = match person {
+        Some(person) => (
+            person.first_name,
+            person.middle_name.unwrap_or_default(),
+            person.no_middle_name,
+            person.last_name,
+            person.name_suffix,
+            person.gender,
+            person.birth_date,
+        ),
+        None => Default::default(),
+    };
+    let today = OffsetDateTime::now_utc().date().to_string();
+    let suffixes: Vec<(&str, &str, bool)> =
+        SUFFIXES.iter().map(|(code, label)| (*code, *label, *code == suffix)).collect();
+    let genders: Vec<(&str, &str, bool)> =
+        GENDERS.iter().map(|(code, label)| (*code, *label, *code == gender)).collect();
+    Ok(view! {
+        <fieldset class="person" data-person=(if required || stepped { "needed" } else { "optional" })>
+            <legend class="person-title">"Personal details"</legend>
+            <p class="field-help">"As the BIR has them. We use them only to check that the TIN is yours, and delete them after the review."</p>
+            <div class="field-row">
+                <div class="field person-half">
+                    <label for="first_name">"First name"</label>
+                    <input id="first_name" type="text" name="first_name" maxlength="200" autocomplete="given-name" value=(first) required=(required) if stepped { data-required="true" }>
+                </div>
+                <div class="field person-half">
+                    <label for="last_name">"Last name"</label>
+                    <input id="last_name" type="text" name="last_name" maxlength="200" autocomplete="family-name" value=(last) required=(required) if stepped { data-required="true" }>
+                </div>
+            </div>
+            <div class="field">
+                <label for="middle_name">"Middle name"</label>
+                <input id="middle_name" type="text" name="middle_name" maxlength="200" autocomplete="additional-name" value=(middle) if stepped { data-required="true" }>
+                <label class="person-tick"><input type="checkbox" name="no_middle_name" value="1" checked=(no_middle)> <span>"I have no middle name"</span></label>
+            </div>
+            <div class="field-row">
+                <div class="field person-third">
+                    <label for="name_suffix">"Suffix"</label>
+                    <select id="name_suffix" name="name_suffix" autocomplete="honorific-suffix" required=(required) if stepped { data-required="true" }>
+                        <option value="" selected=(!given)>"Choose"</option>
+                        for (code, label, chosen) in suffixes {
+                            <option value=(code) selected=(chosen)>(label)</option>
+                        }
+                    </select>
+                </div>
+                <div class="field person-third">
+                    <label for="gender">"Gender"</label>
+                    <select id="gender" name="gender" autocomplete="sex" required=(required) if stepped { data-required="true" }>
+                        <option value="" selected=(!given)>"Choose"</option>
+                        for (code, label, chosen) in genders {
+                            <option value=(code) selected=(chosen)>(label)</option>
+                        }
+                    </select>
+                </div>
+                <div class="field person-third">
+                    <label for="birth_date">"Date of birth"</label>
+                    <input id="birth_date" type="date" name="birth_date" min="1900-01-01" max=(today) autocomplete="bday" value=(birth) required=(required) if stepped { data-required="true" }>
+                </div>
+            </div>
+        </fieldset>
     })
 }
 
@@ -1005,6 +1084,7 @@ pub mod claim_id {
             return Err(redirect(link("/tins", Some(Notice::NotUnverified), &[])).into());
         }
         let personal = claim.kind == "personal";
+        let person = person::of_claim(&state(cx).db, &state(cx).config.document_key, claim_id).await.map_err(fail)?;
         let action = format!("/tins/claims/{claim_id}/papers");
         Ok(view! {
             <main class="home page">
@@ -1024,7 +1104,9 @@ pub mod claim_id {
                                 <label for="registered_name">"Registered name"</label>
                                 <input id="registered_name" type="text" name="registered_name" maxlength="200" value=(claim.registered_name.clone()) required=(true)>
                             </div>
-                            if !personal {
+                            if personal {
+                                person_boxes(person: person.clone(), required: true)
+                            } else {
                                 <div class="field">
                                     <label for="trade_name">"Trade name " <span class="optional">"(optional)"</span></label>
                                     <input id="trade_name" type="text" name="trade_name" maxlength="200" value=(claim.trade_name.clone().unwrap_or_default())>
@@ -1046,7 +1128,7 @@ pub mod claim_id {
                                 }
                             </div>
                             if personal {
-                                <p class="fine">icon(name: "face") (SELFIE_NOTE) " " <a href=(POLICY_URL)>"How we keep and delete it"</a></p>
+                                <p class="fine">icon(name: "face") <span>(SELFIE_NOTE) " " <a href=(POLICY_URL)>"How we keep and delete it"</a></span></p>
                             }
                         </div>
                         <div class="send-bar">
@@ -1092,6 +1174,9 @@ pub mod claim_id {
         let missing = |kind: &str| !documents.iter().any(|document| document.kind == kind);
         let (need_tin_id, need_selfie) = (missing("tin_id"), missing("selfie"));
         let (need_2303, need_government_id) = (missing("form_2303"), missing("government_id"));
+        let person = person::of_claim(db, &state(cx).config.document_key, claim_id).await.map_err(fail)?;
+        // Asked for by the reviewer, or already given: a part of it is no fix.
+        let need_person = person.is_some() || claim.fix_reasons.iter().any(|code| code == "person_details_missing");
         let action = format!("/tins/claims/{claim_id}/resend");
         Ok(view! {
             <main class="home page">
@@ -1121,7 +1206,9 @@ pub mod claim_id {
                                 <label for="registered_name">"Registered name"</label>
                                 <input id="registered_name" type="text" name="registered_name" maxlength="200" value=(claim.registered_name.clone()) required=(true)>
                             </div>
-                            if !personal {
+                            if personal {
+                                person_boxes(person: person.clone(), required: need_person)
+                            } else {
                                 <div class="field">
                                     <label for="trade_name">"Trade name " <span class="optional">"(optional)"</span></label>
                                     <input id="trade_name" type="text" name="trade_name" maxlength="200" value=(claim.trade_name.clone().unwrap_or_default())>
@@ -1149,7 +1236,7 @@ pub mod claim_id {
                                 file_slot(field: "supporting", title: "Other papers", hint: "Added to the claim.", icon_name: "attach_file", multiple: true)
                             </div>
                             if personal {
-                                <p class="fine">icon(name: "face") (SELFIE_NOTE) " " <a href=(POLICY_URL)>"How we keep and delete it"</a></p>
+                                <p class="fine">icon(name: "face") <span>(SELFIE_NOTE) " " <a href=(POLICY_URL)>"How we keep and delete it"</a></span></p>
                             }
                         </div>
                         <div class="send-bar">

@@ -2110,6 +2110,30 @@ release. If it is 0:
    starts instead, it runs migration 33 again, and the rollback starts over
    at 1.
 
+## Migration 34 (the person behind a claim)
+
+The release with the personal details of a claim
+([accounts.md](accounts.md#personal-details)) runs migration 34 when it
+starts. It adds the table `claim_people`, one sealed row a claim, and
+widens the check of `tin_claims.fix_reasons` by `person_details_missing`
+(added `NOT VALID`, validated, then the old one dropped). It runs in one
+transaction under the 10-second lock timeout. The release before keeps
+working beside it, and does not start again on a database at 34.
+
+**Before you deploy.** The privacy policy that names these details is live,
+or goes live with this release.
+
+**Rolling back.** The down file refuses, changing nothing, while a claim's
+details are kept or a claim was sent back for them. Read-only, the count:
+```sql
+SELECT (SELECT count(*) FROM claim_people)
+     + (SELECT count(*) FROM tin_claims WHERE 'person_details_missing' = ANY(fix_reasons));   -- 0
+```
+If it is not 0, stop: do not delete or change those rows. Keep this release
+and bring the fix in a new one. If it is 0, stop the service, run the down
+file as for [migration 33](#migration-33-mail-boxes) (the version must then
+be 33) and put the previous binaries back.
+
 ## Cloudflare rules for sign-in
 
 Set in the Cloudflare dashboard on the buwiz.com zone, not by this

@@ -29,6 +29,7 @@ use uuid::Uuid;
 use crate::account::claims::{self, ClaimKind, DocumentKind, Upload};
 use crate::account::notice::Notice;
 use crate::account::oauth::Bearer;
+use crate::account::person::{self, Typed};
 use crate::account::roles;
 use crate::account::tin::Tin;
 use crate::base::error::ApiError;
@@ -206,6 +207,8 @@ pub async fn get_profile(
     };
     let (kind, status, fix_reasons, fix_note) = own_row_read(&state.db, &bearer, claim_id).await?;
     profile["verification"] = verification_json(&state.db, claim_id, &kind, &status, &fix_reasons, &fix_note).await?;
+    let person = person::of_claim(&state.db, &state.config.document_key, claim_id).await.map_err(ApiError::Internal)?;
+    profile["verification"]["person"] = json!(person);
     Ok(answer(json!({ "profile": profile })))
 }
 
@@ -239,6 +242,7 @@ fn notice_refusal(notice: Notice) -> Refusal {
         | Notice::FileRequired
         | Notice::FixNeedsChange
         | Notice::FixNeedsNewFile
+        | Notice::PersonMissing
         | Notice::NeedTinId
         | Notice::NeedSelfie
         | Notice::Need2303
@@ -389,6 +393,8 @@ pub struct SendBody {
     registered_name: Option<String>,
     #[serde(default, deserialize_with = "some_option")]
     trade_name: Option<Option<String>>,
+    #[serde(default)]
+    person: Option<Typed>,
 }
 
 /// serde reads a JSON `null` in an `Option<Option<String>>` as the outer
@@ -424,13 +430,17 @@ pub async fn send_for_review(
         return Err(too_many(wait));
     }
     own_row(&state.db, &state, &bearer, claim_id).await?;
-    let names = body
-        .map(|Json(names)| claims::SubmitNames {
+    let names = match body {
+        Some(Json(names)) => claims::SubmitNames {
             registered_name: names.registered_name.filter(|name| !name.trim().is_empty()),
+            person: names.person.map(claims::checked_person).transpose()?,
             trade_name: names.trade_name,
-        })
-        .unwrap_or_default();
-    claims::submit_stored(&state.db, bearer.account.id, claim_id, names).await.map_err(refusal)?;
+        },
+        None => claims::SubmitNames::default(),
+    };
+    claims::submit_stored(&state.db, &state.config.document_key, bearer.account.id, claim_id, names)
+        .await
+        .map_err(refusal)?;
     ocr::queue_claim(&state, claim_id).await;
     let mail_visible = crate::filing::tin_mail::address_visible(&state, &bearer).await?;
     let Some(profile) = claims::api_profile(

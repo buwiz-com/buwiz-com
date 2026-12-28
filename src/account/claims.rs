@@ -44,6 +44,7 @@ use uuid::Uuid;
 use crate::account::accounts::Account;
 use crate::account::notice::Notice;
 use crate::account::oauth::Bearer;
+use crate::account::person::{self, Person, Typed};
 use crate::account::profile_details;
 use crate::account::roles::{self, Power, Role};
 use crate::account::tin::Tin;
@@ -208,6 +209,10 @@ impl DocumentKind {
     }
 }
 
+/// The reason that asks for the [`Person`] behind a personal TIN. Such a
+/// claim comes back only with one.
+const PERSON_DETAILS_MISSING: &str = "person_details_missing";
+
 /// Why staff send a claim back: (code, chip label, what the claimant reads).
 pub const FIX_REASONS: &[(&str, &str, &str)] = &[
     ("blurry", "Blurry photo", "A photo is too blurry to read."),
@@ -219,7 +224,19 @@ pub const FIX_REASONS: &[(&str, &str, &str)] = &[
         "Proof of authority missing",
         "The Form 2303 is in a company's name: add proof you can act for it.",
     ),
+    (
+        PERSON_DETAILS_MISSING,
+        "Personal details missing",
+        "We need your first, middle and last name, suffix, gender and birth date. Add them on the Buwiz website or in the newest Buwiz Forms app.",
+    ),
 ];
+
+/// The [`FIX_REASONS`] staff may give for a claim of `kind` (as stored):
+/// only a personal TIN is asked for a [`Person`].
+pub fn fix_reasons_for(kind: &str) -> impl Iterator<Item = &'static (&'static str, &'static str, &'static str)> {
+    let personal = kind == ClaimKind::Personal.as_str();
+    FIX_REASONS.iter().filter(move |(code, ..)| personal || *code != PERSON_DETAILS_MISSING)
+}
 
 /// The reasons that flag a paper itself. A fix sent back for one must carry
 /// at least one file uploaded since it was sent back, here or on the files
@@ -294,6 +311,9 @@ pub struct NewClaim {
     pub tin: Tin,
     pub registered_name: String,
     pub trade_name: String,
+    /// The person behind a personal TIN. The site asks for it; an app may
+    /// leave it out.
+    pub person: Option<Person>,
     pub uploads: Vec<Upload>,
     /// "Skip for now": saved as not verified, without papers. Any uploads
     /// are dropped.
@@ -317,6 +337,28 @@ pub(crate) fn check_names(registered_name: &str, trade_name: &str) -> Result<(St
         return Err(Notice::NameTooLong);
     }
     Ok((registered_name.to_owned(), Some(trade_name.to_owned()).filter(|name| !name.is_empty())))
+}
+
+/// The details of a person go with a personal TIN only.
+fn check_person_kind(kind: ClaimKind, given: bool) -> Result<(), Notice> {
+    if given && kind != ClaimKind::Personal { Err(Notice::PersonNotAsked) } else { Ok(()) }
+}
+
+/// Whether `person` differs from the details the claim has. A claim sent
+/// back for them ([`PERSON_DETAILS_MISSING`] in `reasons`) must end up
+/// with some.
+async fn check_person_fix(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    key: &[u8; 32],
+    claim_id: Uuid,
+    reasons: &[String],
+    person: Option<&Person>,
+) -> Result<bool, SubmitError> {
+    let before = person::of_claim(&mut **tx, key, claim_id).await?;
+    if person.is_none() && before.is_none() && reasons.iter().any(|reason| reason == PERSON_DETAILS_MISSING) {
+        return Err(SubmitError::Invalid(Notice::PersonMissing));
+    }
+    Ok(person.is_some_and(|person| before.as_ref() != Some(person)))
 }
 
 /// Checks each file against the claim's kind, its size and its real type.
@@ -403,8 +445,9 @@ async fn save(
     claim: NewClaim,
     from_app: Option<&Account>,
 ) -> Result<Uuid, SubmitError> {
-    let NewClaim { kind, tin, registered_name, trade_name, uploads, papers_later } = claim;
+    let NewClaim { kind, tin, registered_name, trade_name, person, uploads, papers_later } = claim;
     let (registered_name, trade_name) = check_names(&registered_name, &trade_name).map_err(SubmitError::Invalid)?;
+    check_person_kind(kind, person.is_some()).map_err(SubmitError::Invalid)?;
     let uploads = if papers_later { Vec::new() } else { uploads };
     let checked = check_uploads(kind, uploads).map_err(SubmitError::Invalid)?;
     if !papers_later {
@@ -477,6 +520,9 @@ async fn save(
         }
         other => other?,
     };
+    if let Some(person) = &person {
+        person::store(&mut *tx, key, claim_id, person).await?;
+    }
     if let Some(actor) = from_app {
         sqlx::query(
             "INSERT INTO claim_audit
@@ -520,6 +566,8 @@ async fn save(
 pub struct Papers {
     pub registered_name: String,
     pub trade_name: String,
+    /// Asked for on a personal TIN, passed over on a business one.
+    pub person: Typed,
     pub uploads: Vec<Upload>,
 }
 
@@ -549,6 +597,10 @@ pub async fn send_papers(
     let kind = ClaimKind::parse(&kind).expect("stored kinds are valid");
     let (registered_name, trade_name) =
         check_names(&papers.registered_name, &papers.trade_name).map_err(SubmitError::Invalid)?;
+    let person = match kind {
+        ClaimKind::Personal => Some(papers.person.check().map_err(|_| SubmitError::Invalid(Notice::PersonMissing))?),
+        ClaimKind::Business => None,
+    };
     let checked = check_uploads(kind, papers.uploads).map_err(SubmitError::Invalid)?;
     check_required(kind, &checked.iter().map(|(upload, _)| upload.kind).collect::<Vec<_>>())
         .map_err(SubmitError::Invalid)?;
@@ -561,6 +613,9 @@ pub async fn send_papers(
     .bind(&trade_name)
     .execute(&mut *tx)
     .await?;
+    if let Some(person) = &person {
+        person::store(&mut *tx, key, claim_id, person).await?;
+    }
     let mut uploaded = Vec::new();
     let stored = store_documents(&mut tx, store, key, claim_id, checked, &mut uploaded).await;
     let committed = match stored {
@@ -587,6 +642,8 @@ pub async fn send_papers(
 pub struct Resend {
     pub registered_name: String,
     pub trade_name: String,
+    /// On a personal TIN: all of it, or nothing to leave it as it is.
+    pub person: Typed,
     /// New files. Each replaces the files of its kind; other papers are
     /// added.
     pub uploads: Vec<Upload>,
@@ -624,6 +681,12 @@ pub async fn resend(
     let kind = ClaimKind::parse(&kind).expect("stored kinds are valid");
     let (registered_name, trade_name) =
         check_names(&fix.registered_name, &fix.trade_name).map_err(SubmitError::Invalid)?;
+    let person = if kind == ClaimKind::Personal && !fix.person.is_empty() {
+        Some(fix.person.check().map_err(|_| SubmitError::Invalid(Notice::PersonMissing))?)
+    } else {
+        None
+    };
+    let person_changed = check_person_fix(&mut tx, key, claim_id, &reasons, person.as_ref()).await?;
     let no_new_files = fix.uploads.is_empty();
     let checked = check_uploads(kind, fix.uploads).map_err(SubmitError::Invalid)?;
 
@@ -654,7 +717,8 @@ pub async fn resend(
     let mut after: Vec<DocumentKind> = checked.iter().map(|(upload, _)| upload.kind).collect();
     after.extend(kept);
     check_required(kind, &after).map_err(SubmitError::Invalid)?;
-    if no_new_files && !files_changed && registered_name == old_name && trade_name == old_trade {
+    let names_kept = registered_name == old_name && trade_name == old_trade;
+    if no_new_files && !files_changed && names_kept && !person_changed {
         return Err(SubmitError::Invalid(Notice::FixNeedsChange));
     }
     if no_new_files && !new_file_since && needs_a_new_file(&reasons) {
@@ -678,6 +742,9 @@ pub async fn resend(
     .bind(&trade_name)
     .execute(&mut *tx)
     .await?;
+    if let Some(person) = &person {
+        person::store(&mut *tx, key, claim_id, person).await?;
+    }
     let mut uploaded = Vec::new();
     let stored = store_documents(&mut tx, store, key, claim_id, checked, &mut uploaded).await;
     let committed = match stored {
@@ -1039,6 +1106,9 @@ pub async fn decide(
         if reasons.iter().any(|reason| fix_reason(reason).is_none()) {
             return Err(DecideError::Refused(Notice::FixNeedsReason));
         }
+        if reasons.iter().any(|reason| !fix_reasons_for(&claim.kind).any(|(code, ..)| code == reason)) {
+            return Err(DecideError::Refused(Notice::PersonNotAsked));
+        }
         if reasons.is_empty() && note.is_empty() {
             return Err(DecideError::Refused(Notice::FixNeedsReason));
         }
@@ -1318,7 +1388,7 @@ pub async fn withdraw(db: &PgPool, store: &DocumentStore, claim_id: Uuid, accoun
     Ok(updated.rows_affected() == 1)
 }
 
-/// Marks a claim's documents deleted and returns the object keys to remove
+/// Marks a claim's documents deleted, drops the details of its person and returns the object keys to remove
 /// once the transaction commits.
 async fn purge_documents(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, claim_id: Uuid) -> sqlx::Result<Vec<String>> {
     let keys: Vec<Option<String>> = sqlx::query_scalar(
@@ -1329,6 +1399,7 @@ async fn purge_documents(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, claim_i
     .bind(claim_id)
     .fetch_all(&mut **tx)
     .await?;
+    person::purge(&mut **tx, claim_id).await?;
     Ok(keys.into_iter().flatten().collect())
 }
 
@@ -1862,6 +1933,8 @@ pub async fn remove_document_by_kind(
 #[derive(Default)]
 pub struct SubmitNames {
     pub registered_name: Option<String>,
+    /// The person behind a personal TIN; `None` keeps what the claim has.
+    pub person: Option<Person>,
     /// `None` unchanged, `Some(None)` cleared, `Some(Some(_))` set.
     pub trade_name: Option<Option<String>>,
 }
@@ -1890,6 +1963,7 @@ fn check_required_present(kind: ClaimKind, present: &[String]) -> Result<(), Not
 /// stored, so nothing is purged or uploaded here.
 pub async fn submit_stored(
     db: &PgPool,
+    key: &[u8; 32],
     account_id: Uuid,
     claim_id: Uuid,
     names: SubmitNames,
@@ -1925,9 +1999,13 @@ pub async fn submit_stored(
     // correction path must not keep a spelling the site would clean.
     let (registered_name, trade_name) =
         check_names(&registered_name, trade_name.as_deref().unwrap_or_default()).map_err(SubmitError::Invalid)?;
+    check_person_kind(kind, names.person.is_some()).map_err(SubmitError::Invalid)?;
     let present = present_kinds(&mut tx, claim_id).await?;
     check_required_present(kind, &present).map_err(SubmitError::Invalid)?;
-    if status == "needs_fix" && !files_changed && registered_name == old_name && trade_name == old_trade {
+    let asked = if status == "needs_fix" { reasons.as_slice() } else { &[] };
+    let person_changed = check_person_fix(&mut tx, key, claim_id, asked, names.person.as_ref()).await?;
+    let names_kept = registered_name == old_name && trade_name == old_trade;
+    if status == "needs_fix" && !files_changed && names_kept && !person_changed {
         return Err(SubmitError::Invalid(Notice::FixNeedsChange));
     }
     if status == "needs_fix" && !new_file_since && needs_a_new_file(&reasons) {
@@ -1945,6 +2023,9 @@ pub async fn submit_stored(
     .bind(status == "needs_fix")
     .execute(&mut *tx)
     .await?;
+    if let Some(person) = &names.person {
+        person::store(&mut *tx, key, claim_id, person).await?;
+    }
     tx.commit().await?;
     tracing::info!(%claim_id, %account_id, %status, "tin claim sent for review through the api");
     Ok(())
@@ -1964,6 +2045,7 @@ pub const HANDOFF_TTL: Duration = Duration::minutes(10);
 /// The hourly upkeep: papers on a row never sent for review are drafts,
 /// deleted — row and object — 30 days after upload (D20).
 pub async fn upkeep(db: &PgPool, store: &DocumentStore) -> sqlx::Result<()> {
+    person::upkeep(db).await?;
     // Hand-off links died long before their rows prune: a week past expiry.
     sqlx::query("DELETE FROM claim_handoffs WHERE expires_at < now() - make_interval(days => 7)").execute(db).await?;
     // The backstop: any reading whose paper is purged goes with the file,
@@ -2555,6 +2637,8 @@ struct AppAdd {
     registered_name: String,
     #[serde(default)]
     trade_name: Option<String>,
+    #[serde(default)]
+    person: Option<Typed>,
 }
 
 const BAD_ADD: &str = "Send a JSON object with kind, tin and registered_name.";
@@ -2604,6 +2688,7 @@ pub async fn add_tax_profile(State(state): State<AppState>, bearer: Bearer, body
         tin,
         registered_name: request.registered_name,
         trade_name: request.trade_name.unwrap_or_default(),
+        person: request.person.map(checked_person).transpose()?,
         uploads: Vec::new(),
         papers_later: true,
     };
@@ -2627,6 +2712,12 @@ pub async fn add_tax_profile(State(state): State<AppState>, bearer: Bearer, body
     .await?
     .ok_or_else(ApiError::not_found)?;
     Ok((StatusCode::CREATED, Json(json!({ "profile": profile }))).into_response())
+}
+
+/// The `person` of an API call, or `400 bad_field` with the `field` that
+/// cannot be used.
+pub fn checked_person(typed: Typed) -> Result<Person, ApiError> {
+    typed.check().map_err(|bad| profile_details::bad_field(bad.field, bad.message))
 }
 
 /// A refusal of [`add_from_app`], as the app reads it: what this account

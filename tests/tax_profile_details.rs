@@ -636,3 +636,57 @@ async fn a_branch_blank_is_distinct_from_null_and_omitted(db: PgPool) {
     let read = json_body(get_details(&site, Some(&app), &path).await).await;
     assert!(read["details"].get("email").is_none(), "{read}");
 }
+
+/// The person's fields: an app from before them replaces the details
+/// without wiping them; null clears; a company has none.
+#[sqlx::test(migrations = "./migrations")]
+async fn the_persons_fields_outlive_a_put_that_does_not_name_them(db: PgPool) {
+    let site = Site::new(db.clone());
+    let owner = account(&db, "owner@example.test").await;
+    let row = claim(&db, owner, "123456789", "00000", "approved").await;
+    let app = app_token(&db, owner).await;
+    let path = details_path(row);
+    let put = async |version: i64, details: Value| {
+        json_body(put_details(&site, Some(&app), &path, &put_body(version, details)).await).await
+    };
+    let mut full = valid_details();
+    for (key, value) in [
+        ("first_name", json!(" Juan ")),
+        ("no_middle_name", json!(true)),
+        ("last_name", json!("Dela Cruz")),
+        ("name_suffix", json!("jr")),
+        ("gender", json!("male")),
+    ] {
+        full[key] = value;
+    }
+    let written = put(0, full).await;
+    assert_eq!(written["details"]["first_name"], "Juan", "{written}");
+    assert_eq!(written["details"]["no_middle_name"], true);
+
+    let written = put(1, valid_details()).await;
+    assert_eq!(written["version"], 2, "{written}");
+    for (key, value) in [("first_name", "Juan"), ("last_name", "Dela Cruz"), ("name_suffix", "jr"), ("gender", "male")]
+    {
+        assert_eq!(written["details"][key], value);
+    }
+    assert_eq!(written["details"]["no_middle_name"], true);
+
+    // A middle name ends "no middle name"; null clears.
+    let mut changed = valid_details();
+    changed["middle_name"] = json!("Reyes");
+    changed["gender"] = Value::Null;
+    let written = put(2, changed).await;
+    assert_eq!(written["details"]["middle_name"], "Reyes", "{written}");
+    assert!(written["details"].get("no_middle_name").is_none() && written["details"].get("gender").is_none());
+
+    for (key, value) in [("gender", json!("x")), ("name_suffix", json!("Jr.")), ("no_middle_name", json!("yes"))] {
+        let mut bad = valid_details();
+        bad[key] = value;
+        let refused = put(3, bad).await;
+        assert_eq!((&refused["error"]["code"], &refused["field"]), (&json!("bad_field"), &json!(key)));
+    }
+    let refused = put(3, json!({ "taxpayer_type": "corporation", "gender": "male" })).await;
+    assert_eq!(refused["field"], "gender", "{refused}");
+    let written = put(3, json!({ "taxpayer_type": "corporation" })).await;
+    assert_eq!(written["details"], json!({ "taxpayer_type": "corporation", "registered_name": "Dela Cruz Juan" }));
+}

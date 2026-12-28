@@ -167,6 +167,25 @@ pub fn router(state: AppState, pages: topcoat::router::Router) -> Router {
         .route("/api/filings", signed(&state, get(crate::filing::filings::list)))
         .route("/api/filings/{id}/not-arrived", signed(&state, post(crate::filing::filings::not_arrived)))
         .route("/api/tax-profiles/{id}/filings", signed(&state, get(crate::filing::filings::one_return)))
+        .route(
+            "/api/returns",
+            signed(
+                &state,
+                get(crate::filing::returns::list)
+                    .put(crate::filing::returns::choose)
+                    .delete(crate::filing::returns::delete_all),
+            ),
+        )
+        .route(
+            "/api/returns/{id}",
+            signed(
+                &state,
+                get(crate::filing::returns::show)
+                    .put(crate::filing::returns::save)
+                    .delete(crate::filing::returns::delete),
+            )
+            .layer(DefaultBodyLimit::max(crate::filing::returns::BODY_LIMIT)),
+        )
         .route("/api/bir-confirmations", signed(&state, get(crate::filing::confirmations_feed::feed)))
         .route("/api/bir-confirmations/{id}", signed(&state, get(crate::filing::confirmations_feed::one)))
         .route("/api/bir-confirmations/{id}/raw", signed(&state, get(crate::filing::confirmations_feed::raw)))

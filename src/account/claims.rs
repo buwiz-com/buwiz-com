@@ -2645,6 +2645,10 @@ pub const PROFILE_ADDS_WINDOW: Duration = Duration::hours(1);
 /// writes, so a retry loop does not turn into unlimited database work.
 pub const PROFILE_WRITES_PER_SIGN_IN: u32 = 60;
 pub const PROFILE_WRITES_WINDOW: Duration = Duration::hours(1);
+/// Reads of returns kept online, in [`PROFILE_READS_WINDOW`].
+const RETURN_READS_PER_SIGN_IN: u32 = 3_000;
+/// Saves of them, and as many deletes, in [`PROFILE_WRITES_WINDOW`].
+const RETURN_SAVES_PER_ACCOUNT: u32 = 2_000;
 /// Calls of `/api/mail/…` one sign-in may make in [`PROFILE_READS_WINDOW`].
 /// The app asks every 10 minutes and after a letter was opened.
 const MAIL_CALLS_PER_SIGN_IN: u32 = 60;
@@ -2670,6 +2674,14 @@ pub struct ProfileLimits {
     /// The filing record (`/api/filings` and a TIN's `/filings`), 120 in 10
     /// minutes (relay-protocol.md §5.5).
     pub filings: RateLimiter<Uuid>,
+    /// Reads of the returns kept online (`/api/returns`), 3,000 in 10
+    /// minutes: a new device reads each one (relay-protocol.md §5.6).
+    pub returns: RateLimiter<Uuid>,
+    /// Their saves, 2,000 an hour by account: the first upload
+    /// is all of a device's.
+    pub return_saves: RateLimiter<Uuid>,
+    /// Deletes of one return, as many again.
+    pub return_deletes: RateLimiter<Uuid>,
     /// Mail's boxes and read marks (`/api/mail/…`), 60 in 10 minutes
     /// (relay-protocol.md §14.5).
     pub mail: RateLimiter<Uuid>,
@@ -2702,6 +2714,21 @@ impl Default for ProfileLimits {
                 PROFILE_READS_PER_SIGN_IN,
                 PROFILE_READS_WINDOW,
                 PROFILE_READS_PER_SIGN_IN * PAST_FULL_SIGN_INS,
+            ),
+            returns: RateLimiter::with_overflow_budget(
+                RETURN_READS_PER_SIGN_IN,
+                PROFILE_READS_WINDOW,
+                RETURN_READS_PER_SIGN_IN * PAST_FULL_SIGN_INS,
+            ),
+            return_saves: RateLimiter::with_overflow_budget(
+                RETURN_SAVES_PER_ACCOUNT,
+                PROFILE_WRITES_WINDOW,
+                RETURN_SAVES_PER_ACCOUNT * PAST_FULL_SIGN_INS,
+            ),
+            return_deletes: RateLimiter::with_overflow_budget(
+                RETURN_SAVES_PER_ACCOUNT,
+                PROFILE_WRITES_WINDOW,
+                RETURN_SAVES_PER_ACCOUNT * PAST_FULL_SIGN_INS,
             ),
             mail: RateLimiter::with_overflow_budget(
                 MAIL_CALLS_PER_SIGN_IN,

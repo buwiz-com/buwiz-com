@@ -815,6 +815,101 @@ another state. The app asks first whether the BIR's email came, and never
 calls it by itself. A letter of the BIR's that arrives later still makes the
 filing `confirmed`.
 
+### 5.6 Returns kept online
+
+The app's own saved returns, drafts and filed ones, so that every device
+signed in to an account has them (scope `app` only). `RETURNS_ONLINE`
+([section 7](#7-server-settings)) says for whom; for anyone else every call
+but the deletes answers `403 returns_off`, and the app keeps its returns on
+the device as before.
+
+**Turning it on.** `PUT /api/returns` with `{"on":true}`, once the person
+turned it on in the app, answers `{"on":true}`; it holds for the account, on
+every device. Before that, and after the person stopped, every save answers
+`403 returns_not_on`: a device that gets it shows the switch as off and does
+not turn it on by itself. `GET /api/returns` has `"on"` beside the list.
+`{"on":false}` stops and leaves what is stored, to be read and deleted;
+`DELETE /api/returns` stops and deletes all of it here, and nothing on a
+device: its marks say `"stopped": true`, and an app that reads one keeps its
+own copy, forgets that it was online and, once returns are on again, saves it
+on the mark's version. Both work at any time, without a limit. With `RETURNS_ONLINE_START=on` an account whose person has
+not chosen yet counts as turned on: `"on"` is then `true` from the start, and
+who stopped stays stopped.
+
+```json
+PUT /api/returns/{id}
+
+{"tax_profile_id": "…", "form": "1701Qv2018", "period": "2026Q1", "state": "draft",
+ "version": 0, "content": {"record": { … }, "form": { … }}}
+```
+
+- `id` is a UUID the app makes once for a return and keeps on every device.
+  It is unique in its account alone.
+- `content` is 512 KB at most (`413 return_too_large` with `limit`, for a body
+  of any size) and
+  holds `record` and `form`, once the return is filed also `filed`, and
+  nothing else. `form` is the form's own boxes, which the server does not
+  read. The other two hold only the names in `filing/returns.rs`: when it was
+  made and changed and what the profile filled in; when it was sent and
+  confirmed, and the file that was sent. What belongs to one device, such as
+  its queue, its tickets and receipts, the way a send stands or a path, has no
+  place in any of them. Any other name, even an empty one, is
+  `400 device_field` with `field` (`"form.relay_pending"`), and so is
+  `filed` in another `state`.
+- `state` is `draft`, `queued` or `filed`, for the lists of other devices.
+  Nothing is ever sent because of it, here or on another device.
+- `version` is the version this one was made from, `0` for a new return. The
+  answer is `200 {"return":{…},"same_return":[…]}` with the new version.
+  On another version than the stored one it is `409 version_conflict` with
+  the stored return, content too, as `current`: the app merges or asks, then
+  saves again on that version. `current` with `"deleted": true` means that
+  the return was deleted on another device; with `"stopped": true` too, that
+  only its online copy went (below).
+- `409 not_stored` for a `version` above `0` of a return that is not online
+  any more, mark and all: long deleted, or its TIN was off the account for 30
+  days. The device may hold the only copy: the app keeps it and asks, and
+  saves it as new, with version `0`, if the person wants it.
+- `same_return` names other saved returns of the same TIN, form and period,
+  made on another device before the two met. Both stay; the app asks.
+- `404` for a TIN that is not on the account, and `403 tin_not_verified` for
+  one that is neither verified on it nor shared with it by a live share: its
+  returns stay on the device until then.
+- A saved return keeps its TIN and form (`409 another_return`): one for
+  another TIN or form is a new return with an id of its own.
+- `409 too_many_returns` past 2,000 for one TIN, or 6,000 with the marks of
+  deleted ones; `409 storage_full` past 256 MB for the account.
+
+`GET /api/returns?since=` answers `{"returns":[…],"next","more","on"}`, read as
+the filings of [section 5.5](#55-the-filing-record), 200 a page, without the
+content: `{"id","deleted":false,"tax_profile_id","form","period","state",
+"version","size","changed_at"}`, or for a deleted one `{"id","deleted":true,
+"stopped","version","changed_at"}`: with `stopped` false the return was deleted
+and goes from every device, with `stopped` true the devices keep it. The list
+starts over by itself when the account's TINs changed; there is no
+`from_start`, as only a mark takes a return away, never its absence. `GET /api/returns/{id}` answers one with its
+`content`.
+
+`DELETE /api/returns/{id}?version=` drops the content at once and leaves the
+mark for 90 days; a deleted one is deleted already, one marked `stopped`
+becomes a deleted one, and another version is
+`409 version_conflict`. A deleted id stays that TIN's and form's while its
+mark is kept.
+
+3,000 reads in 10 minutes per sign-in, 2,000 saves an hour per account and as
+many deletes of one return beside them, then `429 rate_limited` with
+`Retry-After`. The changes of an account take turns: one that waited five
+seconds answers `503 busy`, to be tried again a few seconds later. So an app
+sends its first upload one return after the other.
+
+A return is sealed at rest with AES-256-GCM, with a key of its own made from
+the document key; the account, the id and the version are the associated
+data, so it cannot stand in for another. Readable beside it are the TIN, form,
+period, state, size and times. A return belongs to the account that saved it:
+an account a TIN is shared with does not read the owner's, nor the owner
+theirs. The returns of a TIN that left the account are not listed, and are
+deleted 30 days later unless it was added again; an account's go with it at
+once.
+
 ## 6. The Sender
 
 The Gatekeeper reaches the Sender at `SENDER_URL` and presents
@@ -884,6 +979,8 @@ Gatekeeper (`buwiz-cloud`):
 | `TIN_MAIL` | Who has Mail, the TIN's Buwiz address and copies (design D47, [section 14](#14-mail)): `off` (default), nobody; `test`, practice accounts have Mail with their test TIN's box, and nobody's TIN list has an address (`confirmation_email`) or a copy; `staff`, also accounts with a staff role, `ADMIN_EMAILS` included, with their address and copies; `on`, everybody. In all three a practice account has its test TIN's box alone, which names that TIN's address, and its TIN list has none. Another value stops the start. Receiving never depends on it |
 | `FILING_RECORD` | What a return that is on record already does to a ticket ([section 5.2](#52-ticket)): `off` (default), `warn` or `refuse`. Another value stops the start |
 | `FILING_RECORD_FIRMS` | `on`: an account a TIN is shared with is told of the owner's and others' filings too. `off` (default): only of its own |
+| `RETURNS_ONLINE` | Whose returns are kept online ([section 5.6](#56-returns-kept-online)): `off` (default), nobody's; `test`, accounts with the test label but for practice accounts; `on`, everybody's. Another value stops the start |
+| `RETURNS_ONLINE_START` | `on`: an account keeps returns online until its person stops it. `off` (default): only once its person turned it on |
 | `TIN_TEST_SENDER` | The one address whose mail to a test TIN is kept, as a test letter (design D53, [section 11.2](#112-the-answers)): one plain address, never one at `bir.gov.ph`; another value stops the start. Unset, a test TIN takes no mail. The mail server has the same value |
 
 Sender (`buwiz-sender`):

@@ -8,14 +8,14 @@ use axum::response::Response;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use time::{Duration, OffsetDateTime};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::account::oauth::Bearer;
 use crate::base::config::{Config, FilingRecord};
 use crate::base::error::ApiError;
 use crate::base::state::AppState;
-use crate::filing::confirmations_feed::{cursor_decode, cursor_encode};
+use crate::filing::cursor;
 use crate::filing::gate;
 use crate::filing::mail_box::no_store_json;
 use crate::filing::record::{self, STATE_NOW};
@@ -24,11 +24,6 @@ use crate::sender::identity::ReturnKey;
 
 /// One page's size.
 const PAGE: i64 = 100;
-
-/// A change is dated when it is written and seen when it is committed, so
-/// the last page's cursor stays this far behind: a change may come twice,
-/// none is missed.
-const SETTLED: Duration = Duration::seconds(30);
 
 /// The filings `$1` may read, as `f`, each with the reader's own row of the
 /// TIN as `r` and the owner's as `oc`: everything on record for a TIN active
@@ -137,8 +132,7 @@ pub async fn list(
     let (place, seen) = match &query.since {
         None => (None, ""),
         Some(raw) => {
-            let (place, seen) = raw.split_once('.').unwrap_or((raw, ""));
-            let place = cursor_decode(place)
+            let (place, seen) = cursor::decode_with(raw)
                 .ok_or(ApiError::bad_request("bad_request", "This page marker is not one Buwiz gave."))?;
             (Some(place), seen)
         }
@@ -164,18 +158,9 @@ pub async fn list(
     .await?;
     let more = filings.len() as i64 > PAGE;
     filings.truncate(PAGE as usize);
-    let settled = (OffsetDateTime::now_utc() - SETTLED, Uuid::nil());
     let last = filings.last().map(|filing| (filing.changed_at, filing.id));
-    let next = match last {
-        Some(last) if more => last,
-        // Never back behind where the reader already was.
-        last => {
-            let reached = last.or(since).map_or(settled, |cursor| cursor.min(settled));
-            since.map_or(reached, |since| reached.max(since.min(settled)))
-        }
-    };
+    let next = cursor::encode_with(cursor::next(last, since, more, OffsetDateTime::now_utc()), &sight);
     let items: Vec<Value> = filings.iter().map(|filing| filing.json(reader)).collect();
-    let next = format!("{}.{sight}", cursor_encode(next.0, next.1));
     Ok(no_store_json(json!({ "filings": items, "next": next, "more": more, "from_start": since.is_none() })))
 }
 

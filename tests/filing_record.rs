@@ -834,3 +834,31 @@ async fn the_reads_are_the_apps_alone_and_empty_when_off(db: PgPool) {
     let agent = token(&db, account, "an-agent", "mcp").await;
     assert_eq!(app_get(&site, &agent, "/api/filings").await.status(), StatusCode::FORBIDDEN);
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn an_agent_asks_whether_a_return_was_filed(db: PgPool) {
+    let site = site(&db, FilingRecord::Warn);
+    let (account, claim, laptop, _) = ana(&site).await;
+    let (jti, _) = given(&site, &laptop, quarter(Some(false))).await;
+    sent(&db, jti).await;
+    let agent = token(&db, account, "an-agent", "mcp").await;
+    let check = async |arguments: Value| -> Value {
+        let body = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": { "name": "check_filing", "arguments": arguments } });
+        let request = axum::http::Request::post("/mcp")
+            .header("content-type", "application/json")
+            .header("authorization", format!("Bearer {agent}"))
+            .body(axum::body::Body::from(body.to_string()))
+            .unwrap();
+        serde_json::from_str::<Value>(&text(site.send(request).await).await).unwrap()["result"].clone()
+    };
+    let asked = |period: &str| json!({ "tax_profile_id": claim, "form": "1701Qv2018", "period": period });
+    let found = check(asked("2026Q1")).await["structuredContent"].clone();
+    assert_eq!((&found["recorded"], &found["filings"][0]["state"]), (&json!(true), &json!("filed")), "{found}");
+    assert!(!found.to_string().contains(ROOT), "no TIN: {found}");
+    assert_eq!(check(asked("2026Q2")).await["structuredContent"]["filings"], json!([]));
+    assert_eq!(check(asked("first quarter")).await["isError"], true);
+    let mut other = asked("2026Q1");
+    other["tax_profile_id"] = json!(Uuid::new_v4());
+    assert_eq!(check(other).await["isError"], true);
+}

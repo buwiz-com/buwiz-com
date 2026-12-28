@@ -979,6 +979,31 @@ async fn owner_details_leave_the_gender_out(db: PgPool) {
     assert!(body["details"].get("gender").is_none(), "{body}");
 }
 
+/// The list's `owner_details` is what `owner-details` answers, on a shared
+/// row alone and as long as the share lives.
+#[sqlx::test(migrations = "./migrations")]
+async fn the_list_has_the_owners_details_on_a_shared_row(db: PgPool) {
+    let site = Site::new(db);
+    let (ana, bob, ana_row, owner_row) = sharing_accounts(&site, "000222044").await;
+    let ana_token = app_token(&site.db, ana).await;
+    let bob_token = app_token(&site.db, bob).await;
+    let listed = async |token: &str, row: Uuid| {
+        let (_, list) = api_json(api(&site, token, "GET", "/api/tax-profiles?include=all,details", None).await).await;
+        row_of(&list, row)
+    };
+    put_owner_details(&site, bob, owner_row).await;
+    assert!(listed(&ana_token, ana_row).await.get("owner_details").is_none(), "nothing is shared yet");
+    ask_and_answer(&site, ana, bob, ana_row, "view").await;
+    let (_, asked) = owner_details(&site, &ana_token, ana_row).await;
+    let row = listed(&ana_token, ana_row).await;
+    assert_eq!(row["owner_details"], asked, "{row}");
+    assert!(row["owner_details"]["details"].get("gender").is_none(), "{row}");
+    assert_eq!(row["details_version"], 0, "the row's own details stay apart");
+    assert!(listed(&bob_token, owner_row).await.get("owner_details").is_none(), "the owner's own row has none");
+    sqlx::query("UPDATE claim_grants SET revoked_at = now()").execute(&site.db).await.unwrap();
+    assert!(listed(&ana_token, ana_row).await.get("owner_details").is_none(), "the share ended");
+}
+
 async fn owner_details(site: &Site, token: &str, row: Uuid) -> (u16, Value) {
     api_json(api(site, token, "GET", &format!("/api/tax-profiles/{row}/owner-details"), None).await).await
 }

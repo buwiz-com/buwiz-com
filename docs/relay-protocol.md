@@ -1326,7 +1326,10 @@ row's `details`, `details_version` and `details_updated_at` in the same
 call, so a new device syncs in one read. It counts toward the TIN list's
 limit of 120 reads per sign-in in 10 minutes. Other scopes read the list
 as before, without the details fields. Details writes are limited to 60
-per sign-in an hour.
+per sign-in an hour. A row that another account shares with this one also
+has `owner_details`, in the shape and by the rules of
+`GET …/owner-details` ([section 10](#10-sharing-a-tin-ask-to-file-invites-and-grants)):
+read only, never written back as the row's own.
 
 The details JSON is encrypted at rest with the same AES-256-GCM document
 key and random nonce construction as claim documents. Its own label,

@@ -29,6 +29,9 @@ CREATE TABLE saved_returns (
     nonce       bytea CHECK (length(nonce) = 12),
     ciphertext  bytea,
     deleted_at  timestamptz,
+    -- The content went because the person stopped keeping returns online: the
+    -- devices keep their copies.
+    stopped     boolean NOT NULL DEFAULT false,
     -- Since when the account has no live row of the TIN (the upkeep's).
     tin_gone_at timestamptz,
     -- The sign-in that wrote this version; no foreign key, as in migration 27.
@@ -37,6 +40,7 @@ CREATE TABLE saved_returns (
     changed_at  timestamptz NOT NULL DEFAULT clock_timestamp(),
     PRIMARY KEY (account_id, id),
     CHECK ((deleted_at IS NULL) = (ciphertext IS NOT NULL)),
+    CHECK (NOT stopped OR deleted_at IS NOT NULL),
     CHECK ((nonce IS NULL) = (ciphertext IS NULL))
 );
 CREATE INDEX saved_returns_changed ON saved_returns (account_id, changed_at, id);

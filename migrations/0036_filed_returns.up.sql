@@ -54,10 +54,8 @@ CREATE TRIGGER filed_returns_changed BEFORE UPDATE ON filed_returns
 CREATE FUNCTION filed_returns_follow_send() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
     IF TG_OP = 'INSERT' THEN
-        -- A sealed return waits up to 10 minutes for its relay.
-        UPDATE filed_returns SET submission_id = NEW.id,
-               held_until = greatest(held_until, now() + interval '10 minutes')
-        WHERE ticket_jti = NEW.ticket_jti;
+        -- Still held until its ticket expires: the Sender takes none after.
+        UPDATE filed_returns SET submission_id = NEW.id WHERE ticket_jti = NEW.ticket_jti;
     ELSIF NEW.status = 'dry_run' OR NEW.mode IN ('dry_run', 'lab') THEN
         DELETE FROM filed_returns WHERE submission_id = NEW.id;
     ELSE

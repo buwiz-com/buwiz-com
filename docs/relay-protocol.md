@@ -600,7 +600,8 @@ and idempotency:
 - the same key while its ticket is live and unused: the same ticket again;
 - the same key after a send that may have reached BIR (`sending`, `sent`,
   `dry_run`, `unknown`): `409 already_submitted`;
-- after a send that `failed` or `expired`: a new ticket.
+- after a send that `failed` or `expired`, or one the filing record set
+  aside (its unused ticket was taken over, see below): a new ticket.
 
 **The filing record.** The optional field `"amended": true|false` says
 whether the return is marked amended. The server keeps, for each TIN and
@@ -634,7 +635,10 @@ who; `filed_at` is Unix seconds or `null`. The codes are not worth a retry
 by the app itself, but for `being_filed`, after a few minutes. The same
 ticket given again for its key carries no warning.
 
-An amended return is never held back. A device that asks again, with a
+An amended return is never held back; once it was sent, a later original of
+the same return is warned about, never refused. A ticket counts while it
+works: not past its five minutes, and not when its device was removed. A send
+that nothing ended for 10 minutes is `maybe_filed`. A device that asks again, with a
 corrected file, takes over its own waiting ticket, and the owner takes over
 one of an account the TIN is shared with: with `refuse` the ticket taken
 over, and the sealed return waiting under it, can no longer be sent; with

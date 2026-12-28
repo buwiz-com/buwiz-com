@@ -110,6 +110,7 @@ struct Previous {
     expires_at: OffsetDateTime,
     submission_status: Option<String>,
     used_at: Option<OffsetDateTime>,
+    set_aside: bool,
 }
 
 /// `POST /api/tickets`.
@@ -136,7 +137,8 @@ pub async fn issue(State(state): State<AppState>, signed: Signed<TicketRequest>)
 
     let previous: Option<Previous> = sqlx::query_as(
         "SELECT t.device_id, t.claim_id, t.form_type, t.period, t.payload_sha256, t.email, t.jws, t.expires_at,
-                s.status AS submission_status, t.used_at
+                s.status AS submission_status, t.used_at,
+                EXISTS (SELECT 1 FROM filed_returns f WHERE f.ticket_jti = t.jti AND f.state = 'not_filed') AS set_aside
          FROM tickets t LEFT JOIN submissions s ON s.id = t.submission_id
          WHERE t.account_id = $1 AND t.idempotency_key = $2 ORDER BY t.created_at DESC LIMIT 1",
     )
@@ -158,13 +160,16 @@ pub async fn issue(State(state): State<AppState>, signed: Signed<TicketRequest>)
         }
         let live = previous.expires_at > OffsetDateTime::now_utc();
         // A send that failed, expired, or never started before its ticket
-        // ran out may be tried again with a new ticket. Anything else may
-        // have reached BIR.
+        // ran out may be tried again with a new ticket, and so may one the
+        // filing record set aside: its unused ticket was taken over, or the
+        // person said that a send which broke off never arrived. Anything
+        // else may have reached BIR.
         let retryable = match previous.submission_status.as_deref() {
             Some("failed" | "expired") => true,
             Some("ready") => !live,
+            Some("unknown") => previous.set_aside,
             Some(_) => false,
-            None => previous.used_at.is_none(),
+            None => previous.used_at.is_none() || previous.set_aside,
         };
         if !retryable {
             return Err(ApiError::conflict(

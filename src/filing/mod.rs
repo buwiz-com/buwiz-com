@@ -11,6 +11,7 @@ pub mod copy;
 pub mod copy_worker;
 pub mod devices;
 pub mod envelope;
+pub mod filings;
 pub mod gate;
 pub mod jws;
 pub mod link;

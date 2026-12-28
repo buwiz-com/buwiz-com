@@ -2667,6 +2667,9 @@ pub struct ProfileLimits {
     /// The confirmations feed (`GET /api/bir-confirmations` and under),
     /// 120 in 10 minutes across its paths (relay-protocol.md §12.3).
     pub confirmations: RateLimiter<Uuid>,
+    /// The filing record (`/api/filings` and a TIN's `/filings`), 120 in 10
+    /// minutes (relay-protocol.md §5.5).
+    pub filings: RateLimiter<Uuid>,
     /// Mail's boxes and read marks (`/api/mail/…`), 60 in 10 minutes
     /// (relay-protocol.md §14.5).
     pub mail: RateLimiter<Uuid>,
@@ -2691,6 +2694,11 @@ impl Default for ProfileLimits {
                 PROFILE_WRITES_PER_SIGN_IN * PAST_FULL_SIGN_INS,
             ),
             confirmations: RateLimiter::with_overflow_budget(
+                PROFILE_READS_PER_SIGN_IN,
+                PROFILE_READS_WINDOW,
+                PROFILE_READS_PER_SIGN_IN * PAST_FULL_SIGN_INS,
+            ),
+            filings: RateLimiter::with_overflow_budget(
                 PROFILE_READS_PER_SIGN_IN,
                 PROFILE_READS_WINDOW,
                 PROFILE_READS_PER_SIGN_IN * PAST_FULL_SIGN_INS,

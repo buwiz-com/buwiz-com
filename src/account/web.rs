@@ -164,6 +164,9 @@ pub fn router(state: AppState, pages: topcoat::router::Router) -> Router {
         // The BIR-confirmation push from the mail server (relay-protocol.md
         // §11): HMAC-signed, the API host only, dark until TIN_PUSH_SECRET.
         .route("/hooks/bir-confirmations", post(crate::filing::confirmations::push))
+        .route("/api/filings", signed(&state, get(crate::filing::filings::list)))
+        .route("/api/filings/{id}/not-arrived", signed(&state, post(crate::filing::filings::not_arrived)))
+        .route("/api/tax-profiles/{id}/filings", signed(&state, get(crate::filing::filings::one_return)))
         .route("/api/bir-confirmations", signed(&state, get(crate::filing::confirmations_feed::feed)))
         .route("/api/bir-confirmations/{id}", signed(&state, get(crate::filing::confirmations_feed::one)))
         .route("/api/bir-confirmations/{id}/raw", signed(&state, get(crate::filing::confirmations_feed::raw)))

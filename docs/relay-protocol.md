@@ -613,7 +613,8 @@ and idempotency:
 - the same key after a send that may have reached BIR (`sending`, `sent`,
   `dry_run`, `unknown`): `409 already_submitted`;
 - after a send that `failed` or `expired`, or one the filing record set
-  aside (its unused ticket was taken over, see below): a new ticket.
+  aside (its unused ticket was taken over, see below, or the person marked it
+  as not arrived, section 5.5): a new ticket.
 
 **The filing record.** The optional field `"amended": true|false` says
 whether the return is marked amended. The server keeps, for each TIN and
@@ -758,6 +759,61 @@ For a v2 submission the Sender, before anything reaches the network:
 Any failure ends in `result` `failed` with the reason. A v2 submission gets
 one attempt: after `failed`, ask for a new ticket and send again. `unknown`
 and `sent` mean as in section 3. The receipt carries the ticket's `jti`.
+
+### 5.5 The filing record
+
+What the server keeps of filed returns ([section 5.2](#52-ticket)), read by
+the app (scope `app` only), so that every device of an account shows the
+same. While `FILING_RECORD` is `off` the lists are empty. Test TINs are
+never on it. 120 calls in 10 minutes per sign-in, then `429 rate_limited`.
+
+```json
+GET /api/filings?since=<next of the last read>
+
+{"filings": [{"id": "…", "tax_profile_id": "…", "form": "1701Q", "period": "2026Q1",
+              "amended": false, "state": "filed", "by": "you",
+              "until": null, "filed_at": 1777777777, "changed_at": 1777777777}],
+ "next": "…", "more": false, "from_start": true}
+```
+
+- Oldest change first, 100 a page. With `more` true read again at once with
+  `next`; else keep `next` (it may be `null` while the record is off) for
+  the next read. A filing may come twice: keep the newest by `id`.
+- `from_start` true: this page begins the list, and what the app holds is
+  replaced by it and the pages that follow. So it is without `since`, and
+  when what the account may read changed since that `since` was given (a TIN
+  added, active or gone, a share begun or ended, the firms' setting): the
+  server then starts over by itself. `next` is opaque.
+- `form` is without its version, `period` as a ticket writes it, without the
+  clock of 0605 and 2200S and without `V1` to `V99`.
+- `amended` is `null` when not known. `by` is `you`, `owner` or
+  `another_account`.
+- `state` is `being_filed`, `filed`, `confirmed` (the BIR's email arrived),
+  `maybe_filed` (the send broke off) or `not_filed`. `being_filed` with an
+  `until` in the past counts as `not_filed`: a ticket nothing came of. An app
+  shows a state it does not know as "check with the BIR", never as not filed.
+- The owner reads all of an active TIN's filings. An account the TIN is shared
+  with, to view or to file, reads what it sent itself; with
+  `FILING_RECORD_FIRMS=on` all of them. When the share ends it reads none.
+  A share counts while both accounts have the TIN live and the owner's
+  account is not banned. The filings of a TIN that left the owner's account are kept unseen until the account is
+  deleted, and count again when the TIN is added again.
+
+`GET /api/tax-profiles/{id}/filings?form=1701Qv2018&period=2026Q1`, with the
+`form` and `period` of a ticket request, answers `{"filings":[…]}` with
+those that count for this return now, a yearly income tax form that replaces
+it too, newest first. `404` for another account's row, `400 bad_return` for
+texts no form writes.
+
+`POST /api/filings/{id}/not-arrived` (no body): the person says that a
+`maybe_filed` send never reached the BIR. It becomes `not_filed` and the
+return can be filed again, also with the same `idempotency_key`:
+`{"filing":{…}}`. A send the server lost counts as `maybe_filed` after 10
+minutes. Only the owner of the TIN and
+the account that sent it; `404` for anyone else, `409 not_maybe_filed` for
+another state. The app asks first whether the BIR's email came, and never
+calls it by itself. A letter of the BIR's that arrives later still makes the
+filing `confirmed`.
 
 ## 6. The Sender
 

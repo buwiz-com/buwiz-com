@@ -247,7 +247,11 @@ async fn call_tool(state: &AppState, bearer: &Bearer, params: &Value) -> Result<
             let found =
                 filings::of_return(&state.db, &state.config, account_id, profile_id, text("form"), text("period"));
             match found.await.map_err(internal)? {
-                Some(filings) => {
+                Some(mut filings) => {
+                    // By the ticket an app finds its own return; an agent has no use for it.
+                    for filing in filings.iter_mut().filter_map(Value::as_object_mut) {
+                        filing.remove("ticket");
+                    }
                     json!({ "recorded": state.config.filing_record != FilingRecord::Off, "filings": filings })
                 }
                 None => {

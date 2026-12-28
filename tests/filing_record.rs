@@ -856,6 +856,7 @@ async fn an_agent_asks_whether_a_return_was_filed(db: PgPool) {
     let found = check(asked("2026Q1")).await["structuredContent"].clone();
     assert_eq!((&found["recorded"], &found["filings"][0]["state"]), (&json!(true), &json!("filed")), "{found}");
     assert!(!found.to_string().contains(ROOT), "no TIN: {found}");
+    assert!(!found.to_string().contains(&jti.to_string()), "no ticket: {found}");
     assert_eq!(check(asked("2026Q2")).await["structuredContent"]["filings"], json!([]));
     assert_eq!(check(asked("first quarter")).await["isError"], true);
     let mut other = asked("2026Q1");

@@ -3670,3 +3670,51 @@ async fn migration_38_up_and_down(db: PgPool) {
     MIGRATOR.run(&db).await.unwrap();
     assert_eq!(versions(&db).await, embedded());
 }
+
+/// Migration 39 (filed returns handed over to the owner): nothing is marked
+/// at first. The down file refuses once one was handed over; without that it
+/// restores migration 38's schema exactly.
+#[sqlx::test(migrations = false)]
+async fn migration_39_up_and_down(db: PgPool) {
+    let release_before = || Migrator {
+        migrations: Cow::Owned(MIGRATOR.iter().filter(|migration| migration.version <= 38).cloned().collect()),
+        ..Migrator::DEFAULT
+    };
+    let down = include_str!("../migrations/0039_handed_over.down.sql");
+    release_before().run(&db).await.unwrap();
+    let schema_before = schema(&db).await;
+    MIGRATOR.run(&db).await.unwrap();
+    MIGRATOR.undo(&db, 39).await.unwrap();
+    assert_eq!(versions(&db).await, embedded_through(39));
+    let ana = id(&db, "INSERT INTO accounts (email) VALUES ('ana@example.test') RETURNING id").await;
+    exec(
+        &db,
+        &format!(
+            "INSERT INTO saved_returns (account_id, id, tin_root, branch_code, form_type, period, form_family, period_key,
+                 state, version, size_bytes, nonce, ciphertext, written_by, handed_over)
+             VALUES ('{ana}', gen_random_uuid(), '000777001', '00000', '1701Qv2018', '2026Q1', '1701Q', '2026Q1',
+                 'filed', 1, 1, decode(repeat('01', 12), 'hex'), '\\x02', gen_random_uuid(), true)"
+        ),
+    )
+    .await;
+    let mut tx = db.begin().await.unwrap();
+    let refused = sqlx::raw_sql(down).execute(&mut *tx).await.unwrap_err();
+    assert!(refused.to_string().contains("refusing to roll back"), "{refused}");
+    tx.rollback().await.unwrap();
+    exec(&db, "UPDATE saved_returns SET handed_over = false").await;
+    fails_with(&db, "INSERT INTO grant_audit (action) VALUES ('other')", "grant_audit_action_check").await;
+    exec(&db, "INSERT INTO grant_audit (action) VALUES ('return_given')").await;
+    let mut tx = db.begin().await.unwrap();
+    assert!(sqlx::raw_sql(down).execute(&mut *tx).await.is_err(), "the record of who gave a return is kept");
+    tx.rollback().await.unwrap();
+    exec(&db, "DELETE FROM grant_audit").await;
+
+    let mut tx = db.begin().await.unwrap();
+    sqlx::raw_sql(down).execute(&mut *tx).await.unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(versions(&db).await, embedded_through(38));
+    assert_eq!(schema(&db).await, schema_before, "the schema before 39 is restored exactly");
+    release_before().run(&db).await.unwrap();
+    MIGRATOR.run(&db).await.unwrap();
+    assert_eq!(versions(&db).await, embedded());
+}

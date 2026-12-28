@@ -19,11 +19,12 @@ use crate::filing::cursor;
 use crate::filing::gate;
 use crate::filing::mail_box::no_store_json;
 use crate::filing::record::{self, STATE_NOW};
+use crate::filing::returns::{Since, parse_since};
 use crate::filing::submissions;
 use crate::sender::identity::ReturnKey;
 
 /// One page's size.
-const PAGE: i64 = 100;
+pub(super) const PAGE: i64 = 100;
 
 /// The filings `$1` may read, as `f`, each with the reader's own row of the
 /// TIN as `r` and the owner's as `oc`: everything on record for a TIN active
@@ -68,17 +69,17 @@ async fn sight(db: &PgPool, reader: Uuid, firms: bool) -> sqlx::Result<String> {
 }
 
 /// `held` past its time is a ticket nothing came of.
-fn columns() -> String {
+pub(super) fn columns() -> String {
     format!(
         "f.id, r.id AS profile_id, f.form_family, f.period, f.amended, f.filed_at, f.changed_at,
          CASE WHEN f.state = 'held' AND f.held_until <= now() THEN 'not_filed' ELSE {STATE_NOW} END AS state,
          CASE WHEN f.state = 'held' AND f.held_until > now() THEN f.held_until END AS held_until,
-         f.filer_account_id, oc.account_id AS owner"
+         f.filer_account_id, f.ticket_jti, oc.account_id AS owner"
     )
 }
 
 #[derive(sqlx::FromRow)]
-struct Filing {
+pub(super) struct Filing {
     id: Uuid,
     profile_id: Uuid,
     form_family: String,
@@ -89,13 +90,17 @@ struct Filing {
     filed_at: Option<OffsetDateTime>,
     changed_at: OffsetDateTime,
     filer_account_id: Option<Uuid>,
+    ticket_jti: Option<Uuid>,
     owner: Uuid,
 }
 
 impl Filing {
     fn json(&self, reader: Uuid) -> Value {
+        // The ticket is the sender's own: by it an app finds its return.
+        let sent_by_reader = self.filer_account_id == Some(reader);
         json!({
             "id": self.id,
+            "ticket": self.ticket_jti.filter(|_| sent_by_reader),
             "tax_profile_id": self.profile_id,
             "form": self.form_family,
             "period": self.period,
@@ -110,14 +115,9 @@ impl Filing {
 }
 
 /// The app alone, within its limit.
-fn check(state: &AppState, bearer: &Bearer) -> Result<(), ApiError> {
+pub(super) fn check(state: &AppState, bearer: &Bearer) -> Result<(), ApiError> {
     bearer.require_app()?;
     state.profile_limits.filings.check(bearer.grant_id, OffsetDateTime::now_utc()).map_err(ApiError::rate_limited)
-}
-
-#[derive(Deserialize)]
-pub struct Since {
-    since: Option<String>,
 }
 
 /// `GET /api/filings`: what changed after `since`, oldest change first. From
@@ -129,21 +129,14 @@ pub async fn list(
     bearer: Bearer,
 ) -> Result<Response, ApiError> {
     check(&state, &bearer)?;
-    let (place, seen) = match &query.since {
-        None => (None, ""),
-        Some(raw) => {
-            let (place, seen) = cursor::decode_with(raw)
-                .ok_or(ApiError::bad_request("bad_request", "This page marker is not one Buwiz gave."))?;
-            (Some(place), seen)
-        }
-    };
+    let (place, seen) = parse_since(&query)?;
     if state.config.filing_record == FilingRecord::Off {
         return Ok(no_store_json(json!({ "filings": [], "next": null, "more": false })));
     }
     let reader = bearer.account.id;
     let sight = sight(&state.db, reader, state.config.filing_record_firms).await?;
     let since = place.filter(|_| seen == sight);
-    let mut filings: Vec<Filing> = sqlx::query_as(&format!(
+    let filings: Vec<Filing> = sqlx::query_as(&format!(
         "SELECT {} FROM {} AND ($3::timestamptz IS NULL OR (f.changed_at, f.id) > ($3, $4))
          ORDER BY f.changed_at, f.id LIMIT $5",
         columns(),
@@ -156,12 +149,19 @@ pub async fn list(
     .bind(PAGE + 1)
     .fetch_all(&state.db)
     .await?;
+    let mut answer = page(filings, since, reader, &sight);
+    answer["from_start"] = json!(since.is_none());
+    Ok(no_store_json(answer))
+}
+
+/// A page of the filings read, one more than fits when there is more.
+pub(super) fn page(mut filings: Vec<Filing>, since: Option<cursor::Cursor>, reader: Uuid, sight: &str) -> Value {
     let more = filings.len() as i64 > PAGE;
     filings.truncate(PAGE as usize);
     let last = filings.last().map(|filing| (filing.changed_at, filing.id));
-    let next = cursor::encode_with(cursor::next(last, since, more, OffsetDateTime::now_utc()), &sight);
+    let next = cursor::encode_with(cursor::next(last, since, more, OffsetDateTime::now_utc()), sight);
     let items: Vec<Value> = filings.iter().map(|filing| filing.json(reader)).collect();
-    Ok(no_store_json(json!({ "filings": items, "next": next, "more": more, "from_start": since.is_none() })))
+    json!({ "filings": items, "next": next, "more": more })
 }
 
 /// The filings on record for one return of the TIN of `profile_id`, those

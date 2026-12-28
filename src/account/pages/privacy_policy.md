@@ -1,25 +1,26 @@
 # Privacy Policy for Buwiz Forms
 
-**Last updated:** December 26, 2026
+**Last updated:** December 27, 2026
 
 This policy covers Buwiz Forms for macOS, Windows, Linux, iPhone, iPad and Android, version 1.0.0 and later, published
 by Goldcoders Corp. It says what the app stores, what it sends, and to whom.
 
 Three things it describes are in the app from version 1.0.2, and not in versions 1.0.0 and 1.0.1: syncing profile
-details with your account, sharing a TIN, and sending papers to verify a TIN. The Buwiz address of a TIN, and Mail,
-the page that shows the BIR's letters sent there (section 4), are in the app from version 1.0.3.
+details with your account, sharing a TIN, and sending papers to verify a TIN. The Buwiz address of a TIN, and Mail, the
+page that shows the BIR's letters sent there (section 4), are in the app from version 1.0.3. The name in parts, the
+suffix and the gender (section 1) are in the app from version 1.0.4.
 
 ## In short
 
-- Your taxpayer profiles and returns are stored on your own device. The registration details of a profile on your
-  Buwiz account also sync to that account by themselves, so they come back on your other devices. Our server encrypts
-  these details (such as the address, phone, email and birth date) before it stores them; the TIN and the names are in
-  a list that is not encrypted in this way.
-- You need a Buwiz account to use the app. Goldcoders holds the account's email address, your devices and sign-ins
-  with an id for the app on each device, the TINs registered with it, the documents sent to verify a TIN, such as a
-  TIN ID and a selfie (until the request is decided or you remove them; see section 1), sharing and permission
-  records, the BIR's confirmation letters that came to a TIN's Buwiz address, with a mark for each one you opened, and
-  a record of each return sent.
+- Your taxpayer profiles and returns are stored on your own device. The registration details of a profile on your Buwiz
+  account also sync to that account by themselves, so they come back on your other devices. Our server encrypts these
+  details (such as the address, phone, email, birth date and gender) before it stores them; the TIN, the registered
+  name and the trade name are in a list that is not encrypted in this way.
+- You need a Buwiz account to use the app. Goldcoders holds the account's email address, your devices and sign-ins with
+  an id for the app on each device, the TINs registered with it, the documents and personal details sent to verify a
+  TIN, such as a TIN ID, a selfie and your birth date (until the request is decided or you remove them; see section 1),
+  sharing and permission records, the BIR's confirmation letters that came to a TIN's Buwiz address, with a mark for
+  each one you opened, and a record of each return sent.
 - When you send a return, it travels through Buwiz's sending service on its way to the Bureau of Internal Revenue
   (BIR). That service opens the return in memory to check it and to encrypt it the way the BIR requires. It does not
   keep the return's contents after the send.
@@ -37,7 +38,8 @@ sees one.
 
 - The email address and an account id; any staff action on the account (a ban, for example), with the staff member who
   took it; and a history of the changes to your TINs and their documents and of each completed PIN reset: what was
-  done, when and by whom, with a TIN in masked form and, for a PIN reset, the name and id of the device.
+  done, when and by whom, for a personal TIN also that our staff checked it with the BIR and whether it matched, with
+  a TIN in masked form and, for a PIN reset, the name and id of the device.
 - A record of each code you asked for (to sign in, to reset a forgotten lock PIN, to delete the account or to confirm
   a copy address): the email address, the times, the number of attempts, and the code only in scrambled form; for a
   PIN reset also the device. These records are deleted after about 30 days.
@@ -73,6 +75,14 @@ reason our staff recorded (for a decision, a correction, a pause or a removal), 
 the TIN, name and birth date, are kept only until that paper is deleted. A TIN that was once approved keeps its record
 after you remove it, until the account is deleted, because the records of returns sent for it refer to it.
 
+**The personal details you send to verify a TIN.** For a personal TIN we also ask for your first name, your middle name
+(or that you have none), your last name, suffix, gender and birth date. They are what the BIR's own TIN verification
+asks for. Our staff use them to check that the TIN is yours, and for that they may enter them, with the TIN, on the
+BIR's website. You type them on `account.buwiz.com` or in the app (from version 1.0.4). They are encrypted on our
+server before they are stored. They are deleted when our staff approve or reject the request, when you withdraw it or
+delete it, and, for a TIN approved automatically, when our staff confirm it. On a TIN that you never send for review,
+they are deleted 30 days after you typed them.
+
 **The documents you send to verify a TIN.** For a personal TIN we ask for your TIN ID and a selfie, a photo of your
 face; you can add a National ID. For a business TIN we ask for form 2303 and a government ID and, for a company, proof
 that you can act for it; the app asks for that proof for an estate or a trust too. On the website you can also add
@@ -105,14 +115,15 @@ details, and we store it as it was sent.
   read from a document to check it is deleted with the document.
 
 **Profile details synced to your account.** A tax profile's registration details — taxpayer type, registered address,
-ZIP code, RDO code, phone, email, line of business and birth date — are sent to your account by the app itself: when a
-profile on the account is created or its details change, when you add the TIN of a profile that is already on your
-device to the account, and when a version with this feature first syncs the profiles you already have. The app reads
-them back with the account's TINs (for example when the app starts, when you sign in, when its window returns, when a
-page shows a TIN's status, when you queue a return or when you refresh) and applies them to the account's profiles on
-that device. This makes the same details appear on your other devices signed in to the account. The registered name
-belongs to the TIN's entry on the account (above); the app sends a new name with the details only when you change the
-name of a profile whose TIN is not verified yet.
+ZIP code, RDO code, phone, email, line of business, birth date and, for an individual, the name in parts (first, middle
+and last name, with the suffix) and the gender — are sent to your account by the app itself: when a profile on the
+account is created or its details change, when you add the TIN of a profile that is already on your device to the
+account, and when a version with this feature first syncs the profiles you already have. The app reads them back with
+the account's TINs (for example when the app starts, when you sign in, when its window returns, when a page shows a
+TIN's status, when you queue a return or when you refresh) and applies them to the account's profiles on that device.
+This makes the same details appear on your other devices signed in to the account. The registered name belongs to the
+TIN's entry on the account (above); the app sends a new name with the details only when you change the name of a
+profile whose TIN is not verified yet.
 
 The synced details are encrypted before they are stored in the account server's database (sealed with AES-256-GCM) and
 tied to the account, TIN and branch, so they cannot be moved to another profile. The TIN, the registered name and the
@@ -127,9 +138,9 @@ returns stay on the device.
 owner invites another account, where the app or the website offers invitations. There is no public list of users, and
 users cannot send each other messages.
 
-- A **view** share lets the other account see the TIN, its registered name and the profile details synced for it
-  (trade name, taxpayer type, address, ZIP code, RDO code, phone, email, line of business and birth date), and prepare
-  or print returns for it, but not send them.
+- A **view** share lets the other account see the TIN, its registered name and the profile details synced for it (trade
+  name, taxpayer type, address, ZIP code, RDO code, phone, email, line of business, birth date and the name in parts,
+  but not the gender), and prepare or print returns for it, but not send them.
 - A **file** share lets the other account do the same and also send returns for the TIN while it is approved on the
   owner's account and not paused.
 - **Can read mail** is a switch of its own. Viewing and filing do not include it, and it is off until the owner turns
@@ -414,7 +425,7 @@ ask GitHub for updates (section 7).
 | Company | What it does for us | What it receives |
 | --- | --- | --- |
 | Cloudflare | Carries all traffic to our servers and protects sign-in from abuse; stores the encrypted TIN documents; receives mail sent to `buwiz.com` addresses and runs our confirmation mail service | Everything the app and your browser send to our server passes through it, including TIN documents and the permission request in step 1 of section 3, and with it your IP address (your network address). The sealed return stays sealed, and the upload to the BIR stays encrypted. For the check against robots at sign-in, your browser runs a script from Cloudflare, which reads technical details of the browser. Where a TIN has a Buwiz address, each BIR confirmation sent there passes through it, with the TIN and the return's file name in it, and is held there until our server has taken it or finally refused it, for at most 30 days. Cloudflare's own list of received messages (sender, address, subject, time, the result of its checks, accepted or not) is kept for about a month. Mails you write to support@buwiz.com arrive there too, with your address, your message and what you attach. |
-| Neon | Our database (hosted in Singapore) | Everything listed in sections 1, 3 and 4 as held by us, including encrypted profile details, verification-paper records, sharing records and encrypted confirmations, but not the TIN documents themselves or the server logs |
+| Neon | Our database (hosted in Singapore) | Everything listed in sections 1, 3 and 4 as held by us, including encrypted profile details, the encrypted personal details sent to verify a TIN, verification-paper records, sharing records and encrypted confirmations, but not the TIN documents themselves or the server logs |
 | Amazon Web Services | The servers that run our service (Singapore) | The same data and the TIN documents while they are being processed, the return itself while the sending service has it open in memory, and server logs |
 | Amazon Web Services, its mail service | Sends our account mails, from Singapore: the codes (sign-in, account deletion, PIN reset, confirmation copy), notices about your account (a new device, a repeated sign-in, a PIN reset, a changed copy address), and the optional confirmation copies | The email address and what the mail says: the code, or for a notice the device, the time or the hint of the new address; for a copy, the confirmed copy address and the BIR confirmation attached as an email message; in an alert to our own staff, only ids (of an account, a confirmation or a request). Before it sends a mail, Amazon checks whether the address can receive it; if not, the mail is not sent. Amazon can archive the mails it sends for us; we have not turned that on. An address that could not be reached, or whose owner reported a mail as spam, goes on our list there, so that no more mail is sent to it, and stays on it until we remove it; an address that could not be reached is also on a list of Amazon's own for up to 14 days. When a mail is not delivered or is reported as spam, Amazon also sends us a notice about it, with the address; we do not keep these notices. Resend, which sent these mails before, keeps its log of them for its own retention period. |
 
@@ -432,8 +443,9 @@ return, see your documents or read your letters. What it reads goes to the compa
 company's own terms. You can end the connection on the account site.
 
 The BIR receives the return you send, its file name (with the TIN and the confirmation email address), the short
-request before it that section 3 describes, and your IP address. We do not sell personal data, and we do not share it
-for advertising.
+request before it that section 3 describes, and your IP address. When our staff check a personal TIN on the BIR's
+website, the BIR also receives the TIN and the personal details you sent for it (section 1). We do not sell personal
+data, and we do not share it for advertising.
 
 ## 7. Update checks
 
@@ -463,7 +475,7 @@ The page `https://forms.buwiz.com/delete-account` explains the steps and needs n
 
 - the account and its email address;
 - your devices, sign-ins and tokens (the app is signed out);
-- the TINs on the account with their documents, and the synced profile details;
+- the TINs on the account with their documents and the personal details sent with them, and the synced profile details;
 - the sharing invitations you made, the requests to file you made or got, and the access you gave or were given;
 - confirmation-copy settings and queued copies, the BIR's letters that came to those TINs' Buwiz addresses, and your
   marks for the letters you opened;

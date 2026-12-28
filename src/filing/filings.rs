@@ -16,8 +16,10 @@ use crate::base::config::{Config, FilingRecord};
 use crate::base::error::ApiError;
 use crate::base::state::AppState;
 use crate::filing::cursor;
+use crate::filing::gate;
 use crate::filing::mail_box::no_store_json;
-use crate::filing::record;
+use crate::filing::record::{self, STATE_NOW};
+use crate::filing::submissions;
 use crate::sender::identity::ReturnKey;
 
 /// One page's size.
@@ -26,21 +28,54 @@ const PAGE: i64 = 100;
 /// The filings `$1` may read, as `f`, each with the reader's own row of the
 /// TIN as `r` and the owner's as `oc`: everything on record for a TIN active
 /// on the account; through a live share, what the reader sent itself, or
-/// everything when `$2` (`FILING_RECORD_FIRMS`) is true.
-const VISIBLE: &str = "filed_returns f
-    JOIN tin_claims oc ON oc.id = f.owner_claim_id
-    JOIN tin_claims r ON r.account_id = $1 AND r.tin_root = oc.tin_root AND r.branch_code = oc.branch_code
-    WHERE ((oc.account_id = $1 AND r.status = 'approved')
-           OR (oc.account_id <> $1 AND ($2 OR f.filer_account_id = $1) AND EXISTS (
-                 SELECT 1 FROM claim_grants g JOIN tin_claims gc ON gc.id = g.owner_claim_id
-                 WHERE g.grantee_claim_id = r.id AND g.revoked_at IS NULL AND g.left_at IS NULL
-                   AND gc.account_id = oc.account_id AND gc.status = 'approved')))";
+/// everything when `$2` (`FILING_RECORD_FIRMS`) is true. A share lives as the
+/// gate reads it: both rows are live and the owner is not banned.
+fn visible() -> String {
+    format!(
+        "filed_returns f
+         JOIN tin_claims oc ON oc.id = f.owner_claim_id
+         JOIN tin_claims r ON r.account_id = $1 AND r.tin_root = oc.tin_root AND r.branch_code = oc.branch_code
+         WHERE ((oc.account_id = $1 AND r.status = 'approved')
+                OR (oc.account_id <> $1 AND r.{} AND ($2 OR f.filer_account_id = $1) AND EXISTS (
+                      SELECT 1 FROM claim_grants g JOIN tin_claims gc ON gc.id = g.owner_claim_id
+                      JOIN accounts oa ON oa.id = gc.account_id AND oa.banned_at IS NULL
+                      WHERE g.grantee_claim_id = r.id AND g.revoked_at IS NULL AND g.left_at IS NULL
+                        AND gc.account_id = oc.account_id AND gc.status = 'approved')))",
+        gate::LIVE_SQL
+    )
+}
+
+/// What decides which filings `reader` may read, as a short text that changes
+/// with it: the TINs active on the account, the live shares and `firms`. It
+/// goes with the cursor: a filing that comes into sight has not changed, so
+/// the reader's place in the list says nothing about it.
+async fn sight(db: &PgPool, reader: Uuid, firms: bool) -> sqlx::Result<String> {
+    sqlx::query_scalar(&format!(
+        "SELECT left(md5(coalesce(string_agg(one, ' ' ORDER BY one), '')), 12) FROM (
+             SELECT r.id::text AS one FROM tin_claims r WHERE r.account_id = $1 AND r.status = 'approved'
+             UNION ALL
+             SELECT g.id::text || $2::boolean::text FROM claim_grants g
+             JOIN tin_claims r ON r.id = g.grantee_claim_id AND r.account_id = $1 AND r.{}
+             JOIN tin_claims gc ON gc.id = g.owner_claim_id AND gc.status = 'approved'
+             JOIN accounts oa ON oa.id = gc.account_id AND oa.banned_at IS NULL
+             WHERE g.revoked_at IS NULL AND g.left_at IS NULL) seen",
+        gate::LIVE_SQL
+    ))
+    .bind(reader)
+    .bind(firms)
+    .fetch_one(db)
+    .await
+}
 
 /// `held` past its time is a ticket nothing came of.
-const COLUMNS: &str = "f.id, r.id AS profile_id, f.form_family, f.period, f.amended, f.filed_at, f.changed_at,
-    CASE WHEN f.state = 'held' AND f.held_until <= now() THEN 'not_filed' ELSE f.state END AS state,
-    CASE WHEN f.state = 'held' AND f.held_until > now() THEN f.held_until END AS held_until,
-    f.filer_account_id, oc.account_id AS owner";
+fn columns() -> String {
+    format!(
+        "f.id, r.id AS profile_id, f.form_family, f.period, f.amended, f.filed_at, f.changed_at,
+         CASE WHEN f.state = 'held' AND f.held_until <= now() THEN 'not_filed' ELSE {STATE_NOW} END AS state,
+         CASE WHEN f.state = 'held' AND f.held_until > now() THEN f.held_until END AS held_until,
+         f.filer_account_id, oc.account_id AS owner"
+    )
+}
 
 #[derive(sqlx::FromRow)]
 struct Filing {
@@ -85,27 +120,34 @@ pub struct Since {
     since: Option<String>,
 }
 
-/// `GET /api/filings`: what changed after `since`, oldest change first.
+/// `GET /api/filings`: what changed after `since`, oldest change first. From
+/// the start again, and says so, once the reader may read other filings than
+/// when `since` was given ([`sight`]).
 pub async fn list(
     State(state): State<AppState>,
     Query(query): Query<Since>,
     bearer: Bearer,
 ) -> Result<Response, ApiError> {
     check(&state, &bearer)?;
-    let since = match &query.since {
-        None => None,
-        Some(raw) => Some(
-            cursor::decode(raw)
-                .ok_or(ApiError::bad_request("bad_request", "This page marker is not one Buwiz gave."))?,
-        ),
+    let (place, seen) = match &query.since {
+        None => (None, ""),
+        Some(raw) => {
+            let (place, seen) = cursor::decode_with(raw)
+                .ok_or(ApiError::bad_request("bad_request", "This page marker is not one Buwiz gave."))?;
+            (Some(place), seen)
+        }
     };
     if state.config.filing_record == FilingRecord::Off {
         return Ok(no_store_json(json!({ "filings": [], "next": null, "more": false })));
     }
     let reader = bearer.account.id;
+    let sight = sight(&state.db, reader, state.config.filing_record_firms).await?;
+    let since = place.filter(|_| seen == sight);
     let mut filings: Vec<Filing> = sqlx::query_as(&format!(
-        "SELECT {COLUMNS} FROM {VISIBLE} AND ($3::timestamptz IS NULL OR (f.changed_at, f.id) > ($3, $4))
-         ORDER BY f.changed_at, f.id LIMIT $5"
+        "SELECT {} FROM {} AND ($3::timestamptz IS NULL OR (f.changed_at, f.id) > ($3, $4))
+         ORDER BY f.changed_at, f.id LIMIT $5",
+        columns(),
+        visible()
     ))
     .bind(reader)
     .bind(state.config.filing_record_firms)
@@ -117,9 +159,9 @@ pub async fn list(
     let more = filings.len() as i64 > PAGE;
     filings.truncate(PAGE as usize);
     let last = filings.last().map(|filing| (filing.changed_at, filing.id));
-    let next = cursor::encode(cursor::next(last, since, more, OffsetDateTime::now_utc()));
+    let next = cursor::encode_with(cursor::next(last, since, more, OffsetDateTime::now_utc()), &sight);
     let items: Vec<Value> = filings.iter().map(|filing| filing.json(reader)).collect();
-    Ok(no_store_json(json!({ "filings": items, "next": next, "more": more })))
+    Ok(no_store_json(json!({ "filings": items, "next": next, "more": more, "from_start": since.is_none() })))
 }
 
 /// The filings on record for one return of the TIN of `profile_id`, those
@@ -139,10 +181,12 @@ pub async fn of_return(
     }
     let (instead, instead_year) = key.instead.unzip();
     let filings: Vec<Filing> = sqlx::query_as(&format!(
-        "SELECT {COLUMNS} FROM {VISIBLE} AND r.id = $3
+        "SELECT {} FROM {} AND r.id = $3
            AND ((f.form_family = $4 AND f.period = $5) OR (f.instead = $6 AND f.instead_year = $7))
            AND f.state <> 'not_filed' AND (f.state <> 'held' OR f.held_until > now())
-         ORDER BY f.created_at DESC LIMIT {PAGE}"
+         ORDER BY f.created_at DESC LIMIT {PAGE}",
+        columns(),
+        visible()
     ))
     .bind(reader)
     .bind(config.filing_record_firms)
@@ -201,6 +245,19 @@ pub async fn not_arrived(
         return Err(ApiError::not_found());
     }
     let mut tx = state.db.begin().await?;
+    // One the server lost is written down as broken off first.
+    let ticket: Option<Uuid> = sqlx::query_scalar(
+        "SELECT f.ticket_jti FROM filed_returns f JOIN tin_claims oc ON oc.id = f.owner_claim_id
+         WHERE f.id = $1 AND $2 IN (oc.account_id, f.filer_account_id) AND f.state = 'sending'",
+    )
+    .bind(id)
+    .bind(reader)
+    .fetch_optional(&mut *tx)
+    .await?
+    .flatten();
+    if ticket.is_some() {
+        submissions::mark_stale_unknown(&mut *tx, ticket).await?;
+    }
     let changed = sqlx::query(
         "UPDATE filed_returns f SET state = 'not_filed' FROM tin_claims oc
          WHERE f.id = $1 AND oc.id = f.owner_claim_id AND $2 IN (oc.account_id, f.filer_account_id)
@@ -212,8 +269,10 @@ pub async fn not_arrived(
     .await?
     .rows_affected();
     let filing: Filing = sqlx::query_as(&format!(
-        "SELECT {COLUMNS} FROM {VISIBLE} AND f.id = $3 AND $1 IN (oc.account_id, f.filer_account_id)
-         ORDER BY r.created_at DESC LIMIT 1"
+        "SELECT {} FROM {} AND f.id = $3 AND $1 IN (oc.account_id, f.filer_account_id)
+         ORDER BY r.created_at DESC LIMIT 1",
+        columns(),
+        visible()
     ))
     .bind(reader)
     .bind(state.config.filing_record_firms)

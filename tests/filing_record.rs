@@ -260,6 +260,77 @@ async fn the_same_device_asks_again_and_only_the_new_ticket_counts(db: PgPool) {
     assert_eq!(refused(&site, &laptop, quarter(Some(false))).await.0, "being_filed");
 }
 
+/// The app names an unchanged return by the same key each time.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_return_whose_ticket_was_taken_over_is_asked_for_again_with_its_key(db: PgPool) {
+    let site = site(&db, FilingRecord::Refuse);
+    let (_, _, laptop, _) = ana(&site).await;
+    let mut tickets = Vec::new();
+    for key in ["one", "two", "one"] {
+        let body = json!({
+            "tin": format!("{ROOT}00000"), "form": "1701Qv2018", "period": "2026Q1", "amended": false,
+            "payload_sha256": "ab".repeat(32), "email": "ana@example.test", "idempotency_key": key,
+        });
+        let response = laptop.post(&site, "/api/tickets", &body).await;
+        let status = response.status();
+        let answer: Value = serde_json::from_str(&text(response).await).unwrap();
+        assert_eq!(status, StatusCode::CREATED, "{key}: {answer}");
+        tickets.push(answer["jti"].clone());
+    }
+    assert_ne!(tickets[0], tickets[2], "a new ticket");
+}
+
+/// What counts beside a return that was sent and one whose ticket works.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_send_that_cannot_go_on_does_not_keep_the_next_one_waiting(db: PgPool) {
+    let site = site(&db, FilingRecord::Refuse);
+    let (_, _, laptop, phone) = ana(&site).await;
+    // A device that was removed sends nothing with its ticket.
+    let (held, _) = given(&site, &phone, quarter(Some(false))).await;
+    let until = async || -> time::OffsetDateTime {
+        sqlx::query_scalar("SELECT held_until FROM filed_returns WHERE ticket_jti = $1")
+            .bind(held)
+            .fetch_one(&db)
+            .await
+            .unwrap()
+    };
+    let before = until().await;
+    sealed(&db, held).await;
+    assert_eq!(until().await, before, "a sealed return waits no longer than its ticket");
+    assert_eq!(refused(&site, &laptop, quarter(Some(false))).await.0, "being_filed");
+    sqlx::query("UPDATE devices SET revoked_at = now() WHERE id = (SELECT device_id FROM tickets WHERE jti = $1)")
+        .bind(held)
+        .execute(&db)
+        .await
+        .unwrap();
+    let (jti, warning) = given(&site, &laptop, quarter(Some(false))).await;
+    assert_eq!(warning, Value::Null);
+
+    // A send the server lost is known as broken off after 10 minutes.
+    let submission = sealed(&db, jti).await;
+    stands(&db, submission, "sending", None).await;
+    assert_eq!(refused(&site, &laptop, quarter(Some(false))).await.0, "being_filed");
+    sqlx::query("UPDATE submissions SET sending_since = now() - interval '11 minutes' WHERE id = $1")
+        .bind(submission)
+        .execute(&db)
+        .await
+        .unwrap();
+    assert_eq!(refused(&site, &laptop, quarter(Some(false))).await.0, "maybe_filed");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn an_original_after_an_amended_return_is_warned_about(db: PgPool) {
+    let site = site(&db, FilingRecord::Refuse);
+    let (_, _, laptop, phone) = ana(&site).await;
+    let (jti, _) = given(&site, &laptop, quarter(Some(true))).await;
+    assert_eq!(given(&site, &phone, quarter(Some(false))).await.1, Value::Null, "not sent yet");
+    sqlx::query("DELETE FROM filed_returns WHERE ticket_jti <> $1").bind(jti).execute(&db).await.unwrap();
+    sent(&db, jti).await;
+    let (_, warning) = given(&site, &phone, quarter(Some(false))).await;
+    assert_eq!((&warning["code"], &warning["filing"]["amended"]), (&json!("already_filed"), &json!(true)));
+    assert_eq!(given(&site, &phone, quarter(Some(true))).await.1, Value::Null, "an amended one is never held back");
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn two_devices_at_once_get_one_ticket(db: PgPool) {
     let site = site(&db, FilingRecord::Refuse);
@@ -522,6 +593,101 @@ async fn a_firm_reads_its_own_filings_until_firms_are_on_and_nothing_after_the_s
     assert_eq!(by(read(&off, &laptop, "/api/filings").await.1), ["you", "another_account"]);
     sqlx::query("UPDATE claim_grants SET revoked_at = now()").execute(&db).await.unwrap();
     assert_eq!(read(&on, &firm_device, "/api/filings").await.1["filings"], json!([]));
+}
+
+/// A filing that comes into sight did not change: the list starts over, and
+/// says so.
+#[sqlx::test(migrations = "./migrations")]
+async fn the_list_starts_over_when_the_account_may_read_other_filings(db: PgPool) {
+    let site = Site::with_config(db.clone(), |config| {
+        config.filing_record = FilingRecord::Warn;
+        config.filing_record_firms = true;
+    });
+    let (ana, claim, laptop, _) = ana(&site).await;
+    let (jti, _) = given(&site, &laptop, quarter(Some(false))).await;
+    sent(&db, jti).await;
+    // Long settled: behind any cursor given from here on.
+    sqlx::query("ALTER TABLE filed_returns DISABLE TRIGGER USER").execute(&db).await.unwrap();
+    sqlx::query("UPDATE filed_returns SET changed_at = now() - interval '1 day'").execute(&db).await.unwrap();
+    sqlx::query("ALTER TABLE filed_returns ENABLE TRIGGER USER").execute(&db).await.unwrap();
+
+    let (ben, _) = site.person("ben@example.test").await;
+    let device = TestDevice::new(&db, ben).await;
+    let answer = |page: &Value| (page["filings"].as_array().unwrap().len(), page["from_start"].as_bool().unwrap());
+    let next = |page: &Value| format!("/api/filings?since={}", page["next"].as_str().unwrap().replace('=', "%3D"));
+    let (_, page) = read(&site, &device, "/api/filings").await;
+    assert_eq!(answer(&page), (0, true));
+    let (_, page) = read(&site, &device, &next(&page)).await;
+    assert_eq!(answer(&page), (0, false));
+
+    let row = add_claim(&db, ben, ROOT, "unverified").await;
+    sqlx::query("INSERT INTO claim_grants (owner_claim_id, grantee_claim_id, role) VALUES ($1, $2, 'view')")
+        .bind(claim)
+        .bind(row)
+        .execute(&db)
+        .await
+        .unwrap();
+    let (_, page) = read(&site, &device, &next(&page)).await;
+    assert_eq!(answer(&page), (1, true), "the share began");
+    let (_, page) = read(&site, &device, &next(&page)).await;
+    assert_eq!(answer(&page), (0, false));
+
+    // Nothing is read through a row that ended or an owner who is banned.
+    for (end, again, id) in [
+        (
+            "UPDATE tin_claims SET status = 'removed', removed_at = now() WHERE id = $1",
+            "UPDATE tin_claims SET status = 'unverified', removed_at = NULL WHERE id = $1",
+            row,
+        ),
+        (
+            "UPDATE accounts SET banned_at = now() WHERE id = $1",
+            "UPDATE accounts SET banned_at = NULL WHERE id = $1",
+            ana,
+        ),
+    ] {
+        sqlx::query(end).bind(id).execute(&db).await.unwrap();
+        assert_eq!(answer(&read(&site, &device, &next(&page)).await.1), (0, true), "{end}");
+        sqlx::query(again).bind(id).execute(&db).await.unwrap();
+        assert_eq!(answer(&read(&site, &device, "/api/filings").await.1), (1, true), "{again}");
+    }
+}
+
+/// The app sends an unchanged return again with the same key.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_send_the_server_lost_is_marked_as_not_arrived_and_sent_again(db: PgPool) {
+    let site = site(&db, FilingRecord::Refuse);
+    let (_, _, laptop, _) = ana(&site).await;
+    let body = json!({
+        "tin": format!("{ROOT}00000"), "form": "1701Qv2018", "period": "2026Q1", "amended": false,
+        "payload_sha256": "ab".repeat(32), "email": "ana@example.test", "idempotency_key": "the return",
+    });
+    let ask = async || {
+        let response = laptop.post(&site, "/api/tickets", &body).await;
+        let status = response.status();
+        (status, serde_json::from_str::<Value>(&text(response).await).unwrap())
+    };
+    let first: Uuid = ask().await.1["jti"].as_str().unwrap().parse().unwrap();
+    let submission = sealed(&db, first).await;
+    sqlx::query("UPDATE tickets SET used_at = now(), submission_id = $2 WHERE jti = $1")
+        .bind(first)
+        .bind(submission)
+        .execute(&db)
+        .await
+        .unwrap();
+    stands(&db, submission, "sending", None).await;
+    sqlx::query("UPDATE submissions SET sending_since = now() - interval '11 minutes' WHERE id = $1")
+        .bind(submission)
+        .execute(&db)
+        .await
+        .unwrap();
+    let filing = read(&site, &laptop, "/api/filings").await.1["filings"][0].clone();
+    assert_eq!(filing["state"], "maybe_filed");
+    assert_eq!(ask().await.0, StatusCode::CONFLICT, "the BIR may have it");
+    let (status, answer) = not_arrived(&site, &laptop, &filing["id"]).await;
+    assert_eq!((status, &answer["filing"]["state"]), (StatusCode::OK, &json!("not_filed")), "{answer}");
+    let (status, answer) = ask().await;
+    assert_eq!(status, StatusCode::CREATED, "{answer}");
+    assert_ne!(answer["jti"], json!(first));
 }
 
 #[sqlx::test(migrations = "./migrations")]

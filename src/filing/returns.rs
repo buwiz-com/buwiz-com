@@ -13,6 +13,7 @@
 use std::time::Duration;
 
 use axum::body::Bytes;
+use axum::extract::rejection::BytesRejection;
 use axum::extract::{Path, Query, State};
 use axum::response::Response;
 use http::StatusCode;
@@ -23,6 +24,7 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::account::oauth::Bearer;
+use crate::account::sharing;
 use crate::base::config::{Config, ReturnsOnline};
 use crate::base::crypto;
 use crate::base::error::ApiError;
@@ -35,8 +37,9 @@ use crate::sender::identity::ReturnKey;
 /// The largest saved return, as JSON. The largest filled one the app has
 /// made is 20 KB, 87 KB with the file it sent.
 pub const MAX_BYTES: usize = 512 * 1024;
-/// The body of a save: the return and what names it.
-pub const BODY_LIMIT: usize = MAX_BYTES + 4 * 1024;
+/// The body of a save: the return, however its JSON is spaced and escaped,
+/// and what names it. [`MAX_BYTES`] is counted without that.
+pub const BODY_LIMIT: usize = 2 * MAX_BYTES;
 /// The returns kept for one TIN of an account.
 const PER_TIN: i64 = 2_000;
 /// One page of the list.
@@ -108,6 +111,24 @@ fn conflict(current: Option<Value>) -> ApiError {
         "This return changed on another device. Read it again before saving.",
         Map::from_iter([("current".to_owned(), json!(current))]),
     )
+}
+
+fn too_large() -> ApiError {
+    refuse(
+        StatusCode::PAYLOAD_TOO_LARGE,
+        "return_too_large",
+        "This return is too large to keep online.",
+        Map::from_iter([("limit".to_owned(), json!(MAX_BYTES))]),
+    )
+}
+
+/// The body of a call that carries a return: one past [`BODY_LIMIT`] gets
+/// the same answer as a return past [`MAX_BYTES`].
+pub(super) fn body_of(body: Result<Bytes, BytesRejection>) -> Result<Bytes, ApiError> {
+    body.map_err(|refused| match refused.status() {
+        StatusCode::PAYLOAD_TOO_LARGE => too_large(),
+        _ => ApiError::bad_request("bad_request", "The request did not arrive whole."),
+    })
 }
 
 /// Whether returns are kept online for the account (`RETURNS_ONLINE`).
@@ -193,7 +214,8 @@ pub struct Choice {
 }
 
 /// `PUT /api/returns`: the person starts keeping returns online, or stops
-/// and leaves what is stored. No device saves one before this said so.
+/// and leaves what is stored. No device saves one before this said so. Who
+/// stops shows them to nobody either, and chooses again after a new start.
 pub async fn choose(State(state): State<AppState>, bearer: Bearer, body: Bytes) -> Result<Response, ApiError> {
     let asked: Choice = serde_json::from_slice(&body)
         .map_err(|_| ApiError::bad_request("bad_request", "Send a JSON object with on, true or false."))?;
@@ -209,6 +231,9 @@ pub async fn choose(State(state): State<AppState>, bearer: Bearer, body: Bytes) 
         .bind(asked.on)
         .execute(&mut *tx)
         .await?;
+    if !asked.on {
+        sharing::show_no_returns(&mut tx, bearer.account.id).await?;
+    }
     tx.commit().await?;
     Ok(no_store_json(json!({ "on": asked.on })))
 }
@@ -236,13 +261,16 @@ struct Saved {
     version: i32,
     size_bytes: i32,
     deleted: bool,
+    /// Its content went because the person stopped keeping returns online,
+    /// not because the return was deleted.
+    stopped: bool,
     changed_at: OffsetDateTime,
 }
 
 impl Saved {
     fn json(&self) -> Value {
         if self.deleted {
-            return json!({ "id": self.id, "deleted": true, "version": self.version,
+            return json!({ "id": self.id, "deleted": true, "stopped": self.stopped, "version": self.version,
                 "changed_at": self.changed_at.unix_timestamp() });
         }
         json!({
@@ -264,7 +292,7 @@ impl Saved {
 fn saved_sql(columns: &str) -> String {
     format!(
         "SELECT s.id, c.id AS profile_id, s.form_type, s.period, s.state, s.version, s.size_bytes,
-                s.deleted_at IS NOT NULL AS deleted, s.changed_at{columns}
+                s.deleted_at IS NOT NULL AS deleted, s.stopped, s.changed_at{columns}
          FROM saved_returns s
          JOIN LATERAL (SELECT c.id FROM tin_claims c
                        WHERE c.account_id = s.account_id AND c.tin_root = s.tin_root
@@ -309,31 +337,49 @@ pub struct Since {
     since: Option<String>,
 }
 
-fn parse_since(query: &Since) -> Result<Option<cursor::Cursor>, ApiError> {
-    let decode = |raw: &String| {
-        cursor::decode(raw).ok_or(ApiError::bad_request("bad_request", "This page marker is not one Buwiz gave."))
-    };
-    query.since.as_ref().map(decode).transpose()
+/// Where the reader was, and what decided which returns it could see then.
+fn parse_since(query: &Since) -> Result<(Option<cursor::Cursor>, &str), ApiError> {
+    let Some(raw) = &query.since else { return Ok((None, "")) };
+    let (place, seen) = cursor::decode_with(raw)
+        .ok_or(ApiError::bad_request("bad_request", "This page marker is not one Buwiz gave."))?;
+    Ok((Some(place), seen))
 }
 
 /// A page of the rows read, one more than fits when there is more.
-fn page(mut saved: Vec<Saved>, since: Option<cursor::Cursor>) -> Value {
+fn page(mut saved: Vec<Saved>, since: Option<cursor::Cursor>, sight: &str) -> Value {
     let more = saved.len() as i64 > PAGE;
     saved.truncate(PAGE as usize);
     let last = saved.last().map(|saved| (saved.changed_at, saved.id));
-    let next = cursor::encode(cursor::next(last, since, more, OffsetDateTime::now_utc()));
+    let next = cursor::encode_with(cursor::next(last, since, more, OffsetDateTime::now_utc()), sight);
     let returns: Vec<Value> = saved.iter().map(Saved::json).collect();
     json!({ "returns": returns, "next": next, "more": more })
 }
 
-/// `GET /api/returns`: what changed after `since`, without the content.
+/// The live TINs of the account, as a short text that changes with them: the
+/// returns of a TIN that is added again come back unchanged
+/// ([`cursor::encode_with`]).
+async fn sight(db: &PgPool, account_id: Uuid) -> sqlx::Result<String> {
+    sqlx::query_scalar(&format!(
+        "SELECT left(md5(coalesce(string_agg(c.id::text, ' ' ORDER BY c.id), '')), 12)
+         FROM tin_claims c WHERE c.account_id = $1 AND c.{}",
+        gate::LIVE_SQL
+    ))
+    .bind(account_id)
+    .fetch_one(db)
+    .await
+}
+
+/// `GET /api/returns`: what changed after `since`, without the content; from
+/// the start again once the account's TINs changed.
 pub async fn list(
     State(state): State<AppState>,
     Query(query): Query<Since>,
     bearer: Bearer,
 ) -> Result<Response, ApiError> {
     check_read(&state, &bearer).await?;
-    let since = parse_since(&query)?;
+    let (place, seen) = parse_since(&query)?;
+    let sight = sight(&state.db, bearer.account.id).await?;
+    let since = place.filter(|_| seen == sight);
     let saved: Vec<Saved> = sqlx::query_as(&format!(
         "{} AND ($2::timestamptz IS NULL OR (s.changed_at, s.id) > ($2, $3))
          ORDER BY s.changed_at, s.id LIMIT $4",
@@ -345,7 +391,7 @@ pub async fn list(
     .bind(PAGE + 1)
     .fetch_all(&state.db)
     .await?;
-    let mut answer = page(saved, since);
+    let mut answer = page(saved, since, &sight);
     answer["on"] = json!(turned_on(&state.db, &state.config, bearer.account.id).await?);
     Ok(no_store_json(answer))
 }
@@ -398,8 +444,11 @@ pub async fn list_shown(
     bearer: Bearer,
 ) -> Result<Response, ApiError> {
     check_read(&state, &bearer).await?;
-    let since = parse_since(&query)?;
+    let (place, seen) = parse_since(&query)?;
     let (owner, forms) = shown_to(&state, bearer.account.id, profile_id).await?;
+    // Returns of a form that the owner adds come into sight unchanged.
+    let sight = crypto::hex(&crypto::sha256(format!("{owner} {forms:?}").as_bytes())[..6]);
+    let since = place.filter(|_| seen == sight);
     let saved: Vec<Saved> = sqlx::query_as(&format!(
         "{} {SHOWN} AND ($4::timestamptz IS NULL OR (s.changed_at, s.id) > ($4, $5))
          ORDER BY s.changed_at, s.id LIMIT $6",
@@ -414,7 +463,7 @@ pub async fn list_shown(
     .fetch_all(&state.db)
     .await?;
     let saved = saved.into_iter().map(|saved| Saved { profile_id: Some(profile_id), ..saved }).collect();
-    Ok(no_store_json(page(saved, since)))
+    Ok(no_store_json(page(saved, since, &sight)))
 }
 
 /// `GET /api/tax-profiles/{id}/owner-returns/{return_id}`: one of them with
@@ -518,9 +567,10 @@ pub async fn save(
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
     bearer: Bearer,
-    body: Bytes,
+    body: Result<Bytes, BytesRejection>,
 ) -> Result<Response, ApiError> {
     check_write(&state, &bearer).await?;
+    let body = body_of(body)?;
     let asked: Save = serde_json::from_slice(&body).map_err(|_| {
         ApiError::bad_request("bad_request", "Send tax_profile_id, form, period, state, version and content.")
     })?;
@@ -546,12 +596,7 @@ pub async fn save(
     }
     let content = serde_json::to_vec(&asked.content).map_err(anyhow::Error::from)?;
     if content.len() > MAX_BYTES {
-        return Err(refuse(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "return_too_large",
-            "This return is too large to keep online.",
-            Map::from_iter([("limit".to_owned(), json!(MAX_BYTES))]),
-        ));
+        return Err(too_large());
     }
     let account_id = bearer.account.id;
     let mut tx = turn(&state.db, account_id).await?;
@@ -588,8 +633,25 @@ pub async fn save(
     .bind(id)
     .fetch_optional(&mut *tx)
     .await?;
-    // A version of a return that is not here any more: it was deleted and
-    // its mark is gone too.
+    let family = ReturnKey::family_of(&asked.form);
+    // One moved to another TIN or form would vanish from a list read by
+    // them, without a mark; a deleted one's mark too.
+    if let Some(stored) = &stored
+        && (stored.tin_root != tin_root || stored.branch_code != branch_code || stored.form_family != family)
+    {
+        return Err(ApiError::conflict(
+            "another_return",
+            "A saved return keeps its TIN and form; save this one as new.",
+        ));
+    }
+    // A version of a return that is not here any more: its mark is gone too,
+    // or its TIN was away for 30 days. The device may hold the only copy.
+    if stored.is_none() && asked.version > 0 {
+        return Err(ApiError::conflict(
+            "not_stored",
+            "This return is not kept online any more. Save it as new, with version 0, to keep it.",
+        ));
+    }
     if stored.as_ref().map_or(0, |stored| stored.version) != asked.version {
         return Err(conflict(open(&mut *tx, &state.config, account_id, id).await?));
     }
@@ -612,18 +674,7 @@ pub async fn save(
         return Err(ApiError::conflict("storage_full", "This account keeps as much online as Buwiz allows."));
     }
 
-    let family = ReturnKey::family_of(&asked.form);
     let period_key = ReturnKey::of(&asked.form, &asked.period).map_or_else(|| asked.period.clone(), |key| key.period);
-    // One moved to another TIN or form would vanish from a list read by
-    // them, without a mark; a deleted one's mark too.
-    if let Some(stored) = stored
-        && (stored.tin_root != tin_root || stored.branch_code != branch_code || stored.form_family != family)
-    {
-        return Err(ApiError::conflict(
-            "another_return",
-            "A saved return keeps its TIN and form; save this one as new.",
-        ));
-    }
     let version = asked.version + 1;
     let (nonce, ciphertext) = crypto::seal(&sealing_key(&state.config), &context(account_id, id, version), &content)?;
     sqlx::query(
@@ -632,7 +683,8 @@ pub async fn save(
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
          ON CONFLICT (account_id, id) DO UPDATE SET tin_root = $3, branch_code = $4, form_type = $5, period = $6,
              form_family = $7, period_key = $8, state = $9, version = $10, size_bytes = $11, nonce = $12,
-             ciphertext = $13, written_by = $14, deleted_at = NULL, changed_at = clock_timestamp()",
+             ciphertext = $13, written_by = $14, deleted_at = NULL, stopped = false,
+             changed_at = clock_timestamp()",
     )
     .bind(account_id)
     .bind(id)
@@ -680,7 +732,8 @@ pub struct Version {
 }
 
 /// `DELETE /api/returns/{id}?version=`: drops the content at once and leaves
-/// the mark. Deleting a deleted return again is done already.
+/// the mark. Deleting a deleted return again is done already; one whose
+/// content went when the person stopped is deleted for every device by it.
 pub async fn delete(
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
@@ -693,8 +746,8 @@ pub async fn delete(
     limit.check(bearer.account.id, OffsetDateTime::now_utc()).map_err(ApiError::rate_limited)?;
     let account_id = bearer.account.id;
     let mut tx = turn(&state.db, account_id).await?;
-    let stored: Option<(i32, bool)> = sqlx::query_as(
-        "SELECT version, deleted_at IS NOT NULL FROM saved_returns WHERE account_id = $1 AND id = $2 FOR UPDATE",
+    let stored: Option<(i32, bool, bool)> = sqlx::query_as(
+        "SELECT version, deleted_at IS NOT NULL, stopped FROM saved_returns WHERE account_id = $1 AND id = $2 FOR UPDATE",
     )
     .bind(account_id)
     .bind(id)
@@ -702,14 +755,14 @@ pub async fn delete(
     .await?;
     let version = match stored {
         None => return Err(ApiError::not_found()),
-        Some((version, true)) => version,
-        Some((version, false)) if version != read.version => {
+        Some((version, true, false)) => version,
+        Some((version, false, _)) if version != read.version => {
             return Err(conflict(open(&mut *tx, &state.config, account_id, id).await?));
         }
-        Some((version, false)) => {
+        Some((version, ..)) => {
             sqlx::query(
                 "UPDATE saved_returns SET version = version + 1, size_bytes = 0, nonce = NULL, ciphertext = NULL,
-                     deleted_at = now(), written_by = $3, changed_at = clock_timestamp()
+                     deleted_at = now(), stopped = false, written_by = $3, changed_at = clock_timestamp()
                  WHERE account_id = $1 AND id = $2",
             )
             .bind(account_id)
@@ -721,12 +774,12 @@ pub async fn delete(
         }
     };
     tx.commit().await?;
-    Ok(no_store_json(json!({ "return": { "id": id, "deleted": true, "version": version } })))
+    Ok(no_store_json(json!({ "return": { "id": id, "deleted": true, "stopped": false, "version": version } })))
 }
 
 /// `DELETE /api/returns`: the person stops keeping returns online and has
-/// all of them deleted. Marks stay, as for one, and no device saves another
-/// until [`choose`] turns it on again. It has no limit: whoever takes the
+/// all of them deleted here. Marks stay and say so: the devices keep their
+/// copies. No device saves another until [`choose`] turns it on again. It has no limit: whoever takes the
 /// returns back can do so at once.
 pub async fn delete_all(State(state): State<AppState>, bearer: Bearer) -> Result<Response, ApiError> {
     bearer.require_app()?;
@@ -735,9 +788,10 @@ pub async fn delete_all(State(state): State<AppState>, bearer: Bearer) -> Result
         .bind(bearer.account.id)
         .execute(&mut *tx)
         .await?;
+    sharing::show_no_returns(&mut tx, bearer.account.id).await?;
     let deleted = sqlx::query(
         "UPDATE saved_returns SET version = version + 1, size_bytes = 0, nonce = NULL, ciphertext = NULL,
-             deleted_at = now(), written_by = $2, changed_at = clock_timestamp()
+             deleted_at = now(), stopped = true, written_by = $2, changed_at = clock_timestamp()
          WHERE account_id = $1 AND deleted_at IS NULL",
     )
     .bind(bearer.account.id)

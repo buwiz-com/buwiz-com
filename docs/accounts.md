@@ -468,7 +468,7 @@ the registered name, nor it from them. A business TIN has none.
   without them as it is, unless the reviewer asked for them.
 - **From the app** they are optional
   ([relay-protocol.md](relay-protocol.md#81-read-one-row)).
-- **Staff** can send a claim back for them ("Personal details missing").
+- **Staff** can send a personal claim back for them ("Personal details missing").
   Such a claim comes back only with them. A claim without them can still be
   decided on its papers.
 

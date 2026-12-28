@@ -257,20 +257,20 @@ async fn the_helper_reads_only_that_and_only_while_its_person_is_staff(db: PgPoo
     assert_eq!(claim_audit_lines(&site.db, ana).await.len(), 1, "a refused read gives nothing out");
 }
 
+/// A network's codes for the helper are limited, and one that used up its own
+/// holds back nobody else's helper and no app.
 #[sqlx::test(migrations = "./migrations")]
-async fn the_helpers_codes_are_limited(db: PgPool) {
+async fn the_helpers_codes_are_limited_for_each_network(db: PgPool) {
     let site = Site::new(db);
-    sqlx::query(
-        "INSERT INTO device_authorizations (client_id, device_code_hash, user_code, interval_seconds, expires_at)
-         SELECT $1, decode(md5(n::text), 'hex'), 'CODE-' || n, 5, now() + interval '15 minutes'
-         FROM generate_series(1, 60) n",
-    )
-    .bind(CLIENT)
-    .execute(&site.db)
-    .await
-    .unwrap();
-    let (status, answer) = post_json(&site, "/auth/device/start", json!({ "client_id": CLIENT })).await;
+    let start = async |address: &str, client: &str| {
+        let body = json!({ "client_id": client }).to_string();
+        json_of(post_from(&site, address, "/auth/device/start", "application/json", "", body).await).await
+    };
+    for n in 0..buwiz_cloud::account::guard::HELPER_CODES_PER_NETWORK {
+        assert_eq!(start(&format!("203.0.113.{n}"), CLIENT).await.0, 200, "{n}");
+    }
+    let (status, answer) = start("203.0.113.250", CLIENT).await;
     assert_eq!((status, &answer["error"]), (429, &json!("too_many_requests")), "{answer}");
-    let (status, _) = post_json(&site, "/auth/device/start", json!({ "client_id": "buwiz-desktop" })).await;
-    assert_eq!(status, 200, "the apps' own sign-in is not held back by it");
+    assert_eq!(start("198.51.100.4", CLIENT).await.0, 200, "another network has its own");
+    assert_eq!(start("203.0.113.250", "buwiz-desktop").await.0, 200, "the apps' own sign-in is not held back");
 }

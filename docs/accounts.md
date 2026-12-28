@@ -469,7 +469,7 @@ the registered name, nor it from them. A business TIN has none.
   without them as it is, unless the reviewer asked for them.
 - **From the app** they are optional
   ([relay-protocol.md](relay-protocol.md#81-read-one-row)).
-- **Staff** can send a claim back for them ("Personal details missing").
+- **Staff** can send a personal claim back for them ("Personal details missing").
   Such a claim comes back only with them. A claim without them can still be
   decided on its papers.
 
@@ -535,9 +535,8 @@ for the next, so the helper asks `/auth/device/poll` over both in turn while
 it waits; each place it asks from counts. The places are kept in memory only,
 as hashes, until the code expires; after a restart the helper starts again.
 
-Asking for a code counts towards the network's hour of
-app sign-in tries, and 60 an hour are given in all (`429
-too_many_requests`).
+One network (an IPv4 /24 or IPv6 /48) is given 20 codes an hour (`429
+too_many_requests`); what other networks ask for does not count.
 
 **Reading.** `GET /api/staff/claims/waiting` is all the token opens (and
 signing out). One claim a call, the oldest first, in the queue's order;

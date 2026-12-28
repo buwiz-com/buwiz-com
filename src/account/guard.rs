@@ -296,6 +296,9 @@ pub struct SignInGuard {
     /// anywhere.
     asked: Mutex<HashMap<u64, Vec<AskedCode>>>,
     network_key: RandomState,
+    /// The codes the TIN check helper asked for, per network
+    /// ([`HELPER_CODES_PER_NETWORK`]).
+    helper_starts: RateLimiter<Network>,
     /// The TIN check helper's codes still open, by their device code
     /// ([`Self::note_helper`]). In memory only: after a restart the helper
     /// asks for a new one.
@@ -322,6 +325,11 @@ struct AskedCode {
     id: Uuid,
     at: OffsetDateTime,
 }
+
+/// How many codes one network may ask for the TIN check helper in an hour. A
+/// sign-in lasts 15 minutes, so this is an hour's work for five staff there.
+/// Each network has its own, so nobody elsewhere can use them up.
+pub const HELPER_CODES_PER_NETWORK: u32 = 20;
 
 /// A code of the TIN check helper and the places it asked from.
 struct HelperCode {
@@ -500,6 +508,11 @@ impl SignInGuard {
             ),
             asked: Mutex::default(),
             network_key: RandomState::new(),
+            helper_starts: RateLimiter::with_overflow_budget(
+                HELPER_CODES_PER_NETWORK,
+                NETWORK_WINDOW,
+                limits.starts_past_full,
+            ),
             helper_codes: Mutex::default(),
             unbound: StaffAlert::default(),
             stuck: StaffAlert::default(),
@@ -589,6 +602,14 @@ impl SignInGuard {
         asked
             .get(&self.network_key.hash_one(Network::of(address)))
             .map_or_else(Vec::new, |codes| codes.iter().map(|code| code.id).collect())
+    }
+
+    /// Counts a code asked for the TIN check helper against its network's hour
+    /// ([`HELPER_CODES_PER_NETWORK`]): whether it may be given.
+    pub fn count_helper_code(&self, headers: &HeaderMap) -> bool {
+        client_ip(headers).is_none_or(|address| {
+            self.helper_starts.hit_or_refused(Network::of(address), OffsetDateTime::now_utc()).is_ok()
+        })
     }
 
     /// Keeps a new code of the TIN check helper with the place it was asked

@@ -20,6 +20,9 @@
 //!   `<div` with attributes or in other case).
 
 mod forms;
+mod key;
+
+pub use key::ReturnKey;
 
 use forms::{Form, Part, Tail};
 
@@ -546,6 +549,24 @@ mod tests {
     fn the_apps_return_of_every_form_matches_its_name() {
         assert_eq!(first_of_each_form().len(), 43);
         all_match(&app_returns());
+    }
+
+    /// Every name the app made has a key, and the period in it is the one the
+    /// return's own fields spell.
+    #[test]
+    fn the_key_of_every_form_is_the_period_its_return_spells() {
+        for case in app_returns() {
+            let name = case.named();
+            let key = ReturnKey::of(&name.form_type, &name.period).unwrap_or_else(|| panic!("{}", case.name));
+            let form = forms::find(&case.form).unwrap();
+            let spelled = period_of(form, &fields(&case.xml)).unwrap();
+            // A title of one's own that ends like a version reads as one: the
+            // name alone does not tell them apart.
+            let versioned = key.version.map(|version| format!("{}V{version}", key.period));
+            let kind = key.period.strip_prefix(&spelled.text);
+            let same = matches!(kind, Some("" | "WB" | "WF")) || versioned.as_ref() == Some(&spelled.text);
+            assert!(same, "{}: {key:?}", case.name);
+        }
     }
 
     /// The same over whole returns, from the file the app's export wrote

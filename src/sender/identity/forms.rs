@@ -243,7 +243,7 @@ static FORMS: [Form; 43] = [
 
 /// `1702RT` of `1702RTv2018C`: a form type without its version, a `v`, four
 /// digits and at most one letter.
-fn unversioned(form_type: &str) -> &str {
+pub(super) fn unversioned(form_type: &str) -> &str {
     let Some(at) = form_type.rfind(['v', 'V']) else { return form_type };
     let version = &form_type.as_bytes()[at + 1..];
     let versioned = matches!(version.len(), 4 | 5)
@@ -254,6 +254,12 @@ fn unversioned(form_type: &str) -> &str {
 
 pub(super) fn find(form_type: &str) -> Option<&'static Form> {
     FORMS.iter().find(|form| form.form_type == form_type)
+}
+
+/// Every form without its version.
+#[cfg(test)]
+pub(super) fn families() -> impl Iterator<Item = &'static str> {
+    FORMS.iter().map(|form| unversioned(form.form_type))
 }
 
 impl Form {

@@ -100,8 +100,11 @@ pub struct TicketRequest {
 
 #[derive(sqlx::FromRow)]
 struct Previous {
+    jti: Uuid,
     device_id: Uuid,
     claim_id: Uuid,
+    /// The TIN was the asked one, whichever of the account's rows held it.
+    same_tin: bool,
     form_type: String,
     period: String,
     payload_sha256: Vec<u8>,
@@ -136,18 +139,23 @@ pub async fn issue(State(state): State<AppState>, signed: Signed<TicketRequest>)
     let claim_id = gate::own(&state.db, bearer.account.id, &tin).await?.sendable()?;
 
     let previous: Option<Previous> = sqlx::query_as(
-        "SELECT t.device_id, t.claim_id, t.form_type, t.period, t.payload_sha256, t.email, t.jws, t.expires_at,
+        "SELECT t.jti, t.device_id, t.claim_id, c.tin_root = $3 AND c.branch_code = $4 AS same_tin,
+                t.form_type, t.period, t.payload_sha256, t.email, t.jws, t.expires_at,
                 s.status AS submission_status, t.used_at,
                 EXISTS (SELECT 1 FROM filed_returns f WHERE f.ticket_jti = t.jti AND f.state = 'not_filed') AS set_aside
-         FROM tickets t LEFT JOIN submissions s ON s.id = t.submission_id
+         FROM tickets t JOIN tin_claims c ON c.id = t.claim_id LEFT JOIN submissions s ON s.id = t.submission_id
          WHERE t.account_id = $1 AND t.idempotency_key = $2 ORDER BY t.created_at DESC LIMIT 1",
     )
     .bind(bearer.account.id)
     .bind(key)
+    .bind(tin.root())
+    .bind(tin.branch())
     .fetch_optional(&state.db)
     .await?;
+    // The unused ticket of a row that ended, once the TIN was added again.
+    let mut left_over = None;
     if let Some(previous) = previous {
-        let same = previous.claim_id == claim_id
+        let same = previous.same_tin
             && previous.form_type == request.form
             && previous.period == request.period
             && previous.payload_sha256 == digest
@@ -155,7 +163,7 @@ pub async fn issue(State(state): State<AppState>, signed: Signed<TicketRequest>)
         if !same {
             return Err(ApiError::conflict(
                 "idempotency_mismatch",
-                "this idempotency_key was used for a different return",
+                "This return changed since it was last sent. Open it, save it and send it again.",
             ));
         }
         let live = previous.expires_at > OffsetDateTime::now_utc();
@@ -172,12 +180,13 @@ pub async fn issue(State(state): State<AppState>, signed: Signed<TicketRequest>)
             None => previous.used_at.is_none() || previous.set_aside,
         };
         if !retryable {
-            return Err(ApiError::conflict(
-                "already_submitted",
-                "this return was already handed over; check its status instead of sending again",
-            ));
+            return Err(already_submitted());
         }
-        if previous.used_at.is_none() && live && previous.device_id == device.id {
+        let same_row = previous.claim_id == claim_id;
+        if previous.used_at.is_none() && !same_row {
+            left_over = Some(previous.jti);
+        }
+        if previous.used_at.is_none() && live && same_row && previous.device_id == device.id {
             return Ok(Json(ticket_answer(&previous.jws, previous.expires_at, None)).into_response());
         }
     }
@@ -223,6 +232,11 @@ pub async fn issue(State(state): State<AppState>, signed: Signed<TicketRequest>)
     // The ticket and its grant audit write in one transaction: neither
     // lands without the other.
     let mut tx = state.db.begin().await?;
+    if let Some(old) = left_over
+        && !record::let_go(&mut tx, old).await?
+    {
+        return Err(already_submitted());
+    }
     let warning = record::hold(
         &mut tx,
         &state.config,
@@ -290,6 +304,13 @@ pub async fn issue(State(state): State<AppState>, signed: Signed<TicketRequest>)
     tx.commit().await?;
     tracing::info!(%jti, account = %bearer.account.id, device = %device.id, form = %request.form, "ticket issued");
     Ok((StatusCode::CREATED, Json(ticket_answer(&ticket, expires_at, warning))).into_response())
+}
+
+fn already_submitted() -> ApiError {
+    ApiError::conflict(
+        "already_submitted",
+        "This return was already sent, or may have been. Check for the BIR's confirmation email first.",
+    )
 }
 
 fn ticket_answer(ticket: &str, expires_at: OffsetDateTime, warning: Option<serde_json::Value>) -> serde_json::Value {

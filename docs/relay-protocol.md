@@ -817,8 +817,10 @@ every device. Before that, and after the person stopped, every save answers
 `403 returns_not_on`: a device that gets it shows the switch as off and does
 not turn it on by itself. `GET /api/returns` has `"on"` beside the list.
 `{"on":false}` stops and leaves what is stored, to be read and deleted;
-`DELETE /api/returns` stops and deletes all of it. Both work at any time,
-without a limit. With `RETURNS_ONLINE_START=on` an account whose person has
+`DELETE /api/returns` stops and deletes all of it here, and nothing on a
+device: its marks say `"stopped": true`, and an app that reads one keeps its
+own copy, forgets that it was online and, once returns are on again, saves it
+on the mark's version. Both work at any time, without a limit. With `RETURNS_ONLINE_START=on` an account whose person has
 not chosen yet counts as turned on: `"on"` is then `true` from the start, and
 who stopped stays stopped.
 
@@ -831,7 +833,8 @@ PUT /api/returns/{id}
 
 - `id` is a UUID the app makes once for a return and keeps on every device.
   It is unique in its account alone.
-- `content` is 512 KB at most (`413 return_too_large` with `limit`) and
+- `content` is 512 KB at most (`413 return_too_large` with `limit`, for a body
+  of any size) and
   holds `record` and `form`, once the return is filed also `filed`, and
   nothing else. `form` is the form's own boxes, which the server does not
   read. The other two hold only the names in `filing/returns.rs`: when it was
@@ -847,8 +850,13 @@ PUT /api/returns/{id}
   answer is `200 {"return":{…},"same_return":[…]}` with the new version.
   On another version than the stored one it is `409 version_conflict` with
   the stored return, content too, as `current`: the app merges or asks, then
-  saves again on that version. `current` with `"deleted": true`, or `null`,
-  means that the return was deleted on another device.
+  saves again on that version. `current` with `"deleted": true` means that
+  the return was deleted on another device; with `"stopped": true` too, that
+  only its online copy went (below).
+- `409 not_stored` for a `version` above `0` of a return that is not online
+  any more, mark and all: long deleted, or its TIN was off the account for 30
+  days. The device may hold the only copy: the app keeps it and asks, and
+  saves it as new, with version `0`, if the person wants it.
 - `same_return` names other saved returns of the same TIN, form and period,
   made on another device before the two met. Both stay; the app asks.
 - `404` for a TIN that is not on the account, and `403 tin_not_verified` for
@@ -863,11 +871,15 @@ PUT /api/returns/{id}
 the filings of [section 5.5](#55-the-filing-record), 200 a page, without the
 content: `{"id","deleted":false,"tax_profile_id","form","period","state",
 "version","size","changed_at"}`, or for a deleted one `{"id","deleted":true,
-"version","changed_at"}`. `GET /api/returns/{id}` answers one with its
+"stopped","version","changed_at"}`: with `stopped` false the return was deleted
+and goes from every device, with `stopped` true the devices keep it. The list
+starts over by itself when the account's TINs changed; there is no
+`from_start`, as only a mark takes a return away, never its absence. `GET /api/returns/{id}` answers one with its
 `content`.
 
 `DELETE /api/returns/{id}?version=` drops the content at once and leaves the
-mark for 90 days; a deleted one is deleted already, and another version is
+mark for 90 days; a deleted one is deleted already, one marked `stopped`
+becomes a deleted one, and another version is
 `409 version_conflict`. A deleted id stays that TIN's and form's while its
 mark is kept.
 

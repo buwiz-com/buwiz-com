@@ -133,7 +133,7 @@ pub async fn list(
         None => (None, ""),
         Some(raw) => {
             let (place, seen) = cursor::decode_with(raw)
-                    .ok_or(ApiError::bad_request("bad_request", "This page marker is not one Buwiz gave."))?;
+                .ok_or(ApiError::bad_request("bad_request", "This page marker is not one Buwiz gave."))?;
             (Some(place), seen)
         }
     };

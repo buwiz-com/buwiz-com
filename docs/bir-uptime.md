@@ -871,7 +871,8 @@ reports, turns and holds come with the releases that build them.
 **Versioning:** fields and codes may be added to v1. A client ignores
 fields it does not know and treats an unknown `state` as `no_recent_news`,
 an unknown turn `kind` as no turn, an unknown `class` as `bir`, and an
-unknown error code as a plain failed try. A change that would break this
+unknown error code by its status
+([relay-protocol.md](relay-protocol.md#refusals)). A change that would break this
 goes to `/api/bir/v2/…` and `v=2`.
 
 **Relay frames:** the relay `Control` type does not change. The `result`

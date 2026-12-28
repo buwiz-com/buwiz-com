@@ -7,12 +7,14 @@
 //! filing. The file inside must be the one that was sent; the form, the period
 //! and the file's name come from the send. The form's boxes and the record are
 //! the sender's word: this server does not read them, and the owner's app
-//! fills the return from the file. The return's id is the filing's, so nothing of the owner's is ever written over, and each
-//! filing is handed over once: from then on the return is the owner's alone.
+//! fills the return from the file. The return's id is the filing's, so nothing
+//! of the owner's is ever written over, and each filing is handed over once:
+//! from then on the return is the owner's alone.
 //! It is stored only while the owner keeps returns online; what the filing
 //! account chose for itself does not matter.
 
 use axum::body::Bytes;
+use axum::extract::rejection::BytesRejection;
 use axum::extract::{Path, Query, State};
 use axum::response::Response;
 use serde::Deserialize;
@@ -26,17 +28,20 @@ use crate::base::config::{FilingRecord, ReturnsOnline};
 use crate::base::crypto;
 use crate::base::error::ApiError;
 use crate::base::state::AppState;
-use crate::filing::filings::{self, COLUMNS, Filing, PAGE};
+use crate::filing::filings::{self, Filing, PAGE};
 use crate::filing::gate;
 use crate::filing::mail_box::no_store_json;
 use crate::filing::returns::{self, Since, Version, parse_since};
 
 /// The filings `f` that `$1` sent for the owner `oc` of a TIN shared with it
-/// for filing now, on its own row `r`.
+/// for filing now, on its own row `r`. The owner's row is the one of today,
+/// also when the TIN was removed and added again since the filing.
 fn for_an_owner() -> String {
     format!(
         "filed_returns f
-         JOIN tin_claims oc ON oc.id = f.owner_claim_id AND oc.status = 'approved' AND oc.account_id <> $1
+         JOIN tin_claims fo ON fo.id = f.owner_claim_id AND fo.account_id <> $1
+         JOIN tin_claims oc ON oc.account_id = fo.account_id AND oc.tin_root = fo.tin_root
+                           AND oc.branch_code = fo.branch_code AND oc.status = 'approved'
          JOIN accounts oa ON oa.id = oc.account_id AND oa.banned_at IS NULL
          JOIN claim_grants g ON g.owner_claim_id = oc.id AND g.role = 'file'
                             AND g.revoked_at IS NULL AND g.left_at IS NULL
@@ -55,19 +60,20 @@ pub async fn list(
     bearer: Bearer,
 ) -> Result<Response, ApiError> {
     filings::check(&state, &bearer)?;
-    let since = parse_since(&query)?;
+    let (since, _) = parse_since(&query)?;
     let reader = bearer.account.id;
     let everybody = match (state.config.filing_record, state.config.returns_online) {
         (FilingRecord::Off, _) | (_, ReturnsOnline::Off) => {
-            return Ok(no_store_json(filings::page(Vec::new(), since, reader)));
+            return Ok(no_store_json(filings::page(Vec::new(), since, reader, "")));
         }
         (_, online) => online == ReturnsOnline::On,
     };
     let filings: Vec<Filing> = sqlx::query_as(&format!(
-        "SELECT {COLUMNS} FROM {} AND f.state IN ('filed', 'confirmed') AND f.handed_over_at IS NULL
+        "SELECT {} FROM {} AND f.state IN ('filed', 'confirmed') AND f.handed_over_at IS NULL
            AND ($2 OR (oa.test_account AND oa.fixed_code_hash IS NULL)) AND coalesce(oa.returns_online, $3)
            AND ($4::timestamptz IS NULL OR (f.changed_at, f.id) > ($4, $5))
          ORDER BY f.changed_at, f.id LIMIT $6",
+        filings::columns(),
         for_an_owner()
     ))
     .bind(reader)
@@ -78,7 +84,7 @@ pub async fn list(
     .bind(PAGE + 1)
     .fetch_all(&state.db)
     .await?;
-    Ok(no_store_json(filings::page(filings, since, reader)))
+    Ok(no_store_json(filings::page(filings, since, reader, "")))
 }
 
 #[derive(Deserialize)]
@@ -141,7 +147,7 @@ pub async fn give(
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
     bearer: Bearer,
-    body: Bytes,
+    body: Result<Bytes, BytesRejection>,
 ) -> Result<Response, ApiError> {
     bearer.require_app()?;
     let filer = bearer.account.id;
@@ -150,6 +156,7 @@ pub async fn give(
     if state.config.filing_record == FilingRecord::Off {
         return Err(ApiError::not_found());
     }
+    let body = returns::body_of(body)?;
     let Return { mut content } =
         serde_json::from_slice(&body).map_err(|_| ApiError::bad_request("bad_request", "Send content alone."))?;
     returns::checked(&content, "filed")?;

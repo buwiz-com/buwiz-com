@@ -176,6 +176,29 @@ async fn the_owner_has_the_whole_return_a_firm_filed(db: PgPool) {
     assert_eq!(call(&site, &people.ana_token, "GET", &path, None).await.0, 200);
 }
 
+/// The owner removed the TIN and added it again since the filing: the share
+/// is of the row of today.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_return_filed_before_the_owner_added_the_tin_again_is_handed_over(db: PgPool) {
+    let site = site(&db, ReturnsOnline::On);
+    let people = people(&site).await;
+    let filing = filing(&db, &people, people.ben, "filed").await;
+    run(&db, "UPDATE claim_grants SET revoked_at = now() WHERE id = $1", people.grant).await;
+    run(&db, "UPDATE tin_claims SET status = 'removed', removed_at = now() WHERE id = $1", people.ana_claim).await;
+    let again = add_claim(&db, people.ana, ROOT, "approved").await;
+    assert_eq!(asked_for(&site, &people.ben_token).await.len(), 0, "not shared again yet");
+    sqlx::query("INSERT INTO claim_grants (owner_claim_id, grantee_claim_id, role) VALUES ($1, $2, 'file')")
+        .bind(again)
+        .bind(people.ben_row)
+        .execute(&db)
+        .await
+        .unwrap();
+    assert_eq!(asked_for(&site, &people.ben_token).await, [json!(filing)]);
+    assert_eq!(give(&site, &people.ben_token, filing, &the_return()).await.0, 200);
+    let (_, page) = call(&site, &people.ana_token, "GET", "/api/returns", None).await;
+    assert_eq!(page["returns"][0]["tax_profile_id"], json!(again), "{page}");
+}
+
 /// A send that reached no real BIR server leaves nothing to hand over.
 #[sqlx::test(migrations = "./migrations")]
 async fn a_dry_run_is_never_handed_over(db: PgPool) {
@@ -282,6 +305,11 @@ async fn nothing_else_lands_in_the_owners_account(db: PgPool) {
             413,
             "return_too_large",
             changed(&|body| body["content"]["form"]["note"] = json!("x".repeat(returns::MAX_BYTES))),
+        ),
+        (
+            413,
+            "return_too_large",
+            changed(&|body| body["content"]["form"]["note"] = json!("x".repeat(3 * returns::MAX_BYTES))),
         ),
     ] {
         let (got, answer) = give(&site, &people.ben_token, filing_id, &body).await;

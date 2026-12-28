@@ -35,6 +35,19 @@ pub fn decode(raw: &str) -> Option<Cursor> {
     Some((at, Uuid::parse_str(id).ok()?))
 }
 
+/// A cursor with what decided which rows the reader could see, a short text
+/// without a dot. A row that comes into sight has not changed, so once that
+/// text is another one the cursor says nothing and the feed starts over.
+pub fn encode_with(cursor: Cursor, sight: &str) -> String {
+    format!("{}.{sight}", encode(cursor))
+}
+
+/// What [`encode_with`] joined; no text for a cursor without one.
+pub fn decode_with(raw: &str) -> Option<(Cursor, &str)> {
+    let (cursor, sight) = raw.split_once('.').unwrap_or((raw, ""));
+    Some((decode(cursor)?, sight))
+}
+
 /// The cursor for the next read of a feed of changes: the last row's while
 /// there is more, else [`SETTLED`] behind now, and never behind `since`.
 pub fn next(last: Option<Cursor>, since: Option<Cursor>, more: bool, now: OffsetDateTime) -> Cursor {
@@ -63,5 +76,7 @@ mod tests {
         assert_eq!(next(Some(at(60)), Some(at(90)), false, now), at(60));
         assert_eq!(next(None, Some(at(90)), false, now), at(90));
         assert_eq!(decode(&encode(at(60))), Some(at(60)));
+        assert_eq!(decode_with(&encode_with(at(60), "ab12")), Some((at(60), "ab12")));
+        assert_eq!(decode_with(&encode(at(60))), Some((at(60), "")));
     }
 }

@@ -600,7 +600,9 @@ and idempotency:
 - the same key while its ticket is live and unused: the same ticket again;
 - the same key after a send that may have reached BIR (`sending`, `sent`,
   `dry_run`, `unknown`): `409 already_submitted`;
-- after a send that `failed` or `expired`: a new ticket.
+- after a send that `failed` or `expired`, or one the filing record set
+  aside (its unused ticket was taken over, see below, or the person marked it
+  as not arrived, section 5.5): a new ticket.
 
 **The filing record.** The optional field `"amended": true|false` says
 whether the return is marked amended. The server keeps, for each TIN and
@@ -634,7 +636,10 @@ who; `filed_at` is Unix seconds or `null`. The codes are not worth a retry
 by the app itself, but for `being_filed`, after a few minutes. The same
 ticket given again for its key carries no warning.
 
-An amended return is never held back. A device that asks again, with a
+An amended return is never held back; once it was sent, a later original of
+the same return is warned about, never refused. A ticket counts while it
+works: not past its five minutes, and not when its device was removed. A send
+that nothing ended for 10 minutes is `maybe_filed`. A device that asks again, with a
 corrected file, takes over its own waiting ticket, and the owner takes over
 one of an account the TIN is shared with: with `refuse` the ticket taken
 over, and the sealed return waiting under it, can no longer be sent; with
@@ -756,12 +761,17 @@ GET /api/filings?since=<next of the last read>
 {"filings": [{"id": "…", "ticket": "…", "tax_profile_id": "…", "form": "1701Q", "period": "2026Q1",
               "amended": false, "state": "filed", "by": "you",
               "until": null, "filed_at": 1777777777, "changed_at": 1777777777}],
- "next": "…", "more": false}
+ "next": "…", "more": false, "from_start": true}
 ```
 
 - Oldest change first, 100 a page. With `more` true read again at once with
   `next`; else keep `next` (it may be `null` while the record is off) for
   the next read. A filing may come twice: keep the newest by `id`.
+- `from_start` true: this page begins the list, and what the app holds is
+  replaced by it and the pages that follow. So it is without `since`, and
+  when what the account may read changed since that `since` was given (a TIN
+  added, active or gone, a share begun or ended, the firms' setting): the
+  server then starts over by itself. `next` is opaque.
 - `form` is without its version, `period` as a ticket writes it, without the
   clock of 0605 and 2200S and without `V1` to `V99`.
 - `ticket` is the `jti` of the ticket it was sent with, for a filing of this
@@ -776,8 +786,8 @@ GET /api/filings?since=<next of the last read>
 - The owner reads all of an active TIN's filings. An account the TIN is shared
   with, to view or to file, reads what it sent itself; with
   `FILING_RECORD_FIRMS=on` all of them. When the share ends it reads none.
-  Read without `since` when a TIN is added or a share begins. The filings of
-  a TIN that left the owner's account are kept unseen until the account is
+  A share counts while both accounts have the TIN live and the owner's
+  account is not banned. The filings of a TIN that left the owner's account are kept unseen until the account is
   deleted, and count again when the TIN is added again.
 
 `GET /api/tax-profiles/{id}/filings?form=1701Qv2018&period=2026Q1`, with the
@@ -788,7 +798,9 @@ texts no form writes.
 
 `POST /api/filings/{id}/not-arrived` (no body): the person says that a
 `maybe_filed` send never reached the BIR. It becomes `not_filed` and the
-return can be filed again: `{"filing":{…}}`. Only the owner of the TIN and
+return can be filed again, also with the same `idempotency_key`:
+`{"filing":{…}}`. A send the server lost counts as `maybe_filed` after 10
+minutes. Only the owner of the TIN and
 the account that sent it; `404` for anyone else, `409 not_maybe_filed` for
 another state. The app asks first whether the BIR's email came, and never
 calls it by itself. A letter of the BIR's that arrives later still makes the
@@ -808,8 +820,10 @@ every device. Before that, and after the person stopped, every save answers
 `403 returns_not_on`: a device that gets it shows the switch as off and does
 not turn it on by itself. `GET /api/returns` has `"on"` beside the list.
 `{"on":false}` stops and leaves what is stored, to be read and deleted;
-`DELETE /api/returns` stops and deletes all of it. Both work at any time,
-without a limit. With `RETURNS_ONLINE_START=on` an account whose person has
+`DELETE /api/returns` stops and deletes all of it here, and nothing on a
+device: its marks say `"stopped": true`, and an app that reads one keeps its
+own copy, forgets that it was online and, once returns are on again, saves it
+on the mark's version. Both work at any time, without a limit. With `RETURNS_ONLINE_START=on` an account whose person has
 not chosen yet counts as turned on: `"on"` is then `true` from the start, and
 who stopped stays stopped.
 
@@ -822,7 +836,8 @@ PUT /api/returns/{id}
 
 - `id` is a UUID the app makes once for a return and keeps on every device.
   It is unique in its account alone.
-- `content` is 512 KB at most (`413 return_too_large` with `limit`) and
+- `content` is 512 KB at most (`413 return_too_large` with `limit`, for a body
+  of any size) and
   holds `record` and `form`, once the return is filed also `filed`, and
   nothing else. `form` is the form's own boxes, which the server does not
   read. The other two hold only the names in `filing/returns.rs`: when it was
@@ -838,8 +853,13 @@ PUT /api/returns/{id}
   answer is `200 {"return":{…},"same_return":[…]}` with the new version.
   On another version than the stored one it is `409 version_conflict` with
   the stored return, content too, as `current`: the app merges or asks, then
-  saves again on that version. `current` with `"deleted": true`, or `null`,
-  means that the return was deleted on another device.
+  saves again on that version. `current` with `"deleted": true` means that
+  the return was deleted on another device; with `"stopped": true` too, that
+  only its online copy went (below).
+- `409 not_stored` for a `version` above `0` of a return that is not online
+  any more, mark and all: long deleted, or its TIN was off the account for 30
+  days. The device may hold the only copy: the app keeps it and asks, and
+  saves it as new, with version `0`, if the person wants it.
 - `same_return` names other saved returns of the same TIN, form and period,
   made on another device before the two met. Both stay; the app asks.
 - `404` for a TIN that is not on the account, and `403 tin_not_verified` for
@@ -854,11 +874,15 @@ PUT /api/returns/{id}
 the filings of [section 5.5](#55-the-filing-record), 200 a page, without the
 content: `{"id","deleted":false,"tax_profile_id","form","period","state",
 "version","size","handed_over","changed_at"}`, or for a deleted one `{"id","deleted":true,
-"version","changed_at"}`. `GET /api/returns/{id}` answers one with its
-`content`.
+"stopped","version","changed_at"}`: with `stopped` false the return was deleted
+and goes from every device, with `stopped` true the devices keep it. The list
+starts over by itself when the account's TINs changed; there is no
+`from_start`, as only a mark takes a return away, never its absence.
+`GET /api/returns/{id}` answers one with its `content`.
 
 `DELETE /api/returns/{id}?version=` drops the content at once and leaves the
-mark for 90 days; a deleted one is deleted already, and another version is
+mark for 90 days; a deleted one is deleted already, one marked `stopped`
+becomes a deleted one, and another version is
 `409 version_conflict`. A deleted id stays that TIN's and form's while its
 mark is kept.
 
@@ -921,8 +945,9 @@ as `GET /api/filings` does: those of owners who keep returns online now. The
 app reads it from the start, without `since`, when it starts and after a send,
 and hands over those it still has, found by `ticket`. A dry run and a send of
 a test TIN are never among them: they are not on record. So a return filed before the owner turned
-returns on follows later, while the share lives. It has the limit of the
-filings; handing over counts as a save.
+returns on follows later, while the share lives, also when the owner removed
+the TIN and added it again since. It has the limit of the filings; handing
+over counts as a save.
 
 **What another account of a share may view.** Nothing, until the owner
 chooses, whatever the role:
@@ -938,7 +963,8 @@ PUT /api/tax-profiles/{id}/grants/{grant_id}/returns
   The answer is `200 {"grant":{…}}`. Only the owner; a practice account and
   one whose returns are not kept online can only take it back
   (`403 returns_off`, or `returns_not_on` before the person turned it on).
-  Once the owner stops keeping returns online, nothing is shown.
+  When the owner stops keeping returns online, every choice goes back to
+  `none`: who starts again chooses again.
 - The grant in the owner's list, and `shared` on the other account's row in
   the TIN list, have `"returns": {"view","forms"}` while something is shown;
   without the field nothing is.
@@ -952,7 +978,8 @@ content. Drafts of a shown form are among them. There is no call that changes
 or deletes them. `404` when nothing is shown, the share ended, or the form is
 not shown: a return that is not shown reads as one that does not exist. When
 `returns` on its row changes or goes, the app drops the copies it no longer
-may view and reads again without `since`.
+may view. The list starts over by itself when what is shown changed. A mark
+in it, `stopped` or not, takes the copy away here.
 
 ## 6. The Sender
 

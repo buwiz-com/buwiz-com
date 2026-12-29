@@ -201,6 +201,16 @@ pub(super) async fn turn(
     }
 }
 
+/// Whether the account has returns online to show to those its TINs are
+/// shared with. A practice account shows none.
+pub async fn can_show(state: &AppState, account_id: Uuid) -> sqlx::Result<bool> {
+    let practice: bool = sqlx::query_scalar("SELECT fixed_code_hash IS NOT NULL FROM accounts WHERE id = $1")
+        .bind(account_id)
+        .fetch_one(&state.db)
+        .await?;
+    Ok(!practice && kept_for(state, account_id).await? && turned_on(&state.db, &state.config, account_id).await?)
+}
+
 /// Whether the person keeps returns online now: what they chose, and before
 /// that `RETURNS_ONLINE_START`.
 pub async fn turned_on(db: impl sqlx::PgExecutor<'_>, config: &Config, account_id: Uuid) -> sqlx::Result<bool> {

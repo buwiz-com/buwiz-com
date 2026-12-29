@@ -7,7 +7,9 @@ mod common;
 
 mod app;
 
-use bir_submit::{HereOnline, KeptState, OnlineCopy, OnlineReturn, ReturnsError, SaveReturn, SavedReturn, Submitter};
+use bir_submit::{
+    HereOnline, KeptState, OnlineCopy, OnlineReturn, ReturnsError, ReturnsView, SaveReturn, SavedReturn, Submitter,
+};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -274,4 +276,76 @@ async fn the_app_hears_why_a_return_is_not_kept(db: PgPool) {
         }
     }
     assert_eq!(content(&app, &id).await, Some(small), "nothing of it was kept");
+}
+
+/// Ana's TIN is shared with ben, and ana says in the app what ben may view.
+#[sqlx::test(migrations = "../migrations")]
+async fn the_owner_chooses_in_the_app_what_an_account_may_view(db: PgPool) {
+    let server = Server::start(&db, ReturnsOnline::On).await;
+    let (_, row, [ana, anas_phone]) = server.person("ana@example.test", "approved").await;
+    let (_, bens_row, [ben, _]) = server.person("ben@example.test", "unverified").await;
+    assert!(ana.tin_shares(&row).await.unwrap().is_empty());
+    let share: Uuid = sqlx::query_scalar(
+        "INSERT INTO claim_grants (owner_claim_id, grantee_claim_id, role) VALUES ($1::uuid, $2::uuid, 'file')
+         RETURNING id",
+    )
+    .bind(&row)
+    .bind(&bens_row)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    let share = share.to_string();
+    let shown = async || anas_phone.tin_shares(&row).await.unwrap().remove(0);
+    let listed = shown().await;
+    assert_eq!((&*listed.id, &*listed.email, &*listed.role), (&*share, "ben@example.test", "file"));
+    assert_eq!(listed.returns, Some(ReturnsView::Nothing));
+
+    // Nothing to show before returns are kept online.
+    let all = ReturnsView::Everything;
+    assert!(matches!(ana.show_returns(&row, &share, &all).await, Err(ReturnsError::NotOn)));
+    ana.keep_returns_online(true).await.unwrap();
+
+    // Every form that the app offers is one that the server knows.
+    let mut offered: Vec<String> = bir_core::returns::filed_forms().into_iter().map(String::from).collect();
+    offered.sort_unstable();
+    offered.dedup();
+    for view in
+        [ReturnsView::Forms(offered), all.clone(), ReturnsView::Nothing, ReturnsView::Forms(vec!["1701Q".into()])]
+    {
+        assert_eq!(ana.show_returns(&row, &share, &view).await.unwrap().returns.as_ref(), Some(&view));
+        assert_eq!(shown().await.returns, Some(view));
+    }
+
+    // Only the owner chooses, and only for a share there is.
+    assert!(matches!(ben.tin_shares(&row).await, Err(ReturnsError::NotFound)));
+    assert!(matches!(ben.show_returns(&row, &share, &all).await, Err(ReturnsError::NotFound)));
+    assert!(matches!(ben.show_returns(&bens_row, &share, &all).await, Err(ReturnsError::NotFound)));
+    assert!(matches!(ana.show_returns(&row, &new_id(), &all).await, Err(ReturnsError::NotFound)));
+    let unknown = ReturnsView::Forms(vec!["1701Qv2018".into()]);
+    let refused = ana.show_returns(&row, &share, &unknown).await;
+    assert!(matches!(refused, Err(ReturnsError::Refused { code, .. }) if code == "bad_form"));
+    assert_eq!(shown().await.returns, Some(ReturnsView::Forms(vec!["1701Q".into()])));
+
+    // Who stops shows nothing, also after a new start.
+    ana.keep_returns_online(false).await.unwrap();
+    ana.keep_returns_online(true).await.unwrap();
+    assert_eq!(shown().await.returns, Some(ReturnsView::Nothing));
+
+    // While the server offers none of it, the app is not told of a choice, and
+    // what was shown can still be taken back.
+    ana.show_returns(&row, &share, &all).await.unwrap();
+    let off = Server::start(&db, ReturnsOnline::Off).await;
+    let account: Uuid = sqlx::query_scalar("SELECT account_id FROM tin_claims WHERE id = $1::uuid")
+        .bind(&row)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    let ana = off.device(account).await;
+    assert_eq!(ana.tin_shares(&row).await.unwrap()[0].returns, Some(ReturnsView::Everything));
+    assert!(matches!(ana.show_returns(&row, &share, &all).await, Err(ReturnsError::Off)));
+    assert_eq!(ana.show_returns(&row, &share, &ReturnsView::Nothing).await.unwrap().returns, None);
+
+    // The end of the share takes it off the list.
+    sqlx::query("UPDATE claim_grants SET revoked_at = now()").execute(&db).await.unwrap();
+    assert!(anas_phone.tin_shares(&row).await.unwrap().is_empty());
 }

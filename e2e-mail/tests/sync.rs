@@ -10,7 +10,7 @@ mod app;
 
 use std::sync::{Arc, Mutex};
 
-use bir_core::db::{AccountScope, Database, DbError, Waiting};
+use bir_core::db::{AccountScope, Database, DbError, ReturnDeleted, Waiting};
 use bir_core::forms::{FilingStatus, Form2551QDraft};
 use bir_core::profile::TaxpayerProfile;
 use bir_core::returns_sync::check_for_tests;
@@ -257,4 +257,46 @@ async fn a_return_that_starts_again_online_reaches_the_other_device(db: PgPool) 
     assert_eq!(phone.account.return_online(&id).await.unwrap().version, 1);
     phone.check().await;
     assert_eq!((phone.says(1).as_deref(), phone.waits()), (Some("fourth"), vec![]));
+}
+
+#[sqlx::test(migrations = "../migrations")]
+async fn a_return_deleted_in_the_app_goes_from_the_other_device_unless_it_changed_there(db: PgPool) {
+    let Ana { laptop, phone, .. } = ana(&db).await;
+    laptop.write(1, "first");
+    laptop.write(2, "first");
+    laptop.check().await;
+    phone.check().await;
+    phone.write(2, "second");
+    phone.check().await;
+    for quarter in [1, 2] {
+        let place = laptop.row(quarter);
+        assert_eq!(laptop.with(|db| db.delete_return(Some(SCOPE), place)), ReturnDeleted::Yes);
+    }
+    laptop.check().await;
+    phone.check().await;
+    laptop.check().await;
+    assert_eq!((laptop.says(1), phone.says(1)), (None, None));
+    assert_eq!(laptop.says(2).as_deref(), Some("second"), "the person never saw that change");
+    assert_eq!(phone.says(2).as_deref(), Some("second"));
+    assert!(laptop.with(|db| db.returns_to_delete(SCOPE)).is_empty());
+}
+
+#[sqlx::test(migrations = "../migrations")]
+async fn of_two_returns_of_one_period_the_picked_one_stays_everywhere(db: PgPool) {
+    let Ana { laptop, phone, .. } = ana(&db).await;
+    for (quarter, keep_here, kept) in [(1, true, "the phone's"), (2, false, "the laptop's")] {
+        laptop.write(quarter, "the laptop's");
+        phone.write(quarter, "the phone's");
+        laptop.check().await;
+        phone.check().await;
+        let differ = phone.with(|db| db.returns_that_differ(SCOPE));
+        assert_eq!((differ.len(), differ[0].why), (1, Waiting::SamePeriod));
+        let settled = phone.with(|db| db.settle_difference(SCOPE, &differ[0].return_id, keep_here, &|_| false));
+        assert_eq!(settled, None);
+        for device in [&phone, &laptop, &phone] {
+            device.check().await;
+        }
+        assert_eq!((laptop.says(quarter).as_deref(), phone.says(quarter).as_deref()), (Some(kept), Some(kept)));
+        assert_eq!((laptop.waits(), phone.waits()), (vec![], vec![]));
+    }
 }

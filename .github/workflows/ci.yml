@@ -105,12 +105,14 @@ jobs:
         working-directory: e2e-mail
     steps:
       - uses: actions/checkout@v4
-      # The client alone: the app's whole repository is over 1 GB.
+      # The client and its core alone: the app's whole repository is over 1 GB.
       - uses: actions/checkout@v4
         with:
           repository: BuwizForms/BuwizForms
-          ref: 7ed7ba86d4d4948bce4ec3aeaa8d0e6b163a8438
-          sparse-checkout: crates/bir-submit
+          ref: 9c534486cd765b73d7e24235e04c74f34e201ed6
+          sparse-checkout: |
+            crates/bir-core
+            crates/bir-submit
           path: e2e-mail/client
           persist-credentials: false
       # For the client's crate of the desktop's keyring.

@@ -1,4 +1,4 @@
-# Mail (tests/mail.rs) and the returns kept online (tests/returns.rs) as the
+# Mail (tests/mail.rs) and the returns kept online (tests/returns.rs, tests/sync.rs) as the
 # app has them: the real client of Buwiz Forms (`bir-submit`) against this
 # server. A workspace of its own, since the
 # client brings its own crates. The job `app-client` of
@@ -20,6 +20,7 @@ path = "src/lib.rs"
 [dev-dependencies]
 axum = "0.8"
 base64 = "0.22"
+bir-core = { path = "client/crates/bir-core", features = ["test-support"] }
 bir-submit = { path = "client/crates/bir-submit" }
 buwiz-cloud = { path = ".." }
 ed25519-dalek = "2"

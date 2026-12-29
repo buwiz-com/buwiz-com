@@ -206,8 +206,12 @@ pub(crate) async fn turn(
 }
 
 /// Whether the account may show returns to those its TINs are shared with,
-/// once it keeps some online. A practice account never does.
+/// once it keeps some online: only with `FIRM_VIEW` on. A practice account
+/// never does.
 pub async fn may_show(state: &AppState, account_id: Uuid) -> sqlx::Result<bool> {
+    if !state.config.firm_view {
+        return Ok(false);
+    }
     let practice: bool = sqlx::query_scalar("SELECT fixed_code_hash IS NOT NULL FROM accounts WHERE id = $1")
         .bind(account_id)
         .fetch_one(&state.db)
@@ -434,6 +438,9 @@ pub async fn show(State(state): State<AppState>, Path(id): Path<Uuid>, bearer: B
 /// The same `404` for a row that is not the reader's, one that is not
 /// shared, and one whose owner shows no returns or keeps none online.
 async fn shown_to(state: &AppState, reader: Uuid, profile_id: Uuid) -> Result<(Uuid, Option<Vec<String>>), ApiError> {
+    if !state.config.firm_view {
+        return Err(ApiError::not_found());
+    }
     let shown: Option<(Uuid, String, Vec<String>)> = sqlx::query_as(&format!(
         "SELECT oc.account_id, g.returns_view, g.returns_forms
          FROM claim_grants g

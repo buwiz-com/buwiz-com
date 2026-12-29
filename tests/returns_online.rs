@@ -18,7 +18,10 @@ use common::*;
 const ROOT: &str = "000444001";
 
 fn site(db: &PgPool, online: ReturnsOnline) -> Site {
-    Site::with_config(db.clone(), |config| config.returns_online = online)
+    Site::with_config(db.clone(), |config| {
+        config.returns_online = online;
+        config.firm_view = true;
+    })
 }
 
 async fn call(site: &Site, token: &str, method: &str, path: &str, body: Option<&Value>) -> (u16, Value) {
@@ -474,6 +477,39 @@ async fn a_firm_views_what_the_owner_chose_and_changes_nothing(db: PgPool) {
     choose(json!({ "view": "all" })).await;
     sqlx::query("UPDATE claim_grants SET revoked_at = now()").execute(&db).await.unwrap();
     assert_eq!(call(&site, &firm, "GET", &list, None).await.0, 404);
+}
+
+/// With `FIRM_VIEW` off nothing is offered, given or read, on the app's side
+/// or on My TINs, and what was given before can be taken back.
+#[sqlx::test(migrations = "./migrations")]
+async fn without_the_setting_no_firm_views_returns(db: PgPool) {
+    let on = site(&db, ReturnsOnline::On);
+    let off = Site::with_config(db.clone(), |config| config.returns_online = ReturnsOnline::On);
+    let (ana, claim, token) = ana(&off).await;
+    save(&off, &token, Uuid::new_v4(), &a_return(claim, 0)).await;
+    let (_, row, grant, firm) = shared(&off, claim).await;
+    let (path, cookie) = (format!("/api/tax-profiles/{claim}/grants/{grant}/returns"), off.person_session(ana).await);
+    let choose = async |site: &Site, view: &str| call(site, &token, "PUT", &path, Some(&json!({ "view": view }))).await;
+    let offered = async |site: &Site| {
+        let grants = call(site, &token, "GET", &format!("/api/tax-profiles/{claim}/grants"), None).await.1;
+        let page = text(site.get("/tins", &cookie).await).await;
+        (grants["grants"][0]["returns"].clone(), page.contains("Choose the returns they can view"))
+    };
+    let web = format!("/tins/claims/{claim}/grants/{grant}/returns");
+    let list = format!("/api/tax-profiles/{row}/owner-returns");
+
+    assert_eq!(offered(&on).await, (json!({ "view": "none", "forms": [] }), true));
+    assert_eq!(offered(&off).await, (Value::Null, false));
+    let (status, answer) = choose(&off, "all").await;
+    assert_eq!((status, &answer["error"]["code"]), (403, &json!("returns_off")), "{answer}");
+    assert!(location(&off.post(&web, &cookie, "view=all").await).contains("share_returns_not_kept"));
+    assert_eq!(call(&off, &firm, "GET", &list, None).await.0, 404);
+
+    assert_eq!(choose(&on, "all").await.0, 200);
+    assert_eq!(call(&on, &firm, "GET", &list, None).await.0, 200);
+    assert_eq!(call(&off, &firm, "GET", &list, None).await.0, 404, "given before, not read now");
+    assert_eq!(choose(&off, "none").await.0, 200);
+    assert_eq!(call(&on, &firm, "GET", &list, None).await.0, 404);
 }
 
 /// Who stops shows returns to nobody, also after a new start.

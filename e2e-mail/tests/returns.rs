@@ -317,6 +317,7 @@ async fn the_owner_chooses_in_the_app_what_an_account_may_view(db: PgPool) {
     }
 
     // Only the owner chooses, and only for a share there is.
+    ben.keep_returns_online(true).await.unwrap();
     assert!(matches!(ben.tin_shares(&row).await, Err(ReturnsError::NotFound)));
     assert!(matches!(ben.show_returns(&row, &share, &all).await, Err(ReturnsError::NotFound)));
     assert!(matches!(ben.show_returns(&bens_row, &share, &all).await, Err(ReturnsError::NotFound)));

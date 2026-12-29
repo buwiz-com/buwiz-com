@@ -11,8 +11,10 @@ mod app;
 use std::sync::{Arc, Mutex};
 
 use bir_core::db::{AccountScope, Database, DbError, ReturnDeleted, Waiting};
+use bir_core::forms::agent::AgentFormKind;
 use bir_core::forms::{FilingStatus, Form2551QDraft};
 use bir_core::profile::TaxpayerProfile;
+use bir_core::returns_proof::file_of;
 use bir_core::returns_sync::check_for_tests;
 use bir_submit::{KeptState, OnlineCopy, ReturnsError, SaveReturn, Submitter};
 use serde_json::json;
@@ -312,6 +314,12 @@ async fn of_two_returns_of_one_period_the_picked_one_stays_everywhere(db: PgPool
 /// The file as it went to the BIR, with what a careless copy would change.
 const FILE: &str = "<?xml version='1.0'?>\r\n<div>name=ANA PEÑA &amp; CO.name=</div>\r\n ";
 
+/// What the firm sent: [`FILE`], or the file of its return as the app writes it.
+enum Sent {
+    Odd,
+    OfTheReturn,
+}
+
 /// A firm that files for ana's TIN, with the return of the first quarter that
 /// it sent, and the filing the server has on record for it.
 struct Firm {
@@ -320,7 +328,7 @@ struct Firm {
     filing: Uuid,
 }
 
-async fn firm(db: &PgPool, owner_row: Uuid) -> Firm {
+async fn firm(db: &PgPool, owner_row: Uuid, sent: Sent) -> Firm {
     let site = site(db);
     let (id, _) = site.person("firm@example.test").await;
     let row = add_claim(db, id, ROOT, "unverified").await;
@@ -330,13 +338,25 @@ async fn firm(db: &PgPool, owner_row: Uuid) -> Firm {
         .execute(db)
         .await
         .unwrap();
+    let url = app::listen(site.router.clone()).await;
+    let device = Device::new(app::app(&url, id, app_token(db, id).await));
+    device.write(1, "the firm's");
+    let draft = device.read(1).unwrap();
+    let (file, name) = match sent {
+        Sent::Odd => (FILE.to_owned(), "made-up.xml".to_owned()),
+        Sent::OfTheReturn => {
+            let saved = serde_json::to_value(&draft).unwrap();
+            (file_of(AgentFormKind::Form2551Q, &saved).unwrap(), draft.default_submission_filename())
+        }
+    };
     let submission: Uuid = sqlx::query_scalar(
         "INSERT INTO submissions (id, account_id, claim_id, form_type, period, filename, xml_sha256, status)
-         VALUES (gen_random_uuid(), $1, $2, '2551Qv2018', '2026Q1', 'made-up.xml', $3, 'failed') RETURNING id",
+         VALUES (gen_random_uuid(), $1, $2, '2551Qv2018', '122026Q1', $4, $3, 'failed') RETURNING id",
     )
     .bind(id)
     .bind(owner_row)
-    .bind(crypto::sha256(FILE.as_bytes()))
+    .bind(crypto::sha256(file.as_bytes()))
+    .bind(name)
     .fetch_one(db)
     .await
     .unwrap();
@@ -353,16 +373,13 @@ async fn firm(db: &PgPool, owner_row: Uuid) -> Firm {
     .fetch_one(db)
     .await
     .unwrap();
-    let url = app::listen(site.router.clone()).await;
-    let device = Device::new(app::app(&url, id, app_token(db, id).await));
-    device.write(1, "the firm's");
     let place = device.row(1);
     device.with(|db| {
         Ok(db.connection().execute(
             "UPDATE form_drafts SET status = 'Submitted', data_json = json_set(data_json, '$.status', 'Submitted',
                  '$.submitted_at', '2026-04-20T01:02:03+00:00', '$.submitted_payload', ?2, '$.relay_ticket_jti', ?3)
              WHERE id = ?1",
-            (place, FILE, ticket.to_string()),
+            (place, file, ticket.to_string()),
         )?)
     });
     Firm { device, row, filing }
@@ -383,14 +400,14 @@ impl Firm {
 #[sqlx::test(migrations = "../migrations")]
 async fn a_return_that_a_firm_filed_is_whole_in_the_owners_account_and_once(db: PgPool) {
     let Ana { row, laptop, .. } = ana(&db).await;
-    let firm = firm(&db, row).await;
+    let firm = firm(&db, row, Sent::Odd).await;
     firm.device.check().await;
     let page = laptop.account.returns_online(None).await.unwrap();
     assert_eq!((page.returns.len(), &*page.returns[0].id), (1, &*firm.filing.to_string()));
     let whole = laptop.account.return_online(&page.returns[0].id).await.unwrap();
     let OnlineCopy::Here(here) = whole.kept else { panic!("it is there") };
     assert!(here.handed_over && here.state == KeptState::Filed);
-    assert_eq!((&*here.form, &*here.period), ("2551Qv2018", "2026Q1"));
+    assert_eq!((&*here.form, &*here.period), ("2551Qv2018", "122026Q1"));
     let content = here.content.unwrap();
     assert_eq!(content["form"]["contact_number"], "the firm's");
     assert_eq!(content["filed"], json!({ "submitted_payload": FILE, "submission_filename": "made-up.xml" }));
@@ -411,7 +428,7 @@ async fn a_return_that_a_firm_filed_is_whole_in_the_owners_account_and_once(db: 
 async fn an_owner_who_keeps_no_returns_online_has_the_filing_alone(db: PgPool) {
     let Ana { row, laptop, .. } = ana(&db).await;
     laptop.account.keep_returns_online(false).await.unwrap();
-    let firm = firm(&db, row).await;
+    let firm = firm(&db, row, Sent::Odd).await;
     firm.device.check().await;
     assert!(laptop.account.returns_online(None).await.unwrap().returns.is_empty());
     let on_record: i64 = sqlx::query_scalar("SELECT count(*) FROM filed_returns WHERE owner_claim_id = $1")
@@ -432,7 +449,7 @@ async fn an_owner_who_keeps_no_returns_online_has_the_filing_alone(db: PgPool) {
 #[sqlx::test(migrations = "../migrations")]
 async fn only_the_file_that_was_sent_and_only_with_leave_to_file_is_handed_over(db: PgPool) {
     let Ana { row, laptop, .. } = ana(&db).await;
-    let firm = firm(&db, row).await;
+    let firm = firm(&db, row, Sent::Odd).await;
     let filing = firm.filing.to_string();
     let content = |file: &str| json!({ "record": {}, "form": {}, "filed": { "submitted_payload": file } });
     let refused = firm.device.account.hand_filing_over(&filing, &content("another file")).await;
@@ -454,4 +471,66 @@ async fn only_the_file_that_was_sent_and_only_with_leave_to_file_is_handed_over(
     assert!(matches!(refused, Err(ReturnsError::NotFound)));
     firm.device.check().await;
     assert!(laptop.account.returns_online(None).await.unwrap().returns.is_empty());
+}
+
+#[sqlx::test(migrations = "../migrations")]
+async fn the_owners_devices_have_what_the_firm_filed_as_any_other_return(db: PgPool) {
+    let Ana { id, row, laptop, phone } = ana(&db).await;
+    let firm = firm(&db, row, Sent::OfTheReturn).await;
+    firm.device.check().await;
+    for device in [&laptop, &phone] {
+        device.check().await;
+        assert_eq!(device.waits(), []);
+        let has = device.read(1).unwrap();
+        assert_eq!((has.status, &*has.contact_number), (FilingStatus::Submitted, "the firm's"));
+        let place = device.row(1);
+        assert!(device.with(|db| db.is_filed_by_another_account(place)));
+    }
+
+    // The record told the laptop that the BIR confirmed it: every device of
+    // the owner has that, also one that is new.
+    laptop.with(|db| {
+        Ok(db.connection().execute(
+            "INSERT INTO account_filings (server_url, account_key, tin, id, profile_id, form, period, state,
+                 filed_by, changed_at)
+             VALUES (?1, ?2, '00044400100000', ?3, 'row', '2551Q', '2026Q1', 'confirmed', 'another_account', 1777777777)",
+            [SCOPE.server_url, SCOPE.account_key, &firm.filing.to_string()],
+        )?)
+    });
+    laptop.check().await;
+    laptop.check().await;
+    let online = laptop.account.return_online(&firm.filing.to_string()).await.unwrap();
+    let OnlineCopy::Here(here) = online.kept else { panic!("it is there") };
+    assert!(online.version == 2 && here.handed_over);
+    let url = app::listen(site(&db).router.clone()).await;
+    let tablet = Device::new(app::app(&url, id, app_token(&db, id).await));
+    for device in [&laptop, &phone, &tablet] {
+        device.check().await;
+        assert_eq!(device.waits(), []);
+        assert_eq!(device.read(1).unwrap().status, FilingStatus::Confirmed);
+    }
+    // The firm has nothing more to give, and the owner's stays as it is.
+    firm.check_after_a_start().await;
+    assert_eq!(laptop.account.return_online(&firm.filing.to_string()).await.unwrap().version, 2);
+}
+
+/// The server cannot hold the boxes against the file; the owner's app does.
+#[sqlx::test(migrations = "../migrations")]
+async fn a_box_that_is_not_as_it_was_filed_is_not_shown_as_the_owners_return(db: PgPool) {
+    let Ana { row, laptop, .. } = ana(&db).await;
+    let firm = firm(&db, row, Sent::OfTheReturn).await;
+    firm.device.with(|db| {
+        Ok(db.connection().execute(
+            "UPDATE form_drafts SET data_json = json_set(data_json, '$.taxpayer_name', 'SOMEBODY ELSE')",
+            [],
+        )?)
+    });
+    firm.device.check().await;
+    for _ in 0..2 {
+        laptop.check().await;
+        assert_eq!((laptop.waits(), laptop.says(1)), (vec![Waiting::HandedOver], None));
+    }
+    let copies = laptop.with(|db| db.return_copies(SCOPE));
+    let boxes = copies[0].boxes_of_file();
+    assert!(boxes.iter().all(|(_, value)| value != "SOMEBODY ELSE") && !boxes.is_empty());
 }

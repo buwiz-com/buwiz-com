@@ -7,7 +7,7 @@
 //! filing. The file inside must be the one that was sent; the form, the period
 //! and the file's name come from the send. The form's boxes and the record are
 //! the sender's word: this server does not read them, and the owner's app
-//! fills the return from the file. The return's id is the filing's, so nothing
+//! holds them against the file. The return's id is the filing's, so nothing
 //! of the owner's is ever written over, and each filing is handed over once:
 //! from then on the return is the owner's alone.
 //! It is stored only while the owner keeps returns online; what the filing

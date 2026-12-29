@@ -937,9 +937,13 @@ PUT /api/filings/{id}/return
   period and `filed.submission_filename` from the send and drops every other
   field of `filed`: the times are the filing's.
 - **`form` and `record` are the filing account's word.** The server cannot
-  hold them against the file. The owner's app fills the boxes of a
-  `handed_over` return from `submitted_payload`, takes from `form` only what
-  the file does not hold, and says so when the two differ.
+  hold them against the file, so the owner's app does, each time it takes such
+  a return: it writes the BIR file from `form` with its own writer, for the
+  TIN, form and period of the return itself, and compares it with
+  `submitted_payload` byte for byte. The same: what the file holds is proved,
+  and the return opens as any other. Different: the app shows the fields of
+  the file alone, read only, and says that the rest does not match. What the
+  file does not hold is marked as the filing account's word in both cases.
 - The owner may have a draft of the same return: both stay, and the owner's app
   looks for that itself, by form and period.
 - `409 not_filed` for a filing that is

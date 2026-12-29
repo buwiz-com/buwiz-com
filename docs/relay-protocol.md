@@ -955,7 +955,10 @@ PUT /api/filings/{id}/return
   neither `filed` nor `confirmed`.
 - It lands only while the **owner** keeps returns online:
   `403 owner_takes_none` otherwise, and the owner has the filing record alone.
-  It is the same answer when the owner has no room for it. What the filing
+  It is the same answer when the owner has no room for a return of the largest
+  size, and the list below then leaves the owner's filings out too: the two
+  cases cannot be told apart. That the owner keeps returns online, with room,
+  the filing account can tell; how many, which and when it cannot. What the filing
   account chose for its own returns does not matter.
 - Each hand-over is in the share's record (`return_given`).
 - `404` for a filing that this account did not send, that is not for another

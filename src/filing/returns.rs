@@ -645,6 +645,18 @@ pub(super) async fn full(
     })
 }
 
+/// [`full`] for a return of any size, over the returns `k` of the account
+/// that has the TIN `o`.
+pub(super) fn no_room_sql() -> String {
+    let of_tin = "k.tin_root = o.tin_root AND k.branch_code = o.branch_code";
+    format!(
+        "count(*) FILTER (WHERE k.deleted_at IS NULL AND {of_tin}) >= {PER_TIN}
+         OR count(*) FILTER (WHERE {of_tin}) >= {ROWS_PER_TIN}
+         OR sum(k.size_bytes) > {}",
+        MAX_ACCOUNT_BYTES - MAX_BYTES as i64
+    )
+}
+
 /// One version of a return, to be sealed and stored.
 pub(super) struct Version<'a> {
     pub account_id: Uuid,

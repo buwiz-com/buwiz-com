@@ -7,6 +7,8 @@ mod common;
 
 mod app;
 
+// Not here where only the format is checked.
+#[rustfmt::skip]
 #[path = "../client/crates/bir-core/tests/sample_payloads/returns_between_devices.rs"]
 mod returns_between_devices;
 

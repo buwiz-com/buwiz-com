@@ -20,6 +20,7 @@ path = "src/lib.rs"
 [dev-dependencies]
 axum = "0.8"
 base64 = "0.22"
+bir-core = { path = "client/crates/bir-core", features = ["test-support"] }
 bir-submit = { path = "client/crates/bir-submit" }
 buwiz-cloud = { path = ".." }
 ed25519-dalek = "2"

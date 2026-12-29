@@ -438,7 +438,7 @@ async fn only_the_file_that_was_sent_and_only_with_leave_to_file_is_handed_over(
     let refused = firm.device.account.hand_filing_over(&filing, &content("another file")).await;
     assert!(matches!(refused, Err(ReturnsError::NotTaken(code)) if code == "not_what_was_sent"));
 
-    // An owner who keeps none and one who has no room answer the same.
+    // An owner who keeps none online takes none.
     laptop.account.keep_returns_online(false).await.unwrap();
     let refused = firm.device.account.hand_filing_over(&filing, &content(FILE)).await;
     assert!(matches!(refused, Err(ReturnsError::NotTaken(code)) if code == "owner_takes_none"));

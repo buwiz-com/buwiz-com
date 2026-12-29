@@ -317,12 +317,13 @@
   gap: 8px;
   min-height: 52px;
   padding: 6px 10px 6px 12px;
-  border-radius: inherit;
+  /* The box's 10px within its border. Chrome gives a summary no radius to inherit. */
+  border-radius: 9px;
   cursor: pointer;
 }
 .tin-copy summary::-webkit-details-marker { display: none; }
 .tin-copy summary:hover { background: var(--chip); }
-.tin-copy[open] summary { border-radius: 10px 10px 0 0; }
+.tin-copy[open] summary { border-radius: 9px 9px 0 0; }
 .tin-copy summary .icon { flex: none; color: var(--muted); font-size: 22px; }
 .tin-copy[open] summary .icon { transform: rotate(180deg); }
 .tin-copy-now { flex: 1; min-width: 0; font-size: 13.5px; line-height: 1.4; }

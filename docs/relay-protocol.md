@@ -854,11 +854,15 @@ PUT /api/returns/{id}
   nothing else. `form` is the form's own boxes, which the server does not
   read. The other two hold only the names in `filing/returns.rs`: when it was
   made and changed and what the profile filled in; when it was sent and
-  confirmed, and the file that was sent. What belongs to one device, such as
+  confirmed, the file that was sent, and `paid` (below). What belongs to one device, such as
   its queue, its tickets and receipts, the way a send stands or a path, has no
   place in any of them. Any other name, even an empty one, is
   `400 device_field` with `field` (`"form.relay_pending"`), and so is
   `filed` in another `state`.
+- `filed.paid`, `{"paid":true|false,"changed_at":"<time>"}`, is the person's own
+  mark that the tax was paid, and may be left out. It proves no payment.
+  Another shape is `400 bad_paid`. Changing it alone is a new version like any
+  other. A payment receipt's path stays on its device.
 - `state` is `draft`, `queued` or `filed`, for the lists of other devices.
   Nothing is ever sent because of it, here or on another device.
 - `version` is the version this one was made from, `0` for a new return. The
@@ -935,18 +939,26 @@ PUT /api/filings/{id}/return
 - `content` is as in a save. `filed.submitted_payload` must be the very file
   that was sent (`409 not_what_was_sent`). The server sets the form, the
   period and `filed.submission_filename` from the send and drops every other
-  field of `filed`: the times are the filing's.
+  field of `filed`: the times are the filing's, and whether the tax was paid is
+  the owner's to mark.
 - **`form` and `record` are the filing account's word.** The server cannot
-  hold them against the file. The owner's app fills the boxes of a
-  `handed_over` return from `submitted_payload`, takes from `form` only what
-  the file does not hold, and says so when the two differ.
+  hold them against the file, so the owner's app does, each time it takes such
+  a return: it writes the BIR file from `form` with its own writer, for the
+  TIN, form and period of the return itself, and compares it with
+  `submitted_payload` byte for byte. The same: what the file holds is proved,
+  and the return opens as any other. Different: the app shows the fields of
+  the file alone, read only, and says that the rest does not match. What the
+  file does not hold is marked as the filing account's word in both cases.
 - The owner may have a draft of the same return: both stay, and the owner's app
   looks for that itself, by form and period.
 - `409 not_filed` for a filing that is
   neither `filed` nor `confirmed`.
 - It lands only while the **owner** keeps returns online:
   `403 owner_takes_none` otherwise, and the owner has the filing record alone.
-  It is the same answer when the owner has no room for it. What the filing
+  It is the same answer when the owner has no room for a return of the largest
+  size, and the list below then leaves the owner's filings out too: the two
+  cases cannot be told apart. That the owner keeps returns online, with room,
+  the filing account can tell; how many, which and when it cannot. What the filing
   account chose for its own returns does not matter.
 - Each hand-over is in the share's record (`return_given`).
 - `404` for a filing that this account did not send, that is not for another
@@ -978,10 +990,14 @@ PUT /api/tax-profiles/{id}/grants/{grant_id}/returns
   When the owner stops keeping returns online, every choice goes back to
   `none`: who starts again chooses again.
 - The grant in the owner's list, and `shared` on the other account's row in
-  the TIN list, have `"returns": {"view","forms"}` while something is shown;
-  without the field nothing is.
-- Each change is in the share's history. My TINs shows who views returns and
-  stops it with one press.
+  the TIN list, have `"returns": {"view","forms"}` while something is shown.
+  In the owner's list it is also there with `"view": "none"` where the server
+  offers the choice, so that an app knows it may show it; the other account's
+  row has no such field while nothing is shown.
+- Each change is in the share's history. My TINs shows who views returns,
+  lets the owner choose the same three views while returns are kept online,
+  and stops it with one press at any time. A choice made on
+  one side is there at the other's next read.
 
 The other account reads on its **own** row:
 `GET /api/tax-profiles/{id}/owner-returns?since=` lists them as `GET

@@ -322,6 +322,14 @@ async fn a_save_the_server_cannot_keep_is_refused(db: PgPool) {
         (400, "bad_request", changed(&|body| body["content"] = json!("text"))),
         (400, "bad_request", changed(&|body| body["content"] = json!({ "form": {} }))),
         (400, "device_field", changed(&|body| body["content"]["filed"] = json!({ "submitted_at": 1 }))),
+        (
+            400,
+            "bad_paid",
+            changed(&|body| {
+                body["state"] = json!("filed");
+                body["content"]["filed"] = json!({ "paid": true });
+            }),
+        ),
         (400, "bad_request", changed(&|body| body["more"] = json!(1))),
         (400, "device_field", changed(&|body| body["content"]["form"]["queue_authorization"] = json!({ "at": 1 }))),
         (
@@ -453,7 +461,7 @@ async fn a_firm_views_what_the_owner_chose_and_changes_nothing(db: PgPool) {
     assert_eq!(choose(json!({ "view": "all" })).await.0, 200);
     assert_eq!(choose(json!({ "view": "all" })).await.0, 200, "again, which writes no second line");
     assert_eq!(seen().await, [income, vat]);
-    assert_eq!(choose(json!({ "view": "none" })).await.1["grant"]["returns"], Value::Null);
+    assert_eq!(choose(json!({ "view": "none" })).await.1["grant"]["returns"], json!({ "view": "none", "forms": [] }));
     assert_eq!(call(&site, &firm, "GET", &format!("{list}/{income}"), None).await.0, 404);
     let lines: Vec<String> =
         sqlx::query_scalar("SELECT detail FROM grant_audit WHERE action = 'returns_view' ORDER BY created_at")
@@ -557,6 +565,49 @@ async fn my_tins_shows_who_views_returns_and_stops_it(db: PgPool) {
     assert!(!page().await.contains("Stop showing returns"));
 }
 
+#[sqlx::test(migrations = "./migrations")]
+async fn my_tins_lets_the_owner_choose_what_is_viewed(db: PgPool) {
+    let site = site(&db, ReturnsOnline::On);
+    let (ana, claim, _) = ana(&site).await;
+    let (ben, _, grant, _) = shared(&site, claim).await;
+    turn_on(&db, ben).await;
+    let cookie = site.person_session(ana).await;
+    let path = format!("/tins/claims/{claim}/grants/{grant}/returns");
+    let choose = async |cookie: &str, body: &str| location(&site.post(&path, cookie, body).await).to_owned();
+    let chosen = async || -> (String, Vec<String>) {
+        sqlx::query_as("SELECT returns_view, returns_forms FROM claim_grants WHERE id = $1")
+            .bind(grant)
+            .fetch_one(&db)
+            .await
+            .unwrap()
+    };
+    let page = async || text(site.get("/tins", &cookie).await).await;
+    assert!(page().await.contains("Choose the returns they can view"));
+
+    assert!(choose(&cookie, "view=forms&form=2550Q&form=1701Q").await.contains("share_returns_on"));
+    assert_eq!(chosen().await, ("forms".to_owned(), vec!["1701Q".to_owned(), "2550Q".to_owned()]));
+    assert!(page().await.contains("Can view your returns: 1701Q, 2550Q"));
+    for body in ["view=forms", "view=forms&form=1701Qv2018"] {
+        assert!(choose(&cookie, body).await.contains("share_returns_no_form"), "{body}");
+    }
+    assert!(choose(&cookie, "view=some").await.contains("share_gone"));
+    assert!(choose(&site.person_session(ben).await, "view=all").await.contains("share_gone"));
+    assert_eq!(chosen().await.0, "forms", "nothing of these changed it");
+
+    // The boxes still ticked do not count beside another view.
+    assert!(choose(&cookie, "view=all&form=1701Q").await.contains("share_returns_on"));
+    assert_eq!(chosen().await, ("all".to_owned(), Vec::new()));
+
+    // With returns no longer kept online nothing is offered or given, and
+    // what was given can go.
+    sqlx::query("UPDATE accounts SET returns_online = false WHERE id = $1").bind(ana).execute(&db).await.unwrap();
+    assert!(!page().await.contains("Choose the returns they can view"));
+    assert!(choose(&cookie, "view=forms&form=1701Q").await.contains("share_returns_not_kept"));
+    assert_eq!(chosen().await.0, "all");
+    assert!(choose(&cookie, "view=none").await.contains("share_returns_off"));
+    assert_eq!(chosen().await.0, "none");
+}
+
 /// Saves and deletes take turns, so nothing deleted is stored again,
 /// whichever comes first.
 #[sqlx::test(migrations = "./migrations")]
@@ -654,6 +705,107 @@ async fn many_saves_of_one_account_keep_nobody_waiting(db: PgPool) {
     assert!(saved.iter().all(|(status, body)| (*status, &body["error"]["code"]) == (503, &json!("busy"))), "{saved:?}");
     turn.rollback().await.unwrap();
     assert_eq!(save(&site, &token, Uuid::new_v4(), &body).await.0, 200);
+}
+
+/// Who stops keeping returns online shows none from then on, also when a
+/// choice was on its way.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_choice_never_outlives_a_stop_at_the_same_time(db: PgPool) {
+    let site = site(&db, ReturnsOnline::On);
+    let (ana, claim, token) = ana(&site).await;
+    let (_, _, grant, _) = shared(&site, claim).await;
+    let cookie = site.person_session(ana).await;
+    for web in [true, false] {
+        turn_on(&db, ana).await;
+        // The stop has its turn, and the choice comes before it ends.
+        let mut stop = db.begin().await.unwrap();
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 37))")
+            .bind(ana.to_string())
+            .execute(&mut *stop)
+            .await
+            .unwrap();
+        let choosing = async {
+            if web {
+                let path = format!("/tins/claims/{claim}/grants/{grant}/returns");
+                location(&site.post(&path, &cookie, "view=all").await).to_owned()
+            } else {
+                let path = format!("/api/tax-profiles/{claim}/grants/{grant}/returns");
+                call(&site, &token, "PUT", &path, Some(&json!({ "view": "all" }))).await.1.to_string()
+            }
+        };
+        let stopping = async {
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            sqlx::query("UPDATE accounts SET returns_online = false WHERE id = $1")
+                .bind(ana)
+                .execute(&mut *stop)
+                .await
+                .unwrap();
+            stop.commit().await.unwrap();
+        };
+        let (answer, ()) = tokio::join!(choosing, stopping);
+        assert!(answer.contains(if web { "share_returns_not_kept" } else { "returns_not_on" }), "{answer}");
+        let view: String = sqlx::query_scalar("SELECT returns_view FROM claim_grants WHERE id = $1")
+            .bind(grant)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(view, "none");
+    }
+}
+
+/// The person's own mark goes to the other devices, as a version like any
+/// other. A box of a form may have the same name.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_return_is_marked_paid(db: PgPool) {
+    let site = site(&db, ReturnsOnline::On);
+    let (_, claim, token) = ana(&site).await;
+    let id = Uuid::new_v4();
+    let filed = |version, filed: Value| {
+        let mut body = a_return(claim, version);
+        body["state"] = json!("filed");
+        body["content"]["filed"] = filed;
+        body["content"]["form"]["paid"] = json!("12.00");
+        body
+    };
+    let at = "2026-12-29T05:00:00+00:00";
+    assert_eq!(save(&site, &token, id, &filed(0, json!({ "submitted_payload": "sent" }))).await.0, 200);
+    for (version, paid) in [(1, true), (2, false)] {
+        let mark = json!({ "paid": paid, "changed_at": at });
+        let body = filed(version, json!({ "submitted_payload": "sent", "paid": mark }));
+        assert_eq!(save(&site, &token, id, &body).await.0, 200);
+        let (_, whole) = call(&site, &token, "GET", &format!("/api/returns/{id}"), None).await;
+        assert_eq!(whole["return"]["content"]["filed"]["paid"], mark);
+    }
+    for mark in [
+        json!(true),
+        json!({ "paid": "yes", "changed_at": at }),
+        json!({ "paid": true, "changed_at": at, "receipt": "x" }),
+    ] {
+        let answer = save(&site, &token, id, &filed(3, json!({ "paid": mark }))).await;
+        assert_eq!((answer.0, &answer.1["error"]["code"]), (400, &json!("bad_paid")), "{mark}");
+    }
+    let hidden = json!({ "paid": { "paid": true, "payment_receipt_path": "/a" } });
+    assert_eq!(save(&site, &token, id, &filed(3, hidden)).await.1["error"]["code"], "device_field");
+}
+
+/// `none` says that the choice is offered here; without it an app shows none.
+#[sqlx::test(migrations = "./migrations")]
+async fn the_owners_list_says_whether_returns_can_be_shown(db: PgPool) {
+    let on = site(&db, ReturnsOnline::On);
+    let (ana, claim, token) = ana(&on).await;
+    let (_, _, _, firm) = shared(&on, claim).await;
+    let list = format!("/api/tax-profiles/{claim}/grants");
+    let returns = async |site: &Site| call(site, &token, "GET", &list, None).await.1["grants"][0]["returns"].clone();
+    assert_eq!(returns(&on).await, json!({ "view": "none", "forms": [] }));
+    let (_, profiles) = call(&on, &firm, "GET", "/api/tax-profiles?include=all", None).await;
+    assert_eq!(profiles["profiles"][0]["shared"]["returns"], Value::Null, "nothing is shown");
+    assert_eq!(returns(&site(&db, ReturnsOnline::Off)).await, Value::Null);
+
+    // Chosen on the website, read in the app.
+    let grant = call(&on, &token, "GET", &list, None).await.1["grants"][0]["id"].as_str().unwrap().to_owned();
+    let cookie = on.person_session(ana).await;
+    on.post(&format!("/tins/claims/{claim}/grants/{grant}/returns"), &cookie, "view=forms&form=1701Q").await;
+    assert_eq!(returns(&on).await, json!({ "view": "forms", "forms": ["1701Q"] }));
 }
 
 #[sqlx::test(migrations = "./migrations")]

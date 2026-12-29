@@ -7,7 +7,7 @@
 //! filing. The file inside must be the one that was sent; the form, the period
 //! and the file's name come from the send. The form's boxes and the record are
 //! the sender's word: this server does not read them, and the owner's app
-//! fills the return from the file. The return's id is the filing's, so nothing
+//! holds them against the file. The return's id is the filing's, so nothing
 //! of the owner's is ever written over, and each filing is handed over once:
 //! from then on the return is the owner's alone.
 //! It is stored only while the owner keeps returns online; what the filing
@@ -68,13 +68,21 @@ pub async fn list(
         }
         (_, online) => online == ReturnsOnline::On,
     };
+    // An owner without room is left out, as one who keeps none is: the two
+    // look the same to the account that filed.
     let filings: Vec<Filing> = sqlx::query_as(&format!(
-        "SELECT {} FROM {} AND f.state IN ('filed', 'confirmed') AND f.handed_over_at IS NULL
+        "SELECT {} FROM {from} AND f.state IN ('filed', 'confirmed') AND f.handed_over_at IS NULL
            AND ($2 OR (oa.test_account AND oa.fixed_code_hash IS NULL)) AND coalesce(oa.returns_online, $3)
            AND ($4::timestamptz IS NULL OR (f.changed_at, f.id) > ($4, $5))
+           AND oc.id NOT IN (
+               SELECT o.id FROM (SELECT DISTINCT oc.id, oc.account_id, oc.tin_root, oc.branch_code
+                                 FROM {from} AND f.handed_over_at IS NULL) o
+               JOIN saved_returns k ON k.account_id = o.account_id
+               GROUP BY o.id, o.tin_root, o.branch_code HAVING {})
          ORDER BY f.changed_at, f.id LIMIT $6",
         filings::columns(),
-        for_an_owner()
+        returns::no_room_sql(),
+        from = for_an_owner()
     ))
     .bind(reader)
     .bind(everybody)
@@ -189,9 +197,10 @@ pub async fn give(
     let content = returns::checked(&content, "filed")?;
     let tin = (filed.tin_root.as_str(), filed.branch_code.as_str());
     // One answer whatever the reason: how full the owner is stays the owner's.
+    // Room is for the largest return, whatever this one's size, as in [`list`].
     if !returns::kept_for(&state, owner).await?
         || !returns::turned_on(&mut *tx, &state.config, owner).await?
-        || returns::full(&mut *tx, owner, tin, id, content.len()).await?.is_some()
+        || returns::full(&mut *tx, owner, tin, id, returns::MAX_BYTES).await?.is_some()
     {
         return Err(ApiError::forbidden("owner_takes_none", "The owner of this TIN takes no returns online now."));
     }

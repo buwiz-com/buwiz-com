@@ -145,8 +145,8 @@ on, and only for a TIN that is verified on your account or shared with it. There
 for a TIN that another account shares with you is also given to that owner, if the owner turned it on (the part on
 sharing a TIN, below). The app then sends each return when you save it: everything you entered in it, such as names,
 TINs, addresses and tax amounts (section 3 says what a return can hold), and for a filed return the file that was
-sent. It does not send a payment receipt's place on your device or anything that could send the return from another
-device.
+sent, when it was sent and confirmed, and whether you marked it Paid. It does not send a payment receipt's place on
+your device or anything that could send the return from another device.
 
 Our server encrypts each return before it stores it (sealed with AES-256-GCM) and ties it to your account. The server
 holds the key, so that a new device needs only your sign-in; it opens a return only to give it to you, or to an
@@ -185,7 +185,8 @@ users cannot send each other messages.
   delete them. When an account files a return for a TIN shared with it and the owner keeps returns online, the app
   also gives the owner that whole return: everything the filing account entered in it, and the file that was sent.
   That includes returns it filed before the owner turned this on, while the share lasts. It does not depend on whether
-  the filing account keeps its own returns online, and that account can tell whether the owner does. It is stored in
+  the filing account keeps its own returns online. An account that you allow to file for your TIN can tell whether you
+  keep returns online, but not how many or which ones, unless you show them to it. The return is stored in
   the owner's account and is the owner's from then on, also after the share has ended. The filing record of the TIN
   (section 3) is common to both while the share is live: the owner sees which returns the other account filed for the
   TIN, and the other account can see which returns were filed for it, each with its form, period, state and date. It

@@ -109,7 +109,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: BuwizForms/BuwizForms
-          ref: a580cd14078c59004838bd80c67a519271653119
+          ref: 7ed7ba86d4d4948bce4ec3aeaa8d0e6b163a8438
           sparse-checkout: crates/bir-submit
           path: e2e-mail/client
           persist-credentials: false

@@ -121,12 +121,15 @@ async fn two_devices_have_one_return_from_the_draft_to_the_paid_mark(db: PgPool)
     };
     assert_eq!((current.version, here(*current).content), (2, Some(second.clone())));
 
-    // Filed on the laptop, marked Paid on the phone.
+    // Filed on the laptop, where an old row says Paid and not when; the phone's
+    // later word takes its place.
     let mut filed = second;
     filed["filed"] = json!({ "submitted_at": "2026-04-20T01:02:03+00:00", "confirmed_at": null,
         "submission_filename": "a-file.xml", "submitted_payload": "<file>\r\n</file>" });
+    filed["filed"]["paid"] = json!({ "paid": true, "changed_at": "1970-01-01T00:00:00+00:00" });
     assert_eq!(save(&laptop, &id, &row, 2, &filed).await.unwrap().version, 3);
-    filed["filed"]["paid"] = json!({ "paid": true, "changed_at": "2026-04-21T01:02:03.123456789+00:00" });
+    assert_eq!(content(&phone, &id).await.as_ref(), Some(&filed));
+    filed["filed"]["paid"] = json!({ "paid": false, "changed_at": "2026-04-21T01:02:03.123456789+00:00" });
     assert_eq!(save(&phone, &id, &row, 3, &filed).await.unwrap().version, 4);
     let read = here(laptop.return_online(&id).await.unwrap());
     assert!(read.state == KeptState::Filed && read.content == Some(filed));

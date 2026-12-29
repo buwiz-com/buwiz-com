@@ -95,6 +95,7 @@ impl Device {
 fn site(db: &PgPool) -> Site {
     Site::with_config(db.clone(), |config| {
         config.returns_online = ReturnsOnline::On;
+        config.firm_view = true;
         config.filing_record = FilingRecord::Warn;
     })
 }

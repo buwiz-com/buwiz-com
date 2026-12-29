@@ -2231,6 +2231,10 @@ there is shows nothing, and one more action in the check of
 `grant_audit.action`. The release before keeps working beside it, and does not
 start again on a database at 38.
 
+**Switching it on.** `FIRM_VIEW` is off until set: the owner is offered no
+choice and nothing is read. The privacy policy does not name this view: never
+turn it on without a policy that does.
+
 **Rolling back.** The down file refuses, changing nothing, once an owner has
 chosen: those lines are the record of who could view returns. Read-only, the
 count:

@@ -116,6 +116,9 @@ pub struct Config {
     /// Whether an account whose person has not chosen keeps its returns
     /// online (`RETURNS_ONLINE_START`: `on`, or unset for no).
     pub returns_online_start: bool,
+    /// Whether an owner can let an account of a share view returns kept
+    /// online (`FIRM_VIEW`: `on`, or unset for no).
+    pub firm_view: bool,
 }
 
 /// `RETURNS_ONLINE`: whole returns kept online ([`crate::filing::returns`]).
@@ -234,6 +237,7 @@ impl std::fmt::Debug for Config {
             .field("filing_record_firms", &self.filing_record_firms)
             .field("returns_online", &self.returns_online)
             .field("returns_online_start", &self.returns_online_start)
+            .field("firm_view", &self.firm_view)
             .finish()
     }
 }
@@ -341,6 +345,7 @@ impl Config {
             filing_record_firms: on_or_off("FILING_RECORD_FIRMS", optional("FILING_RECORD_FIRMS").as_deref())?,
             returns_online: returns_online(optional("RETURNS_ONLINE").as_deref())?,
             returns_online_start: on_or_off("RETURNS_ONLINE_START", optional("RETURNS_ONLINE_START").as_deref())?,
+            firm_view: on_or_off("FIRM_VIEW", optional("FIRM_VIEW").as_deref())?,
         })
     }
 
@@ -849,6 +854,7 @@ mod tests {
             filing_record_firms: true,
             returns_online: ReturnsOnline::On,
             returns_online_start: false,
+            firm_view: false,
         };
         let printed = format!("{config:?}");
         assert!(!printed.contains("SECRET-"), "a secret printed: {printed}");

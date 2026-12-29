@@ -149,13 +149,11 @@ sent, when it was sent and confirmed, and whether you marked it Paid. It does no
 your device or anything that could send the return from another device.
 
 Our server encrypts each return before it stores it (sealed with AES-256-GCM) and ties it to your account. The server
-holds the key, so that a new device needs only your sign-in; it opens a return only to give it to you, or to an
-account you chose to show it to. Beside it, not sealed, we keep the TIN, the form, the period, whether it is a draft,
+holds the key, so that a new device needs only your sign-in; it opens a return only to give it to you. Beside it, not sealed, we keep the TIN, the form, the period, whether it is a draft,
 queued or filed, its size and the times. We keep a return until you delete it, there is no other end date. A deleted
 return's content is gone from our server at once, and a mark that it was deleted stays for 90 days, so that your other
 devices learn of it. When you turn this off, the app asks whether to delete what is stored, and our server takes no
-more returns from any of your devices until you turn it on again. The copies on your devices stay either way, and an
-account you showed your returns to can no longer read them until you choose that again. When a TIN is no longer on
+more returns from any of your devices until you turn it on again. The copies on your devices stay either way. When a TIN is no longer on
 your account, because you removed it or our staff ended or rejected it, its returns cannot be read online, and they
 are deleted 30 days later, unless the TIN is on your account again before that; all of them are deleted at once with
 your account.
@@ -179,14 +177,11 @@ users cannot send each other messages.
   `r***@example.com` (its first letter and its domain); the owner's list of invitations shows the hint, not the
   address itself.
 - While a share is live, the owner sees the receiving account's email address.
-- Each account's sign-in, devices, verification papers, locks and returns remain separate. An owner who keeps returns
-  online can choose, for each account a TIN is shared with, to show it none of them (the setting until the owner
-  changes it), those of chosen forms, or all, drafts included; that account can then read them, but not change or
-  delete them. When an account files a return for a TIN shared with it and the owner keeps returns online, the app
+- Each account's sign-in, devices, verification papers, locks and returns remain separate. When an account files a return for a TIN shared with it and the owner keeps returns online, the app
   also gives the owner that whole return: everything the filing account entered in it, and the file that was sent.
   That includes returns it filed before the owner turned this on, while the share lasts. It does not depend on whether
   the filing account keeps its own returns online. An account that you allow to file for your TIN can tell whether you
-  keep returns online, but not how many or which ones, unless you show them to it. The return is stored in
+  keep returns online, but not how many or which ones. The return is stored in
   the owner's account and is the owner's from then on, also after the share has ended. The filing record of the TIN
   (section 3) is common to both while the share is live: the owner sees which returns the other account filed for the
   TIN, and the other account can see which returns were filed for it, each with its form, period, state and date. It
@@ -196,7 +191,7 @@ users cannot send each other messages.
   database.
 
 Sharing can be ended by the owner or the receiving account. The other account can then no longer read the synced
-details, the TIN's letters, the owner's returns kept online or the filing record, or send for the TIN. Its own entry
+details, the TIN's letters or the filing record, or send for the TIN. Its own entry
 for the TIN, with the TIN and the registered name, stays on that account until it is removed there, and the profiles
 and returns already on its devices, and its own returns for the TIN that it keeps online, stay there. Our record that
 a share or a request existed stays as well; it names the accounts by an id, not by their email address.

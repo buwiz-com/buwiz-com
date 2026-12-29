@@ -27,7 +27,10 @@ struct Server {
 
 impl Server {
     async fn start(db: &PgPool, setting: ReturnsOnline) -> Self {
-        let site = Site::with_config(db.clone(), |config| config.returns_online = setting);
+        let site = Site::with_config(db.clone(), |config| {
+            config.returns_online = setting;
+            config.firm_view = true;
+        });
         let url = app::listen(site.router.clone()).await;
         Self { db: db.clone(), site, url }
     }

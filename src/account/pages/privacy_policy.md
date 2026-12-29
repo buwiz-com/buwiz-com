@@ -185,7 +185,8 @@ users cannot send each other messages.
   delete them. When an account files a return for a TIN shared with it and the owner keeps returns online, the app
   also gives the owner that whole return: everything the filing account entered in it, and the file that was sent.
   That includes returns it filed before the owner turned this on, while the share lasts. It does not depend on whether
-  the filing account keeps its own returns online, and that account can tell whether the owner does. It is stored in
+  the filing account keeps its own returns online. An account that you allow to file for your TIN can tell whether you
+  keep returns online, but not how many or which ones, unless you show them to it. The return is stored in
   the owner's account and is the owner's from then on, also after the share has ended. The filing record of the TIN
   (section 3) is common to both while the share is live: the owner sees which returns the other account filed for the
   TIN, and the other account can see which returns were filed for it, each with its form, period, state and date. It

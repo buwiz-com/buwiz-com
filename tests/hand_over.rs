@@ -425,3 +425,87 @@ async fn an_owner_who_stops_meanwhile_gets_nothing(db: PgPool) {
     assert_eq!((status, &answer["error"]["code"]), (403, &json!("owner_takes_none")), "{answer}");
     assert_eq!(stored(&db).await, 0);
 }
+
+/// Every answer that says something of the owner's TIN to the firm, but for
+/// the marker of the time it was read.
+async fn seen_by_the_firm(site: &Site, people: &People, filing: Uuid, body: &Value) -> Vec<(u16, Value)> {
+    let row = people.ben_row;
+    let mut seen = Vec::new();
+    for path in [
+        "/api/filings/to-hand-over".to_owned(),
+        "/api/filings".to_owned(),
+        "/api/tax-profiles?include=all".to_owned(),
+        "/api/returns".to_owned(),
+        format!("/api/returns/{filing}"),
+        format!("/api/tax-profiles/{row}/grants"),
+        format!("/api/tax-profiles/{row}/owner-returns"),
+        format!("/api/tax-profiles/{row}/owner-returns/{filing}"),
+        format!("/api/tax-profiles/{}/grants", people.ana_claim),
+    ] {
+        let (status, mut answer) = call(site, &people.ben_token, "GET", &path, None).await;
+        if let Some(answer) = answer.as_object_mut() {
+            answer.remove("next");
+        }
+        seen.push((status, answer));
+    }
+    seen.push(give(site, &people.ben_token, filing, body).await);
+    seen
+}
+
+/// Whether the owner keeps returns online, with room for one more, is all that
+/// a firm can tell: not why there is none, nor how many there are, of which
+/// form or period, or when they changed.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_firm_learns_nothing_else_of_the_owners_returns(db: PgPool) {
+    let site = site(&db, ReturnsOnline::On);
+    let people = people(&site).await;
+    let filing = filing(&db, &people, people.ben, "filed").await;
+    let keep = async |rows: i32, size: i64, deleted: bool| {
+        sqlx::query("DELETE FROM saved_returns").execute(&db).await.unwrap();
+        sqlx::query(
+            "INSERT INTO saved_returns (account_id, id, tin_root, branch_code, form_type, period, form_family,
+                 period_key, state, version, size_bytes, nonce, ciphertext, deleted_at, written_by)
+             SELECT $1, gen_random_uuid(), $2, '00000', '1701Qv2018', '2026Q1', '1701Q', '2026Q1', 'filed', 1, $4,
+                    CASE WHEN NOT $5 THEN decode(repeat('01', 12), 'hex') END,
+                    CASE WHEN NOT $5 THEN decode('02', 'hex') END, CASE WHEN $5 THEN now() END, $1
+             FROM generate_series(1, $3)",
+        )
+        .bind(people.ana)
+        .bind(ROOT)
+        .bind(rows)
+        .bind(size as i32)
+        .bind(deleted)
+        .execute(&db)
+        .await
+        .unwrap();
+    };
+
+    // Kept online: the same with none, some, and as many as leave room. The
+    // file is another one, so that nothing lands.
+    let mut other = the_return();
+    other["content"]["filed"]["submitted_payload"] = json!("<other/>");
+    let on = seen_by_the_firm(&site, &people, filing, &other).await;
+    assert_eq!(on[0].1["filings"][0]["id"], json!(filing));
+    let room = returns::MAX_BYTES as i64;
+    for (rows, size, deleted) in
+        [(1, 10, false), (3, 10, true), (1_999, 1, false), (1, returns::MAX_ACCOUNT_BYTES - room, false)]
+    {
+        keep(rows, size, deleted).await;
+        assert_eq!(seen_by_the_firm(&site, &people, filing, &other).await, on, "{rows} of {size}");
+    }
+
+    // Not kept, or no room: the same whatever the reason.
+    run(&db, NOT_ONLINE, people.ana).await;
+    let off = seen_by_the_firm(&site, &people, filing, &the_return()).await;
+    assert_eq!(off[0].1["filings"], json!([]));
+    assert_eq!(off.last().unwrap().1["error"]["code"], "owner_takes_none");
+    run(&db, ONLINE, people.ana).await;
+    for (rows, size, deleted) in
+        [(2_000, 1, false), (6_000, 0, true), (1, returns::MAX_ACCOUNT_BYTES - room + 1, false)]
+    {
+        keep(rows, size, deleted).await;
+        assert_eq!(seen_by_the_firm(&site, &people, filing, &the_return()).await, off, "{rows} of {size}");
+    }
+    keep(0, 0, false).await;
+    assert_eq!(asked_for(&site, &people.ben_token).await, [json!(filing)], "room again");
+}

@@ -46,6 +46,14 @@ impl ReturnKey {
         forms::families().any(|family| family == code)
     }
 
+    /// Every form's code without its version, in order.
+    pub fn families() -> Vec<&'static str> {
+        let mut families: Vec<_> = forms::families().collect();
+        families.sort_unstable();
+        families.dedup();
+        families
+    }
+
     /// The form without its version, also of a form that is not filed here:
     /// for a known one the `family` of its keys, whatever the period.
     pub fn family_of(form_type: &str) -> &str {

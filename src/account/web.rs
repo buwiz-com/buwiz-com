@@ -38,10 +38,12 @@ use crate::account::tin::Tin;
 use crate::account::tin_claims_api;
 use crate::base::state::AppState;
 use crate::filing::devices;
+use crate::filing::returns;
 use crate::filing::submissions;
 use crate::filing::tickets;
 use crate::filing::trust;
 use crate::ocr;
+use crate::sender::identity::ReturnKey;
 use crate::sites::canonical::is_app_host;
 use crate::sites::downloads::{self, Arch, File, Kind, Platform};
 use crate::sites::seo;
@@ -330,6 +332,7 @@ pub fn router(state: AppState, pages: topcoat::router::Router) -> Router {
         .route("/tins/claims/{claim_id}/grants/{grant_id}/revoke", post(revoke_grant_web))
         .route("/tins/claims/{claim_id}/grants/{grant_id}/role", post(change_grant_web))
         .route("/tins/claims/{claim_id}/grants/{grant_id}/mail", post(change_mail_web))
+        .route("/tins/claims/{claim_id}/grants/{grant_id}/returns", post(choose_returns_web))
         .route("/tins/claims/{claim_id}/grants/{grant_id}/returns/stop", post(stop_returns_web))
         .route("/apps/{grant_id}/sign-out", post(sign_out_own_app));
     // BIR uptime's reads exist from `public`; below it they are not routed,
@@ -2135,8 +2138,55 @@ pub struct ChangeMailForm {
     read: String,
 }
 
+/// My TINs, the People section: the owner chooses which of its returns kept
+/// online the other account may view: `view`, and with `forms` one `form` for
+/// each.
+async fn choose_returns_web(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((claim_id, grant_id)): Path<(Uuid, Uuid)>,
+    Form(fields): Form<Vec<(String, String)>>,
+) -> Response {
+    if let Err(refused) = same_origin(&state, &headers) {
+        return refused;
+    }
+    let account = match require_session(&state, &headers, "/tins").await {
+        Ok(account) => account,
+        Err(redirect) => return redirect,
+    };
+    let named = |wanted: &str| -> Vec<String> {
+        fields.iter().filter(|(name, _)| name == wanted).map(|(_, value)| value.clone()).collect()
+    };
+    let (view, mut forms) = (named("view").pop().unwrap_or_default(), Vec::new());
+    // The boxes stay ticked in the page when another view is chosen.
+    if view == "forms" {
+        forms = named("form");
+        forms.sort_unstable();
+        forms.dedup();
+        if forms.is_empty() || !forms.iter().all(|form| ReturnKey::is_family(form)) {
+            return see_other(link("/tins", Some(Notice::ShareReturnsNoForm), &[]));
+        }
+    } else if view != "all" && view != "none" {
+        return see_other(link("/tins", Some(Notice::ShareGone), &[]));
+    }
+    // It can always be taken back.
+    if view != "none" {
+        match returns::can_show(&state, account.id).await {
+            Ok(true) => {}
+            Ok(false) => return see_other(link("/tins", Some(Notice::ShareReturnsNotKept), &[])),
+            Err(error) => return internal(error),
+        }
+    }
+    let notice = match sharing::set_returns_view(&state.db, account.id, claim_id, grant_id, &view, &forms).await {
+        Ok(true) if view == "none" => Notice::ShareReturnsOff,
+        Ok(true) => Notice::ShareReturnsOn,
+        Ok(false) => Notice::ShareGone,
+        Err(error) => return internal(error),
+    };
+    see_other(link("/tins", Some(notice), &[]))
+}
+
 /// My TINs, the People section: the owner takes the view of its returns back.
-/// It is given in the app, where the returns are.
 async fn stop_returns_web(
     State(state): State<AppState>,
     headers: HeaderMap,

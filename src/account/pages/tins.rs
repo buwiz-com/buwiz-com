@@ -15,6 +15,7 @@ pub async fn tins_page(cx: &Cx) -> Result<impl View> {
     let share_requests = sharing::web_requests(&state(cx).db, account.id).await?;
     let share_grants = sharing::web_grants(&state(cx).db, account.id).await?;
     let mail_on = crate::filing::mail_box::is_on(&state(cx).db, &state(cx).config, account.id).await?;
+    let can_show = crate::filing::returns::can_show(state(cx), account.id).await?;
     let with_a_box = mail::rows_with_a_box(cx).await?;
     let devices = devices::for_account(&state(cx).db, account.id).await?;
     // Apps signed in that have not added this device yet: the same list
@@ -105,7 +106,7 @@ pub async fn tins_page(cx: &Cx) -> Result<impl View> {
                         <ul class="device-list">
                             #[key(grant.id.as_u128())]
                             for grant in share_grants {
-                                share_grant_row(grant: grant, mail_on: mail_on)
+                                share_grant_row(grant: grant, mail_on: mail_on, can_show: can_show)
                             }
                         </ul>
                     </section>
@@ -1291,9 +1292,10 @@ async fn share_request_row(request: sharing::WebRequest) -> Result<impl View> {
 
 /// One access in the People section: who, what they may do, since when,
 /// with the role change and the revoke, and whether they read the TIN's
-/// letters: a switch, there while the owner has Mail.
+/// letters: a switch, there while the owner has Mail. Which returns they view
+/// is chosen here while the owner keeps returns online.
 #[component]
-async fn share_grant_row(grant: sharing::WebGrant, mail_on: bool) -> Result<impl View> {
+async fn share_grant_row(grant: sharing::WebGrant, mail_on: bool, can_show: bool) -> Result<impl View> {
     let tin = crate::account::tin::Tin::parse_any(&grant.tin_root, &grant.branch_code)
         .expect("stored TINs have the shape of one");
     let role = format!("/tins/claims/{}/grants/{}/role", grant.owner_claim_id, grant.id);
@@ -1319,6 +1321,12 @@ async fn share_grant_row(grant: sharing::WebGrant, mail_on: bool) -> Result<impl
         _ => None,
     };
     let shows_returns = returns_line.is_some();
+    let choose_returns = format!("/tins/claims/{}/grants/{}/returns", grant.owner_claim_id, grant.id);
+    let view = grant.returns_view.clone();
+    let forms: Vec<(&str, bool)> = crate::sender::identity::ReturnKey::families()
+        .into_iter()
+        .map(|form| (form, grant.returns_forms.iter().any(|shown| shown == form)))
+        .collect();
     Ok(view! {
         <li class="device-row share-row">
             <span class="device-icon">icon(name: "group")</span>
@@ -1353,6 +1361,30 @@ async fn share_grant_row(grant: sharing::WebGrant, mail_on: bool) -> Result<impl
                     </button>
                     <p id=(mail_line_id)>(mail_line)</p>
                 </form>
+            }
+            if can_show {
+                <details class="tin-copy share-view">
+                    <summary>
+                        <span class="tin-copy-now"><b>"Choose the returns they can view"</b></span>
+                        icon(name: "expand_more")
+                    </summary>
+                    <form method="post" action=(choose_returns) class="tin-copy-panel">
+                        <p>"They can view your returns of this TIN that are kept online, drafts too. They can't change or delete them."</p>
+                        <fieldset>
+                            <legend class="visually-hidden">"Returns they can view"</legend>
+                            <label class="person-tick"><input type="radio" name="view" value="none" checked=(view == "none")> <span>"Nothing"</span></label>
+                            <label class="person-tick"><input type="radio" name="view" value="forms" checked=(view == "forms")> <span>"Only the forms I choose"</span></label>
+                            <label class="person-tick"><input type="radio" name="view" value="all" checked=(view == "all")> <span>"Everything"</span></label>
+                        </fieldset>
+                        <fieldset class="share-forms">
+                            <legend>"Forms"</legend>
+                            for (form, shown) in forms {
+                                <label class="person-tick"><input type="checkbox" name="form" value=(form) checked=(shown)> <span>(form)</span></label>
+                            }
+                        </fieldset>
+                        <button class="btn btn-solid" type="submit">"Save"</button>
+                    </form>
+                </details>
             }
         </li>
     })

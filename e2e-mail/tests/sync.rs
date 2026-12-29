@@ -14,9 +14,10 @@ use bir_core::db::{AccountScope, Database, DbError, ReturnDeleted, Waiting};
 use bir_core::forms::agent::AgentFormKind;
 use bir_core::forms::{FilingStatus, Form2551QDraft};
 use bir_core::profile::TaxpayerProfile;
+use bir_core::returns::saved_from_kept;
 use bir_core::returns_proof::file_of;
 use bir_core::returns_sync::check_for_tests;
-use bir_submit::{KeptState, OnlineCopy, ReturnsError, SaveReturn, Submitter};
+use bir_submit::{KeptState, OnlineCopy, ReturnsError, ReturnsView, SaveReturn, Submitter};
 use serde_json::json;
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -533,4 +534,76 @@ async fn a_box_that_is_not_as_it_was_filed_is_not_shown_as_the_owners_return(db:
     let copies = laptop.with(|db| db.return_copies(SCOPE));
     let boxes = copies[0].boxes_of_file();
     assert!(boxes.iter().all(|(_, value)| value != "SOMEBODY ELSE") && !boxes.is_empty());
+}
+
+#[sqlx::test(migrations = "../migrations")]
+async fn a_firm_opens_the_returns_the_owner_shows_and_no_other(db: PgPool) {
+    let Ana { row, laptop, .. } = ana(&db).await;
+    let firm = firm(&db, row, Sent::OfTheReturn).await;
+    let (owner, reader) = (&laptop.account, &firm.device.account);
+    let (own_row, their_row) = (row.to_string(), firm.row.to_string());
+    laptop.write(2, "the owner's");
+    laptop.write(3, "the owner's");
+    laptop.check().await;
+    firm.device.check().await;
+    let offered = async || {
+        let tins = reader.account_tins(0).await.unwrap();
+        tins.rows.iter().find(|tin| tin.id == their_row).unwrap().shared.as_ref().unwrap().shows_returns
+    };
+    let share = owner.tin_shares(&own_row).await.unwrap().remove(0).id;
+    let show = async |view: ReturnsView| {
+        owner.show_returns(&own_row, &share, &view).await.unwrap();
+    };
+
+    // To file is not to view, also not what it filed itself.
+    assert!(!offered().await);
+    assert!(matches!(reader.owner_returns(&their_row, None).await, Err(ReturnsError::NotFound)));
+
+    show(ReturnsView::Forms(vec!["2551Q".into()])).await;
+    assert!(offered().await);
+    let page = reader.owner_returns(&their_row, None).await.unwrap();
+    let mut ids: Vec<&str> = page.returns.iter().map(|online| &*online.id).collect();
+    let (second, third, filed) = (laptop.id(2), laptop.id(3), firm.filing.to_string());
+    let mut wanted = [&*second, &*third, &*filed];
+    ids.sort_unstable();
+    wanted.sort_unstable();
+    assert_eq!(ids, wanted);
+    for (id, words) in [(&second, "the owner's"), (&filed, "the firm's")] {
+        let OnlineCopy::Here(here) = reader.owner_return(&their_row, id).await.unwrap().kept else {
+            panic!("it is there")
+        };
+        assert_eq!((&here.profile_id, here.handed_over), (&their_row, *id == filed));
+        let content = here.content.unwrap();
+        let read = saved_from_kept(AgentFormKind::Form2551Q, &content, FilingStatus::Draft, 1).unwrap();
+        let read: Form2551QDraft = serde_json::from_value(read).unwrap();
+        assert_eq!(read.contact_number, words);
+    }
+
+    // The next page has what changed; the firm's own calls do not reach it.
+    owner.delete_return_online(&third, 1).await.unwrap();
+    let page = reader.owner_returns(&their_row, page.next.as_deref()).await.unwrap();
+    assert!(page.returns.iter().any(|online| online.id == third && online.kept == OnlineCopy::Deleted));
+    assert!(matches!(reader.return_online(&second).await, Err(ReturnsError::NotFound)));
+    assert!(matches!(reader.owner_returns(&own_row, None).await, Err(ReturnsError::NotFound)));
+
+    // Another form alone, and nothing: a return reads as one that does not exist.
+    show(ReturnsView::Forms(vec!["1701Q".into()])).await;
+    assert!(reader.owner_returns(&their_row, None).await.unwrap().returns.is_empty());
+    assert!(matches!(reader.owner_return(&their_row, &second).await, Err(ReturnsError::NotFound)));
+    show(ReturnsView::Everything).await;
+    assert!(reader.owner_return(&their_row, &second).await.is_ok());
+    show(ReturnsView::Nothing).await;
+    assert!(!offered().await);
+    assert!(matches!(reader.owner_return(&their_row, &second).await, Err(ReturnsError::NotFound)));
+
+    // Who stops, or ends the share, shows nothing from then on.
+    show(ReturnsView::Everything).await;
+    owner.keep_returns_online(false).await.unwrap();
+    owner.keep_returns_online(true).await.unwrap();
+    assert!(matches!(reader.owner_returns(&their_row, None).await, Err(ReturnsError::NotFound)));
+    show(ReturnsView::Everything).await;
+    assert!(reader.owner_returns(&their_row, None).await.is_ok());
+    sqlx::query("UPDATE claim_grants SET revoked_at = now()").execute(&db).await.unwrap();
+    assert!(matches!(reader.owner_returns(&their_row, None).await, Err(ReturnsError::NotFound)));
+    assert!(firm.device.read(2).is_none(), "nothing of it is among the firm's own returns");
 }

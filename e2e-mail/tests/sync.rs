@@ -14,7 +14,7 @@ use bir_core::db::{AccountScope, Database, DbError, ReturnDeleted, Waiting};
 use bir_core::forms::agent::AgentFormKind;
 use bir_core::forms::{FilingStatus, Form2551QDraft};
 use bir_core::profile::TaxpayerProfile;
-use bir_core::returns::saved_from_kept;
+use bir_core::returns::{paid_mark_of, saved_from_kept};
 use bir_core::returns_proof::file_of;
 use bir_core::returns_sync::check_for_tests;
 use bir_submit::{KeptState, OnlineCopy, ReturnsError, ReturnsView, SaveReturn, Submitter};
@@ -592,6 +592,30 @@ async fn a_firm_opens_the_returns_the_owner_shows_and_no_other(db: PgPool) {
     assert!(matches!(reader.owner_return(&their_row, &second).await, Err(ReturnsError::NotFound)));
     show(ReturnsView::Everything).await;
     assert!(reader.owner_return(&their_row, &second).await.is_ok());
+
+    // The owner's word that the tax was paid is there to be seen.
+    laptop.write(4, "the owner's");
+    let place = laptop.row(4);
+    let mine = laptop.with(|db| db.return_to_save(SCOPE, place)).unwrap();
+    let mut content = mine.kept.unwrap().content;
+    content["filed"] = json!({ "submitted_payload": "the file",
+        "paid": { "paid": true, "changed_at": "2026-04-21T01:02:03+00:00" } });
+    let filed_by_owner = SaveReturn {
+        id: &mine.return_id,
+        profile_id: &own_row,
+        form: &mine.form,
+        period: &mine.period,
+        state: KeptState::Filed,
+        version: 0,
+        content: &content,
+    };
+    owner.save_return_online(&filed_by_owner).await.unwrap();
+    let OnlineCopy::Here(here) = reader.owner_return(&their_row, &mine.return_id).await.unwrap().kept else {
+        panic!("it is there")
+    };
+    let mark = paid_mark_of(&here.content.unwrap()).unwrap();
+    assert_eq!((mark.paid, &*mark.changed_at), (true, "2026-04-21T01:02:03+00:00"));
+
     show(ReturnsView::Nothing).await;
     assert!(!offered().await);
     assert!(matches!(reader.owner_return(&their_row, &second).await, Err(ReturnsError::NotFound)));

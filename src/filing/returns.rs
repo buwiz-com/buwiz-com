@@ -179,7 +179,7 @@ async fn check_write(state: &AppState, bearer: &Bearer) -> Result<(), ApiError> 
 /// writes, so it never brings back what a delete took meanwhile. Whoever
 /// waits holds no connection of the pool, so the changes of one account
 /// never keep the others waiting; after [`TURN_WAIT`] it is `503 busy`.
-pub(super) async fn turn(
+pub(crate) async fn turn(
     db: &PgPool,
     account_id: Uuid,
 ) -> Result<sqlx::Transaction<'static, sqlx::Postgres>, ApiError> {

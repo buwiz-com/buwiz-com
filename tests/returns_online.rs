@@ -707,6 +707,52 @@ async fn many_saves_of_one_account_keep_nobody_waiting(db: PgPool) {
     assert_eq!(save(&site, &token, Uuid::new_v4(), &body).await.0, 200);
 }
 
+/// Who stops keeping returns online shows none from then on, also when a
+/// choice was on its way.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_choice_never_outlives_a_stop_at_the_same_time(db: PgPool) {
+    let site = site(&db, ReturnsOnline::On);
+    let (ana, claim, token) = ana(&site).await;
+    let (_, _, grant, _) = shared(&site, claim).await;
+    let cookie = site.person_session(ana).await;
+    for web in [true, false] {
+        turn_on(&db, ana).await;
+        // The stop has its turn, and the choice comes before it ends.
+        let mut stop = db.begin().await.unwrap();
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 37))")
+            .bind(ana.to_string())
+            .execute(&mut *stop)
+            .await
+            .unwrap();
+        let choosing = async {
+            if web {
+                let path = format!("/tins/claims/{claim}/grants/{grant}/returns");
+                location(&site.post(&path, &cookie, "view=all").await).to_owned()
+            } else {
+                let path = format!("/api/tax-profiles/{claim}/grants/{grant}/returns");
+                call(&site, &token, "PUT", &path, Some(&json!({ "view": "all" }))).await.1.to_string()
+            }
+        };
+        let stopping = async {
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            sqlx::query("UPDATE accounts SET returns_online = false WHERE id = $1")
+                .bind(ana)
+                .execute(&mut *stop)
+                .await
+                .unwrap();
+            stop.commit().await.unwrap();
+        };
+        let (answer, ()) = tokio::join!(choosing, stopping);
+        assert!(answer.contains(if web { "share_returns_not_kept" } else { "returns_not_on" }), "{answer}");
+        let view: String = sqlx::query_scalar("SELECT returns_view FROM claim_grants WHERE id = $1")
+            .bind(grant)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(view, "none");
+    }
+}
+
 /// The person's own mark goes to the other devices, as a version like any
 /// other. A box of a form may have the same name.
 #[sqlx::test(migrations = "./migrations")]

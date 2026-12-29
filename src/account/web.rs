@@ -33,7 +33,7 @@ use crate::account::person::Typed;
 use crate::account::pin_reset;
 use crate::account::profile_details;
 use crate::account::roles::{self, Power, Role, Staff};
-use crate::account::sharing;
+use crate::account::sharing::{self, ReturnsChoice};
 use crate::account::tin::Tin;
 use crate::account::tin_claims_api;
 use crate::base::state::AppState;
@@ -2169,7 +2169,8 @@ async fn choose_returns_web(
     } else if view != "all" && view != "none" {
         return see_other(link("/tins", Some(Notice::ShareGone), &[]));
     }
-    // It can always be taken back.
+    // It can always be taken back. Whether returns are kept online is looked
+    // at again as the choice is written.
     if view != "none" {
         match returns::can_show(&state, account.id).await {
             Ok(true) => {}
@@ -2177,10 +2178,11 @@ async fn choose_returns_web(
             Err(error) => return internal(error),
         }
     }
-    let notice = match sharing::set_returns_view(&state.db, account.id, claim_id, grant_id, &view, &forms).await {
-        Ok(true) if view == "none" => Notice::ShareReturnsOff,
-        Ok(true) => Notice::ShareReturnsOn,
-        Ok(false) => Notice::ShareGone,
+    let notice = match sharing::set_returns_view(&state, account.id, claim_id, grant_id, &view, &forms).await {
+        Ok(ReturnsChoice::Saved) if view == "none" => Notice::ShareReturnsOff,
+        Ok(ReturnsChoice::Saved) => Notice::ShareReturnsOn,
+        Ok(ReturnsChoice::Gone) => Notice::ShareGone,
+        Ok(ReturnsChoice::NotOn) => Notice::ShareReturnsNotKept,
         Err(error) => return internal(error),
     };
     see_other(link("/tins", Some(notice), &[]))
@@ -2199,9 +2201,9 @@ async fn stop_returns_web(
         Ok(account) => account,
         Err(redirect) => return redirect,
     };
-    let notice = match sharing::set_returns_view(&state.db, account.id, claim_id, grant_id, "none", &[]).await {
-        Ok(true) => Notice::ShareReturnsOff,
-        Ok(false) => Notice::ShareGone,
+    let notice = match sharing::set_returns_view(&state, account.id, claim_id, grant_id, "none", &[]).await {
+        Ok(ReturnsChoice::Saved) => Notice::ShareReturnsOff,
+        Ok(_) => Notice::ShareGone,
         Err(error) => return internal(error),
     };
     see_other(link("/tins", Some(notice), &[]))

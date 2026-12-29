@@ -33,6 +33,7 @@ use crate::account::roles;
 use crate::account::tin::{self, Tin};
 use crate::base::error::ApiError;
 use crate::base::state::AppState;
+use crate::filing::returns;
 use crate::filing::{gate, mail_box};
 use crate::sender::identity::ReturnKey;
 use crate::uptime::keys::{RateLimiter, hmac_sha256};
@@ -1025,7 +1026,7 @@ pub async fn list_grants(
     .fetch_all(&state.db)
     .await?;
     let mail_on = mail_box::is_on(&state.db, &state.config, bearer.account.id).await?;
-    let may_show = crate::filing::returns::may_show(&state, bearer.account.id).await?;
+    let may_show = returns::may_show(&state, bearer.account.id).await?;
     let mut grants = Vec::new();
     for id in ids {
         if let Some(grant) = grant_json(&state.db, id, mail_on, may_show).await? {
@@ -1089,7 +1090,7 @@ pub async fn change_grant(
     .await?;
     tx.commit().await?;
     let mail_on = mail_box::is_on(&state.db, &state.config, bearer.account.id).await?;
-    let may_show = crate::filing::returns::may_show(&state, bearer.account.id).await?;
+    let may_show = returns::may_show(&state, bearer.account.id).await?;
     let grant = grant_json(&state.db, grant_id, mail_on, may_show).await?.ok_or_else(ApiError::not_found)?;
     Ok(Json(json!({ "grant": grant })).into_response())
 }
@@ -1117,7 +1118,7 @@ pub async fn change_mail(
     if !set_mail(&state, bearer.account.id, claim_id, grant_id, body.can_read_mail).await? {
         return Err(ApiError::not_found());
     }
-    let may_show = crate::filing::returns::may_show(&state, bearer.account.id).await?;
+    let may_show = returns::may_show(&state, bearer.account.id).await?;
     let grant = grant_json(&state.db, grant_id, true, may_show).await?.ok_or_else(ApiError::not_found)?;
     Ok(Json(json!({ "grant": grant })).into_response())
 }
@@ -1221,34 +1222,53 @@ pub async fn change_returns(
         practice_check(&state.db, bearer.account.id).await?;
         // Not given while there is nothing to view: the person would think
         // that it works.
-        if !crate::filing::returns::kept_for(&state, bearer.account.id).await? {
+        if !returns::kept_for(&state, bearer.account.id).await? {
             return Err(ApiError::forbidden("returns_off", "Returns are not kept online for this account."));
         }
-        if !crate::filing::returns::turned_on(&state.db, &state.config, bearer.account.id).await? {
+    }
+    match set_returns_view(&state, bearer.account.id, claim_id, grant_id, &body.view, &body.forms).await? {
+        ReturnsChoice::Saved => {}
+        ReturnsChoice::Gone => return Err(ApiError::not_found()),
+        ReturnsChoice::NotOn => {
             return Err(ApiError::forbidden("returns_not_on", "Turn on keeping your returns online first."));
         }
     }
-    if !set_returns_view(&state.db, bearer.account.id, claim_id, grant_id, &body.view, &body.forms).await? {
-        return Err(ApiError::not_found());
-    }
     let mail_on = mail_box::is_on(&state.db, &state.config, bearer.account.id).await?;
-    let may_show = crate::filing::returns::may_show(&state, bearer.account.id).await?;
+    let may_show = returns::may_show(&state, bearer.account.id).await?;
     let grant = grant_json(&state.db, grant_id, mail_on, may_show).await?.ok_or_else(ApiError::not_found)?;
     Ok(Json(json!({ "grant": grant })).into_response())
 }
 
+/// How a choice of the returns to show ended.
+pub enum ReturnsChoice {
+    Saved,
+    /// The grant is not the account's, or not live. Nothing changed.
+    Gone,
+    /// The account keeps no returns online now. Nothing changed.
+    NotOn,
+}
+
 /// Sets what the other account of a grant may view of the returns kept
-/// online, for the app and the website. `false`, and nothing changes, when
-/// the grant is not the account's or not live.
+/// online, for the app and the website. Showing some takes the account's
+/// turn, so that a stop at the same time ([`show_no_returns`]) clears it or
+/// refuses it, and never misses it. Showing none waits for nothing.
 pub async fn set_returns_view(
-    db: &PgPool,
+    state: &AppState,
     account_id: Uuid,
     claim_id: Uuid,
     grant_id: Uuid,
     view: &str,
     forms: &[String],
-) -> sqlx::Result<bool> {
-    let mut tx = db.begin().await?;
+) -> Result<ReturnsChoice, ApiError> {
+    let mut tx = if view == "none" {
+        state.db.begin().await?
+    } else {
+        let mut tx = returns::turn(&state.db, account_id).await?;
+        if !returns::turned_on(&mut *tx, &state.config, account_id).await? {
+            return Ok(ReturnsChoice::NotOn);
+        }
+        tx
+    };
     let found: Option<(bool, Uuid, Uuid)> = sqlx::query_as(&format!(
         "UPDATE claim_grants g SET returns_view = $4, returns_forms = $5
          FROM (SELECT s.id, (s.returns_view, s.returns_forms) IS DISTINCT FROM ($4, $5) AS changed,
@@ -1270,7 +1290,7 @@ pub async fn set_returns_view(
     .fetch_optional(&mut *tx)
     .await?;
     let Some((changed, grantee_claim_id, grantee_account_id)) = found else {
-        return Ok(false);
+        return Ok(ReturnsChoice::Gone);
     };
     if changed {
         audit(
@@ -1289,7 +1309,7 @@ pub async fn set_returns_view(
         .await?;
     }
     tx.commit().await?;
-    Ok(true)
+    Ok(ReturnsChoice::Saved)
 }
 
 /// The owner stopped keeping returns online: every live share of the

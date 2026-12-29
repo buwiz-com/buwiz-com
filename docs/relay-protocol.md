@@ -929,8 +929,9 @@ PUT /api/tax-profiles/{id}/grants/{grant_id}/returns
 - The grant in the owner's list, and `shared` on the other account's row in
   the TIN list, have `"returns": {"view","forms"}` while something is shown;
   without the field nothing is.
-- Each change is in the share's history. My TINs shows who views returns and
-  stops it with one press.
+- Each change is in the share's history. My TINs shows who views returns,
+  lets the owner choose the same three views while returns are kept online,
+  and stops it with one press at any time. The app need not offer the choice.
 
 The other account reads on its **own** row:
 `GET /api/tax-profiles/{id}/owner-returns?since=` lists them as `GET

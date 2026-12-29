@@ -557,6 +557,49 @@ async fn my_tins_shows_who_views_returns_and_stops_it(db: PgPool) {
     assert!(!page().await.contains("Stop showing returns"));
 }
 
+#[sqlx::test(migrations = "./migrations")]
+async fn my_tins_lets_the_owner_choose_what_is_viewed(db: PgPool) {
+    let site = site(&db, ReturnsOnline::On);
+    let (ana, claim, _) = ana(&site).await;
+    let (ben, _, grant, _) = shared(&site, claim).await;
+    turn_on(&db, ben).await;
+    let cookie = site.person_session(ana).await;
+    let path = format!("/tins/claims/{claim}/grants/{grant}/returns");
+    let choose = async |cookie: &str, body: &str| location(&site.post(&path, cookie, body).await).to_owned();
+    let chosen = async || -> (String, Vec<String>) {
+        sqlx::query_as("SELECT returns_view, returns_forms FROM claim_grants WHERE id = $1")
+            .bind(grant)
+            .fetch_one(&db)
+            .await
+            .unwrap()
+    };
+    let page = async || text(site.get("/tins", &cookie).await).await;
+    assert!(page().await.contains("Choose the returns they can view"));
+
+    assert!(choose(&cookie, "view=forms&form=2550Q&form=1701Q").await.contains("share_returns_on"));
+    assert_eq!(chosen().await, ("forms".to_owned(), vec!["1701Q".to_owned(), "2550Q".to_owned()]));
+    assert!(page().await.contains("Can view your returns: 1701Q, 2550Q"));
+    for body in ["view=forms", "view=forms&form=1701Qv2018"] {
+        assert!(choose(&cookie, body).await.contains("share_returns_no_form"), "{body}");
+    }
+    assert!(choose(&cookie, "view=some").await.contains("share_gone"));
+    assert!(choose(&site.person_session(ben).await, "view=all").await.contains("share_gone"));
+    assert_eq!(chosen().await.0, "forms", "nothing of these changed it");
+
+    // The boxes still ticked do not count beside another view.
+    assert!(choose(&cookie, "view=all&form=1701Q").await.contains("share_returns_on"));
+    assert_eq!(chosen().await, ("all".to_owned(), Vec::new()));
+
+    // With returns no longer kept online nothing is offered or given, and
+    // what was given can go.
+    sqlx::query("UPDATE accounts SET returns_online = false WHERE id = $1").bind(ana).execute(&db).await.unwrap();
+    assert!(!page().await.contains("Choose the returns they can view"));
+    assert!(choose(&cookie, "view=forms&form=1701Q").await.contains("share_returns_not_kept"));
+    assert_eq!(chosen().await.0, "all");
+    assert!(choose(&cookie, "view=none").await.contains("share_returns_off"));
+    assert_eq!(chosen().await.0, "none");
+}
+
 /// Saves and deletes take turns, so nothing deleted is stored again,
 /// whichever comes first.
 #[sqlx::test(migrations = "./migrations")]

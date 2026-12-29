@@ -8,18 +8,15 @@
 #[path = "../../tests/common/mod.rs"]
 mod common;
 
+mod app;
+
 use std::collections::HashMap;
-use std::future::Future;
-use std::pin::Pin;
 use std::process::Stdio;
-use std::sync::{Arc, OnceLock};
+use std::sync::OnceLock;
 
 use axum::http::StatusCode;
 use base64::Engine as _;
-use bir_submit::secrets::MemoryStore;
-use bir_submit::{
-    AccountTin, BirConfirmation, ClientError, MailAccess, MailBoxes, SubmitConfig, Submitter, TinCopy, TokenSource,
-};
+use bir_submit::{AccountTin, BirConfirmation, ClientError, MailAccess, MailBoxes, Submitter, TinCopy};
 use mail_auth::crypto::{RsaKey, Sha256};
 use mail_auth::dkim::generate::DkimKeyPair;
 use mail_auth::dkim::{Canonicalization, DkimSigner};
@@ -58,27 +55,6 @@ struct Person {
     app: Submitter,
 }
 
-/// The app's one sign-in, as the client asks its host for it.
-struct SignedIn {
-    account: Uuid,
-    token: String,
-}
-
-impl TokenSource for SignedIn {
-    fn access_token(
-        &self,
-        _force_refresh: bool,
-    ) -> Pin<Box<dyn Future<Output = Result<String, ClientError>> + Send + '_>> {
-        Box::pin(async { Ok(self.token.clone()) })
-    }
-
-    fn login(&self) -> Option<String> {
-        Some(self.account.to_string())
-    }
-
-    fn session_ended(&self) {}
-}
-
 impl Server {
     async fn start(db: &PgPool, setting: TinMail) -> Self {
         Self::listening(Site::with_config(db.clone(), move |config| config.tin_mail = setting)).await
@@ -98,10 +74,7 @@ impl Server {
     }
 
     async fn listening(site: Site) -> Self {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        let router = site.router.clone();
-        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let url = app::listen(site.router.clone()).await;
         Self { site, url }
     }
 
@@ -113,9 +86,7 @@ impl Server {
     /// The app of an account that is there already.
     async fn signed_in(&self, id: Uuid, cookie: String) -> Person {
         let token = app_token(&self.site.db, id).await;
-        let config = SubmitConfig::new(&self.url).expect("http to this machine");
-        let tokens = Arc::new(SignedIn { account: id, token: token.clone() });
-        let app = Submitter::new(config, Box::new(MemoryStore::default()), tokens);
+        let app = app::app(&self.url, id, token.clone());
         Person { id, cookie, token, app }
     }
 

@@ -84,7 +84,7 @@ jobs:
       - run: scripts/ocr-models.sh
       - run: cargo test --locked --features ocr --test ocr
 
-  # Mail as the app reads it (e2e-mail/): the client of Buwiz Forms, at the
+  # Mail and the returns kept online as the app has them (e2e-mail/): the client of Buwiz Forms, at the
   # commit named below, against this server.
   app-client:
     runs-on: ubuntu-latest
@@ -109,7 +109,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: BuwizForms/BuwizForms
-          ref: a4a0de72ec3fd457cf20520c67bea89d9d8a258b
+          ref: a580cd14078c59004838bd80c67a519271653119
           sparse-checkout: crates/bir-submit
           path: e2e-mail/client
           persist-credentials: false

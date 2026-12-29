@@ -142,7 +142,9 @@ async fn the_owner_has_the_whole_return_a_firm_filed(db: PgPool) {
     let (_, seen) = call(&site, &people.ana_token, "GET", "/api/filings", None).await;
     assert_eq!((&seen["filings"][0]["id"], &seen["filings"][0]["ticket"]), (&json!(filing), &Value::Null), "{seen}");
     let done = (200, json!({ "handed_over": true }));
-    assert_eq!(give(&site, &people.ben_token, filing, &the_return()).await, done);
+    let mut marked = the_return();
+    marked["content"]["filed"]["paid"] = json!({ "paid": true, "changed_at": "2026-12-29T05:00:00+00:00" });
+    assert_eq!(give(&site, &people.ben_token, filing, &marked).await, done);
     assert_eq!(asked_for(&site, &people.ben_token).await, [] as [Value; 0]);
 
     let (_, page) = call(&site, &people.ana_token, "GET", "/api/returns", None).await;
@@ -155,7 +157,8 @@ async fn the_owner_has_the_whole_return_a_firm_filed(db: PgPool) {
     let path = format!("/api/returns/{filing}");
     let (_, whole) = call(&site, &people.ana_token, "GET", &path, None).await;
     let mut wanted = the_return()["content"].clone();
-    // The file and its name are the send's; the sender's own times are not kept.
+    // The file and its name are the send's; the sender's own times and
+    // its mark that the tax was paid are not kept.
     wanted["filed"] = json!({ "submitted_payload": SENT, "submission_filename": "made-up.xml" });
     assert_eq!(whole["return"]["content"], wanted);
     assert_eq!((&whole["return"]["form"], &whole["return"]["period"]), (&json!("1701Qv2018"), &json!("2026Q1")));

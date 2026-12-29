@@ -71,6 +71,10 @@ const RECORD_FIELDS: [&str; 10] = [
 /// What it may send of a filed return's send.
 const FILED_FIELDS: [&str; 4] = ["submitted_at", "confirmed_at", "submission_filename", "submitted_payload"];
 
+/// Beside them, the person's own mark that the tax was paid:
+/// `{"paid": bool, "changed_at": "…"}`. It proves no payment.
+const PAID: &str = "paid";
+
 /// Names that never stand among a form's boxes: they only mean something on
 /// the device that wrote them, and a queue's state that came with a return
 /// could send it from a second device.
@@ -201,14 +205,19 @@ pub(super) async fn turn(
     }
 }
 
-/// Whether the account has returns online to show to those its TINs are
-/// shared with. A practice account shows none.
-pub async fn can_show(state: &AppState, account_id: Uuid) -> sqlx::Result<bool> {
+/// Whether the account may show returns to those its TINs are shared with,
+/// once it keeps some online. A practice account never does.
+pub async fn may_show(state: &AppState, account_id: Uuid) -> sqlx::Result<bool> {
     let practice: bool = sqlx::query_scalar("SELECT fixed_code_hash IS NOT NULL FROM accounts WHERE id = $1")
         .bind(account_id)
         .fetch_one(&state.db)
         .await?;
-    Ok(!practice && kept_for(state, account_id).await? && turned_on(&state.db, &state.config, account_id).await?)
+    Ok(!practice && kept_for(state, account_id).await?)
+}
+
+/// Whether it has returns online to show now.
+pub async fn can_show(state: &AppState, account_id: Uuid) -> sqlx::Result<bool> {
+    Ok(may_show(state, account_id).await? && turned_on(&state.db, &state.config, account_id).await?)
 }
 
 /// Whether the person keeps returns online now: what they chose, and before
@@ -550,7 +559,7 @@ fn device_field(content: &Content, state: &str) -> Option<String> {
         .or_else(|| inside("record.", &content.record))
         .or_else(|| {
             let filed = content.filed.as_ref()?;
-            beside("filed.", filed, &FILED_FIELDS).or_else(|| inside("filed.", filed))
+            beside("filed.", filed, &[&FILED_FIELDS[..], &[PAID]].concat()).or_else(|| inside("filed.", filed))
         })
         .or_else(|| {
             // The parts that have a place of their own, and the row's.
@@ -570,6 +579,15 @@ fn device_name(name: &str, value: &Value) -> Option<&'static str> {
     })
 }
 
+/// Whether a mark is one: the answer, when it was given, and nothing else.
+fn is_paid_mark(mark: &Value) -> bool {
+    mark.as_object().is_some_and(|mark| {
+        mark.len() == 2
+            && mark.get(PAID).is_some_and(Value::is_boolean)
+            && mark.get("changed_at").and_then(Value::as_str).is_some_and(|at| (1..=40).contains(&at.len()))
+    })
+}
+
 /// The content as it is stored, once nothing in it has to stay on a device.
 pub(super) fn checked(content: &Value, state: &str) -> Result<Vec<u8>, ApiError> {
     let parts = Content::deserialize(content).map_err(|_| {
@@ -582,6 +600,9 @@ pub(super) fn checked(content: &Value, state: &str) -> Result<Vec<u8>, ApiError>
             "This part of a return stays on its device.",
             Map::from_iter([("field".to_owned(), json!(field))]),
         ));
+    }
+    if !parts.filed.as_ref().and_then(|filed| filed.get(PAID)).is_none_or(is_paid_mark) {
+        return Err(ApiError::bad_request("bad_paid", "filed.paid must hold paid, true or false, and changed_at."));
     }
     let content = serde_json::to_vec(content).map_err(anyhow::Error::from)?;
     if content.len() > MAX_BYTES {

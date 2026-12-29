@@ -145,8 +145,8 @@ on, and only for a TIN that is verified on your account or shared with it. There
 for a TIN that another account shares with you is also given to that owner, if the owner turned it on (the part on
 sharing a TIN, below). The app then sends each return when you save it: everything you entered in it, such as names,
 TINs, addresses and tax amounts (section 3 says what a return can hold), and for a filed return the file that was
-sent. It does not send a payment receipt's place on your device or anything that could send the return from another
-device.
+sent, when it was sent and confirmed, and whether you marked it Paid. It does not send a payment receipt's place on
+your device or anything that could send the return from another device.
 
 Our server encrypts each return before it stores it (sealed with AES-256-GCM) and ties it to your account. The server
 holds the key, so that a new device needs only your sign-in; it opens a return only to give it to you, or to an

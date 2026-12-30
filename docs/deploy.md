@@ -2471,6 +2471,25 @@ stop the service, run the down file as for
 [migration 33](#migration-33-mail-boxes) (the version must then be 49) and
 put the previous binaries back.
 
+## Migration 51 (the facts of a year)
+
+The release that keeps the tax facts of a profile's years runs migration 51 when
+it starts: the table `claim_year_facts`, empty, a column for why a suggestion was
+declined, and two wider checks. The release before keeps working beside it, and
+does not start again on a database at 51.
+
+**Rolling back.** The down file refuses, changing nothing, while a fact is kept,
+suggested or changed. Read-only, the count:
+```sql
+SELECT (SELECT count(*) FROM claim_year_facts)
+     + (SELECT count(*) FROM profile_suggestions WHERE field <> 'cor' AND year IS NOT NULL)
+     + (SELECT count(*) FROM profile_changes WHERE field <> 'cor' AND year IS NOT NULL);   -- 0
+```
+If it is not 0, keep this release and bring the fix in a new one. If it is 0,
+stop the service, run the down file as for
+[migration 33](#migration-33-mail-boxes) (the version must then be 50) and
+put the previous binaries back.
+
 ## Cloudflare rules for sign-in
 
 Set in the Cloudflare dashboard on the buwiz.com zone, not by this

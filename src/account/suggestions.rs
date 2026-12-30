@@ -1,5 +1,5 @@
 //! What an account of a share suggests for the owner's tax profile
-//! (relay-protocol.md, section 10): a detail, or a form of a year. Nothing of
+//! (relay-protocol.md, section 10): a detail, or a form or a fact of a year. Nothing of
 //! it is in effect until the owner approves it, one by one, and each keeps the
 //! value it was made against: once that changed, it can no longer be approved.
 
@@ -20,6 +20,7 @@ use crate::account::oauth::Bearer;
 use crate::account::profile_details::{OwnerDetails, bad_field, check_suggested};
 use crate::account::profile_forms::{self, ProfileForms};
 use crate::account::sharing::own_row;
+use crate::account::year_facts::{self, YearFacts};
 use crate::base::crypto;
 use crate::base::error::ApiError;
 use crate::base::state::AppState;
@@ -33,9 +34,7 @@ const MAX_NOTE_CHARS: usize = 200;
 const COR: &str = "cor";
 /// What the other account reads of its own: every open one, then the newest.
 const MAX_LISTED: i64 = 200;
-const BAD_POST: &str =
-    "Send items, each a field and its value or a form, its year and on, with the versions they were made from.";
-const YEARS: std::ops::RangeInclusive<i32> = 1990..=2100;
+const BAD_POST: &str = "Send items, each a field or a year's fact and its value, or a form, its year and on, with the versions they were made from.";
 
 /// The condition on a share `g` of the owner's row `oc` with the row `gc` that
 /// lets the other account suggest: it is live and shows the tax profile by the
@@ -60,6 +59,8 @@ enum About {
     Form(String, i32),
     /// The certificate of registration a year uses, by its id.
     Cor(i32),
+    /// A tax fact of a year.
+    Fact(String, i32),
 }
 
 /// What is sealed of one.
@@ -85,6 +86,7 @@ struct Row {
     nonce: Vec<u8>,
     ciphertext: Vec<u8>,
     state: String,
+    reason: Option<String>,
     created_at: OffsetDateTime,
     answered_at: Option<OffsetDateTime>,
     email: String,
@@ -93,7 +95,7 @@ struct Row {
 
 fn rows_sql() -> String {
     format!(
-        "SELECT s.id, s.grant_id, s.field, s.form_family, s.year, s.nonce, s.ciphertext, s.state,
+        "SELECT s.id, s.grant_id, s.field, s.form_family, s.year, s.nonce, s.ciphertext, s.state, s.reason,
                 s.created_at, s.answered_at, fa.email, fa.firm_name
          FROM {SHARES} JOIN profile_suggestions s ON s.grant_id = g.id JOIN accounts fa ON fa.id = gc.account_id
          WHERE {}",
@@ -105,7 +107,8 @@ impl Row {
     fn about(&self) -> About {
         match (&self.field, &self.form_family, self.year) {
             (None, Some(form), Some(year)) => About::Form(form.clone(), year),
-            (Some(_), None, Some(year)) => About::Cor(year),
+            (Some(field), None, Some(year)) if field == COR => About::Cor(year),
+            (Some(field), None, Some(year)) => About::Fact(field.clone(), year),
             (field, ..) => About::Detail(field.clone().unwrap_or_default()),
         }
     }
@@ -120,24 +123,31 @@ struct Profile {
     details: OwnerDetails,
     forms: Option<ProfileForms>,
     certificates: Certificates,
+    facts: YearFacts,
 }
 
 impl Profile {
     async fn read(tx: &mut PgConnection, key: &[u8; 32], claim_id: Uuid) -> Result<Self, ApiError> {
         let details = OwnerDetails::read(&mut *tx, key, claim_id).await?;
-        Self::with_lists(tx, details, claim_id).await
+        Self::with_lists(tx, key, details, claim_id).await
     }
 
     async fn hold(tx: &mut PgConnection, key: &[u8; 32], claim_id: Uuid) -> Result<Self, ApiError> {
         let details = OwnerDetails::hold(&mut *tx, key, claim_id).await?;
-        Self::with_lists(tx, details, claim_id).await
+        Self::with_lists(tx, key, details, claim_id).await
     }
 
-    async fn with_lists(tx: &mut PgConnection, details: OwnerDetails, claim_id: Uuid) -> Result<Self, ApiError> {
+    async fn with_lists(
+        tx: &mut PgConnection,
+        key: &[u8; 32],
+        details: OwnerDetails,
+        claim_id: Uuid,
+    ) -> Result<Self, ApiError> {
         let (account_id, tin_root, branch_code) = details.key();
         let forms = profile_forms::read(&mut *tx, account_id, tin_root, branch_code).await?;
+        let facts = YearFacts::read(&mut *tx, key, details.key()).await?;
         let certificates = Certificates::read(tx, claim_id).await?;
-        Ok(Self { details, forms, certificates })
+        Ok(Self { details, forms, certificates, facts })
     }
 
     fn now(&self, about: &About) -> Value {
@@ -147,6 +157,7 @@ impl Profile {
                 json!(self.forms.as_ref().is_some_and(|forms| profile_forms::names(&forms.years, *year, form)))
             }
             About::Cor(year) => self.certificates.of(*year),
+            About::Fact(fact, year) => self.facts.value(*year, fact),
         }
     }
 
@@ -186,6 +197,14 @@ impl Profile {
                 }
                 answer["value"] = content.value;
             }
+            About::Fact(fact, year) => {
+                answer["fact"] = json!(fact);
+                answer["year"] = json!(year);
+                answer["value"] = content.value;
+            }
+        }
+        if let Some(reason) = &row.reason {
+            answer["reason"] = json!(reason);
         }
         if let Some(note) = content.note {
             answer["note"] = json!(note);
@@ -201,6 +220,7 @@ struct Item {
     #[serde(default)]
     value: Value,
     form: Option<String>,
+    fact: Option<String>,
     year: Option<i32>,
     on: Option<bool>,
 }
@@ -210,6 +230,7 @@ struct Item {
 struct Post {
     details_version: Option<i64>,
     forms_version: Option<i32>,
+    facts_version: Option<i32>,
     note: Option<String>,
     items: Vec<Item>,
 }
@@ -218,29 +239,36 @@ fn bad_post() -> ApiError {
     ApiError::bad_request("bad_request", BAD_POST)
 }
 
-/// The items of a post, each about one thing and none twice.
-fn asked(items: Vec<Item>) -> Result<Vec<(About, Value)>, ApiError> {
+/// The items of a post for a profile of this branch, each about one thing and
+/// none twice.
+fn asked(items: Vec<Item>, branch_code: &str) -> Result<Vec<(About, Value)>, ApiError> {
     let mut asked: Vec<(About, Value)> = Vec::new();
     for item in items {
         let (about, value) = match item {
-            Item { field: Some(field), value, form: None, year: None, on: None } => {
+            Item { field: Some(field), value, form: None, fact: None, year: None, on: None } => {
                 check_suggested(&field)?;
                 (About::Detail(field), value)
             }
-            Item { field: None, value: Value::Null, form: Some(form), year: Some(year), on: Some(on) } => {
-                if !YEARS.contains(&year) {
-                    return Err(bad_field("year", "A year is a whole number from 1990 to 2100."));
-                }
+            Item { field: None, value: Value::Null, form: Some(form), fact: None, year: Some(year), on: Some(on) } => {
+                profile_forms::check_year(year)?;
                 if !ReturnKey::is_family(&form) {
                     let message = "A form is named by its code without the version, such as 1701Q.";
                     return Err(ApiError::bad_request("bad_form", message));
                 }
                 (About::Form(form, year), json!(on))
             }
+            Item { field: None, value, form: None, fact: Some(fact), year: Some(year), on: None } => {
+                profile_forms::check_year(year)?;
+                let value = year_facts::checked(&fact, &value, branch_code)?;
+                (About::Fact(fact, year), value)
+            }
             _ => return Err(bad_post()),
         };
         if asked.iter().any(|(named, _)| *named == about) {
-            return Err(ApiError::bad_request("bad_request", "Name each detail and each form of a year once."));
+            return Err(ApiError::bad_request(
+                "bad_request",
+                "Name each detail, and each form and fact of a year, once.",
+            ));
         }
         asked.push((about, value));
     }
@@ -307,24 +335,28 @@ pub async fn post(
     state.profile_limits.writes.check(bearer.grant_id, OffsetDateTime::now_utc()).map_err(ApiError::rate_limited)?;
     access::check_offered(&state, bearer.account.id).await?;
     let post: Post = serde_json::from_slice(&body).map_err(|_| bad_post())?;
-    let asked = asked(post.items)?;
     let note = note(post.note)?;
     let key = &state.config.document_key;
 
     let mut tx = state.db.begin().await?;
     let (grant_id, owner_claim_id) = share(&mut tx, bearer.account.id, profile_id).await?;
     let profile = Profile::read(&mut tx, key, owner_claim_id).await?;
+    let asked = asked(post.items, profile.details.key().2)?;
     let details: Vec<(&str, &Value)> = asked
         .iter()
         .filter_map(|(about, value)| match about {
             About::Detail(field) => Some((field.as_str(), value)),
-            About::Form(..) | About::Cor(_) => None,
+            _ => None,
         })
         .collect();
     if !details.is_empty() && post.details_version.ok_or_else(bad_post)? != profile.details.version() {
         return Err(moved_on());
     }
-    if details.len() < asked.len() {
+    let names_fact = asked.iter().any(|(about, _)| matches!(about, About::Fact(..)));
+    if names_fact && post.facts_version.ok_or_else(bad_post)? != profile.facts.version {
+        return Err(moved_on());
+    }
+    if asked.iter().any(|(about, _)| matches!(about, About::Form(..))) {
         let version = post.forms_version.ok_or_else(bad_post)?;
         // Without a list nothing is known of the owner's forms, and one made
         // of a single suggestion would say that there are no others.
@@ -341,7 +373,7 @@ pub async fn post(
         // As it would be stored: trimmed, and null for what clears it.
         let value = match about {
             About::Detail(field) => written.get(field).cloned().unwrap_or(Value::Null),
-            About::Form(..) | About::Cor(_) => value.clone(),
+            _ => value.clone(),
         };
         let was = profile.now(about);
         if value == was {
@@ -381,6 +413,7 @@ async fn save(
         About::Detail(field) => (Some(field.as_str()), None, None),
         About::Form(form, year) => (None, Some(form.as_str()), Some(*year)),
         About::Cor(year) => (Some(COR), None, Some(*year)),
+        About::Fact(fact, year) => (Some(fact.as_str()), None, Some(*year)),
     };
     let certificate_id: Option<Uuid> = match about {
         About::Cor(_) => serde_json::from_value(content.value.clone()).map_err(anyhow::Error::from)?,
@@ -521,6 +554,16 @@ pub async fn take_back(
 #[serde(deny_unknown_fields)]
 struct Answer {
     answer: String,
+    reason: Option<String>,
+}
+
+/// The owner's answer to one.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Verdict {
+    Approve,
+    Decline,
+    /// A filed return fixes the fact, as the owner's app says.
+    DeclineLocked,
 }
 
 /// `POST /api/tax-profiles/{id}/suggestions/{suggestion_id}/answer`: the owner
@@ -534,12 +577,16 @@ pub async fn answer(
 ) -> Result<Response, ApiError> {
     bearer.require_app()?;
     state.profile_limits.writes.check(bearer.grant_id, OffsetDateTime::now_utc()).map_err(ApiError::rate_limited)?;
-    let approve = match serde_json::from_slice::<Answer>(&body).as_ref().map(|asked| asked.answer.as_str()) {
-        Ok("approve") => true,
-        Ok("decline") => false,
-        _ => return Err(ApiError::bad_request("bad_request", "answer is approve or decline.")),
+    let bad =
+        || ApiError::bad_request("bad_request", "answer is approve or decline, a decline with reason locked or none.");
+    let asked: Answer = serde_json::from_slice(&body).map_err(|_| bad())?;
+    let verdict = match (asked.answer.as_str(), asked.reason.as_deref()) {
+        ("approve", None) => Verdict::Approve,
+        ("decline", None) => Verdict::Decline,
+        ("decline", Some("locked")) => Verdict::DeclineLocked,
+        _ => return Err(bad()),
     };
-    let answer = decide(&state, bearer.account.id, (profile_id, id), approve, bearer.grant_id).await?;
+    let answer = decide(&state, bearer.account.id, (profile_id, id), verdict, bearer.grant_id).await?;
     Ok(no_store(StatusCode::OK, answer))
 }
 
@@ -548,7 +595,7 @@ pub(crate) async fn decide(
     state: &AppState,
     owner: Uuid,
     (profile_id, id): (Uuid, Uuid),
-    approve: bool,
+    verdict: Verdict,
     written_by: Uuid,
 ) -> Result<Value, ApiError> {
     access::check_offered(state, owner).await?;
@@ -565,7 +612,7 @@ pub(crate) async fn decide(
         return Err(ApiError::conflict("already_answered", "This suggestion was answered already."));
     }
     let mut answer = json!({});
-    if approve {
+    if verdict == Verdict::Approve {
         let content = row.content(key)?;
         let about = row.about();
         let now = profile.now(&about);
@@ -610,17 +657,29 @@ pub(crate) async fn decide(
                 }
                 answer["cor"] = profile.certificates.json();
             }
+            About::Fact(fact, year) => {
+                if !done {
+                    let years = profile.facts.with(*year, fact, &content.value)?;
+                    if !profile.facts.write(&mut *tx, key, profile.details.key(), years).await? {
+                        return Err(YearFacts::read(&mut *tx, key, profile.details.key()).await?.conflict());
+                    }
+                }
+                answer["facts"] = profile.facts.json();
+            }
         }
     }
-    let state_now = if approve { "approved" } else { "declined" };
+    let state_now = if verdict == Verdict::Approve { "approved" } else { "declined" };
+    let reason = (verdict == Verdict::DeclineLocked).then_some("locked");
     row.answered_at = sqlx::query_scalar(
-        "UPDATE profile_suggestions SET state = $2, answered_at = now() WHERE id = $1 RETURNING answered_at",
+        "UPDATE profile_suggestions SET state = $2, reason = $3, answered_at = now() WHERE id = $1 RETURNING answered_at",
     )
     .bind(id)
     .bind(state_now)
+    .bind(reason)
     .fetch_one(&mut *tx)
     .await?;
     state_now.clone_into(&mut row.state);
+    row.reason = reason.map(str::to_owned);
     answer["suggestion"] = profile.json(&row, key, true)?;
     cor::drop_unkept(&mut tx, profile_id).await?;
     tx.commit().await?;

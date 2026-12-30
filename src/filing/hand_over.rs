@@ -29,6 +29,7 @@ use crate::base::crypto;
 use crate::base::error::ApiError;
 use crate::base::state::AppState;
 use crate::filing::filings::{self, Filing, PAGE};
+use crate::filing::firm_drafts;
 use crate::filing::gate;
 use crate::filing::mail_box::no_store_json;
 use crate::filing::returns::{self, Since, Version, parse_since};
@@ -172,6 +173,7 @@ pub async fn give(
     // Whose turn to wait for; all of it is read again once it came.
     let owner = filed(&state.db, filer, id).await?.owner;
     let mut tx = returns::turn(&state.db, owner).await?;
+    firm_drafts::hold_accounts(&mut tx, owner, filer).await?;
     let filed = filed(&mut *tx, filer, id).await?;
     let done = json!({ "handed_over": true });
     if filed.marked {
@@ -220,6 +222,7 @@ pub async fn give(
         handed_over: true,
     };
     returns::write(&mut *tx, &state.config, &new).await?;
+    firm_drafts::filed(&mut tx, owner, filer, tin, (&filed.form_family, period)).await?;
     mark(&mut tx, id).await?;
     let line = Audit {
         owner_account_id: Some(owner),

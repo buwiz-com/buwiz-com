@@ -331,7 +331,7 @@ DELETE CASCADE`) its browser sessions, devices and app and agent sign-ins
 with their tokens, device and agent sign-in requests, PIN reset requests,
 phone handoffs, its new-device mails (`new_device_mails`), every TIN with
 its files and their readings, its synced profile details
-(`claim_details`) and forms (`claim_forms`), the grants, asks and invites on it (`claim_grants`,
+(`claim_details`) and forms (`claim_forms`), the drafts others keep for it (`firm_drafts`), the grants, asks and invites on it (`claim_grants`,
 `claim_access_requests`, `claim_invites`), its BIR confirmations with
 their signatures, its read marks (`tin_mail_reads`), its copy settings and
 queued copies, its returns with their receipts, and its tickets. The
@@ -361,7 +361,8 @@ signed in to the account hears `401 invalid_token` on its calls and
   the address and a hint of it), the person's address, sealed, in their
   copy setting and with each confirmation already copied
   (`tin_copy_sends`), the grantee's own row for a TIN that was shared (with
-  the TIN and its registered name), its records of the returns it sent, and
+  the TIN and its registered name), its records of the returns it sent, the
+  drafts the person kept for an owner (`firm_drafts`, without who made them), and
   the confirmations of returns the person sent for a TIN shared with them.
 - A code mailed to a confirmation-copy address, until the hourly upkeep
   deletes it 30 days after it was made.

@@ -83,6 +83,15 @@ impl Access {
         matches!(self, Self::Legacy { .. })
     }
 
+    /// Whether a return of any form may be prepared in the owner's account.
+    pub fn prepares(&self) -> bool {
+        match self {
+            Self::Legacy { .. } => false,
+            Self::Forms { forms, .. } => forms.values().any(|level| *level >= Level::Prepare),
+            Self::Managed => true,
+        }
+    }
+
     /// What an app that does not know forms reads.
     pub fn role(&self) -> &str {
         match self {
@@ -396,6 +405,17 @@ pub fn may_view_sql(form: &str, legacy: &str) -> String {
     format!(
         "(g.access = 'managed' OR (g.access = 'legacy' AND {legacy}) OR EXISTS (
             SELECT 1 FROM grant_forms gf WHERE gf.grant_id = g.id AND gf.form_family = {form}))"
+    )
+}
+
+/// The condition on a share `g` that lets the other account prepare returns of
+/// `form`, an SQL text without the version, in the owner's account. A share
+/// of the whole TIN says nothing of it.
+pub fn may_prepare_sql(form: &str) -> String {
+    format!(
+        "(g.access = 'managed' OR EXISTS (
+            SELECT 1 FROM grant_forms gf WHERE gf.grant_id = g.id AND gf.form_family = {form}
+              AND gf.level IN ('prepare', 'file')))"
     )
 }
 

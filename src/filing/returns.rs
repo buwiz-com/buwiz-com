@@ -30,6 +30,7 @@ use crate::base::crypto;
 use crate::base::error::ApiError;
 use crate::base::state::AppState;
 use crate::filing::cursor;
+use crate::filing::firm_drafts;
 use crate::filing::gate;
 use crate::filing::mail_box::no_store_json;
 use crate::sender::identity::ReturnKey;
@@ -108,7 +109,7 @@ pub(super) fn refuse(status: StatusCode, code: &'static str, message: &str, fiel
     ApiError::WithFields { status, code, message: message.to_owned(), fields }
 }
 
-fn conflict(current: Option<Value>) -> ApiError {
+pub(super) fn conflict(current: Option<Value>) -> ApiError {
     refuse(
         StatusCode::CONFLICT,
         "version_conflict",
@@ -160,7 +161,7 @@ async fn check(state: &AppState, bearer: &Bearer) -> Result<(), ApiError> {
     }
 }
 
-async fn check_read(state: &AppState, bearer: &Bearer) -> Result<(), ApiError> {
+pub(super) async fn check_read(state: &AppState, bearer: &Bearer) -> Result<(), ApiError> {
     check(state, bearer).await?;
     state.profile_limits.returns.check(bearer.grant_id, OffsetDateTime::now_utc()).map_err(ApiError::rate_limited)
 }
@@ -244,7 +245,7 @@ pub async fn choose(State(state): State<AppState>, bearer: Bearer, body: Bytes) 
 
 /// The key returns are sealed with: made from the document key, so that
 /// neither opens what the other sealed.
-fn sealing_key(config: &Config) -> [u8; 32] {
+pub(super) fn sealing_key(config: &Config) -> [u8; 32] {
     let made = crypto::sha256(&[b"buwiz saved returns v1".as_slice(), &config.document_key].concat());
     made.as_slice().try_into().expect("a SHA-256 is 32 bytes")
 }
@@ -699,7 +700,7 @@ pub(super) async fn write(db: impl sqlx::PgExecutor<'_>, config: &Config, new: &
 
 /// The form's code and the period as the app may name them. Drafts and
 /// certificates too, so no form's own spelling is asked for.
-fn names_return(form: &str, period: &str) -> bool {
+pub(super) fn names_return(form: &str, period: &str) -> bool {
     let plain = |text: &str, most: usize, more: &[u8]| {
         !text.is_empty() && text.len() <= most && text.bytes().all(|b| b.is_ascii_alphanumeric() || more.contains(&b))
     };
@@ -838,7 +839,7 @@ pub async fn save(
 
 #[derive(Deserialize)]
 pub struct Read {
-    version: i32,
+    pub(super) version: i32,
 }
 
 /// `DELETE /api/returns/{id}?version=`: drops the content at once and leaves
@@ -908,6 +909,7 @@ pub async fn delete_all(State(state): State<AppState>, bearer: Bearer) -> Result
     .execute(&mut *tx)
     .await?
     .rows_affected();
+    firm_drafts::remove_all(&mut tx, bearer.account.id).await?;
     tx.commit().await?;
     tracing::info!(account = %bearer.account.id, deleted, "the returns kept online were deleted");
     Ok(no_store_json(json!({ "deleted": deleted })))

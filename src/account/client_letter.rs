@@ -33,7 +33,12 @@ pub const PAGE: &str = "/not-my-accountant";
 const TOKEN: &str = "bzl_";
 /// How long one round mails.
 const ROUND: Duration = Duration::from_secs(120);
-const TRIES: i32 = 8;
+/// A client's tries, each an hour later than the one before: nine days in all.
+const TRIES: i32 = 20;
+/// The failures of one firm's clients that leave the rest of them to the next round,
+/// and those in a row that end the round.
+const OF_ONE_FIRM: usize = 3;
+const FAILURES: usize = 9;
 
 /// The condition that the client of the firm's row `c` said the firm is not theirs,
 /// and staff have not lifted it. It holds for the firm and the TIN, so a client that
@@ -67,7 +72,7 @@ pub(super) async fn round(state: &AppState) -> anyhow::Result<()> {
         "WITH due AS (
              SELECT m.id FROM managed_tins m JOIN tin_claims c ON c.id = m.claim_id JOIN accounts a ON a.id = c.account_id
              WHERE m.ended_at IS NULL AND m.email_ciphertext IS NOT NULL AND m.letter_try_at <= now()
-               AND a.banned_at IS NULL AND {ROW} AND {} = 'ok'
+               AND a.id <> ALL($1) AND a.banned_at IS NULL AND {ROW} AND {} = 'ok'
              ORDER BY m.letter_tries, m.letter_try_at, m.id LIMIT 1 FOR UPDATE OF m SKIP LOCKED),
          taken AS (
              UPDATE managed_tins m SET letter_tries = m.letter_tries + 1,
@@ -80,12 +85,29 @@ pub(super) async fn round(state: &AppState) -> anyhow::Result<()> {
         clients::state_sql(switch)
     );
     let start = Instant::now();
-    while start.elapsed() < ROUND {
-        let client: Option<Client> = sqlx::query_as(&take).fetch_optional(&state.db).await?;
+    let mut failures = 0;
+    let mut failed: Vec<Uuid> = Vec::new();
+    while start.elapsed() < ROUND && failures < FAILURES {
+        let held: Vec<Uuid> = failed
+            .iter()
+            .copied()
+            .filter(|firm| failed.iter().filter(|other| *other == firm).count() >= OF_ONE_FIRM)
+            .collect();
+        let client: Option<Client> = sqlx::query_as(&take).bind(&held).fetch_optional(&state.db).await?;
         let Some(client) = client else { break };
         let done = match send(state, &client).await {
-            Ok(done) => done,
+            Ok(Sent::Done) => {
+                failures = 0;
+                true
+            }
+            Ok(Sent::Elsewhere) => false,
+            Ok(Sent::Unclear) => {
+                failures += 1;
+                true
+            }
             Err(error) => {
+                failures += 1;
+                failed.push(client.account_id);
                 tracing::error!(line = %client.id, error = ?error, "a firm's client could not be mailed");
                 client.letter_tries >= TRIES
             }
@@ -102,15 +124,25 @@ pub(super) async fn round(state: &AppState) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Mails one client, unless this address was told of the TIN before. False while
-/// another round is mailing the address.
-async fn send(state: &AppState, client: &Client) -> anyhow::Result<bool> {
+/// What became of one client's mail.
+enum Sent {
+    /// It went, now or before.
+    Done,
+    /// It may have gone, and is not sent again.
+    Unclear,
+    /// Another round is mailing the address.
+    Elsewhere,
+}
+
+/// Mails one client, unless this address was told of the TIN before.
+async fn send(state: &AppState, client: &Client) -> anyhow::Result<Sent> {
     let key = &state.config.document_key;
     let address = crypto::open(key, &email_context(client.id), &client.email_nonce, &client.email_ciphertext)?;
     let address = String::from_utf8(address)?;
     let told =
         hmac_sha256(key, format!("client-letter\n{address}\n{}{}", client.tin_root, client.branch_code).as_bytes());
-    // The same link at every try, should one mail have gone that seemed to fail.
+    // The same link at every try, should one mail have gone that seemed to fail. After a
+    // restart another firm leaves the letter to the first one, whose link may be out.
     let token = [b"client-letter-link\n".as_slice(), client.account_id.as_bytes().as_slice(), told.as_slice()].concat();
     let token = crypto::token_of(TOKEN, &hmac_sha256(key, &token));
     let letter: Option<Uuid> = sqlx::query_scalar(
@@ -119,7 +151,9 @@ async fn send(state: &AppState, client: &Client) -> anyhow::Result<bool> {
          ON CONFLICT (address_hash) DO UPDATE
              SET account_id = excluded.account_id, firm = excluded.firm, token_hash = excluded.token_hash,
                  taken_until = excluded.taken_until
-             WHERE l.sent_at IS NULL AND (l.taken_until IS NULL OR l.taken_until < now()) AND l.reported_at IS NULL
+             WHERE l.sent_at IS NULL AND l.reported_at IS NULL
+               AND (l.taken_until IS NULL OR (l.taken_until < now() AND l.account_id = excluded.account_id)
+                    OR l.taken_until < now() - interval '2 days')
          RETURNING l.id",
     )
     .bind(client.account_id)
@@ -131,13 +165,14 @@ async fn send(state: &AppState, client: &Client) -> anyhow::Result<bool> {
     .fetch_optional(&state.db)
     .await?;
     let Some(letter) = letter else {
-        return Ok(sqlx::query_scalar(
+        let told: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM client_letters
                             WHERE address_hash = $1 AND (sent_at IS NOT NULL OR reported_at IS NOT NULL))",
         )
         .bind(told.as_slice())
         .fetch_one(&state.db)
-        .await?);
+        .await?;
+        return Ok(if told { Sent::Done } else { Sent::Elsewhere });
     };
     let origin = &state.config.account_origin;
     let text = format!(
@@ -157,7 +192,7 @@ async fn send(state: &AppState, client: &Client) -> anyhow::Result<bool> {
         .bind(sent.is_ok())
         .execute(&state.db)
         .await?;
-    sent.map(|()| true)
+    sent.map(|clear| if clear { Sent::Done } else { Sent::Unclear })
 }
 
 /// Where a client's word about a firm stands.
@@ -168,6 +203,9 @@ pub enum Said {
     Held,
     /// Staff let the firm go on.
     Lifted,
+    /// The TIN is active on the firm's account, or shared with it by its owner: this
+    /// link holds nothing.
+    Shared,
 }
 
 #[derive(Clone, Debug, sqlx::FromRow)]
@@ -179,6 +217,7 @@ pub struct Letter {
     branch_code: String,
     reported: bool,
     lifted: bool,
+    shared: bool,
 }
 
 impl Letter {
@@ -188,6 +227,9 @@ impl Letter {
     }
 
     pub fn said(&self) -> Said {
+        if self.shared {
+            return Said::Shared;
+        }
         match (self.reported, self.lifted) {
             (false, _) => Said::Nothing,
             (true, false) => Said::Held,
@@ -204,8 +246,13 @@ pub async fn by_token(db: impl PgExecutor<'_>, token: &str) -> sqlx::Result<Opti
     }
     sqlx::query_as(
         "SELECT id, account_id, firm, tin_root, branch_code, reported_at IS NOT NULL AS reported,
-                lifted_at IS NOT NULL AS lifted
-         FROM client_letters WHERE token_hash = $1",
+                lifted_at IS NOT NULL AS lifted,
+                EXISTS (SELECT 1 FROM tin_claims c
+                        WHERE c.account_id = l.account_id AND c.tin_root = l.tin_root AND c.branch_code = l.branch_code
+                          AND (c.status = 'approved'
+                               OR EXISTS (SELECT 1 FROM claim_grants g WHERE g.grantee_claim_id = c.id
+                                            AND g.revoked_at IS NULL AND g.left_at IS NULL))) AS shared
+         FROM client_letters l WHERE token_hash = $1",
     )
     .bind(crypto::hash(token))
     .fetch_optional(db)
@@ -239,6 +286,9 @@ pub(super) async fn tell(State(state): State<AppState>, headers: HeaderMap, Form
 async fn report(db: &PgPool, token: &str) -> sqlx::Result<Option<Uuid>> {
     let mut tx = db.begin().await?;
     let Some(letter) = by_token(&mut *tx, token).await? else { return Ok(None) };
+    if letter.said() != Said::Nothing {
+        return Ok(None);
+    }
     // Waits for a send that the client's line allowed, as whatever ends the line.
     sqlx::query(
         "SELECT 1 FROM managed_tins m JOIN tin_claims c ON c.id = m.claim_id

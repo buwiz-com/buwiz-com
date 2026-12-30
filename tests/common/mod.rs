@@ -285,11 +285,13 @@ impl Site {
 
     /// A signed-in account: (id, cookie header value).
     pub async fn person(&self, email: &str) -> (Uuid, String) {
-        let id: Uuid = sqlx::query_scalar("INSERT INTO accounts (email) VALUES ($1) RETURNING id")
-            .bind(email)
-            .fetch_one(&self.db)
-            .await
-            .unwrap();
+        let id: Uuid = sqlx::query_scalar(
+            "INSERT INTO accounts (email, rules_version, rules_accepted_at) VALUES ($1, 1, now()) RETURNING id",
+        )
+        .bind(email)
+        .fetch_one(&self.db)
+        .await
+        .unwrap();
         let token = accounts::start_session(&self.db, id).await.unwrap();
         (id, format!("buwiz_session={token}"))
     }

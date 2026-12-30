@@ -1372,6 +1372,19 @@ pub mod claim_id {
 const FORMS_ARE_VIEWED: &str =
     "They can also see your returns of these forms that you keep online, drafts too, and what was filed.";
 
+/// Beside the buttons that allow something: pressing one is the yes that
+/// `rules::accept` keeps.
+#[component]
+async fn rules_line() -> Result<impl View> {
+    Ok(view! {
+        <p class="fine">
+            "When you allow something here, you agree to the "
+            <a href=(crate::account::rules::URL)>"rules for sharing"</a>
+            "."
+        </p>
+    })
+}
+
 /// A firm that files for a TIN of this account, and the owner's answers: all of
 /// it, chosen forms, no more, or that the firm is not theirs.
 #[component]

@@ -259,6 +259,11 @@ and its own returns for the TIN that it keeps online, stay there. Our record tha
 well; it names the accounts by an id, not by their email address, and for a share by form also the BIR forms and what
 each allowed.
 
+**Rules and blocking.** Where we turned this on, you accept our rules for sharing (https://forms.buwiz.com/rules) before
+you first share a TIN by form, ask for one or send a suggestion. We keep which version you accepted and when. You can
+block another account: that ends the shares, requests and invitations between the two of you, and the other account can
+ask you for nothing new. We do not tell it. We keep the block until you lift it or one of the two accounts is deleted.
+
 **What the app keeps on your device:** the saved sign-in (tokens, your email address and account id) and the device's
 key and id. On iPhone, iPad and Android they are in files in the app's own storage. On a computer they are in the
 operating system's credential store, or in files in the app's data folder where that store cannot be used; the saved
@@ -588,6 +593,7 @@ The page `https://forms.buwiz.com/delete-account` explains the steps and needs n
 - your devices, sign-ins and tokens (the app is signed out);
 - the TINs on the account with their documents and the personal details sent with them, and the synced profile details;
 - the sharing invitations you made, the requests to file you made or got, and the access you gave or were given;
+- the accounts you blocked, and your yes to the rules for sharing;
 - confirmation-copy settings and queued copies, the BIR's letters that came to those TINs' Buwiz addresses, and your
   marks for the letters you opened;
 - the records of the returns you sent, with their tickets and receipts, and the filing record of your TINs;

@@ -35,12 +35,11 @@ pub(crate) async fn check_offered(state: &AppState, account_id: Uuid) -> Result<
 
 /// The `403` of a call that gives something to another account, before the yes.
 pub(crate) async fn check(db: impl PgExecutor<'_>, account_id: Uuid) -> Result<(), ApiError> {
-    let accepted: bool =
-        sqlx::query_scalar("SELECT coalesce(rules_version >= $2, false) FROM accounts WHERE id = $1")
-            .bind(account_id)
-            .bind(VERSION)
-            .fetch_one(db)
-            .await?;
+    let accepted: bool = sqlx::query_scalar("SELECT coalesce(rules_version >= $2, false) FROM accounts WHERE id = $1")
+        .bind(account_id)
+        .bind(VERSION)
+        .fetch_one(db)
+        .await?;
     if accepted {
         return Ok(());
     }

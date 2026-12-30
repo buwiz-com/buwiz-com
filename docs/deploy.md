@@ -2683,6 +2683,19 @@ for everybody. The release before does not start again on a database at 62.
 the down file as for [migration 33](#migration-33-mail-boxes) (the version must then be 61)
 and put the previous binaries back.
 
+## Migration 63 (the yes to the rules, and blocks)
+
+The release in which people accept the rules for sharing and block accounts runs migration
+63 when it starts: two empty columns on `accounts`, and a new table. The release before does
+not start again on a database at 63.
+
+**Switching it on.** No switch of its own: it comes with the first of `SHARING_FORMS` and
+`HAND_OVER`. An app that has the rules and the block comes first.
+
+**Rolling back.** The down file refuses while somebody blocked an account. Else stop the
+service, run the down file as for [migration 33](#migration-33-mail-boxes) (the version must
+then be 62) and put the previous binaries back.
+
 ## The rules page
 
 `forms.buwiz.com/rules` (`src/account/pages/rules.rs`) says what is not allowed between

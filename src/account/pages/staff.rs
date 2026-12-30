@@ -2830,6 +2830,7 @@ fn account_audit_text(line: &AccountAuditRow) -> String {
         "created" => "created the login".to_owned(),
         "firm_opened" => "opened the firm for more clients".to_owned(),
         "firm_refused" => "kept the firm at its first clients".to_owned(),
+        "firm_frozen" if line.source == "app" => "is stopped from sending for clients by Buwiz".to_owned(),
         "firm_frozen" => "stopped the firm's sending for clients".to_owned(),
         "firm_lifted" => "let the firm send for its clients again".to_owned(),
         // The device's name and id, or the practice sign-in's, are the reason.

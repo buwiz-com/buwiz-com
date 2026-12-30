@@ -15,6 +15,7 @@ pub mod cor;
 pub mod covers;
 pub mod deletion;
 pub mod firm_name;
+pub mod firm_questions;
 pub mod firms;
 pub mod guard;
 pub mod handoff;

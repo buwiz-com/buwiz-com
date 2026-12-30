@@ -24,6 +24,7 @@ use crate::account::claims::{
     self, By, ClaimKind, DecideError, Decision, DocumentKind, NewClaim, Papers, Resend, SubmitError, Upload,
 };
 use crate::account::deletion::{self, DeleteError};
+use crate::account::firm_questions;
 use crate::account::firms;
 use crate::account::guard::{Capped, Refused};
 use crate::account::handoff;
@@ -231,6 +232,8 @@ pub fn router(state: AppState, pages: topcoat::router::Router) -> Router {
         .route("/api/tax-profiles/{id}/access-request", post(sharing::ask).delete(sharing::take_back))
         .route("/api/access-requests", get(sharing::list_requests))
         .route("/api/access-requests/{request_id}/answer", post(sharing::answer))
+        .route("/api/tax-profiles/{id}/firm-questions", get(firm_questions::list))
+        .route("/api/tax-profiles/{id}/firm-questions/{question_id}/answer", post(firm_questions::answer_app))
         .route("/api/tax-profiles/{id}/grants", get(sharing::list_grants))
         .route("/api/tax-profiles/{id}/grants/{grant_id}", put(sharing::change_grant).delete(sharing::revoke_grant))
         .route("/api/tax-profiles/{id}/grants/{grant_id}/mail", put(sharing::change_mail))

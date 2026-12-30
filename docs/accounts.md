@@ -147,6 +147,11 @@ kept in the account's history, they
   while its own TINs go on;
 - lift that.
 
+An owner who says in the app that a firm is not theirs stops it at once
+(docs/relay-protocol.md, "The owner's question"): the history has a line of Buwiz's
+own, without whose TIN it was, and staff get a mail, since its other clients
+wait too.
+
 ### Bans and test accounts
 
 A **ban** (Admin, with a reason) ends the account's website sessions and

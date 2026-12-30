@@ -313,7 +313,7 @@ async fn a_share_suggests_a_certificate(db: PgPool) {
     assert_eq!(code(&ben.upload(&site, "owner-cor", 2035, &[PDF]).await), (409, "too_many_suggestions"));
 
     // Not without the tax profile, and not on a share from before.
-    for change in ["access = 'forms', profile = false", "access = 'legacy', profile = false"] {
+    for change in ["access = 'forms', profile = false", "access = 'legacy', profile = true"] {
         sqlx::query(&format!("UPDATE claim_grants SET {change}")).execute(&db).await.unwrap();
         assert_eq!(code(&ben.call(&site, "GET", "owner-cor", Value::Null).await), (403, "profile_not_shared"));
         assert_eq!(ben.upload(&site, "owner-cor", 2028, &[PDF]).await.0, 403);

@@ -673,52 +673,177 @@ pub async fn put_details(
         }
     }
     keep_person_fields(&mut fields, &stored.fields, &input);
-    let plaintext = serde_json::to_vec(&fields).expect("serializing a JSON object cannot fail");
-    let (nonce, ciphertext) = crypto::seal(
-        &state.config.document_key,
-        &context(bearer.account.id, &row.tin_root, &row.branch_code),
-        &plaintext,
-    )?;
-    // Defend the version check in the statement itself, not only in the
-    // transaction's locks: a first writer inserts only when the tuple is
-    // still empty, and a later writer updates only the version it read.
-    let written: Option<(i32, OffsetDateTime)> = if stored.version == 0 {
-        sqlx::query_as(
-            "INSERT INTO claim_details (account_id, tin_root, branch_code, version, nonce, ciphertext, written_by)
-             VALUES ($1, $2, $3, 1, $4, $5, $6) ON CONFLICT DO NOTHING RETURNING version, updated_at",
-        )
-        .bind(bearer.account.id)
-        .bind(&row.tin_root)
-        .bind(&row.branch_code)
-        .bind(&nonce)
-        .bind(&ciphertext)
-        .bind(bearer.grant_id)
-        .fetch_optional(&mut *tx)
-        .await?
-    } else {
-        sqlx::query_as(
-            "UPDATE claim_details SET version = version + 1, nonce = $4, ciphertext = $5, written_by = $6, updated_at = now()
-             WHERE account_id = $1 AND tin_root = $2 AND branch_code = $3 AND version = $7 RETURNING version, updated_at",
-        )
-        .bind(bearer.account.id)
-        .bind(&row.tin_root)
-        .bind(&row.branch_code)
-        .bind(&nonce)
-        .bind(&ciphertext)
-        .bind(bearer.grant_id)
-        .bind(i32::try_from(expected).expect("the version was checked to fit the integer column"))
-        .fetch_optional(&mut *tx)
-        .await?
-    };
-    let Some((version, updated_at)) = written else {
+    let owner = (bearer.account.id, row.tin_root.as_str(), row.branch_code.as_str());
+    let Some(details) =
+        write(&mut tx, &state.config.document_key, owner, stored.version, fields, bearer.grant_id).await?
+    else {
         let current =
             stored_details(&mut tx, &state.config.document_key, bearer.account.id, &row.tin_root, &row.branch_code)
                 .await?;
         return Err(version_conflict(&row.registered_name, old_trade, &current));
     };
     tx.commit().await?;
-    let details = Details { version: i64::from(version), updated_at: Some(updated_at), fields };
     Ok(answer(&registered_name, trade_name, &details))
+}
+
+/// Seals and stores the next version after `version`, by the sign-in
+/// `written_by`. None where another version is there: the statement itself
+/// defends the check, not only the transaction's locks. A first writer inserts
+/// only when the tuple is still empty, and a later writer updates only the
+/// version it read.
+async fn write(
+    tx: &mut PgConnection,
+    key: &[u8; 32],
+    (account_id, tin_root, branch_code): (Uuid, &str, &str),
+    version: i64,
+    fields: Map<String, Value>,
+    written_by: Uuid,
+) -> Result<Option<Details>, ApiError> {
+    let plaintext = serde_json::to_vec(&fields).expect("serializing a JSON object cannot fail");
+    let (nonce, ciphertext) = crypto::seal(key, &context(account_id, tin_root, branch_code), &plaintext)?;
+    let statement = if version == 0 {
+        "INSERT INTO claim_details (account_id, tin_root, branch_code, version, nonce, ciphertext, written_by)
+         VALUES ($1, $2, $3, $7 + 1, $4, $5, $6) ON CONFLICT DO NOTHING RETURNING version, updated_at"
+    } else {
+        "UPDATE claim_details SET version = version + 1, nonce = $4, ciphertext = $5, written_by = $6, updated_at = now()
+         WHERE account_id = $1 AND tin_root = $2 AND branch_code = $3 AND version = $7 RETURNING version, updated_at"
+    };
+    let written: Option<(i32, OffsetDateTime)> = sqlx::query_as(statement)
+        .bind(account_id)
+        .bind(tin_root)
+        .bind(branch_code)
+        .bind(&nonce)
+        .bind(&ciphertext)
+        .bind(written_by)
+        .bind(i32::try_from(version).expect("a stored version fits the integer column"))
+        .fetch_optional(tx)
+        .await?;
+    Ok(written.map(|(version, updated_at)| Details {
+        version: i64::from(version),
+        updated_at: Some(updated_at),
+        fields,
+    }))
+}
+
+/// The details of one owner's TIN, as another account's suggestions are made
+/// against them and written into them.
+pub(crate) struct OwnerDetails {
+    account_id: Uuid,
+    tin_root: String,
+    branch_code: String,
+    registered_name: String,
+    trade_name: String,
+    details: Details,
+}
+
+impl OwnerDetails {
+    /// The details of the live row `claim_id`.
+    pub(crate) async fn read(tx: &mut PgConnection, key: &[u8; 32], claim_id: Uuid) -> Result<Self, ApiError> {
+        let row: Option<(Uuid, String, String, String, Option<String>)> = sqlx::query_as(&format!(
+            "SELECT account_id, tin_root, branch_code, registered_name, trade_name FROM tin_claims WHERE id = $1 AND {}",
+            gate::LIVE_SQL
+        ))
+        .bind(claim_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let (account_id, tin_root, branch_code, registered_name, trade_name) = row.ok_or_else(ApiError::not_found)?;
+        let details = read_details(tx, key, account_id, &tin_root, &branch_code).await?;
+        let trade_name = trade_name.unwrap_or_default();
+        Ok(Self { account_id, tin_root, branch_code, registered_name, trade_name, details })
+    }
+
+    /// [`OwnerDetails::read`], held for a change until the transaction ends,
+    /// in the order of [`put_details`].
+    pub(crate) async fn hold(tx: &mut PgConnection, key: &[u8; 32], claim_id: Uuid) -> Result<Self, ApiError> {
+        sqlx::query("SELECT 1 FROM tin_claims WHERE id = $1 FOR UPDATE").bind(claim_id).execute(&mut *tx).await?;
+        let mut held = Self::read(&mut *tx, key, claim_id).await?;
+        let lock_key = format!("{}:{}:{}", held.account_id, held.tin_root, held.branch_code);
+        sqlx::query("SELECT pg_advisory_xact_lock(0, hashtext($1))").bind(&lock_key).execute(&mut *tx).await?;
+        held.details = stored_details(tx, key, held.account_id, &held.tin_root, &held.branch_code).await?;
+        Ok(held)
+    }
+
+    /// What the profile is kept under.
+    pub(crate) fn key(&self) -> (Uuid, &str, &str) {
+        (self.account_id, &self.tin_root, &self.branch_code)
+    }
+
+    pub(crate) fn version(&self) -> i64 {
+        self.details.version
+    }
+
+    /// The value of a detail, null without one.
+    pub(crate) fn value(&self, field: &str) -> Value {
+        self.details.fields.get(field).cloned().unwrap_or(Value::Null)
+    }
+
+    pub(crate) fn json(&self) -> Value {
+        answer_json(&self.registered_name, &self.trade_name, &self.details)
+    }
+
+    /// These details with `items` in place, by the rules of the owner's own
+    /// write. What an item rules out goes: a middle name ends "no middle name"
+    /// and the other way round, and a taxpayer that is not an individual has no
+    /// birth date and no name in parts.
+    pub(crate) fn with(&self, items: &[(&str, &Value)]) -> Result<Map<String, Value>, ApiError> {
+        let mut fields = self.details.fields.clone();
+        let set = |field: &str| {
+            items.iter().any(|(named, value)| *named == field && !value.is_null() && **value != "" && **value != false)
+        };
+        let named = |field: &str| items.iter().any(|(named, _)| *named == field);
+        for (field, value) in items {
+            fields.insert((*field).to_owned(), (*value).clone());
+        }
+        if set("middle_name") && !named("no_middle_name") {
+            fields.remove("no_middle_name");
+        }
+        if set("no_middle_name") && !named("middle_name") {
+            fields.remove("middle_name");
+        }
+        if named("taxpayer_type") && !is_individual(&fields) {
+            for field in PERSON_FIELDS.into_iter().chain(["birth_date"]).filter(|field| !named(field)) {
+                fields.remove(field);
+            }
+        }
+        let validated = validate_details(&fields)?;
+        let mut fields = validated.fields;
+        if self.branch_code != HEAD_OFFICE {
+            fields.extend(validated.blanks.into_iter().map(|key| (key, Value::String(String::new()))));
+        }
+        Ok(fields)
+    }
+
+    /// Stores `fields` as the next version, by the sign-in `written_by`.
+    pub(crate) async fn write(
+        &mut self,
+        tx: &mut PgConnection,
+        key: &[u8; 32],
+        fields: Map<String, Value>,
+        written_by: Uuid,
+    ) -> Result<(), ApiError> {
+        let written = write(tx, key, self.key(), self.details.version, fields, written_by).await?;
+        self.details =
+            written.ok_or_else(|| version_conflict(&self.registered_name, &self.trade_name, &self.details))?;
+        Ok(())
+    }
+}
+
+/// Whether another account of a share may suggest a value for this detail:
+/// not the names, which are locked on a verified TIN, and not what stays the
+/// owner's alone.
+pub(crate) fn check_suggested(field: &str) -> Result<(), ApiError> {
+    if ["registered_name", "trade_name"].contains(&field) {
+        return Err(with_fields(
+            StatusCode::BAD_REQUEST,
+            "name_locked",
+            "The registered and trade names of a verified TIN are locked.",
+            [("field", json!(field))],
+        ));
+    }
+    if !FIELDS.contains(&field) || OWNERS_ALONE.contains(&field) {
+        return Err(unknown_field(field));
+    }
+    Ok(())
 }
 
 /// One profile of the `include=all` list, with the row facts details need

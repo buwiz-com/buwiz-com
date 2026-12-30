@@ -2394,6 +2394,19 @@ at 46.
 [migration 33](#migration-33-mail-boxes) (the version must then be 45) and
 put the previous binaries back. The names people gave are lost with the column.
 
+## Migration 47 (suggestions for a tax profile)
+
+The release where an account of a share suggests changes of the owner's tax
+profile runs migration 47 when it starts: the table `profile_suggestions`,
+empty. The release before keeps working beside it, and does not start again on a
+database at 47. Before `SHARING_FORMS` is on for anybody, the privacy policy
+must name what is suggested, by whom, and how long it is kept.
+
+**Rolling back.** Stop the service, run the down file as for
+[migration 33](#migration-33-mail-boxes) (the version must then be 46) and
+put the previous binaries back. Suggestions that wait for an answer are lost;
+what an owner approved stays in the owner's profile.
+
 ## Cloudflare rules for sign-in
 
 Set in the Cloudflare dashboard on the buwiz.com zone, not by this

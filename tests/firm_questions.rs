@@ -310,3 +310,55 @@ async fn without_sharing_by_form_the_owner_only_ends_it(db: PgPool) {
     }
     assert_eq!(world.answer(question, json!({ "answer": "end" })).await.0, 200);
 }
+
+/// The same answers on My TINs, for an owner without the app.
+#[sqlx::test(migrations = "./migrations")]
+async fn an_owner_answers_on_my_tins(db: PgPool) {
+    let world = World::new(db).await;
+    let cookie = world.site.person_session(world.ana).await;
+    let page = async || text(world.site.get("/tins", &cookie).await).await;
+    let ben = world.firm("ben@example.test", FIRM_ROOT).await;
+    let eva = world.firm("eva@example.test", "000444203").await;
+    let dan = world.firm("dan@example.test", "000444204").await;
+    assert!(!page().await.contains("A firm files for you"), "nothing before the TIN is active");
+    world.approve().await;
+    let shown = page().await;
+    assert!(shown.contains("A firm files for you") && shown.contains("Filed: 1601C (2), 2550Q (1)"), "{shown}");
+    assert!(shown.contains("ben@example.test") && shown.contains("name=\"form_1601C\""), "{shown}");
+
+    let answer = async |firm: &Firm, form: &str| {
+        let line: Uuid = sqlx::query_scalar("SELECT id FROM managed_tins WHERE claim_id = $1")
+            .bind(firm.client)
+            .fetch_one(&world.db)
+            .await
+            .unwrap();
+        let path = format!("/tins/claims/{}/firms/{line}/answer", world.row);
+        location(&world.site.post(&path, &cookie, form).await)
+    };
+    assert_eq!(answer(&ben, "answer=forms&form_1601C=&form_2550Q=").await, "/tins?notice=firm_nothing");
+    assert_eq!(answer(&ben, "answer=maybe").await, "/tins?notice=firm_nothing");
+    assert_eq!(answer(&ben, "answer=forms&form_1601C=file&form_2550Q=&profile=on").await, "/tins?notice=firm_answered");
+    let access = &world.listed(&ben.token, ben.client).await["shared"]["access"];
+    assert_eq!((&access["kind"], &access["profile"]), (&json!("forms"), &json!(true)), "{access}");
+    assert_eq!(access["forms"], json!([{ "form": "1601C", "level": "file" }]));
+    assert_eq!(answer(&ben, "answer=end").await, "/tins?notice=share_gone", "answered before");
+
+    assert_eq!(answer(&eva, "answer=manage").await, "/tins?notice=firm_answered");
+    assert_eq!(world.listed(&eva.token, eva.client).await["shared"]["access"]["kind"], "managed");
+    assert_eq!(answer(&dan, "answer=not_hired").await, "/tins?notice=firm_not_hired");
+    let frozen = "SELECT count(*) FROM managing_firms WHERE frozen_at IS NOT NULL AND account_id = $1";
+    let frozen: i64 = sqlx::query_scalar(frozen).bind(dan.account).fetch_one(&world.db).await.unwrap();
+    assert_eq!(frozen, 1);
+    assert!(!page().await.contains("A firm files for you"));
+}
+
+/// A firm reads its clients as such on My TINs, not as TINs to verify.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_firm_sees_its_client_on_my_tins(db: PgPool) {
+    let world = World::new(db).await;
+    let firm = world.firm("ben@example.test", FIRM_ROOT).await;
+    let cookie = world.site.person_session(firm.account).await;
+    let shown = text(world.site.get("/tins", &cookie).await).await;
+    assert!(shown.contains("Your client") && shown.contains("You file for this client from the Buwiz app."), "{shown}");
+    assert!(!shown.contains("Verify to send"), "{shown}");
+}

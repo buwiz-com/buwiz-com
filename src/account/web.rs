@@ -26,6 +26,7 @@ use crate::account::claims::{
 use crate::account::client_letter;
 use crate::account::deletion::{self, DeleteError};
 use crate::account::firm_questions;
+use crate::account::firm_questions::{self, Answer, Answered};
 use crate::account::firms;
 use crate::account::guard::{Capped, Refused};
 use crate::account::handoff;
@@ -421,6 +422,7 @@ pub fn router(state: AppState, pages: topcoat::router::Router) -> Router {
         // Sharing a TIN, the owner side on My TINs: answer an ask to file,
         // change a role, revoke an access (docs/relay-protocol.md section 10).
         .route("/tins/claims/{claim_id}/requests/{request_id}/answer", post(answer_request_web))
+        .route("/tins/claims/{claim_id}/firms/{question}/answer", post(answer_firm_web))
         .route("/tins/claims/{claim_id}/suggestions/{suggestion_id}/answer", post(answer_suggestion_web))
         .route("/tins/changes/read", post(read_changes_web))
         .route("/tins/claims/{claim_id}/grants/{grant_id}/revoke", post(revoke_grant_web))
@@ -2159,6 +2161,41 @@ async fn answer_request_web(
         Ok(sharing::WebAnswer::TooMany) => Notice::ShareTooMany,
         Ok(sharing::WebAnswer::InApp) => Notice::ShareInApp,
         Err(error) => return internal(error),
+    };
+    see_other(link("/tins", Some(notice), &[]))
+}
+
+/// My TINs, a firm that files for the owner: what it may do, as the app's answer
+/// says it ([`firm_questions`]).
+async fn answer_firm_web(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((claim_id, question)): Path<(Uuid, Uuid)>,
+    Form(fields): Form<Vec<(String, String)>>,
+) -> Response {
+    if let Err(refused) = same_origin(&state, &headers) {
+        return refused;
+    }
+    let account = match require_session(&state, &headers, "/tins").await {
+        Ok(account) => account,
+        Err(redirect) => return redirect,
+    };
+    if let Err(refused) = sharing::practice_check(&state.db, account.id).await {
+        return refused.into_response();
+    }
+    let answer = match firm_questions::read_web(fields) {
+        Ok(answer) => answer,
+        Err(ApiError::Internal(error)) => return internal(error),
+        Err(_) => return see_other(link("/tins", Some(Notice::FirmNothing), &[])),
+    };
+    let notice = match firm_questions::answer(&state, &account, claim_id, question, &answer).await {
+        Ok(Answered::Done(_)) if answer == Answer::NotHired => Notice::FirmNotHired,
+        Ok(Answered::Done(_)) => Notice::FirmAnswered,
+        Ok(Answered::Before(_) | Answered::Gone) => Notice::ShareGone,
+        Ok(Answered::TooMany) => Notice::ShareTooMany,
+        Err(ApiError::Internal(error)) => return internal(error),
+        // The page was drawn before the forms or the switch changed.
+        Err(_) => Notice::ShareGone,
     };
     see_other(link("/tins", Some(notice), &[]))
 }

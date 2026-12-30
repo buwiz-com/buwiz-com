@@ -197,7 +197,7 @@ async fn mail(state: &AppState) -> sqlx::Result<()> {
         .fetch_optional(&state.db)
         .await?;
         let Some(mail) = mail else { break };
-        let (subject, text) = words(&mail);
+        let (subject, text) = words(&mail, &state.config.account_origin);
         match state.mailer.send_notice_once(&mail.to, subject, &text).await {
             Ok(()) => failures = 0,
             Err(error) => {
@@ -214,7 +214,7 @@ async fn mail(state: &AppState) -> sqlx::Result<()> {
 }
 
 /// The subject and text of a note, without a whole TIN.
-fn words(mail: &Mail) -> (&'static str, String) {
+fn words(mail: &Mail, origin: &str) -> (&'static str, String) {
     let tin = match (&mail.tin_root, &mail.branch_code) {
         (Some(root), Some(branch)) => Tin::parse_any(root, branch).map(|tin| tin.masked()).unwrap_or_default(),
         _ => String::new(),
@@ -290,15 +290,15 @@ fn words(mail: &Mail) -> (&'static str, String) {
             "A firm has your TIN as its client: please decide",
             format!(
                 "{firm} added your TIN {tin} as its client in Buwiz, to file BIR returns for it.\n\nPlease decide before \
-                 {until}, in the Buwiz app: what the firm may do for you, or that it does nothing more, or that you never \
-                 hired it. The app also shows what it filed. You can file yourself in the meantime."
+                 {until}, in the Buwiz app or at {origin}/tins: what the firm may do for you, or that it does nothing \
+                 more, or that you never hired it. You also see there what it filed. You can file yourself in the meantime."
             ),
         ),
         _ => (
             "Your answer about a firm is due",
             format!(
                 "{firm} has your TIN {tin} as its client in Buwiz, and you have not decided about it yet.\n\nAfter {until} it \
-                 can send nothing for you until you answer in the Buwiz app. If you count on it for a return soon, answer \
+                 can send nothing for you until you answer, in the Buwiz app or at {origin}/tins. If you count on it for a return soon, answer \
                  before then."
             ),
         ),

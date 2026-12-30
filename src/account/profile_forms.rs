@@ -58,6 +58,10 @@ impl Listed {
         Self(forms.filter_map(|form| form.as_str().map(str::to_owned)).collect())
     }
 
+    pub fn forms(&self) -> impl Iterator<Item = &str> {
+        self.0.iter().map(String::as_str)
+    }
+
     pub fn has(&self, form: &str) -> bool {
         self.0.contains(form)
     }

@@ -2178,7 +2178,8 @@ from the filing record.
 together, and what the firm asked this owner for is answered with it. `403
 sharing_forms_off` for `manage` and `forms` where `SHARING_FORMS` is not on for the
 owner, whose row then has no `sharing`: the app offers the other two. `409 already_answered` with `answer`, what was said before; `409
-too_many_shares`; `404` for a question that is not there.
+too_many_shares`; `404` for a question that is not there. My TINs asks and answers the
+same for an owner without the app.
 
 **Adding clients.** All of these are for the BIR app (scope `app`), and the
 first two together take 60 calls in 10 minutes.

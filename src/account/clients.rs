@@ -173,6 +173,15 @@ impl Line {
         }
     }
 
+    /// What My TINs says of a live line.
+    pub fn message(&self) -> &'static str {
+        match self.state.as_str() {
+            "ok" => "You file for this client from the Buwiz app.",
+            "owner_asked" => "You file for this client from the Buwiz app. Its owner decides about your firm now.",
+            state => Hold::parse(state).unwrap_or(Hold::Off).message(),
+        }
+    }
+
     pub fn is_live(&self) -> bool {
         self.ended_as.is_none()
     }

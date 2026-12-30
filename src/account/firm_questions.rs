@@ -6,7 +6,7 @@
 //! beside the active row of the same TIN, read when it is asked for. So an approval
 //! never waits for it, and one that staff take back leaves the line as it was.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use axum::Json;
 use axum::body::Bytes;
@@ -25,7 +25,7 @@ use crate::account::client_notes;
 use crate::account::clients::{self, ANSWER_DUE, Ended, OWNER, ROW};
 use crate::account::firms;
 use crate::account::oauth::Bearer;
-use crate::account::profile_forms;
+use crate::account::profile_forms::{self, Listed};
 use crate::account::sharing::{self, Audit};
 use crate::base::config::ManagedTins;
 use crate::base::error::ApiError;
@@ -73,6 +73,17 @@ pub struct Question {
 pub struct Filed {
     pub form: String,
     pub count: i64,
+}
+
+impl Question {
+    /// The forms to choose among: what the firm filed, marked, and the others of
+    /// the owner's tax profile.
+    pub fn choice(&self, listed: Option<&Listed>) -> Vec<(String, bool)> {
+        let mut forms: BTreeMap<String, bool> =
+            listed.into_iter().flat_map(Listed::forms).map(|form| (form.to_owned(), false)).collect();
+        forms.extend(self.filed.iter().map(|filed| (filed.form.clone(), true)));
+        forms.into_iter().collect()
+    }
 }
 
 /// The questions on the owner's active row, the oldest first.
@@ -307,6 +318,25 @@ impl AnswerBody {
             _ => return Err(ApiError::bad_request("bad_request", "answer is manage, forms, end or not_hired.")),
         })
     }
+}
+
+/// What the owner chose on My TINs, read as an app's answer: `answer`, and for
+/// `forms` a level by `form_` and the form, empty for nothing, and `profile`.
+pub fn read_web(fields: Vec<(String, String)>) -> Result<Answer, ApiError> {
+    let mut said = String::new();
+    let mut forms = Vec::new();
+    let mut profile = false;
+    for (name, value) in fields {
+        match name.strip_prefix("form_") {
+            Some(form) if !value.is_empty() => forms.push(json!({ "form": form, "level": value })),
+            Some(_) => {}
+            None if name == "answer" => said = value,
+            None => profile |= name == "profile",
+        }
+    }
+    let body = json!({ "answer": said, "forms": forms, "profile": profile });
+    let body: AnswerBody = serde_json::from_value(body).map_err(|error| ApiError::Internal(error.into()))?;
+    body.read()
 }
 
 /// `POST /api/tax-profiles/{id}/firm-questions/{question}/answer`: `200` with the

@@ -813,6 +813,68 @@ impl OwnerDetails {
         Ok(fields)
     }
 
+    /// These details as another account with a managed share replaces them, by
+    /// the rules of [`put_details`]: the names of a verified TIN stay, and
+    /// what is the owner's alone cannot be named.
+    fn replaced(&self, input: &Map<String, Value>) -> Result<Map<String, Value>, ApiError> {
+        if let Some(field) = OWNERS_ALONE.iter().find(|field| input.contains_key(**field)) {
+            return Err(unknown_field(field));
+        }
+        let validated = validate_details(input)?;
+        let registered_name = validated.registered_name.as_deref().unwrap_or(&self.registered_name);
+        let trade_name = match &validated.trade_name {
+            None => self.trade_name.as_str(),
+            Some(name) => name.as_deref().unwrap_or(""),
+        };
+        let (registered, trade) =
+            check_names(registered_name, trade_name).map_err(|notice| bad_name(notice, registered_name))?;
+        if registered != self.registered_name || trade.as_deref().unwrap_or("") != self.trade_name {
+            return Err(ApiError::conflict(
+                "name_locked",
+                "The registered and trade names of a verified TIN are locked.",
+            ));
+        }
+        let mut fields = validated.fields;
+        if self.branch_code != HEAD_OFFICE {
+            fields.extend(validated.blanks.into_iter().map(|key| (key, Value::String(String::new()))));
+        }
+        keep_person_fields(&mut fields, &self.details.fields, input);
+        Ok(fields)
+    }
+
+    /// The body of a write by another account with a managed share, checked
+    /// against these details: the details after it.
+    pub(crate) fn put(&self, body: &[u8]) -> Result<Map<String, Value>, ApiError> {
+        let (expected, input) = parse_put_body(body)?;
+        let fields = self.replaced(&input)?;
+        if expected != self.details.version {
+            return Err(with_fields(
+                StatusCode::CONFLICT,
+                "version_conflict",
+                VERSION_CONFLICT,
+                [("current", self.shared_json())],
+            ));
+        }
+        Ok(fields)
+    }
+
+    /// The details that differ in `fields`: which, before and after.
+    pub(crate) fn changes(&self, fields: &Map<String, Value>) -> Vec<(&'static str, Value, Value)> {
+        let after = |field: &str| fields.get(field).cloned().unwrap_or(Value::Null);
+        FIELDS
+            .into_iter()
+            .map(|field| (field, self.value(field), after(field)))
+            .filter(|(_, was, now)| was != now)
+            .collect()
+    }
+
+    /// As the accounts read them that the TIN is shared with.
+    pub(crate) fn shared_json(&self) -> Value {
+        let mut details = self.details.clone();
+        details.fields.retain(|key, _| !OWNERS_ALONE.contains(&key.as_str()));
+        answer_json(&self.registered_name, &self.trade_name, &details)
+    }
+
     /// The other details that go when `field` gets this value, by the rules of
     /// [`OwnerDetails::with`]; the owner's alone are named only to the owner.
     pub(crate) fn cleared_by(&self, field: &str, value: &Value, owner_reads: bool) -> Vec<&'static str> {

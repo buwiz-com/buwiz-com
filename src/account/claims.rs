@@ -43,12 +43,14 @@ use uuid::Uuid;
 
 use crate::account::access::{self, Access};
 use crate::account::accounts::Account;
+use crate::account::managed;
 use crate::account::notice::Notice;
 use crate::account::oauth::Bearer;
 use crate::account::person::{self, Person, Typed};
 use crate::account::profile_details;
 use crate::account::roles::{self, Power, Role};
 use crate::account::sharing;
+use crate::account::suggestions;
 use crate::account::tin::Tin;
 use crate::base::config::Config;
 use crate::base::crypto;
@@ -2972,6 +2974,8 @@ struct Sharing {
     standing: Option<gate::Standing>,
     /// Whether the account is offered sharing by form.
     by_form: bool,
+    /// On an owner's row: suggestions that wait and changes not read yet.
+    waiting: (i64, i64),
 }
 
 impl Sharing {
@@ -2983,6 +2987,10 @@ impl Sharing {
         let tin = Tin::parse_any(&row.tin_root, &row.branch_code);
         if self.by_form && tin.is_ok_and(|tin| !tin.is_test()) {
             profile["sharing"] = json!(2);
+            if row.status == "approved" {
+                profile["open_suggestions"] = json!(self.waiting.0);
+                profile["unread_changes"] = json!(self.waiting.1);
+            }
         }
     }
 }
@@ -3060,6 +3068,13 @@ async fn sharing_of(
         .map(|grant| grant.owner_claim_id)
         .collect();
     let takers = firm_drafts::takers(db, &state.config, &prepared, Uuid::nil(), returns::MAX_BYTES).await?;
+    let (open, unread) = if by_form {
+        (suggestions::open_on(db, account_id, ids).await?, managed::unread(db, account_id, ids).await?)
+    } else {
+        Default::default()
+    };
+    let of =
+        |counts: &[(Uuid, i64)], id: Uuid| counts.iter().find(|(row, _)| *row == id).map_or(0, |(_, count)| *count);
     for id in ids {
         let mut sharing = Sharing {
             owned_elsewhere: owned.contains(id),
@@ -3067,6 +3082,7 @@ async fn sharing_of(
             shared: Value::Null,
             standing: None,
             by_form,
+            waiting: (of(&open, *id), of(&unread, *id)),
         };
         if let Some((_, state, asked_at, answered_at, asked, allowed)) =
             requests.iter().find(|request| request.0 == *id)

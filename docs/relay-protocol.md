@@ -1940,6 +1940,29 @@ POST /api/tax-profiles/{id}/suggestions
 - `403 profile_not_shared` where the share does not show the profile. When the
   share ends, or no longer shows it, its suggestions are `404` for both.
 
+### Writing on a managed share
+
+On a `managed` share the other account writes the tax profile without asking,
+where `SHARING_FORMS` is on, and the owner is told of every change.
+
+- `PUT /api/tax-profiles/{id}/owner-details` and `…/owner-forms` on the caller's
+  own row, with the bodies, rules and answers of the owner's own writes
+  ([section 9](#9-tax-profile-details)); the details without `gender`, which is
+  `400 unknown_field` here and stays as it is. The names stay: `409 name_locked`.
+  A write that changes nothing makes no new version. `403 not_managed` on any
+  other share, `404` without one.
+- `GET /api/tax-profiles/{id}/changes` on the owner's row: `{"changes":[{"id",
+  "by":{"grant_id","email","name"},"at","was","now","read"}],"more"}`, the newest
+  first, each with `field`, or with `form` and `year` and true or false in `was`
+  and `now`. At most 200; `?before=` the last `id` for the older ones. `grant_id`
+  and `email` are null once that account is gone.
+- `POST …/changes/read` `{"until": id}`: that change and all before it are read;
+  `204`. One goes 90 days after it was read, and after a year in any case.
+- The owner's row in the list of TINs has `"open_suggestions"` and
+  `"unread_changes"`, how many wait.
+- Ending or lowering the share stops the writing at once and undoes nothing. To
+  put a value back, the owner writes `was` again.
+
 ### Sending through a grant
 
 The gate (`own`, `of_claim`, every user of the sendable rule) is

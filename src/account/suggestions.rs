@@ -545,6 +545,19 @@ pub async fn answer(
     Ok(no_store(StatusCode::OK, answer))
 }
 
+/// How many open ones wait for the owner on each of these rows of the account.
+pub async fn open_on(db: &PgPool, account_id: Uuid, rows: &[Uuid]) -> sqlx::Result<Vec<(Uuid, i64)>> {
+    sqlx::query_as(&format!(
+        "SELECT oc.id, count(*) FROM {SHARES} JOIN profile_suggestions s ON s.grant_id = g.id
+         WHERE oc.id = ANY($1) AND oc.account_id = $2 AND s.state = 'open' AND {} GROUP BY oc.id",
+        suggests_sql()
+    ))
+    .bind(rows)
+    .bind(account_id)
+    .fetch_all(db)
+    .await
+}
+
 /// The hourly upkeep: answered ones go after 90 days, and all of a share once
 /// it ended.
 pub async fn upkeep(db: &PgPool) -> sqlx::Result<()> {

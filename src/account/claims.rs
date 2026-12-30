@@ -48,6 +48,7 @@ use crate::account::oauth::Bearer;
 use crate::account::person::{self, Person, Typed};
 use crate::account::profile_details;
 use crate::account::roles::{self, Power, Role};
+use crate::account::sharing;
 use crate::account::tin::Tin;
 use crate::base::config::Config;
 use crate::base::crypto;
@@ -2941,9 +2942,7 @@ async fn all_profiles(
             };
             confirmation_email(&mut json, effective, &row, full, mail_visible, copy);
             if let Some(sharing) = sharing.get(&row.id) {
-                json["owned_elsewhere"] = json!(sharing.owned_elsewhere);
-                json["access_request"] = sharing.access_request.clone();
-                json["shared"] = sharing.shared.clone();
+                sharing.add_to(&mut json, &row);
             }
             Ok(profile_details::ProfileListEntry {
                 json,
@@ -2969,6 +2968,21 @@ struct Sharing {
     shared: Value,
     /// The live file grant's standing override, when one applies.
     standing: Option<gate::Standing>,
+    /// Whether the account is offered sharing by form.
+    by_form: bool,
+}
+
+impl Sharing {
+    /// The sharing fields, on the row's JSON.
+    fn add_to(&self, profile: &mut Value, row: &ListedClaim) {
+        profile["owned_elsewhere"] = json!(self.owned_elsewhere);
+        profile["access_request"] = self.access_request.clone();
+        profile["shared"] = self.shared.clone();
+        let tin = Tin::parse_any(&row.tin_root, &row.branch_code);
+        if self.by_form && tin.is_ok_and(|tin| !tin.is_test()) {
+            profile["sharing"] = json!(2);
+        }
+    }
 }
 
 /// The sharing of every row `id` of this account, for `include=all`.
@@ -2997,8 +3011,9 @@ async fn sharing_of(
     .await?;
     let owned: std::collections::HashSet<Uuid> = owned.into_iter().map(|(id,)| id).collect();
     // The latest access request of each row.
-    let requests: Vec<(Uuid, String, OffsetDateTime, Option<OffsetDateTime>)> = sqlx::query_as(
-        "SELECT DISTINCT ON (claim_id) claim_id, state, asked_at, answered_at
+    type Request = (Uuid, String, OffsetDateTime, Option<OffsetDateTime>, Option<Value>, Option<Value>);
+    let requests: Vec<Request> = sqlx::query_as(
+        "SELECT DISTINCT ON (claim_id) claim_id, state, asked_at, answered_at, asked, allowed
          FROM claim_access_requests WHERE claim_id = ANY($1) ORDER BY claim_id, asked_at DESC",
     )
     .bind(ids)
@@ -3044,8 +3059,11 @@ async fn sharing_of(
             access_request: Value::Null,
             shared: Value::Null,
             standing: None,
+            by_form,
         };
-        if let Some((_, state, asked_at, answered_at)) = requests.iter().find(|(cid, _, _, _)| cid == id) {
+        if let Some((_, state, asked_at, answered_at, asked, allowed)) =
+            requests.iter().find(|request| request.0 == *id)
+        {
             // An open ask expires 30 days after it was made; the lazy
             // expiry writes it on the next write, but the list already
             // reads it as expired.
@@ -3055,6 +3073,7 @@ async fn sharing_of(
                 "asked_at": asked_at.unix_timestamp(),
                 "answered_at": answered_at.map(OffsetDateTime::unix_timestamp),
             });
+            sharing::add_asked(&mut sharing.access_request, asked.clone(), allowed.clone());
         }
         if let Some(grant) = grants.iter().find(|grant| grant.grantee_claim_id == *id) {
             // The grant counts as shared only while its rows live: the
@@ -3111,9 +3130,7 @@ async fn listed_profile(
             None => listed_json(&standing, &row, full, origin),
         };
         if let Some(sharing) = sharing.get(&row.id) {
-            base["owned_elsewhere"] = json!(sharing.owned_elsewhere);
-            base["access_request"] = sharing.access_request.clone();
-            base["shared"] = sharing.shared.clone();
+            sharing.add_to(&mut base, &row);
         }
         let effective = sharing.get(&row.id).and_then(|sharing| sharing.standing.as_ref()).unwrap_or(&standing);
         let copy = if mail_visible {

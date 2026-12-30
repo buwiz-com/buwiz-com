@@ -36,6 +36,7 @@ async fn call(site: &Site, token: &str, method: &str, path: &str, body: Option<V
     (status, serde_json::from_str(&text(response).await).unwrap_or_default())
 }
 
+#[derive(Clone)]
 struct Shared {
     owner: Uuid,
     owner_token: String,
@@ -301,4 +302,234 @@ async fn my_tins_offers_no_role_for_a_share_by_form(db: PgPool) {
     allow(&db, people.grant, &[("1701Q", "file")]).await;
     let by_form = page().await;
     assert!(by_form.contains("the forms you chose, see them in the app") && !by_form.contains("Change to view only"));
+}
+
+/// Ana holds the TIN active, ben has it on his list: nothing is shared yet.
+async fn unshared(site: &Site) -> Shared {
+    let people = shared(site).await;
+    sqlx::query("DELETE FROM claim_grants").execute(&site.db).await.unwrap();
+    people
+}
+
+async fn ask(site: &Site, people: &Shared, body: Value) -> (u16, Value) {
+    let path = format!("/api/tax-profiles/{}/access-request", people.firm_row);
+    call(site, &people.firm_token, "POST", &path, Some(body)).await
+}
+
+async fn answer(site: &Site, people: &Shared, asked: &Value, body: Value) -> (u16, Value) {
+    let path = format!("/api/access-requests/{}/answer", asked["request"]["id"].as_str().unwrap());
+    call(site, &people.owner_token, "POST", &path, Some(body)).await
+}
+
+fn code((status, body): &(u16, Value)) -> (u16, &str) {
+    (*status, body["error"]["code"].as_str().unwrap_or_default())
+}
+
+fn one(form: &str, level: &str) -> Value {
+    json!([{ "form": form, "level": level }])
+}
+
+fn forms_of(forms: Value, profile: bool) -> Value {
+    json!({ "kind": "forms", "profile": profile, "forms": forms })
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_firm_asks_for_forms_and_the_owner_allows_some(db: PgPool) {
+    let site = site(&db, SharingForms::On);
+    let people = unshared(&site).await;
+    let wanted = json!([{ "form": "2550Q", "level": "file" }, { "form": "1701Q", "level": "file" }]);
+    for (body, refused) in [
+        (json!({ "forms": [] }), "nothing_asked"),
+        (json!({ "profile": false }), "nothing_asked"),
+        (json!({ "forms": one("1701Qv2018", "file") }), "bad_form"),
+        (json!({ "forms": [{ "form": "1701Q", "level": "view" }, { "form": "1701Q", "level": "file" }] }), "bad_form"),
+    ] {
+        assert_eq!(code(&ask(&site, &people, body.clone()).await), (400, refused), "{body}");
+    }
+    // Each try counts to the limit of the sign-in: this is the fifth.
+    let (status, asked) = ask(&site, &people, json!({ "forms": wanted, "profile": true })).await;
+    let whole = forms_of(json!([{ "form": "1701Q", "level": "file" }, { "form": "2550Q", "level": "file" }]), true);
+    assert_eq!((status, &asked["request"]["asked"]), (201, &whole), "{asked}");
+    let list = call(&site, &people.owner_token, "GET", "/api/access-requests", None).await.1;
+    assert_eq!((&list["requests"][0]["asked"], &list["requests"][0]["more"]), (&whole, &json!(false)), "{list}");
+
+    for (body, refused) in [
+        (json!({ "answer": "allow" }), "nothing_allowed"),
+        (json!({ "answer": "allow", "forms": one("0619E", "view") }), "above_what_was_asked"),
+        (json!({ "answer": "allow", "managed": true }), "above_what_was_asked"),
+        (json!({ "answer": "allow", "forms": one("1701Q", "own") }), "bad_level"),
+    ] {
+        assert_eq!(code(&answer(&site, &people, &asked, body.clone()).await), (400, refused), "{body}");
+    }
+    let some = json!({ "answer": "allow", "forms": one("1701Q", "prepare"), "profile": true });
+    let (status, answered) = answer(&site, &people, &asked, some.clone()).await;
+    let allowed = forms_of(one("1701Q", "prepare"), true);
+    assert_eq!(status, 200, "{answered}");
+    assert_eq!((&answered["request"]["state"], &answered["request"]["allowed"]), (&json!("view"), &allowed));
+    assert_eq!(read(&site, &people).await, (allowed.clone(), allowed.clone()));
+    assert_eq!(code(&answer(&site, &people, &asked, some).await), (409, "request_already_answered"));
+
+    // The firm reads what it got.
+    let list = call(&site, &people.firm_token, "GET", "/api/tax-profiles?include=all", None).await.1;
+    let row = &list["profiles"][0];
+    assert_eq!((&row["sharing"], &row["access_request"]["allowed"]), (&json!(2), &allowed), "{row}");
+    assert_eq!((&row["shared"]["role"], &row["can_send"]), (&json!("view"), &json!(false)));
+}
+
+/// While a share by form lives an ask is for more: only what is above it, and
+/// an answer adds and never lowers. What was refused waits seven days, the
+/// rest does not.
+#[sqlx::test(migrations = "./migrations")]
+async fn asking_for_more(db: PgPool) {
+    let site = site(&db, SharingForms::On);
+    let people = shared(&site).await;
+    let forms = json!([{ "form": "1701Q", "level": "file" }, { "form": "2550Q", "level": "file" }]);
+    assert_eq!(code(&ask(&site, &people, json!({ "forms": forms })).await), (409, "share_exists"), "the whole TIN");
+    allow(&db, people.grant, &[("1701Q", "file"), ("2550Q", "view")]).await;
+    assert_eq!(code(&ask(&site, &people, json!({ "forms": one("2550Q", "view") })).await), (409, "already_allowed"));
+
+    let (status, asked) = ask(&site, &people, json!({ "forms": forms, "profile": true })).await;
+    assert_eq!((status, &asked["request"]["asked"]), (201, &forms_of(one("2550Q", "file"), true)), "{asked}");
+    let list = call(&site, &people.owner_token, "GET", "/api/access-requests", None).await.1;
+    assert_eq!(list["requests"][0]["more"], true, "{list}");
+    let (status, _) = answer(&site, &people, &asked, json!({ "answer": "allow", "profile": true })).await;
+    assert_eq!(status, 200);
+    let now = forms_of(json!([{ "form": "1701Q", "level": "file" }, { "form": "2550Q", "level": "view" }]), true);
+    assert_eq!(read(&site, &people).await.0, now, "added, nothing lowered");
+
+    assert_eq!(code(&ask(&site, &people, json!({ "forms": one("2550Q", "file") })).await), (409, "request_too_soon"));
+    let (status, asked) = ask(&site, &people, json!({ "forms": one("0619E", "view") })).await;
+    assert_eq!(status, 201, "another form does not wait: {asked}");
+}
+
+/// The answers of apps that do not know forms.
+#[sqlx::test(migrations = "./migrations")]
+async fn one_word_answers(db: PgPool) {
+    let site = site(&db, SharingForms::On);
+    let people = unshared(&site).await;
+    let cookie = site.person_session(people.owner).await;
+    let forms = json!({ "forms": one("1701Q", "file"), "profile": true });
+    let whole = json!({ "kind": "legacy", "profile": true });
+    for (asked, word, role, access) in [
+        (json!({}), "file", "file", whole.clone()),
+        (forms.clone(), "file", "file", forms_of(one("1701Q", "file"), true)),
+        (forms, "view", "view", forms_of(one("1701Q", "view"), true)),
+        (json!({ "managed": true }), "view", "view", whole),
+    ] {
+        for web in [false, true] {
+            sqlx::query("DELETE FROM claim_access_requests").execute(&db).await.unwrap();
+            sqlx::query("DELETE FROM claim_grants").execute(&db).await.unwrap();
+            // A new sign-in: asks are limited for each.
+            let people = Shared { firm_token: app_token(&db, people.firm).await, ..people.clone() };
+            let (status, made) = ask(&site, &people, asked.clone()).await;
+            assert_eq!(status, 201, "{made}");
+            let id = made["request"]["id"].as_str().unwrap();
+            let page = format!("/tins/claims/{}/requests/{id}/answer", people.owner_row);
+            if asked["managed"] == true {
+                let (status, _) = answer(&site, &people, &made, json!({ "answer": "file" })).await;
+                assert_eq!(status, 400, "one word never makes a share managed");
+                assert!(location(&site.post(&page, &cookie, "answer=file").await).contains("share_in_app"));
+            }
+            if web {
+                assert!(
+                    location(&site.post(&page, &cookie, &format!("answer={word}")).await).contains("share_answered")
+                );
+            } else {
+                assert_eq!(answer(&site, &people, &made, json!({ "answer": word })).await.0, 200);
+            }
+            assert_eq!(read(&site, &people).await, (access.clone(), access.clone()), "{asked} {word} {web}");
+            let stored: String = sqlx::query_scalar("SELECT role FROM claim_grants").fetch_one(&db).await.unwrap();
+            assert_eq!(stored, role);
+        }
+    }
+}
+
+/// The owner says all of what a share allows, and it holds at the next ticket.
+#[sqlx::test(migrations = "./migrations")]
+async fn the_owner_changes_what_a_share_allows(db: PgPool) {
+    let site = site(&db, SharingForms::On);
+    let people = shared(&site).await;
+    let device = TestDevice::new(&db, people.firm).await;
+    let path = format!("/api/tax-profiles/{}/grants/{}/access", people.owner_row, people.grant);
+    let set = async |body: Value| call(&site, &people.owner_token, "PUT", &path, Some(body)).await;
+    for body in [
+        json!({ "kind": "legacy" }),
+        json!({ "kind": "forms" }),
+        json!({ "kind": "forms", "profile": false, "forms": [] }),
+        json!({ "kind": "forms", "managed": true }),
+    ] {
+        assert_eq!(set(body.clone()).await.0, 400, "{body}");
+    }
+    for body in [forms_of(one("1701Q", "file"), false), json!({ "kind": "managed", "profile": true })] {
+        let (status, answer) = set(body.clone()).await;
+        assert_eq!((status, &answer["grant"]["access"]), (200, &body), "{answer}");
+        assert_eq!(read(&site, &people).await.0, body);
+    }
+    assert_eq!(set(forms_of(one("2550Q", "file"), false)).await.0, 200);
+    assert_not_allowed(&post(&site, &device, "/api/tickets", &ticket("1701Qv2018", "2026Q1")).await, "1701Q");
+    assert_eq!(set(forms_of(one("2550Q", "file"), false)).await.0, 200, "again, which writes no line");
+    let lines: Vec<String> =
+        sqlx::query_scalar("SELECT detail FROM grant_audit WHERE action = 'role_changed' ORDER BY created_at")
+            .fetch_all(&db)
+            .await
+            .unwrap();
+    assert_eq!(lines, ["1701Q:file", "managed", "2550Q:file"]);
+    let theirs = call(&site, &people.firm_token, "PUT", &path, Some(forms_of(one("1701Q", "file"), true))).await;
+    assert_eq!(theirs.0, 404, "the owner alone");
+    sqlx::query("UPDATE claim_grants SET revoked_at = now()").execute(&db).await.unwrap();
+    assert_eq!(set(forms_of(one("1701Q", "file"), true)).await.0, 404);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn the_owner_shares_first(db: PgPool) {
+    let site = site(&db, SharingForms::On);
+    let people = unshared(&site).await;
+    let invites = format!("/api/tax-profiles/{}/invites", people.owner_row);
+    let email = "ben@example.test";
+    let both = json!({ "email": email, "role": "file", "forms": one("1701Q", "file") });
+    assert_eq!(call(&site, &people.owner_token, "POST", &invites, Some(both)).await.0, 400);
+    let offer = json!({ "email": email, "forms": one("1701Q", "prepare"), "profile": true });
+    let (status, made) = call(&site, &people.owner_token, "POST", &invites, Some(offer)).await;
+    let offered = forms_of(one("1701Q", "prepare"), true);
+    assert_eq!(
+        (status, &made["invite"]["offered"], &made["invite"]["role"]),
+        (201, &offered, &json!("view")),
+        "{made}"
+    );
+    let (status, asked) = ask(&site, &people, json!({ "managed": true })).await;
+    assert_eq!(status, 201, "{asked}");
+
+    let mine = call(&site, &people.firm_token, "GET", "/api/invites", None).await.1;
+    assert_eq!(mine["invites"][0]["offered"], offered, "{mine}");
+    let accept = format!("/api/invites/{}/accept", made["invite"]["id"].as_str().unwrap());
+    let (status, grant) = call(&site, &people.firm_token, "POST", &accept, None).await;
+    assert_eq!((status, &grant["grant"]["access"]), (201, &offered), "{grant}");
+    assert_eq!(read(&site, &people).await, (offered.clone(), offered.clone()));
+    let answered: (String, Value) =
+        sqlx::query_as("SELECT state, allowed FROM claim_access_requests").fetch_one(&db).await.unwrap();
+    assert_eq!(answered, ("view".to_owned(), offered), "the open ask is answered by it");
+}
+
+/// With `SHARING_FORMS` off no call that names forms is taken, and the ones of
+/// apps that do not know them work as before.
+#[sqlx::test(migrations = "./migrations")]
+async fn without_the_setting_no_call_names_forms(db: PgPool) {
+    let site = site(&db, SharingForms::Off);
+    let people = shared(&site).await;
+    let grants = format!("/api/tax-profiles/{}/grants/{}/access", people.owner_row, people.grant);
+    let invites = format!("/api/tax-profiles/{}/invites", people.owner_row);
+    let managed = json!({ "kind": "managed", "managed": true, "email": "cara@example.test" });
+    let off = (403, "sharing_forms_off");
+    assert_eq!(code(&call(&site, &people.owner_token, "PUT", &grants, Some(managed.clone())).await), off);
+    assert_eq!(code(&call(&site, &people.owner_token, "POST", &invites, Some(managed.clone())).await), off);
+    sqlx::query("DELETE FROM claim_grants").execute(&db).await.unwrap();
+    assert_eq!(code(&ask(&site, &people, managed).await), off);
+    let (status, asked) = ask(&site, &people, json!({})).await;
+    assert_eq!((status, &asked["request"]["asked"]), (201, &Value::Null), "{asked}");
+    let allow = json!({ "answer": "allow", "forms": one("1701Q", "file") });
+    assert_eq!(code(&answer(&site, &people, &asked, allow).await), off);
+    assert_eq!(answer(&site, &people, &asked, json!({ "answer": "file" })).await.0, 200);
+    let list = call(&site, &people.firm_token, "GET", "/api/tax-profiles?include=all", None).await.1;
+    assert_eq!(list["profiles"][0]["sharing"], Value::Null);
+    assert_eq!(list["profiles"][0]["shared"]["role"], "file");
 }

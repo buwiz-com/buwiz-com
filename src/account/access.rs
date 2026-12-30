@@ -6,11 +6,12 @@
 //! What is stored always holds, whatever `SHARING_FORMS` says; the setting
 //! decides who is told of it.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use axum::http::StatusCode;
+use serde::Deserialize;
 use serde_json::{Map, Value, json};
-use sqlx::{PgExecutor, PgPool};
+use sqlx::{PgConnection, PgExecutor};
 use uuid::Uuid;
 
 use crate::base::config::SharingForms;
@@ -33,37 +34,252 @@ pub async fn offered(state: &AppState, account_id: Uuid) -> sqlx::Result<bool> {
         .await
 }
 
-/// What one share allows.
-pub struct Access {
-    kind: String,
-    profile: bool,
-    /// By code; empty unless the share is by form.
-    forms: Vec<(String, String)>,
+/// The `403` of a call that names forms, for an account that is not offered
+/// them.
+pub async fn check_offered(state: &AppState, account_id: Uuid) -> Result<(), ApiError> {
+    if offered(state, account_id).await? {
+        return Ok(());
+    }
+    Err(ApiError::forbidden("sharing_forms_off", "Sharing form by form is not available for this account."))
+}
+
+/// What a share lets be done with a form. Each includes the ones before.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Level {
+    View,
+    Prepare,
+    File,
+}
+
+impl Level {
+    pub fn parse(raw: &str) -> Option<Self> {
+        [Self::View, Self::Prepare, Self::File].into_iter().find(|level| level.name() == raw)
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::View => "view",
+            Self::Prepare => "prepare",
+            Self::File => "file",
+        }
+    }
+}
+
+/// What one share allows, or what an ask or an invite is about.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Access {
+    /// The whole TIN at the role, 'view' or 'file', with its tax profile.
+    Legacy { role: String },
+    /// These forms by their code without the version, and the tax profile or
+    /// not.
+    Forms { forms: BTreeMap<String, Level>, profile: bool },
+    /// Every form at [`Level::File`], and the tax profile.
+    Managed,
 }
 
 impl Access {
     pub fn is_legacy(&self) -> bool {
-        self.kind == "legacy"
+        matches!(self, Self::Legacy { .. })
+    }
+
+    /// What an app that does not know forms reads.
+    pub fn role(&self) -> &str {
+        match self {
+            Self::Legacy { role } => role,
+            Self::Forms { forms, .. } if !forms.values().any(|level| *level == Level::File) => "view",
+            Self::Forms { .. } | Self::Managed => "file",
+        }
     }
 
     pub fn json(&self) -> Value {
-        let mut json = json!({ "kind": self.kind, "profile": self.profile });
-        if self.kind == "forms" {
-            json["forms"] = self
-                .forms
-                .iter()
-                .map(|(form, level)| json!({ "form": form, "level": level }))
-                .collect::<Vec<_>>()
-                .into();
+        match self {
+            Self::Legacy { .. } => json!({ "kind": "legacy", "profile": true }),
+            Self::Managed => json!({ "kind": "managed", "profile": true }),
+            Self::Forms { forms, profile } => {
+                let forms: Vec<Value> =
+                    forms.iter().map(|(form, level)| json!({ "form": form, "level": level.name() })).collect();
+                json!({ "kind": "forms", "profile": profile, "forms": forms })
+            }
         }
-        json
+    }
+
+    /// [`Access::json`] of an ask or an invite, read back; None of one of an
+    /// app that does not know forms. One that cannot be read is an error,
+    /// never the whole TIN.
+    pub fn stored(json: Option<&Value>) -> sqlx::Result<Option<Self>> {
+        let Some(json) = json else { return Ok(None) };
+        let read = || match json["kind"].as_str()? {
+            "managed" => Some(Self::Managed),
+            "forms" => {
+                let forms = json["forms"].as_array()?.iter();
+                let forms = forms
+                    .map(|line| Some((line["form"].as_str()?.to_owned(), Level::parse(line["level"].as_str()?)?)))
+                    .collect::<Option<_>>()?;
+                Some(Self::Forms { forms, profile: json["profile"] == true })
+            }
+            _ => None,
+        };
+        match read() {
+            Some(access) => Ok(Some(access)),
+            None => Err(sqlx::Error::Decode("an ask or an invite whose forms cannot be read".into())),
+        }
+    }
+
+    /// The audit's words for it.
+    pub fn summary(&self) -> String {
+        match self {
+            Self::Legacy { role } => role.clone(),
+            Self::Managed => "managed".to_owned(),
+            Self::Forms { forms, profile } => {
+                let forms = forms.iter().map(|(form, level)| format!("{form}:{}", level.name()));
+                forms.chain(profile.then(|| "profile".to_owned())).collect::<Vec<_>>().join(",")
+            }
+        }
+    }
+
+    /// What of this is above what `has` allows, or None. A `legacy` side
+    /// says nothing of single forms: against one, all of this is above.
+    pub fn beyond(&self, has: &Self) -> Option<Self> {
+        match (self, has) {
+            (Self::Forms { .. } | Self::Managed, Self::Managed) => None,
+            (Self::Forms { forms, profile }, Self::Forms { forms: allowed, profile: allows_profile }) => {
+                let forms: BTreeMap<_, _> = forms
+                    .iter()
+                    .filter(|(form, level)| allowed.get(*form).is_none_or(|has| has < *level))
+                    .map(|(form, level)| (form.clone(), *level))
+                    .collect();
+                let profile = *profile && !allows_profile;
+                (profile || !forms.is_empty()).then_some(Self::Forms { forms, profile })
+            }
+            _ => Some(self.clone()),
+        }
+    }
+
+    /// Both together, each form at the higher level.
+    pub fn merged(&self, other: &Self) -> Self {
+        match (self, other) {
+            (Self::Forms { forms, profile }, Self::Forms { forms: more, profile: more_profile }) => {
+                let mut forms = forms.clone();
+                for (form, level) in more {
+                    let held = forms.entry(form.clone()).or_insert(*level);
+                    *held = (*held).max(*level);
+                }
+                Self::Forms { forms, profile: *profile || *more_profile }
+            }
+            (_, Self::Managed) | (Self::Managed, _) => Self::Managed,
+            _ => self.clone(),
+        }
+    }
+
+    /// Whether both name a form, the tax profile, or everything.
+    pub fn overlaps(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Forms { forms, profile }, Self::Forms { forms: others, profile: other_profile }) => {
+                (*profile && *other_profile) || forms.keys().any(|form| others.contains_key(form))
+            }
+            (Self::Managed, Self::Managed) => true,
+            _ => false,
+        }
+    }
+
+    /// The same forms, to view alone.
+    fn viewing(&self) -> Self {
+        match self {
+            Self::Forms { forms, profile } => {
+                Self::Forms { forms: forms.keys().map(|form| (form.clone(), Level::View)).collect(), profile: *profile }
+            }
+            Self::Legacy { .. } | Self::Managed => Self::Legacy { role: "view".to_owned() },
+        }
     }
 }
 
+#[derive(Deserialize)]
+struct WishedForm {
+    form: String,
+    level: String,
+}
+
+/// The forms, the tax profile or everything, as a call names them.
+#[derive(Default, Deserialize)]
+pub struct Wish {
+    forms: Option<Vec<WishedForm>>,
+    profile: Option<bool>,
+    managed: Option<bool>,
+}
+
+impl Wish {
+    /// What it names; None of a body that names neither, as an app sends that
+    /// does not know forms. `nothing` is the code of one that comes to
+    /// nothing.
+    pub fn access(self, nothing: &'static str) -> Result<Option<Access>, ApiError> {
+        if self.forms.is_none() && self.profile.is_none() && self.managed.is_none() {
+            return Ok(None);
+        }
+        let named = self.forms.unwrap_or_default();
+        if self.managed == Some(true) {
+            if !named.is_empty() {
+                return Err(ApiError::bad_request("bad_request", "Send managed, or the forms, not both."));
+            }
+            return Ok(Some(Access::Managed));
+        }
+        let mut forms = BTreeMap::new();
+        for WishedForm { form, level } in named {
+            let level = Level::parse(&level)
+                .ok_or(ApiError::bad_request("bad_level", "A form's level is view, prepare or file."))?;
+            if !ReturnKey::is_family(&form) {
+                return Err(ApiError::bad_request(
+                    "bad_form",
+                    "A form is named by its code without the version, such as 1701Q.",
+                ));
+            }
+            if forms.insert(form, level).is_some() {
+                return Err(ApiError::bad_request("bad_form", "A form is named once."));
+            }
+        }
+        let profile = self.profile == Some(true);
+        if forms.is_empty() && !profile {
+            return Err(ApiError::bad_request(nothing, "Choose at least one form, or the tax profile."));
+        }
+        Ok(Some(Access::Forms { forms, profile }))
+    }
+}
+
+/// The owner's answer to an ask for `asked` (None: by an app that does not
+/// know forms): what is allowed now, or None for a decline.
+///
+/// `view` and `file` are the words of apps that do not know forms: `file`
+/// allows what was asked, `view` the same forms to view alone. One word never
+/// makes a share managed.
+pub fn answered(answer: &str, wish: Wish, asked: Option<&Access>) -> Result<Option<Access>, ApiError> {
+    Ok(Some(match (answer, asked) {
+        ("decline", _) => return Ok(None),
+        ("view" | "file", None) => Access::Legacy { role: answer.to_owned() },
+        ("view", Some(asked)) => asked.viewing(),
+        ("file", Some(Access::Managed)) => {
+            return Err(ApiError::bad_request("bad_request", "Answer this request in the newest Buwiz Forms."));
+        }
+        ("file", Some(asked)) => asked.clone(),
+        ("allow", asked) => {
+            let allowed = wish
+                .access("nothing_allowed")?
+                .ok_or(ApiError::bad_request("nothing_allowed", "Choose at least one form, or the tax profile."))?;
+            let above = match asked {
+                Some(asked) => allowed.beyond(asked).is_some(),
+                None => allowed == Access::Managed,
+            };
+            if above {
+                return Err(ApiError::bad_request("above_what_was_asked", "That is more than was asked for."));
+            }
+            allowed
+        }
+        _ => return Err(ApiError::bad_request("bad_request", "answer is decline, allow, view or file.")),
+    }))
+}
+
 /// What each of these shares allows.
-pub async fn of_grants(db: &PgPool, grants: &[Uuid]) -> sqlx::Result<HashMap<Uuid, Access>> {
-    let rows: Vec<(Uuid, String, bool, Vec<String>, Vec<String>)> = sqlx::query_as(
-        "SELECT g.id, g.access, g.profile,
+pub async fn of_grants(db: impl PgExecutor<'_>, grants: &[Uuid]) -> sqlx::Result<HashMap<Uuid, Access>> {
+    let rows: Vec<(Uuid, String, String, bool, Vec<String>, Vec<String>)> = sqlx::query_as(
+        "SELECT g.id, g.access, g.role, g.profile,
                 coalesce(array_agg(f.form_family ORDER BY f.form_family) FILTER (WHERE f.level IS NOT NULL), '{}'),
                 coalesce(array_agg(f.level ORDER BY f.form_family) FILTER (WHERE f.level IS NOT NULL), '{}')
          FROM claim_grants g LEFT JOIN grant_forms f ON f.grant_id = g.id
@@ -74,10 +290,48 @@ pub async fn of_grants(db: &PgPool, grants: &[Uuid]) -> sqlx::Result<HashMap<Uui
     .await?;
     Ok(rows
         .into_iter()
-        .map(|(id, kind, profile, forms, levels)| {
-            (id, Access { kind, profile, forms: forms.into_iter().zip(levels).collect() })
+        .map(|(id, kind, role, profile, forms, levels)| {
+            let access = match kind.as_str() {
+                "legacy" => Access::Legacy { role },
+                "managed" => Access::Managed,
+                _ => {
+                    let levels = levels.iter().filter_map(|level| Level::parse(level));
+                    Access::Forms { forms: forms.into_iter().zip(levels).collect(), profile }
+                }
+            };
+            (id, access)
         })
         .collect())
+}
+
+/// The share allows this from now on, and nothing else. Its row is locked
+/// from here to the end of the transaction, so a send that is being checked
+/// is before this change or after it.
+pub async fn store(tx: &mut PgConnection, grant_id: Uuid, access: &Access) -> sqlx::Result<()> {
+    let (kind, profile) = match access {
+        Access::Legacy { .. } => ("legacy", true),
+        Access::Forms { profile, .. } => ("forms", *profile),
+        Access::Managed => ("managed", true),
+    };
+    sqlx::query("UPDATE claim_grants SET access = $2, profile = $3, role = $4 WHERE id = $1")
+        .bind(grant_id)
+        .bind(kind)
+        .bind(profile)
+        .bind(access.role())
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM grant_forms WHERE grant_id = $1").bind(grant_id).execute(&mut *tx).await?;
+    if let Access::Forms { forms, .. } = access {
+        sqlx::query(
+            "INSERT INTO grant_forms (grant_id, form_family, level) SELECT $1, * FROM unnest($2::text[], $3::text[])",
+        )
+        .bind(grant_id)
+        .bind(forms.keys().map(String::as_str).collect::<Vec<_>>())
+        .bind(forms.values().map(|level| level.name()).collect::<Vec<_>>())
+        .execute(&mut *tx)
+        .await?;
+    }
+    Ok(())
 }
 
 /// The condition on a share `g` that lets a return of `form` be sent, an SQL
@@ -132,4 +386,39 @@ pub async fn check_form(db: impl PgExecutor<'_>, claim_id: Uuid, form_type: &str
             ("form".to_owned(), json!(ReturnKey::family_of(form_type))),
         ]),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn forms(forms: &[(&str, Level)], profile: bool) -> Access {
+        Access::Forms { forms: forms.iter().map(|(form, level)| ((*form).to_owned(), *level)).collect(), profile }
+    }
+
+    #[test]
+    fn what_is_above_what_is_allowed() {
+        use Level::{File, Prepare, View};
+        let has = forms(&[("1701Q", Prepare), ("2550Q", File)], false);
+        let asked = forms(&[("1701Q", File), ("2550Q", View), ("0619E", View)], true);
+        assert_eq!(asked.beyond(&has), Some(forms(&[("1701Q", File), ("0619E", View)], true)));
+        assert_eq!(asked.merged(&has), forms(&[("1701Q", File), ("2550Q", File), ("0619E", View)], true));
+        assert_eq!(has.beyond(&has), None);
+        assert_eq!(asked.beyond(&Access::Managed), None);
+        assert_eq!(Access::Managed.beyond(&asked), Some(Access::Managed));
+        assert_eq!(has.merged(&Access::Managed), Access::Managed);
+        assert_eq!((has.role(), forms(&[("1701Q", Prepare)], true).role()), ("file", "view"));
+    }
+
+    #[test]
+    fn what_is_stored_reads_back() {
+        for access in [forms(&[("1701Q", Level::File)], true), forms(&[], true), Access::Managed] {
+            assert_eq!(Access::stored(Some(&access.json())).unwrap(), Some(access));
+        }
+        assert_eq!(Access::stored(None).unwrap(), None);
+        let unknown = json!({ "kind": "forms", "profile": true, "forms": [{ "form": "1701Q", "level": "own" }] });
+        for unreadable in [unknown, json!({ "kind": "other" }), json!({})] {
+            assert!(Access::stored(Some(&unreadable)).is_err(), "never read as the whole TIN: {unreadable}");
+        }
+    }
 }

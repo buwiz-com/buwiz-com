@@ -2286,6 +2286,25 @@ stop the service, run the down file as for
 [migration 33](#migration-33-mail-boxes) (the version must then be 39) and
 put the previous binaries back.
 
+## Migration 41 (asks and invites by form)
+
+The release that takes asks, answers and invites by form runs migration 41
+when it starts: `asked` and `allowed` on `claim_access_requests` and
+`offered` on `claim_invites`, empty on every row there is. The release before
+keeps working beside it, and does not start again on a database at 41.
+
+**Rolling back.** The down file refuses, changing nothing, once a row names
+forms: the release before would read it as the whole TIN. Read-only, the
+count:
+```sql
+SELECT (SELECT count(*) FROM claim_access_requests WHERE asked IS NOT NULL OR allowed IS NOT NULL)
+     + (SELECT count(*) FROM claim_invites WHERE offered IS NOT NULL);   -- 0
+```
+If it is not 0, keep this release and bring the fix in a new one. If it is 0,
+stop the service, run the down file as for
+[migration 33](#migration-33-mail-boxes) (the version must then be 40) and
+put the previous binaries back.
+
 ## Cloudflare rules for sign-in
 
 Set in the Cloudflare dashboard on the buwiz.com zone, not by this

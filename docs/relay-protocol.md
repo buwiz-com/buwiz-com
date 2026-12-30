@@ -1084,7 +1084,7 @@ Gatekeeper (`buwiz-cloud`):
 | `RETURNS_ONLINE` | Whose returns are kept online ([section 5.6](#56-returns-kept-online)): `off` (default), nobody's; `test`, accounts with the test label but for practice accounts; `on`, everybody's. Another value stops the start |
 | `RETURNS_ONLINE_START` | `on`: an account keeps returns online until its person stops it. `off` (default): only once its person turned it on |
 | `FIRM_VIEW` | `on`: an owner can let an account of a share view returns kept online ([section 5.6](#56-returns-kept-online)). `off` (default): it is not offered, no choice but `none` is taken, and nothing is read. Another value stops the start |
-| `SHARING_FORMS` | Who is told what a share allows form by form ([section 10](#10-sharing-a-tin-ask-to-file-invites-and-grants)): `off` (default), `test` (accounts with the test label) or `on`; never a practice account. What a share allows holds in every setting. Another value stops the start |
+| `SHARING_FORMS` | Who may ask, answer, invite and share form by form, and is told what a share allows ([section 10](#10-sharing-a-tin-ask-to-file-invites-and-grants)): `off` (default), `test` (accounts with the test label) or `on`; never a practice account. What a share allows holds in every setting. Another value stops the start |
 | `TIN_TEST_SENDER` | The one address whose mail to a test TIN is kept, as a test letter (design D53, [section 11.2](#112-the-answers)): one plain address, never one at `bir.gov.ph`; another value stops the start. Unset, a test TIN takes no mail. The mail server has the same value |
 
 Sender (`buwiz-sender`):
@@ -1590,12 +1590,12 @@ not the caller's.
 POST   /api/tax-profiles/{id}/access-request
 DELETE /api/tax-profiles/{id}/access-request
 GET    /api/access-requests                    → {"requests": […]}
-POST   /api/access-requests/{request_id}/answer  {"answer": "decline"|"view"|"file"}
+POST   /api/access-requests/{request_id}/answer  {"answer": "decline"|"allow"|"view"|"file"}
 ```
 
 The account asks on its **own live row that is not approved** (`{id}`),
 when an approved row of another account holds the same TIN and branch.
-The POST has no body. `201 {"request": …}` in state `open`. One open
+`201 {"request": …}` in state `open`. One open
 request per row (`409 request_already_open`), at most 20 open per asking
 account (`409 too_many_requests`), at most 50 open per owner row; a
 request expires 30 days after it was made. After a decline the row may
@@ -1623,8 +1623,39 @@ ended row. When the owner's row already has 50 open asks, the answer is
 `429 rate_limited` with `Retry-After` of one day: it never tells the
 asker that others asked.
 
+**Asking for forms.** Where the row has `"sharing": 2` (`SHARING_FORMS` is on
+for the account), the POST takes a body:
+
+```json
+{ "forms": [ {"form": "1701Q", "level": "file"} ], "profile": true }
+```
+
+or `{"managed": true}`; without one it asks for the whole TIN, as an app does
+that does not know forms. The request then carries `asked`, and once it is
+answered `allowed`, both in the shape of `access` ([Grants](#grants)), on the
+row's `access_request` too. The owner's list has `more` beside `asked`.
+
+- With a live share the ask is for more: only what is above `access` is kept,
+  and `409 already_allowed` when nothing is. A share of the whole TIN
+  (`legacy`) can be asked for `managed` alone, else `409 share_exists`: its
+  owner chooses the forms with `PUT …/access`. What the owner refused in the
+  last 7 days waits (`409 request_too_soon`), the rest does not.
+- The owner answers `{"answer": "allow", "forms": […], "profile": true}`: what
+  was asked, or less. An ask of the whole TIN takes any forms, and `managed`
+  is allowed only when it was asked, with `{"answer": "allow", "managed":
+  true}`. With a live share the answer adds to it and never lowers it.
+- `view` and `file` stay for apps that do not know forms. On an ask by form
+  `file` allows what was asked and `view` the same forms to view. On one for
+  `managed`, `view` shares the whole TIN to view, and `file` is `400`.
+
 | HTTP | `code` | When |
 |---|---|---|
+| 400 | `bad_form` | Not a form's code without the version, or named twice |
+| 400 | `bad_level` | Not `view`, `prepare` or `file` |
+| 400 | `nothing_asked`, `nothing_allowed` | Neither a form nor the tax profile |
+| 400 | `above_what_was_asked` | The answer allows more than the ask |
+| 403 | `sharing_forms_off` | A call that names forms, where it is not offered |
+| 409 | `already_allowed` | The live share allows all of it |
 | 400 | `test_tin` | A test TIN takes no sharing |
 | 403 | `account_practice` | A practice account never asks or answers |
 | 403 | `insufficient_scope` | Not the BIR app's token |
@@ -1661,6 +1692,12 @@ a day (`429 rate_limited`). The owner revokes an open invite (`DELETE`),
 or once accepted, the grant. The owner sees `open`, `accepted`,
 `declined` or `expired`: only the invitee's own act, or time, changes the
 state.
+
+Where the row has `"sharing": 2`, the invite can name what it offers in place
+of `role`: `{"email", "forms", "profile"}` or `{"email", "managed": true}`, as
+an ask does (`400 nothing_offered` when that is nothing). It then has `offered`,
+in the shape of `access`, beside `role` in both lists, and accepting it makes
+a share that allows just that.
 
 An invite in the owner's list is `{"id", "email_hint", "role", "state",
 "created_at", "expires_at", "answered_at"}`; in `GET /api/invites` it is
@@ -1705,6 +1742,7 @@ on the row ends with it.
 ```
 GET    /api/tax-profiles/{id}/grants           → {"grants": […]}
 PUT    /api/tax-profiles/{id}/grants/{grant_id}   {"role": "view"|"file"}
+PUT    /api/tax-profiles/{id}/grants/{grant_id}/access   {"kind": "forms", "profile": …, "forms": […]}
 PUT    /api/tax-profiles/{id}/grants/{grant_id}/mail   {"can_read_mail": true|false}
 DELETE /api/tax-profiles/{id}/grants/{grant_id}
 DELETE /api/tax-profiles/{id}/grant
@@ -1741,6 +1779,13 @@ and the server compares without it. An app reads a kind or a level it does not
 know as nothing allowed. `role` stays beside it, `file` while one form is at
 `file`. Changing the role of a share that is not `legacy` is `409
 share_has_forms`: one word cannot say what it allows.
+
+`PUT …/access` says all of what a share allows, as `access` is read, without
+`legacy`: `{"kind": "managed"}`, or `forms` with at least one form or the tax
+profile (`400 nothing_allowed`). What it leaves out ends. It is the way to
+lower a form, and to turn a share of the whole TIN into one by form. A form
+taken away is refused at the next ticket, and at the send of a ticket already
+given. `200 {"grant": …}`; `403 sharing_forms_off` where it is not offered.
 
 ```
 GET /api/tax-profiles/{id}/owner-details

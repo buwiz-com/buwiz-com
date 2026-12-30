@@ -142,6 +142,7 @@ notices! {
     ShareReturnsNotKept = "share_returns_not_kept" => error "Turn on keeping your returns online in the app first.",
     ShareReturnsOff = "share_returns_off" => info "They can no longer view your returns of this TIN.",
     ShareGone = "share_gone" => error "That request or access is no longer open.",
+    ShareInApp = "share_in_app" => error "This request asks to manage everything. Allow it in the app, or decline it here.",
     ShareTooMany = "share_too_many" => error "This TIN is shared with too many accounts already.",
     TestUnmarked = "test_unmarked" => info "No longer marked as a test account.",
     PausedLocked = "paused_locked" => error "This TIN is paused. Write to support@buwiz.com to remove it.",

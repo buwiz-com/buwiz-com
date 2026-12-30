@@ -205,7 +205,7 @@ const MATRIX: &[&str] = &[
 /// `path` with its ids put back as the route's placeholders.
 fn route_of(path: &str) -> String {
     let path = path.split('?').next().unwrap();
-    let names = ["claim_id", "document_id", "account_id", "grant_id", "device_id", "letter_id"];
+    let names = ["claim_id", "document_id", "account_id", "grant_id", "device_id", "letter_id", "report_id"];
     let mut parts = Vec::new();
     for (index, part) in path.split('/').enumerate() {
         if Uuid::parse_str(part).is_ok() {
@@ -216,6 +216,7 @@ fn route_of(path: &str) -> String {
                 "users" => names[2],
                 "devices" => names[4],
                 "clients" => names[5],
+                "reports" => names[6],
                 _ => names[3],
             };
             parts.push(format!("{{{name}}}"));

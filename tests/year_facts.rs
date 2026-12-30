@@ -247,13 +247,17 @@ async fn the_owners_devices_keep_them_without_sharing(db: PgPool) {
     let people = people(&site).await;
     let path = at(people.head, "year-facts");
     let body = json!({ "version": 0, "years": [{ "year": 2026, "facts": { "eopt_tier": "micro" } }] });
-    // Only for who said yes to returns kept online.
-    let refused = call(&site, &people.ana, "PUT", &path, Some(body.clone())).await;
-    assert_eq!(code(&refused), (403, "year_facts_off"));
-    sqlx::query("UPDATE accounts SET returns_online = true WHERE email = 'ana@example.test'")
-        .execute(&db)
-        .await
-        .unwrap();
+    // Only after both: returns kept online, and the yes to the facts with them.
+    for (returns, facts, status) in [(false, false, 403), (true, false, 403), (true, true, 200)] {
+        sqlx::query("UPDATE accounts SET returns_online = $1, year_facts_online = $2 WHERE email = 'ana@example.test'")
+            .bind(returns)
+            .bind(facts)
+            .execute(&db)
+            .await
+            .unwrap();
+        let read = call(&site, &people.ana, "GET", &path, None).await;
+        assert_eq!(read.0, status, "{returns} {facts}: {}", read.1);
+    }
     let kept = call(&site, &people.ana, "PUT", &path, Some(body)).await;
     assert_eq!((kept.0, &kept.1["version"]), (200, &json!(1)), "{}", kept.1);
     let row = async |site: &Site| {

@@ -163,7 +163,7 @@ async fn the_owners_rules_hold_for_the_firm(db: PgPool) {
 }
 
 /// Changes of the same thing that wait are one, with the value from before
-/// them all; one that was read stays as it is.
+/// them all, and none once it is back; one that was read stays as it is.
 #[sqlx::test(migrations = "./migrations")]
 async fn what_waits_is_told_once(db: PgPool) {
     let site = site(&db);
@@ -177,14 +177,10 @@ async fn what_waits_is_told_once(db: PgPool) {
     rdo(1, "045").await;
     let told = rdo(2, "046").await;
     assert_eq!((told.len(), &told[0]["was"], &told[0]["now"]), (1, &json!("044"), &json!("046")));
-    let told = rdo(3, "044").await;
-    assert_eq!(
-        (told.len(), &told[0]["was"], &told[0]["now"]),
-        (1, &json!("044"), &json!("044")),
-        "put back is told too"
-    );
+    assert!(rdo(3, "044").await.is_empty(), "put back before it was read");
+    let told = rdo(4, "045").await;
     people.owner(&site, "POST", "changes/read", Some(json!({ "until": told[0]["id"] }))).await;
-    assert_eq!(rdo(4, "045").await.len(), 2);
+    assert_eq!(rdo(5, "046").await.len(), 2);
 
     // A year without a form says that it has none.
     let put = async |version: i64, years: Value| {

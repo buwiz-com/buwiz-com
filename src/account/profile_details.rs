@@ -904,9 +904,11 @@ impl OwnerDetails {
         written_by: Uuid,
     ) -> Result<bool, ApiError> {
         let written = write(tx, key, self.key(), self.details.version, fields, written_by).await?;
-        self.details =
-            written.ok_or_else(|| version_conflict(&self.registered_name, &self.trade_name, &self.details))?;
-        Ok(())
+        let stored = written.is_some();
+        if let Some(details) = written {
+            self.details = details;
+        }
+        Ok(stored)
     }
 }
 

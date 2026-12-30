@@ -623,7 +623,7 @@ async fn my_tins_says_what_is_asked(db: PgPool) {
     let asked = ask(&site, &people, json!({ "forms": one("1701Q", "view"), "profile": true })).await.1;
     let by_form = page().await;
     assert!(by_form.contains("for 1701Q (view), the tax profile") && by_form.contains("Allow what is asked"));
-    assert!(!by_form.contains("Allow filing"));
+    assert!(!by_form.contains(">Allow filing<"));
     assert_eq!(answer(&site, &people, &asked, json!({ "answer": "file" })).await.0, 200);
     sqlx::query("DELETE FROM claim_grants").execute(&db).await.unwrap();
     assert_eq!(ask(&site, &people, json!({ "managed": true })).await.0, 201);

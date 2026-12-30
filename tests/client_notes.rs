@@ -152,7 +152,7 @@ async fn the_firm_is_told_the_answer(db: PgPool) {
     world.answer(json!({ "answer": "not_hired" })).await;
     let mails = world.mailed(BEN).await;
     assert!(mails.contains(&"Your firm no longer files for a client".to_owned()), "{mails:?}");
-    assert!(mails.contains(&"Sending for your clients is paused".to_owned()), "{mails:?}");
+    assert!(mails.contains(&"Sending for clients and shared TINs is paused".to_owned()), "{mails:?}");
     let told = world.site.state.mailer.notices();
     assert!(told.iter().filter(|mail| mail.to == BEN).all(|mail| !mail.text.contains("hired")));
     let mut whats = world.whats().await;
@@ -256,7 +256,7 @@ async fn a_late_mail_that_is_no_longer_true_is_not_sent(db: PgPool) {
     .execute(&world.db)
     .await
     .unwrap();
-    assert_eq!(world.mailed(BEN).await, ["Sending for your clients goes on"]);
+    assert_eq!(world.mailed(BEN).await, ["Sending for clients and shared TINs goes on"]);
 }
 
 /// Notes that failed before wait behind those never tried.

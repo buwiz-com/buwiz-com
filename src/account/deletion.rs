@@ -84,8 +84,9 @@ async fn refusal_for(
     if banned {
         return Ok(Some(Notice::DeleteBanned));
     }
-    // As the ban: the stop is on a row that goes with the account.
-    if !staff && firms::is_frozen(&mut *db, account_id).await? {
+    // As the ban: the stop is on a row that goes with the account. That of an address
+    // that came back is remembered beside it.
+    if !staff && firms::is_frozen(&mut *db, account_id).await? && !firms::is_returned(&mut *db, account_id).await? {
         return Ok(Some(Notice::DeleteFirmFrozen));
     }
     let named: bool = sqlx::query_scalar(NAMED_ELSEWHERE).bind(account_id).fetch_one(&mut *db).await?;

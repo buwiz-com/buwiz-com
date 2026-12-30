@@ -136,7 +136,7 @@ impl Hold {
     pub fn message(self) -> &'static str {
         match self {
             Self::Off => "Filing for clients is not available now. Write to support@buwiz.com.",
-            Self::Frozen => "Sending for your clients is paused. Write to support@buwiz.com.",
+            Self::Frozen => "Sending for clients and for TINs shared with you is paused. Write to support@buwiz.com.",
             Self::Reported => "Sending for this client is paused until Buwiz looked at it. Write to support@buwiz.com.",
             Self::FirmNotActive => "Your own business TIN must be active to send for this client.",
             Self::WaitsForLook => "Buwiz looks at your firm once before you can send for more clients. This one waits.",

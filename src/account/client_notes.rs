@@ -290,14 +290,15 @@ fn words(mail: &Mail, origin: &str) -> (&'static str, String) {
             ),
         ),
         "frozen" => (
-            "Sending for your clients is paused",
-            "Buwiz paused sending for your firm's clients while a person looks at it. Returns for your own TINs go on.\
+            "Sending for clients and shared TINs is paused",
+            "Buwiz paused sending for your firm's clients and for TINs shared with you while a person looks at it. Returns \
+             for your own TINs go on.\
              \n\nQuestions? Write to support@buwiz.com."
                 .to_owned(),
         ),
         "lifted" => (
-            "Sending for your clients goes on",
-            "Buwiz looked at your firm, and you can send for your clients again.".to_owned(),
+            "Sending for clients and shared TINs goes on",
+            "Buwiz looked at it, and you can send for your clients and for TINs shared with you again.".to_owned(),
         ),
         "firm_asks" => (
             "A firm has your TIN as its client: please decide",

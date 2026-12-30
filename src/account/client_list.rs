@@ -117,6 +117,23 @@ impl Seen {
     }
 }
 
+/// Holds the firm's rows of `tins`: none is sent for review or deleted while it
+/// becomes a client's.
+async fn hold(tx: &mut PgConnection, account_id: Uuid, tins: &[Tin]) -> sqlx::Result<()> {
+    let (roots, branches): (Vec<&str>, Vec<&str>) = tins.iter().map(|tin| (tin.root(), tin.branch())).unzip();
+    sqlx::query(&format!(
+        "SELECT 1 FROM tin_claims c WHERE c.account_id = $1 AND c.{} AND (c.tin_root, c.branch_code) IN (
+             SELECT * FROM unnest($2::text[], $3::text[])) ORDER BY c.id FOR UPDATE",
+        gate::LIVE_SQL
+    ))
+    .bind(account_id)
+    .bind(roots)
+    .bind(branches)
+    .execute(tx)
+    .await?;
+    Ok(())
+}
+
 /// Looks at `tins`, all different, within the day's limit.
 async fn look(tx: &mut PgConnection, account_id: Uuid, tins: &[Tin]) -> Result<Vec<Seen>, ApiError> {
     let (roots, branches): (Vec<&str>, Vec<&str>) = tins.iter().map(|tin| (tin.root(), tin.branch())).unzip();
@@ -212,7 +229,10 @@ fn check_rows(rows: &[Row]) -> Result<(), ApiError> {
         return Err(ApiError::bad_request("too_many_rows", "Send at most 200 rows at a time."));
     }
     let mut names = HashSet::new();
-    if !rows.iter().all(|row| !row.name.is_empty() && row.name.len() <= MAX_REF && names.insert(&row.name)) {
+    if !rows.iter().all(|row| {
+        let plain = !row.name.is_empty() && row.name.len() <= MAX_REF && !row.name.contains(char::is_control);
+        plain && names.insert(&row.name)
+    }) {
         return Err(ApiError::bad_request("bad_request", "Each row needs a ref of its own, of at most 64 bytes."));
     }
     Ok(())
@@ -308,6 +328,9 @@ struct Typed {
 impl Typed {
     fn read(client: &Client) -> Result<Self, &'static str> {
         let (name, _) = check_names(&client.name, "").map_err(|_| "bad_name")?;
+        if name.contains(char::is_control) {
+            return Err("bad_name");
+        }
         let email = client.email.as_deref().map(str::trim).filter(|email| !email.is_empty());
         let email = email.map(normalize_email).transpose().map_err(|_| "bad_email")?;
         Ok(Self { name, email, taxpayer: client.taxpayer })
@@ -342,6 +365,7 @@ pub async fn add(State(state): State<AppState>, bearer: Bearer, body: Bytes) -> 
     let mut tx = state.db.begin().await?;
     let firm_claim = firm(&mut tx, account.id, state.config.managed_tins).await?;
     let (read, tins) = read_tins(&rows);
+    hold(&mut tx, account.id, &tins).await?;
     let seen = look(&mut tx, account.id, &tins).await?;
     let mut left = first_left(&mut tx, account.id).await?;
     let mut answers = Vec::with_capacity(rows.len());
@@ -359,10 +383,14 @@ pub async fn add(State(state): State<AppState>, bearer: Bearer, body: Bytes) -> 
             (Ok((tin, seen)), Ok(typed)) => {
                 let open = left > 0;
                 let line = NewLine { firm_claim, tin, existing: seen.claim_id, typed: &typed, name: &row.name, open };
-                let claim_id = insert(&mut tx, &state.config.document_key, account, version, &line).await?;
-                left -= 1;
-                answer["tax_profile_id"] = json!(claim_id);
-                json!(if open { "added" } else { "waits" })
+                match insert(&mut tx, &state.config.document_key, account, version, &line).await? {
+                    Some(claim_id) => {
+                        left -= 1;
+                        answer["tax_profile_id"] = json!(claim_id);
+                        json!(if open { "added" } else { "waits" })
+                    }
+                    None => json!("yours"),
+                }
             }
         };
         answers.push(answer);
@@ -387,22 +415,38 @@ fn email_context(managed_id: Uuid) -> Vec<u8> {
     format!("client-email/{managed_id}").into_bytes()
 }
 
-/// The client's line, its word and, where the firm has none, its row.
+/// The client's line, its word and, where the firm has none, its row. None when
+/// the firm added the TIN elsewhere at the same moment.
 async fn insert(
     tx: &mut PgConnection,
     key: &[u8; 32],
     account: &Account,
     version: usize,
     line: &NewLine<'_>,
-) -> Result<Uuid, ApiError> {
+) -> Result<Option<Uuid>, ApiError> {
     let (taxpayer, kind) = line.typed.taxpayer.stored();
     let claim_id = match line.existing {
-        Some(claim_id) => claim_id,
+        // What was typed now holds: the row was the firm's own note.
+        Some(claim_id) => {
+            sqlx::query("UPDATE tin_claims SET registered_name = $2, kind = $3 WHERE id = $1")
+                .bind(claim_id)
+                .bind(&line.typed.name)
+                .bind(kind)
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query("DELETE FROM claim_people WHERE claim_id = $1 AND $2 = 'business'")
+                .bind(claim_id)
+                .bind(kind)
+                .execute(&mut *tx)
+                .await?;
+            claim_id
+        }
         None => {
-            sqlx::query_scalar(
+            let made: Option<Uuid> = sqlx::query_scalar(
                 "WITH made AS (
                      INSERT INTO tin_claims (account_id, kind, tin_root, branch_code, registered_name, status, submitted_at)
-                     VALUES ($1, $2, $3, $4, $5, 'unverified', NULL) RETURNING id),
+                     VALUES ($1, $2, $3, $4, $5, 'unverified', NULL)
+                     ON CONFLICT DO NOTHING RETURNING id),
                  noted AS (
                      INSERT INTO claim_audit (claim_id, account_id, tin_masked, action, claim_status, actor_id,
                                               actor_email, reason, source, claim_kind)
@@ -416,8 +460,10 @@ async fn insert(
             .bind(&line.typed.name)
             .bind(line.tin.masked())
             .bind(&account.email)
-            .fetch_one(&mut *tx)
-            .await?
+            .fetch_optional(&mut *tx)
+            .await?;
+            let Some(made) = made else { return Ok(None) };
+            made
         }
     };
     let id = Uuid::new_v4();
@@ -453,7 +499,7 @@ async fn insert(
     .bind(version as i32)
     .execute(&mut *tx)
     .await?;
-    Ok(claim_id)
+    Ok(Some(claim_id))
 }
 
 /// `DELETE /api/clients/{tax_profile_id}`: the firm stops working for the client.

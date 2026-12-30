@@ -46,6 +46,12 @@ impl ReturnKey {
         forms::families().any(|family| family == code)
     }
 
+    /// The forms, without their version, of which two originals for one period may both be
+    /// right.
+    pub fn several() -> &'static [&'static str] {
+        &SEVERAL
+    }
+
     /// Every form's code without its version, in order.
     pub fn families() -> Vec<&'static str> {
         let mut families: Vec<_> = forms::families().collect();

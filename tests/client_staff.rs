@@ -222,6 +222,74 @@ async fn only_what_waits_is_listed_and_an_opened_firm_stays_open(db: PgPool) {
     assert!(firm.page().await.contains("Open for more"));
 }
 
+/// Staff read of a return that two accounts sent as an original, one of them for its
+/// client; the firms hear nothing of each other.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_return_sent_twice_is_listed_for_staff(db: PgPool) {
+    const TITLE: &str = "Returns sent twice";
+    let ben = Firm::new(&db).await;
+    let site = Site::with_config(db.clone(), |config| config.managed_tins = ManagedTins::On);
+    let (account, _) = site.person("carla@example.test").await;
+    add_claim(&db, account, "000444204", "approved").await;
+    let carla = Firm { site, account, token: app_token(&db, account).await, staff: ben.staff.clone() };
+    assert_eq!((ben.add(0..1).await, carla.add(0..1).await), (1, 1));
+    let sent = async |firm: &Firm, form: &str, instead: Option<&str>, amended: bool, state: &str| {
+        sqlx::query(
+            "INSERT INTO filed_returns (owner_claim_id, filer_account_id, form_family, period, amended, state, filed_at,
+                 instead, instead_year, managed_id)
+             SELECT c.id, c.account_id, $2, '2026', $3, $4, now(), $5, CASE WHEN $5 IS NULL THEN NULL ELSE '2026' END, m.id
+             FROM managed_tins m JOIN tin_claims c ON c.id = m.claim_id WHERE c.account_id = $1",
+        )
+        .bind(firm.account)
+        .bind(form)
+        .bind(amended)
+        .bind(state)
+        .bind(instead)
+        .execute(&db)
+        .await
+        .unwrap();
+    };
+
+    // One firm's own second send, an amended return, a failed one, and a form filed for
+    // each payment are none.
+    sent(&ben, "1604C", None, false, "filed").await;
+    sent(&ben, "1604C", None, false, "filed").await;
+    sent(&carla, "1604C", None, true, "filed").await;
+    sent(&carla, "1604C", None, false, "not_filed").await;
+    sent(&ben, "0605", None, false, "filed").await;
+    sent(&carla, "0605", None, false, "filed").await;
+    assert!(!ben.overview().await.contains(TITLE));
+
+    // The other yearly form in place of the first is one.
+    sent(&ben, "1701", Some("person"), false, "confirmed").await;
+    sent(&carla, "1701A", Some("person"), false, "maybe").await;
+    let overview = ben.overview().await;
+    assert!(overview.contains(TITLE) && !overview.contains("1604C 2026"), "{overview}");
+    assert!(overview.contains("1701 2026") && overview.contains("1701A 2026"), "{overview}");
+    assert!(overview.contains("ben@example.test") && overview.contains("carla@example.test"), "{overview}");
+    assert!(!overview.contains("000-445-000"), "{overview}");
+
+    // The record of a removed TIN is shown to nobody.
+    let set = async |status: &str| {
+        let sql = "UPDATE tin_claims SET status = $2, decided_at = now(),
+                       verified_by = CASE WHEN $2 = 'removed' THEN 'staff' END
+                   WHERE account_id = $1 AND tin_root = '000445000'";
+        sqlx::query(sql).bind(carla.account).bind(status).execute(&db).await.unwrap();
+    };
+    set("rejected").await;
+    assert!(ben.overview().await.contains(TITLE));
+    set("removed").await;
+    assert!(!ben.overview().await.contains(TITLE));
+    // Added again, the TIN is a new row of the account and the record counts again.
+    add_claim(&db, carla.account, "000445000", "unverified").await;
+    sqlx::query("UPDATE filed_returns SET amended = NULL WHERE form_family = '1701A'").execute(&db).await.unwrap();
+    let overview = ben.overview().await;
+    assert!(overview.contains(TITLE) && overview.contains("1701A 2026 (maybe amended)"), "{overview}");
+
+    sqlx::query("UPDATE filed_returns SET filed_at = now() - interval '31 days'").execute(&db).await.unwrap();
+    assert!(!ben.overview().await.contains(TITLE));
+}
+
 /// The stop is on a row of the account, so the account stays while it lasts.
 #[sqlx::test(migrations = "./migrations")]
 async fn a_stopped_firm_can_not_delete_its_account(db: PgPool) {

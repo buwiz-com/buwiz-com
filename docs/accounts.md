@@ -157,6 +157,13 @@ that client alone. Staff get a mail, the Overview lists the firm, and its TINs t
 names the client by the TIN's last digits, with **Lift for this client** and **Keep it
 stopped**, which takes the firm off the Overview's list.
 
+"Returns sent twice" on the Overview lists what several accounts sent as an original for
+one TIN, form and period in the last 30 days, one of them for its client: the TIN's last
+digits, the form, the period and each account. Two yearly income tax forms of one year
+count as the same return. A form filed for each payment or sale is never listed, nor is an
+amended return; a return of which nobody said it reads "(maybe amended)". The firms are not told of each other; once the TIN has an owner, the
+owner and who may see the form read it in the filing record.
+
 ### Bans and test accounts
 
 A **ban** (Admin, with a reason) ends the account's website sessions and

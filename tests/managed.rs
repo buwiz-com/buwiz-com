@@ -6,10 +6,11 @@ mod common;
 
 use axum::body::Body;
 use axum::http::Request;
-use buwiz_cloud::account::managed;
-use buwiz_cloud::base::config::SharingForms;
+use buwiz_cloud::account::{changes_mail, managed};
+use buwiz_cloud::base::config::{ChangesMail, SharingForms};
 use serde_json::{Value, json};
 use sqlx::PgPool;
+use time::macros::datetime;
 use uuid::Uuid;
 
 use common::*;
@@ -251,4 +252,108 @@ async fn only_a_managed_share_writes(db: PgPool) {
     .await;
     managed::upkeep(&db).await.unwrap();
     assert_eq!(left().await, 0);
+}
+
+/// Once a day, between 8 in the morning and 8 in the evening in Manila, an owner is
+/// mailed how many changes wait and whose they are, and never what changed.
+#[sqlx::test(migrations = "./migrations")]
+async fn the_owner_is_mailed_once_a_day(db: PgPool) {
+    let site = Site::with_config(db.clone(), |config| {
+        config.sharing_forms = SharingForms::On;
+        config.changes_mail = ChangesMail::On;
+    });
+    let people = people(&site).await;
+    let rdo = async |version: i64, code: &str| {
+        let details = json!({ "taxpayer_type": "individual", "first_name": "Ana", "rdo_code": code });
+        let body = Some(json!({ "version": version, "details": details }));
+        assert_eq!(people.firm(&site, "PUT", "owner-details", body).await.0, 200);
+    };
+    let mails = || -> Vec<(String, String)> {
+        let notices = site.state.mailer.notices().into_iter();
+        notices.filter(|mail| mail.subject == "Changes to your tax profile").map(|mail| (mail.to, mail.text)).collect()
+    };
+    let morning = datetime!(2027-01-05 08:00 +8);
+    changes_mail::round(&site.state, morning).await.unwrap();
+    assert!(mails().is_empty(), "nothing changed");
+
+    rdo(1, "045").await;
+    changes_mail::round(&site.state, datetime!(2027-01-05 07:59 +8)).await.unwrap();
+    changes_mail::round(&site.state, datetime!(2027-01-05 20:00 +8)).await.unwrap();
+    assert!(mails().is_empty(), "not at night");
+    changes_mail::round(&site.state, morning).await.unwrap();
+    let first = mails();
+    assert_eq!((first.len(), first[0].0.as_str()), (1, "ana@example.test"));
+    assert!(first[0].1.contains(": 1 change by ben@example.test\n"), "{}", first[0].1);
+    for secret in [ROOT, "045", "044", "rdo"] {
+        assert!(!first[0].1.contains(secret), "{secret}: {}", first[0].1);
+    }
+
+    // Another change of the day waits for the next one, and what was mailed is not mailed again.
+    let years = json!([{ "year": 2026, "forms": ["1701Q", "2550Q"] }]);
+    let forms = people.firm(&site, "PUT", "owner-forms", Some(json!({ "version": 0, "years": years }))).await;
+    assert_eq!(forms.0, 200);
+    changes_mail::round(&site.state, datetime!(2027-01-05 19:59 +8)).await.unwrap();
+    assert_eq!(mails().len(), 1);
+    let next = datetime!(2027-01-06 08:00 +8);
+    changes_mail::round(&site.state, next).await.unwrap();
+    changes_mail::round(&site.state, next).await.unwrap();
+    let second = mails();
+    assert_eq!(second.len(), 2);
+    assert!(second[1].1.contains(": 2 changes by ben@example.test\n"), "{}", second[1].1);
+    changes_mail::round(&site.state, datetime!(2027-01-07 08:00 +8)).await.unwrap();
+    assert_eq!(mails().len(), 2, "nothing new");
+
+    // What the owner read is not mailed.
+    rdo(2, "046").await;
+    let told = people.owner(&site, "GET", "changes", None).await.1;
+    people.owner(&site, "POST", "changes/read", Some(json!({ "until": told["changes"][0]["id"] }))).await;
+    changes_mail::round(&site.state, datetime!(2027-01-08 08:00 +8)).await.unwrap();
+    assert_eq!(mails().len(), 2);
+
+    // A mail begun on a day and never sent, as when the server stops, is made up the next.
+    rdo(3, "047").await;
+    run(&db, "UPDATE change_mails SET day = '2027-01-09' WHERE $1::uuid IS NOT NULL", people.grant).await;
+    changes_mail::round(&site.state, datetime!(2027-01-09 09:00 +8)).await.unwrap();
+    assert_eq!(mails().len(), 2);
+    let tries = async || sqlx::query_scalar::<_, i32>("SELECT tries FROM change_mails").fetch_one(&db).await.unwrap();
+    run(&db, "UPDATE change_mails SET tries = 3 WHERE $1::uuid IS NOT NULL", people.grant).await;
+    changes_mail::round(&site.state, datetime!(2027-01-10 08:00 +8)).await.unwrap();
+    assert_eq!((mails().len(), tries().await), (3, 0));
+}
+
+/// Off it mails nobody, on test the label alone, and never a banned or a practice account.
+#[sqlx::test(migrations = "./migrations")]
+async fn the_daily_mail_goes_by_its_switch(db: PgPool) {
+    let switched = |changes: ChangesMail, sharing: SharingForms| {
+        Site::with_config(db.clone(), move |config| {
+            config.sharing_forms = sharing;
+            config.changes_mail = changes;
+        })
+    };
+    let site = switched(ChangesMail::Off, SharingForms::On);
+    let people = people(&site).await;
+    let details = json!({ "taxpayer_type": "individual", "rdo_code": "045" });
+    let body = Some(json!({ "version": 1, "details": details }));
+    assert_eq!(people.firm(&site, "PUT", "owner-details", body).await.0, 200);
+    let mailed = async |changes: ChangesMail, sharing: SharingForms| {
+        run(&db, "DELETE FROM change_mails WHERE $1::uuid IS NOT NULL", people.grant).await;
+        run(&db, "UPDATE profile_changes SET mailed_at = NULL WHERE $1::uuid IS NOT NULL", people.grant).await;
+        let site = switched(changes, sharing);
+        changes_mail::round(&site.state, datetime!(2027-01-05 09:00 +8)).await.unwrap();
+        site.state.mailer.notices().len()
+    };
+    assert_eq!(mailed(ChangesMail::Off, SharingForms::On).await, 0);
+    assert_eq!(mailed(ChangesMail::On, SharingForms::Off).await, 0);
+    assert_eq!(mailed(ChangesMail::Test, SharingForms::On).await, 0, "no test label");
+    assert_eq!(mailed(ChangesMail::On, SharingForms::Test).await, 0, "no test label");
+    assert_eq!(mailed(ChangesMail::On, SharingForms::On).await, 1);
+    let owner = "UPDATE accounts SET {} WHERE id = (SELECT account_id FROM tin_claims WHERE id = $1)";
+    let set = async |what: &str| run(&db, &owner.replace("{}", what), people.ana_row).await;
+    set("test_account = true").await;
+    assert_eq!(mailed(ChangesMail::Test, SharingForms::On).await, 1);
+    set("fixed_code_hash = sha256('x'), fixed_code_set_by = id, fixed_code_set_at = now()").await;
+    assert_eq!(mailed(ChangesMail::On, SharingForms::On).await, 0, "a practice account");
+    set("fixed_code_hash = NULL, fixed_code_set_by = NULL, fixed_code_set_at = NULL").await;
+    set("banned_at = now(), banned_by = id, ban_reason = 'test'").await;
+    assert_eq!(mailed(ChangesMail::On, SharingForms::On).await, 0, "a banned account");
 }

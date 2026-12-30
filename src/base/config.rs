@@ -129,6 +129,9 @@ pub struct Config {
     /// Whose app keeps the tax facts of each year on the account (`YEAR_FACTS`):
     /// `off` the default, `test` or `on`. Where `SHARING_FORMS` is, it does too.
     pub year_facts: YearFacts,
+    /// Whom the daily mail about changes on a managed share goes to
+    /// (`CHANGES_MAIL`): `off` the default, `test` or `on`.
+    pub changes_mail: ChangesMail,
 }
 
 /// `RETURNS_ONLINE`: whole returns kept online ([`crate::filing::returns`]).
@@ -168,6 +171,18 @@ pub enum ManagedTins {
 /// ([`crate::account::year_facts`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum YearFacts {
+    #[default]
+    Off,
+    /// Accounts with the test label alone, but for practice accounts.
+    Test,
+    /// Every account but a practice one.
+    On,
+}
+
+/// `CHANGES_MAIL`: the daily mail to an owner about a managed share
+/// ([`crate::account::changes_mail`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ChangesMail {
     #[default]
     Off,
     /// Accounts with the test label alone, but for practice accounts.
@@ -285,6 +300,7 @@ impl std::fmt::Debug for Config {
             .field("sharing_forms", &self.sharing_forms)
             .field("managed_tins", &self.managed_tins)
             .field("year_facts", &self.year_facts)
+            .field("changes_mail", &self.changes_mail)
             .finish()
     }
 }
@@ -397,6 +413,7 @@ impl Config {
             sharing_forms,
             managed_tins: managed_tins(optional("MANAGED_TINS").as_deref(), sharing_forms)?,
             year_facts: year_facts(optional("YEAR_FACTS").as_deref())?,
+            changes_mail: changes_mail(optional("CHANGES_MAIL").as_deref())?,
         })
     }
 
@@ -891,6 +908,16 @@ pub fn year_facts(raw: Option<&str>) -> anyhow::Result<YearFacts> {
     })
 }
 
+/// `CHANGES_MAIL`: `off` (default), `test` or `on`.
+pub fn changes_mail(raw: Option<&str>) -> anyhow::Result<ChangesMail> {
+    Ok(match raw.unwrap_or("off") {
+        "off" => ChangesMail::Off,
+        "test" => ChangesMail::Test,
+        "on" => ChangesMail::On,
+        other => bail!("CHANGES_MAIL must be off, test or on, not `{other}`"),
+    })
+}
+
 /// A setting that is `on` or `off`, off when unset.
 fn on_or_off(name: &str, raw: Option<&str>) -> anyhow::Result<bool> {
     match raw.unwrap_or("off") {
@@ -967,6 +994,7 @@ mod tests {
             sharing_forms: SharingForms::Off,
             managed_tins: ManagedTins::Off,
             year_facts: YearFacts::Off,
+            changes_mail: ChangesMail::Off,
         };
         let printed = format!("{config:?}");
         assert!(!printed.contains("SECRET-"), "a secret printed: {printed}");
@@ -1250,6 +1278,14 @@ mod tests {
         assert_eq!(year_facts(Some("test")).unwrap(), YearFacts::Test);
         assert_eq!(year_facts(Some("on")).unwrap(), YearFacts::On);
         assert!(year_facts(Some("yes")).is_err());
+    }
+
+    #[test]
+    fn the_daily_mail_is_off_until_set() {
+        assert_eq!(changes_mail(None).unwrap(), ChangesMail::Off);
+        assert_eq!(changes_mail(Some("test")).unwrap(), ChangesMail::Test);
+        assert_eq!(changes_mail(Some("on")).unwrap(), ChangesMail::On);
+        assert!(changes_mail(Some("yes")).is_err());
     }
 
     #[test]

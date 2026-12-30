@@ -74,7 +74,7 @@ pub async fn add(State(state): State<AppState>, bearer: Bearer, body: Bytes) -> 
     state.profile_limits.writes.check(bearer.grant_id, OffsetDateTime::now_utc()).map_err(ApiError::rate_limited)?;
     let account = &bearer.account;
     rules::check_offered(&state, account.id).await?;
-    let bad = |message: &str| ApiError::bad_request("bad_request", message);
+    let bad = |message: &'static str| ApiError::bad_request("bad_request", message);
     let asked: Asked = serde_json::from_slice(&body).map_err(|_| bad("Send one thing with its id, and why."))?;
     let (kind, thing_id, of) = Of::one(asked.thing)?;
     if !WHY.iter().any(|(code, _)| *code == asked.why) {

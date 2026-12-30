@@ -8,7 +8,7 @@ by Goldcoders Corp. It says what the app stores, what it sends, and to whom.
 Three things it describes are in the app from version 1.0.2, and not in versions 1.0.0 and 1.0.1: syncing profile
 details with your account, sharing a TIN, and sending papers to verify a TIN. The Buwiz address of a TIN, and Mail, the
 page that shows the BIR's letters sent there (section 4), are in the app from version 1.0.3. The name in parts, the
-suffix and the gender (section 1) are in the app from version 1.0.4. Keeping whole returns online (section 1) is in the
+suffix and the gender (section 1) come with a version after 1.0.5. Keeping whole returns online (section 1) is in the
 app from version 1.0.5, and only for a person who turns it on; a return filed for a TIN that another account shares
 goes online when that TIN's owner turned it on. Sharing by form, the name an account gives itself, suggestions for a tax profile, certificates of registration and the clients of a firm (section 1) come with a version after 1.0.5, and only for an account that
 we turned them on for.
@@ -80,10 +80,10 @@ reason our staff recorded (for a decision, a correction, a pause or a removal), 
 the TIN, name and birth date, are kept only until that paper is deleted. A TIN that was once approved keeps its record
 after you remove it, until the account is deleted, because the records of returns sent for it refer to it.
 
-**The personal details you send to verify a TIN.** For a personal TIN we also ask for your first name, your middle name
+**The personal details you send to verify a TIN.** Where we turned this on, we also ask, for a personal TIN, for your first name, your middle name
 (or that you have none), your last name, suffix, gender and birth date. They are what the BIR's own TIN verification
 asks for. Our staff use them to check that the TIN is yours, and for that they may enter them, with the TIN, on the
-BIR's website. You type them on `account.buwiz.com` or in the app (from version 1.0.4). They are encrypted on our
+BIR's website. You type them on `account.buwiz.com` or in the app (from a version after 1.0.5). They are encrypted on our
 server before they are stored. They are deleted when our staff approve or reject the request, when you withdraw it or
 delete it, and, for a TIN approved automatically, when our staff confirm it. On a TIN that you never send for review,
 they are deleted 30 days after you typed them.
@@ -144,7 +144,7 @@ business, the line of business, whether it withholds for the government, and its
 when you set or change one, and reads them back as it does the profile details, so that a return is computed in the
 same way on each of your devices. The tax facts are encrypted like the synced details; the list of forms is not. Both are deleted with the synced details. Another account sees them only where you share the tax profile by form, or share the TIN fully managed (below).
 
-**Returns kept online.** From version 1.0.5 the app can keep your returns on your account, drafts and filed ones, so
+**Returns kept online.** Where we turned this on, the app can keep your returns on your account from version 1.0.5, drafts and filed ones, so
 that each of your devices has the same ones and a lost device does not lose them. It does so only after you turn it on,
 and only for a TIN that is verified on your account or shared with it, or a client of your firm. There are two exceptions, both only if the owner
 of a TIN that another account shares with you turned it on: a return you file for that TIN is also given to that owner,

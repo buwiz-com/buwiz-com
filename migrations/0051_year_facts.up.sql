@@ -20,7 +20,7 @@ CREATE TABLE claim_year_facts (
 );
 
 ALTER TABLE profile_suggestions
-    ADD COLUMN reason text CHECK (reason = 'locked' AND state = 'declined'),
+    ADD COLUMN reason text CHECK (reason IS NULL OR (reason = 'locked' AND state = 'declined')),
     DROP CONSTRAINT profile_suggestions_check1,
     ADD CONSTRAINT profile_suggestions_check1
         CHECK (year IS NOT NULL OR (form_family IS NULL AND field IS DISTINCT FROM 'cor'));

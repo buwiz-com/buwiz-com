@@ -4158,14 +4158,29 @@ async fn migration_51_up_and_down(db: PgPool) {
     let down = include_str!("../migrations/0051_year_facts.down.sql");
     release_before().run(&db).await.unwrap();
     let schema_before = schema(&db).await;
+    // Suggestions from before, one that waits and one that was approved.
+    exec(
+        &db,
+        "WITH ana AS (INSERT INTO accounts (email) VALUES ('ana@example.test') RETURNING id),
+              ben AS (INSERT INTO accounts (email) VALUES ('ben@example.test') RETURNING id),
+              owned AS (INSERT INTO tin_claims (account_id, kind, tin_root, branch_code, registered_name, status, decided_at, verified_by)
+                        SELECT id, 'business', '000777001', '00000', 'Ana', 'approved', now(), 'staff' FROM ana RETURNING id),
+              listed AS (INSERT INTO tin_claims (account_id, kind, tin_root, branch_code, registered_name, status)
+                         SELECT id, 'business', '000777001', '00000', 'Ana', 'unverified' FROM ben RETURNING id),
+              shared AS (INSERT INTO claim_grants (owner_claim_id, grantee_claim_id, role)
+                         SELECT owned.id, listed.id, 'view' FROM owned, listed RETURNING id)
+         INSERT INTO profile_suggestions (grant_id, field, nonce, ciphertext, state, answered_at)
+         SELECT shared.id, v.field, decode(repeat('00', 12), 'hex'), decode('00', 'hex'), v.state, v.answered_at
+         FROM shared, (VALUES ('phone', 'open', NULL::timestamptz), ('email', 'approved', now())) v (field, state, answered_at)",
+    )
+    .await;
     MIGRATOR.run(&db).await.unwrap();
     MIGRATOR.undo(&db, 51).await.unwrap();
     assert_eq!(versions(&db).await, embedded_through(51));
     exec(
         &db,
-        "WITH ana AS (INSERT INTO accounts (email) VALUES ('ana@example.test') RETURNING id)
-         INSERT INTO profile_changes (account_id, tin_root, branch_code, field, year, nonce, ciphertext)
-         SELECT id, '000777001', '00000', 'eopt_tier', 2026, decode(repeat('00', 12), 'hex'), decode('00', 'hex') FROM ana",
+        "INSERT INTO profile_changes (account_id, tin_root, branch_code, field, year, nonce, ciphertext)
+         SELECT id, '000777001', '00000', 'eopt_tier', 2026, decode(repeat('00', 12), 'hex'), decode('00', 'hex') FROM accounts WHERE email = 'ana@example.test'",
     )
     .await;
     let mut tx = db.begin().await.unwrap();

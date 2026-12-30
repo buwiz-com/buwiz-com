@@ -149,11 +149,16 @@ async fn tell(
     for Change { about, mut values } in changes {
         if let Some(earlier) = waiting.iter().find(|earlier| earlier.about == about) {
             let sealed = crypto::open(key, &context(earlier.id), &earlier.nonce, &earlier.ciphertext)?;
-            values.was = serde_json::from_slice::<Values>(&sealed).map_err(anyhow::Error::from)?.was;
+            let earlier_values: Values = serde_json::from_slice(&sealed).map_err(anyhow::Error::from)?;
             replaced.push(earlier.id);
-            // Put back before the owner read it: nothing is left to tell.
-            if values.was == values.now {
+            // Put back before the owner read it, and nobody changed it in
+            // between: nothing is left to tell.
+            if values.was == earlier_values.now && values.now == earlier_values.was {
                 continue;
+            }
+            // What the owner or another wrote since is what this replaces.
+            if values.was == earlier_values.now {
+                values.was = earlier_values.was;
             }
         }
         let id = Uuid::new_v4();

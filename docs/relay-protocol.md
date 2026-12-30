@@ -2002,7 +2002,8 @@ where `SHARING_FORMS` is on, and the owner is told of every change.
   is gone, `email` once that account is.
 - Changes of one account about the same thing that the owner has not read are one:
   `was` from before the first, `now` from the last, under a new `id`; none is
-  left once the value is back.
+  left once the value is back. Where someone else changed the value since, `was` is
+  what this change replaced.
 - `POST …/changes/read` `{"until": id}`: that change and all before it are read;
   `204`. One goes 90 days after it was read, and after a year in any case.
 - The owner's row in the list of TINs has `"open_suggestions"` and

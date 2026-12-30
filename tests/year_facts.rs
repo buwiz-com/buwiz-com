@@ -215,6 +215,14 @@ async fn a_managed_share_writes_facts_and_the_owner_is_told(db: PgPool) {
     assert_eq!(told, [(&json!("atc_codes"), &json!(["WI010"]))]);
     let page = text(site.get("/tins", &people.cookie).await).await;
     assert!(page.contains("Tax codes (ATC) for 2026: WI010"));
+    // What the owner wrote in between is told, also when the first value is back.
+    let own = json!([{ "year": 2026, "facts": { "atc_codes": ["WC158"] } }]);
+    let own =
+        call(&site, &people.ana, "PUT", &at(people.head, "year-facts"), Some(json!({ "version": 2, "years": own })));
+    assert_eq!(own.await.0, 200);
+    assert_eq!(put(3, json!({})).await.0, 200);
+    let told = call(&site, &people.ana, "GET", &at(people.head, "changes"), None).await.1;
+    assert_eq!((&told["changes"][0]["was"], &told["changes"][0]["now"]), (&json!(["WC158"]), &json!(null)), "{told}");
     let other = share(&site, people.branch, "forms").await;
     let body = json!({ "version": 0, "years": [] });
     let refused = call(&site, &people.ben, "PUT", &at(other, "owner-year-facts"), Some(body)).await;

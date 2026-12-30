@@ -219,7 +219,7 @@ async fn who_blocks_an_owner_gets_nothing_more_of_it(db: PgPool) {
     // An invitation says whose the TIN is, and so does the share made with it.
     sqlx::query(
         "INSERT INTO claim_invites (owner_claim_id, email_hash, email_hint, role, state, answered_at, grant_id)
-         VALUES ($1, '\x00', 'b…', 'file', 'accepted', now(), $2)",
+         VALUES ($1, decode('00', 'hex'), 'b…', 'file', 'accepted', now(), $2)",
     )
     .bind(people.ana_row)
     .bind(grant)

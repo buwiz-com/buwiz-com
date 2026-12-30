@@ -17,7 +17,7 @@ use crate::base::config::Config;
 /// An account locked for a change.
 pub(crate) struct Target {
     pub(crate) id: Uuid,
-    email: String,
+    pub(crate) email: String,
     role: Option<String>,
     banned: bool,
 }

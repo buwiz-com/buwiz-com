@@ -193,6 +193,7 @@ const MATRIX: &[&str] = &[
     "/staff/users/{account_id}/unban",
     "/staff/users/{account_id}/firm",
     "/staff/users/{account_id}/firm/clients/{letter_id}",
+    "/staff/users/{account_id}/firm/delete",
     "/staff/users/{account_id}/test",
     "/staff/users/{account_id}/test-tin",
     "/staff/users/{account_id}/fixed-code",
@@ -546,6 +547,24 @@ async fn roles_on_the_account_decide_staff_powers(db: PgPool) {
         let path = format!("{user}/firm/clients/{letter}");
         let done = format!("{user}?notice=client_lifted");
         expect_post(site, (who, &cookie), &path, "decision=lift&reason=Checked", false, &user, &done).await;
+
+        // Delete the account of a stopped firm: Admins only.
+        let (stopped, _) = site.person(&format!("stopped{n}@example.test")).await;
+        sqlx::query("INSERT INTO managing_firms (account_id, frozen_at) VALUES ($1, now())")
+            .bind(stopped)
+            .execute(&site.db)
+            .await
+            .unwrap();
+        let page = format!("/staff/users/{stopped}");
+        let form = format!("email=stopped{n}%40example.test&reason=Asked+for+it");
+        let done = "/staff/users?notice=account_deleted_staff";
+        expect_post(site, (who, &cookie), &format!("{page}/firm/delete"), &form, true, &page, done).await;
+        let gone: bool = sqlx::query_scalar("SELECT NOT EXISTS (SELECT 1 FROM accounts WHERE id = $1)")
+            .bind(stopped)
+            .fetch_one(&site.db)
+            .await
+            .unwrap();
+        assert_eq!(gone, who.may(true), "{who:?}");
     }
     let hit = site.hits.lock().unwrap().clone();
     let listed: std::collections::BTreeSet<String> = MATRIX.iter().map(|route| (*route).to_owned()).collect();

@@ -2479,11 +2479,22 @@ async fn firm_card(account_id: Uuid, firm: firms::Firm, reported: Vec<Reported>,
                     <div class="sx-uacts">
                         act(id: format!("act-client-{}", client.id), label: "Lift for this client", small: true, question: format!("Let this firm send for {} again?", client.tin()), detail: "Do it once you know that the client authorized the firm.".to_owned(),
                             <form class="sx-form" method="post" action=(format!("{action}/clients/{}", client.id))>
+                                <input type="hidden" name="decision" value="lift">
                                 tab_field(tab: "tins")
                                 reason_field()
                                 act_buttons(label: "Lift for this client", danger: false)
                             </form>
                         )
+                        if !client.kept {
+                            act(id: format!("act-keep-{}", client.id), label: "Keep it stopped", small: true, question: format!("Keep the sending for {} stopped?", client.tin()), detail: "You looked at it, and the firm leaves the Overview's list. You can still lift it later.".to_owned(),
+                                <form class="sx-form" method="post" action=(format!("{action}/clients/{}", client.id))>
+                                    <input type="hidden" name="decision" value="keep">
+                                    tab_field(tab: "tins")
+                                    reason_field()
+                                    act_buttons(label: "Keep it stopped", danger: true)
+                                </form>
+                            )
+                        }
                     </div>
                 }
             }
@@ -2822,7 +2833,7 @@ fn account_audit_icon(action: &str) -> &'static str {
         "created" => "person_add",
         "pin_reset_verified" => "key",
         "firm_opened" => "check_circle",
-        "firm_refused" | "firm_frozen" | "client_reported" => "pause_circle",
+        "firm_refused" | "firm_frozen" | "client_reported" | "client_kept" => "pause_circle",
         "firm_lifted" | "client_lifted" => "play_circle",
         _ => "draft",
     }
@@ -2858,6 +2869,9 @@ fn account_audit_text(line: &AccountAuditRow) -> String {
         "client_reported" => {
             format!("held the sending for the client {}", line.new_value.as_deref().unwrap_or_default())
         }
+        "client_kept" => {
+            format!("kept the sending for the client {} stopped", line.new_value.as_deref().unwrap_or_default())
+        }
         "client_lifted" => {
             format!("let the firm send again for the client {}", line.new_value.as_deref().unwrap_or_default())
         }
@@ -2865,8 +2879,10 @@ fn account_audit_text(line: &AccountAuditRow) -> String {
         "pin_reset_verified" => "verified a PIN reset code in the BIR app".to_owned(),
         other => other.replace('_', " "),
     };
-    // A line from the app is the person's own.
-    let who = if line.source == "app" {
+    // A line from the app is the person's own, but for what a client said of a firm.
+    let who = if line.source == "app" && matches!(line.action.as_str(), "firm_frozen" | "client_reported") {
+        "Buwiz".to_owned()
+    } else if line.source == "app" {
         "The person".to_owned()
     } else {
         actor_text(line.actor_id, &line.actor_email, &line.source, None)

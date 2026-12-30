@@ -31,9 +31,8 @@ use crate::uptime::keys::hmac_sha256;
 /// Where the mail's link leads, with the token behind it.
 pub const PAGE: &str = "/not-my-accountant";
 const TOKEN: &str = "bzl_";
-/// How long one round mails, and the failures in a row that end it.
+/// How long one round mails.
 const ROUND: Duration = Duration::from_secs(120);
-const FAILURES: u32 = 3;
 const TRIES: i32 = 8;
 
 /// The condition that the client of the firm's row `c` said the firm is not theirs,
@@ -51,12 +50,14 @@ struct Client {
     branch_code: String,
     email_nonce: Vec<u8>,
     email_ciphertext: Vec<u8>,
+    letter_tries: i32,
     firm: String,
     firm_email: String,
 }
 
-/// Mails the clients that wait for it, one at a time; a failure is tried again
-/// later. A line is taken right before its mail, so two rounds send none twice.
+/// Mails the clients that wait for it, one at a time, those never tried first. A
+/// failure is tried again later, the last one takes the address along. A line that
+/// is taken comes back in an hour at the earliest, so a restart loses none.
 pub(super) async fn round(state: &AppState) -> anyhow::Result<()> {
     let switch = state.config.managed_tins;
     if switch == ManagedTins::Off {
@@ -65,65 +66,79 @@ pub(super) async fn round(state: &AppState) -> anyhow::Result<()> {
     let take = format!(
         "WITH due AS (
              SELECT m.id FROM managed_tins m JOIN tin_claims c ON c.id = m.claim_id JOIN accounts a ON a.id = c.account_id
-             WHERE m.ended_at IS NULL AND m.email_ciphertext IS NOT NULL AND m.letter_at IS NULL
-               AND m.letter_try_at <= now() AND m.letter_tries < $1 AND a.banned_at IS NULL AND {ROW}
-               AND {} = 'ok'
-             ORDER BY m.started_at, m.id LIMIT 1 FOR UPDATE OF m SKIP LOCKED),
+             WHERE m.ended_at IS NULL AND m.email_ciphertext IS NOT NULL AND m.letter_try_at <= now()
+               AND a.banned_at IS NULL AND {ROW} AND {} = 'ok'
+             ORDER BY m.letter_tries, m.letter_try_at, m.id LIMIT 1 FOR UPDATE OF m SKIP LOCKED),
          taken AS (
-             UPDATE managed_tins m SET letter_at = now(), letter_tries = m.letter_tries + 1,
+             UPDATE managed_tins m SET letter_tries = m.letter_tries + 1,
                  letter_try_at = now() + (m.letter_tries + 1) * interval '1 hour'
              FROM due WHERE m.id = due.id RETURNING m.*)
-         SELECT m.id, c.account_id, c.tin_root, c.branch_code, m.email_nonce, m.email_ciphertext,
+         SELECT m.id, c.account_id, c.tin_root, c.branch_code, m.email_nonce, m.email_ciphertext, m.letter_tries,
                 fc.registered_name AS firm, a.email AS firm_email
          FROM taken m JOIN tin_claims c ON c.id = m.claim_id JOIN accounts a ON a.id = c.account_id
          JOIN tin_claims fc ON fc.id = m.firm_claim_id",
         clients::state_sql(switch)
     );
     let start = Instant::now();
-    let mut failures = 0;
-    while start.elapsed() < ROUND && failures < FAILURES {
-        let client: Option<Client> = sqlx::query_as(&take).bind(TRIES).fetch_optional(&state.db).await?;
+    while start.elapsed() < ROUND {
+        let client: Option<Client> = sqlx::query_as(&take).fetch_optional(&state.db).await?;
         let Some(client) = client else { break };
-        match send(state, &client).await {
-            Ok(()) => {
-                failures = 0;
-                sqlx::query("UPDATE managed_tins SET email_nonce = NULL, email_ciphertext = NULL WHERE id = $1")
-                    .bind(client.id)
-                    .execute(&state.db)
-                    .await?;
-            }
+        let done = match send(state, &client).await {
+            Ok(done) => done,
             Err(error) => {
-                failures += 1;
                 tracing::error!(line = %client.id, error = ?error, "a firm's client could not be mailed");
-                sqlx::query("UPDATE managed_tins SET letter_at = NULL WHERE id = $1")
-                    .bind(client.id)
-                    .execute(&state.db)
-                    .await?;
+                client.letter_tries >= TRIES
             }
+        };
+        if done {
+            sqlx::query(
+                "UPDATE managed_tins SET letter_at = now(), email_nonce = NULL, email_ciphertext = NULL WHERE id = $1",
+            )
+            .bind(client.id)
+            .execute(&state.db)
+            .await?;
         }
     }
     Ok(())
 }
 
-/// Mails one client, unless this address was told of the TIN before.
-async fn send(state: &AppState, client: &Client) -> anyhow::Result<()> {
+/// Mails one client, unless this address was told of the TIN before. False while
+/// another round is mailing the address.
+async fn send(state: &AppState, client: &Client) -> anyhow::Result<bool> {
     let key = &state.config.document_key;
     let address = crypto::open(key, &email_context(client.id), &client.email_nonce, &client.email_ciphertext)?;
     let address = String::from_utf8(address)?;
-    let told = format!("client-letter\n{address}\n{}{}", client.tin_root, client.branch_code);
-    let token = crypto::new_token(TOKEN);
+    let told =
+        hmac_sha256(key, format!("client-letter\n{address}\n{}{}", client.tin_root, client.branch_code).as_bytes());
+    // The same link at every try, should one mail have gone that seemed to fail.
+    let token = [b"client-letter-link\n".as_slice(), client.account_id.as_bytes().as_slice(), told.as_slice()].concat();
+    let token = crypto::token_of(TOKEN, &hmac_sha256(key, &token));
     let letter: Option<Uuid> = sqlx::query_scalar(
-        "INSERT INTO client_letters (account_id, tin_root, branch_code, address_hash, token_hash)
-         VALUES ($1, $2, $3, $4, $5) ON CONFLICT (address_hash) DO NOTHING RETURNING id",
+        "INSERT INTO client_letters AS l (account_id, tin_root, branch_code, firm, address_hash, token_hash, taken_until)
+         VALUES ($1, $2, $3, $4, $5, $6, now() + interval '10 minutes')
+         ON CONFLICT (address_hash) DO UPDATE
+             SET account_id = excluded.account_id, firm = excluded.firm, token_hash = excluded.token_hash,
+                 taken_until = excluded.taken_until
+             WHERE l.sent_at IS NULL AND (l.taken_until IS NULL OR l.taken_until < now()) AND l.reported_at IS NULL
+         RETURNING l.id",
     )
     .bind(client.account_id)
     .bind(&client.tin_root)
     .bind(&client.branch_code)
-    .bind(hmac_sha256(key, told.as_bytes()).to_vec())
+    .bind(&client.firm)
+    .bind(told.as_slice())
     .bind(crypto::hash(&token))
     .fetch_optional(&state.db)
     .await?;
-    let Some(letter) = letter else { return Ok(()) };
+    let Some(letter) = letter else {
+        return Ok(sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM client_letters
+                            WHERE address_hash = $1 AND (sent_at IS NOT NULL OR reported_at IS NOT NULL))",
+        )
+        .bind(told.as_slice())
+        .fetch_one(&state.db)
+        .await?);
+    };
     let origin = &state.config.account_origin;
     let text = format!(
         "{} ({}) added your TIN ending in {} as a client in Buwiz, to file BIR returns for it, and says that you \
@@ -137,13 +152,24 @@ async fn send(state: &AppState, client: &Client) -> anyhow::Result<()> {
         client.tin_root.get(6..).unwrap_or_default(),
     );
     let sent = state.mailer.send_notice_once(&address, "An accountant files your taxes with Buwiz", &text).await;
-    if sent.is_err() {
-        sqlx::query("DELETE FROM client_letters WHERE id = $1").bind(letter).execute(&state.db).await?;
-    }
-    sent
+    sqlx::query("UPDATE client_letters SET taken_until = NULL, sent_at = CASE WHEN $2 THEN now() END WHERE id = $1")
+        .bind(letter)
+        .bind(sent.is_ok())
+        .execute(&state.db)
+        .await?;
+    sent.map(|()| true)
 }
 
-/// A letter whose firm still has the client.
+/// Where a client's word about a firm stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Said {
+    Nothing,
+    /// The firm is not theirs: nothing is sent.
+    Held,
+    /// Staff let the firm go on.
+    Lifted,
+}
+
 #[derive(Clone, Debug, sqlx::FromRow)]
 pub struct Letter {
     pub id: Uuid,
@@ -151,7 +177,8 @@ pub struct Letter {
     pub firm: String,
     tin_root: String,
     branch_code: String,
-    pub reported: bool,
+    reported: bool,
+    lifted: bool,
 }
 
 impl Letter {
@@ -159,23 +186,27 @@ impl Letter {
     pub fn ending(&self) -> &str {
         self.tin_root.get(6..).unwrap_or_default()
     }
+
+    pub fn said(&self) -> Said {
+        match (self.reported, self.lifted) {
+            (false, _) => Said::Nothing,
+            (true, false) => Said::Held,
+            (true, true) => Said::Lifted,
+        }
+    }
 }
 
-/// The letter of a link. None for one nobody was given, or once the firm has the
-/// client no more.
+/// The letter of a link, None for one nobody was given. It is there also while the
+/// firm does not have the client: it could add it anew, and no second mail goes.
 pub async fn by_token(db: impl PgExecutor<'_>, token: &str) -> sqlx::Result<Option<Letter>> {
     if !crypto::is_token(token, TOKEN) {
         return Ok(None);
     }
-    sqlx::query_as(&format!(
-        "SELECT l.id, l.account_id, fc.registered_name AS firm, l.tin_root, l.branch_code,
-                l.reported_at IS NOT NULL AS reported
-         FROM client_letters l
-         JOIN tin_claims c ON c.account_id = l.account_id AND c.tin_root = l.tin_root AND c.branch_code = l.branch_code
-         JOIN managed_tins m ON m.claim_id = c.id AND m.ended_at IS NULL
-         JOIN tin_claims fc ON fc.id = m.firm_claim_id
-         WHERE l.token_hash = $1 AND {ROW} LIMIT 1"
-    ))
+    sqlx::query_as(
+        "SELECT id, account_id, firm, tin_root, branch_code, reported_at IS NOT NULL AS reported,
+                lifted_at IS NOT NULL AS lifted
+         FROM client_letters WHERE token_hash = $1",
+    )
     .bind(crypto::hash(token))
     .fetch_optional(db)
     .await
@@ -208,6 +239,16 @@ pub(super) async fn tell(State(state): State<AppState>, headers: HeaderMap, Form
 async fn report(db: &PgPool, token: &str) -> sqlx::Result<Option<Uuid>> {
     let mut tx = db.begin().await?;
     let Some(letter) = by_token(&mut *tx, token).await? else { return Ok(None) };
+    // Waits for a send that the client's line allowed, as whatever ends the line.
+    sqlx::query(
+        "SELECT 1 FROM managed_tins m JOIN tin_claims c ON c.id = m.claim_id
+         WHERE c.account_id = $1 AND c.tin_root = $2 AND c.branch_code = $3 AND m.ended_at IS NULL FOR UPDATE OF m",
+    )
+    .bind(letter.account_id)
+    .bind(&letter.tin_root)
+    .bind(&letter.branch_code)
+    .execute(&mut *tx)
+    .await?;
     let changed = sqlx::query("UPDATE client_letters SET reported_at = now() WHERE id = $1 AND reported_at IS NULL")
         .bind(letter.id)
         .execute(&mut *tx)
@@ -226,7 +267,7 @@ async fn report(db: &PgPool, token: &str) -> sqlx::Result<Option<Uuid>> {
         action: "client_reported",
         old_value: None,
         new_value: Some(&tin),
-        source: Source::Web,
+        source: Source::App,
         reason: Some("A client said by the link in our mail that this firm is not theirs."),
     };
     audit(&mut tx, &Account { id: letter.account_id, email }, line).await?;
@@ -256,6 +297,8 @@ pub struct Reported {
     tin_root: String,
     branch_code: String,
     pub reported_at: time::OffsetDateTime,
+    /// Staff looked, and it stays held.
+    pub kept: bool,
 }
 
 impl Reported {
@@ -266,7 +309,7 @@ impl Reported {
 
 pub async fn reported(db: &PgPool, account_id: Uuid) -> sqlx::Result<Vec<Reported>> {
     sqlx::query_as(
-        "SELECT id, tin_root, branch_code, reported_at FROM client_letters
+        "SELECT id, tin_root, branch_code, reported_at, kept_at IS NOT NULL AS kept FROM client_letters
          WHERE account_id = $1 AND reported_at IS NOT NULL AND lifted_at IS NULL ORDER BY reported_at, id",
     )
     .bind(account_id)
@@ -274,34 +317,34 @@ pub async fn reported(db: &PgPool, account_id: Uuid) -> sqlx::Result<Vec<Reporte
     .await
 }
 
-/// Lifts what a client said about the firm, once staff looked. False when that
-/// was done before.
-pub(super) async fn lift(
+/// Staff looked at what a client said about the firm: the firm goes on for it
+/// (`lift`), or it stays held. False when that was done before.
+pub(super) async fn look(
     tx: &mut sqlx::PgConnection,
     actor: &Account,
     account_id: Uuid,
     letter: Uuid,
+    lift: bool,
     reason: &str,
 ) -> sqlx::Result<bool> {
-    let client: Option<(String, String)> = sqlx::query_as(
-        "UPDATE client_letters SET lifted_at = now()
-         WHERE id = $1 AND account_id = $2 AND reported_at IS NOT NULL AND lifted_at IS NULL
-         RETURNING tin_root, branch_code",
-    )
+    let (change, unless, action) = if lift {
+        ("lifted_at = now()", "true", "client_lifted")
+    } else {
+        ("kept_at = now()", "kept_at IS NULL", "client_kept")
+    };
+    let client: Option<(String, String)> = sqlx::query_as(&format!(
+        "UPDATE client_letters SET {change}
+         WHERE id = $1 AND account_id = $2 AND reported_at IS NOT NULL AND lifted_at IS NULL AND {unless}
+         RETURNING tin_root, branch_code"
+    ))
     .bind(letter)
     .bind(account_id)
     .fetch_optional(&mut *tx)
     .await?;
     let Some((root, branch)) = client else { return Ok(false) };
     let tin = masked(&root, &branch);
-    let line = Line {
-        account_id,
-        action: "client_lifted",
-        old_value: None,
-        new_value: Some(&tin),
-        source: Source::Web,
-        reason: Some(reason),
-    };
+    let line =
+        Line { account_id, action, old_value: None, new_value: Some(&tin), source: Source::Web, reason: Some(reason) };
     audit(tx, actor, line).await?;
     Ok(true)
 }

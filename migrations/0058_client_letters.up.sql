@@ -9,22 +9,27 @@ CREATE TABLE client_letters (
     account_id   uuid NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
     tin_root     text NOT NULL,
     branch_code  text NOT NULL,
+    -- The firm's name in the mail, as Buwiz checked it.
+    firm         text NOT NULL,
     -- Keyed, of the address and the TIN. The address itself is not kept.
     address_hash bytea NOT NULL CONSTRAINT client_letters_address UNIQUE,
     token_hash   bytea NOT NULL CONSTRAINT client_letters_token UNIQUE,
-    sent_at      timestamptz NOT NULL DEFAULT now(),
+    -- A round mails it until then; another one leaves it alone.
+    taken_until  timestamptz,
+    sent_at      timestamptz,
     -- The reader said that the firm is not theirs: nothing is sent for this
-    -- client until staff looked and lifted it.
+    -- client until staff lift it. `kept_at`: staff looked, and it stays held.
     reported_at  timestamptz,
+    kept_at      timestamptz,
     lifted_at    timestamptz,
-    CONSTRAINT client_letters_lifted_check CHECK (lifted_at IS NULL OR reported_at IS NOT NULL)
+    CONSTRAINT client_letters_lifted_check CHECK (reported_at IS NOT NULL OR (lifted_at IS NULL AND kept_at IS NULL))
 );
 CREATE INDEX client_letters_client ON client_letters (account_id, tin_root, branch_code);
 
 ALTER TABLE managed_tins
     ADD COLUMN letter_tries  integer NOT NULL DEFAULT 0,
     ADD COLUMN letter_try_at timestamptz NOT NULL DEFAULT now(),
-    -- Mailed, or somebody was told at this address before.
+    -- Mailed, told at this address before, or given up. The address is gone then.
     ADD COLUMN letter_at     timestamptz;
 
 ALTER TABLE account_audit ADD CONSTRAINT account_audit_action_client_check
@@ -32,7 +37,7 @@ ALTER TABLE account_audit ADD CONSTRAINT account_audit_action_client_check
                       'app_signed_out', 'created', 'fixed_code_set', 'fixed_code_changed', 'fixed_code_cleared',
                       'deleted', 'pin_reset_verified',
                       'firm_opened', 'firm_refused', 'firm_frozen', 'firm_lifted',
-                      'client_reported', 'client_lifted')) NOT VALID;
+                      'client_reported', 'client_kept', 'client_lifted')) NOT VALID;
 ALTER TABLE account_audit VALIDATE CONSTRAINT account_audit_action_client_check;
 ALTER TABLE account_audit DROP CONSTRAINT account_audit_action_check;
 ALTER TABLE account_audit RENAME CONSTRAINT account_audit_action_client_check TO account_audit_action_check;

@@ -123,6 +123,7 @@ fn activity_words(line: &Activity) -> (&'static str, String, String) {
         (_, "firm_frozen") => ("ban", "stopped the sending for clients of", email),
         (_, "firm_lifted") => ("play", "let send for its clients again", email),
         (_, "client_reported") => ("ban", "held the sending for a client of", email),
+        (_, "client_kept") => ("pause", "kept stopped the sending for a client of", email),
         (_, "client_lifted") => ("play", "let send again for a client", email),
         (_, other) => ("file", "changed", format!("{email} ({})", other.replace('_', " "))),
     };
@@ -370,6 +371,7 @@ mod tests {
             "firm_frozen",
             "firm_lifted",
             "client_reported",
+            "client_kept",
             "client_lifted",
         ];
         let lines =

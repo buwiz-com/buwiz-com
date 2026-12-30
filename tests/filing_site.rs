@@ -1053,6 +1053,7 @@ async fn the_filing_site_sends_the_accounts_pages_to_the_account_host(db: PgPool
             "/oauth/authorize?client_id=one&state=two",
             "/handoff/bwh_0000",
             "/handoff-done",
+            "/not-my-accountant/bzl_0000",
             "/mail/7f3a",
             "/staff",
             "/staff/users?filter=staff",
@@ -1065,7 +1066,8 @@ async fn the_filing_site_sends_the_accounts_pages_to_the_account_host(db: PgPool
                 assert_eq!(response.status(), StatusCode::MOVED_PERMANENTLY, "{method} {host}{path}");
                 assert_eq!(location(&response), format!("{ORIGIN}{path}"), "{method} {host}{path}");
                 let unstored = response.headers().get(header::CACHE_CONTROL).is_some_and(|value| value == "no-store");
-                assert_eq!(unstored, path.starts_with("/handoff"), "{method} {host}{path}: a phone link's token");
+                let token = path.starts_with("/handoff") || path.starts_with("/not-my-accountant");
+                assert_eq!(unstored, token, "{method} {host}{path}: a link's token");
             }
         }
         for path in ["/", "/download", "/privacy", "/support", "/delete-account", "/healthz"] {

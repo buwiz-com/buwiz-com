@@ -154,7 +154,8 @@ wait too.
 
 A client who says so by the link in the one mail it got holds the sending for
 that client alone. Staff get a mail, the Overview lists the firm, and its TINs tab
-names the client by the TIN's last digits, with **Lift for this client**.
+names the client by the TIN's last digits, with **Lift for this client** and **Keep it
+stopped**, which takes the firm off the Overview's list.
 
 ### Bans and test accounts
 

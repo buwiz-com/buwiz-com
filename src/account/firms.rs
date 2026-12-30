@@ -100,26 +100,31 @@ pub async fn waiting(db: &PgPool) -> sqlx::Result<Vec<Waiting>> {
     .await
 }
 
-/// The firms with clients that said it is not theirs, the longest first.
+/// The firms with clients that said it is not theirs and that wait for a look, the
+/// longest first.
 pub async fn reported(db: &PgPool) -> sqlx::Result<Vec<Waiting>> {
     sqlx::query_as(
         "SELECT a.id AS account_id, a.email, count(*) AS clients
          FROM client_letters l JOIN accounts a ON a.id = l.account_id
-         WHERE l.reported_at IS NOT NULL AND l.lifted_at IS NULL AND a.banned_at IS NULL
+         WHERE l.reported_at IS NOT NULL AND l.lifted_at IS NULL AND l.kept_at IS NULL AND a.banned_at IS NULL
+           AND EXISTS (SELECT 1 FROM managed_tins m JOIN tin_claims c ON c.id = m.claim_id
+                       WHERE m.ended_at IS NULL AND c.account_id = l.account_id AND c.tin_root = l.tin_root
+                         AND c.branch_code = l.branch_code)
          GROUP BY a.id ORDER BY min(l.reported_at), a.id LIMIT 20",
     )
     .fetch_all(db)
     .await
 }
 
-/// Staff let a firm send again for a client that said it is not theirs, with a
-/// reason; never about their own account.
-pub async fn lift_client(
+/// Staff let a firm send again for a client that said it is not theirs (`lift`), or
+/// keep it held, with a reason; never about their own account.
+pub async fn look_at_client(
     db: &PgPool,
     config: &Config,
     actor: &Staff,
     account_id: Uuid,
     letter: Uuid,
+    lift: bool,
     reason: &str,
 ) -> Result<Notice, DecideError> {
     let reason = required_reason(reason)?;
@@ -132,11 +137,11 @@ pub async fn lift_client(
         return Err(DecideError::Refused(Notice::AdminOnly));
     }
     lock_account(&mut tx, account_id).await?;
-    if client_letter::lift(&mut tx, &actor.account, account_id, letter, &reason).await? {
+    if client_letter::look(&mut tx, &actor.account, account_id, letter, lift, &reason).await? {
         tx.commit().await?;
-        tracing::info!(account = %account_id, actor = %actor.account.id, %letter, "a client's word was lifted");
+        tracing::info!(account = %account_id, actor = %actor.account.id, %letter, lift, "a client's word was looked at");
     }
-    Ok(Notice::ClientLifted)
+    Ok(if lift { Notice::ClientLifted } else { Notice::ClientKept })
 }
 
 /// What staff decide about a firm.

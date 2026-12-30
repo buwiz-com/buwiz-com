@@ -30,7 +30,7 @@ pub async fn privacy_page(cx: &Cx) -> Result<impl View> {
                     <h1>"Privacy Policy for Buwiz Forms"</h1>
                     <p class="policy-updated"><strong>"Last updated:"</strong>" December 27, 2026"</p>
                     <p>"This policy covers Buwiz Forms for macOS, Windows, Linux, iPhone, iPad and Android, version 1.0.0 and later, published by Goldcoders Corp. It says what the app stores, what it sends, and to whom."</p>
-                    <p>"Three things it describes are in the app from version 1.0.2, and not in versions 1.0.0 and 1.0.1: syncing profile details with your account, sharing a TIN, and sending papers to verify a TIN. The Buwiz address of a TIN, and Mail, the page that shows the BIR's letters sent there (section 4), are in the app from version 1.0.3. The name in parts, the suffix and the gender (section 1) are in the app from version 1.0.4. Keeping whole returns online (section 1) is in the app from version 1.0.5, and only for a person who turns it on; a return filed for a TIN that another account shares goes online when that TIN's owner turned it on."</p>
+                    <p>"Three things it describes are in the app from version 1.0.2, and not in versions 1.0.0 and 1.0.1: syncing profile details with your account, sharing a TIN, and sending papers to verify a TIN. The Buwiz address of a TIN, and Mail, the page that shows the BIR's letters sent there (section 4), are in the app from version 1.0.3. The name in parts, the suffix and the gender (section 1) are in the app from version 1.0.4. Keeping whole returns online (section 1) is in the app from version 1.0.5, and only for a person who turns it on; a return filed for a TIN that another account shares goes online when that TIN's owner turned it on. Sharing by form, the name an account gives itself, suggestions for a tax profile and certificates of registration (section 1) come with a version after 1.0.5, and only for an account that we turned them on for."</p>
 
                     <h2>"In short"</h2>
                     <ul>
@@ -128,6 +128,38 @@ pub async fn privacy_page(cx: &Cx) -> Result<impl View> {
                         <li>"While a share is live, the owner sees the receiving account's email address."</li>
                         <li>"Each account's sign-in, devices, verification papers, locks and returns remain separate. When an account files a return for a TIN shared with it and the owner keeps returns online, the app also gives the owner that whole return: everything the filing account entered in it, and the file that was sent. That includes returns it filed before the owner turned this on, while the share lasts. It does not depend on whether the filing account keeps its own returns online. An account that you allow to file for your TIN can tell whether you keep returns online, but not how many or which ones. The return is stored in the owner's account and is the owner's from then on, also after the share has ended. The filing record of the TIN (section 3) is common to both while the share is live: the owner sees which returns the other account filed for the TIN, and the other account can see which returns were filed for it, each with its form, period, state and date. It shows no amounts, and says only that the owner or another account filed, not who. The BIR's confirmation of a return that carries the TIN's Buwiz address goes to the owner's account, also when the other account sent the return (section 4). A share never hands over the owner's passwordless sign-in, device keys, verification documents or local database."</li>
                     </ul>
+                    <p>
+                        <strong>"Sharing by form."</strong>
+                        " Where we turned this on, the owner decides for each BIR form what another account may do. An account that asks names the forms it needs, what it wants to do with each, and whether it needs the tax profile; the owner can allow all of it, less of it, or nothing. We do not tell the account that asks which forms the owner's tax profile holds. A share made before stays a view or a file share, as described above, until the owner changes it."
+                    </p>
+                    <ul>
+                        <li>
+                            <strong>"View"</strong>
+                            " lets the other account read the returns of that form that the owner keeps online, drafts included, and see the filing record of that form. It cannot change or delete the owner's returns."
+                        </li>
+                        <li>
+                            <strong>"Prepare"</strong>
+                            " also lets it keep its own drafts of that form in the owner's account. Such a draft is stored there, encrypted like a return kept online, and the owner sees it before it is filed, with the account that made it. That is so whether or not the other account keeps its own returns online."
+                        </li>
+                        <li>
+                            <strong>"File"</strong>
+                            " also lets it send returns of that form for the TIN."
+                        </li>
+                        <li>
+                            <strong>"The tax profile"</strong>
+                            " is a permission of its own. With it the other account sees the synced details (but not the gender), the BIR forms of each taxable year and the certificates of registration, and it can suggest corrections and send a certificate. The owner sees each suggestion with the value of now, who made it and the note they wrote, and nothing changes until the owner approves it. An answered suggestion is deleted after 90 days, and a certificate that waits for an answer after 30 days."
+                        </li>
+                        <li>
+                            <strong>"Fully managed"</strong>
+                            " is one permission for all of it: every form, now and later, up to filing, and changes to the tax profile and its certificates without asking each time. The owner is shown each change with the value before it. We keep that note, encrypted, for 90 days after the owner has read it, and for a year at most."
+                        </li>
+                        <li>"An account can give itself a name, such as the name of a firm. The owners it asks or shares a TIN with see it beside its email address. We do not check that name."</li>
+                        <li>"When the share ends, the other account can no longer read any of this on our server. Its open suggestions are deleted. The drafts it kept in the owner's account, and what the owner approved or it changed on a managed share, stay with the owner."</li>
+                    </ul>
+                    <p>
+                        <strong>"Certificates of registration."</strong>
+                        " Where we turned this on, you can add the BIR certificate of registration (COR) of a TIN to its tax profile and say for which taxable years it holds. We keep up to 30 for a TIN, as photos or PDF files. Our server encrypts each file before it is stored. The accounts you shared the tax profile with in the new way, by the permission above, can open them; an account with a view or a file share from before cannot. A certificate stays until you delete it, the TIN is no longer on your account, or you delete the account; its files are then deleted within about an hour, or later if they cannot be deleted at that moment. These are not the papers you send to verify a TIN, which our staff open and which are deleted after the review."
+                    </p>
                     <p>"Sharing can be ended by the owner or the receiving account. The other account can then no longer read the synced details, the TIN's letters or the filing record, or send for the TIN. Its own entry for the TIN, with the TIN and the registered name, stays on that account until it is removed there, and the profiles and returns already on its devices, and its own returns for the TIN that it keeps online, stay there. Our record that a share or a request existed stays as well; it names the accounts by an id, not by their email address."</p>
                     <p>
                         <strong>"What the app keeps on your device:"</strong>
@@ -347,13 +379,13 @@ pub async fn privacy_page(cx: &Cx) -> Result<impl View> {
                             <tbody>
                                 <tr>
                                     <td>"Cloudflare"</td>
-                                    <td>"Carries all traffic to our servers and protects sign-in from abuse; stores the encrypted TIN documents; receives mail sent to "<code>"buwiz.com"</code>" addresses and runs our confirmation mail service"</td>
-                                    <td>"Everything the app and your browser send to our server passes through it, including TIN documents and the permission request in step 1 of section 3, and with it your IP address (your network address). A return on its way to the BIR passes through it sealed, and the upload to the BIR stays encrypted. A return kept online, and one given to the owner of a shared TIN, is not sealed in that way: it passes through Cloudflare, encrypted on its way to Cloudflare and from there to our server, as the documents do. For the check against robots at sign-in, your browser runs a script from Cloudflare, which reads technical details of the browser. Where a TIN has a Buwiz address, each BIR confirmation sent there passes through it, with the TIN and the return's file name in it, and is held there until our server has taken it or finally refused it, for at most 30 days. Cloudflare's own list of received messages (sender, address, subject, time, the result of its checks, accepted or not) is kept for about a month. Mails you write to "<a href="mailto:support@buwiz.com">"support@buwiz.com"</a>" arrive there too, with your address, your message and what you attach."</td>
+                                    <td>"Carries all traffic to our servers and protects sign-in from abuse; stores the encrypted TIN documents and certificates of registration; receives mail sent to "<code>"buwiz.com"</code>" addresses and runs our confirmation mail service"</td>
+                                    <td>"Everything the app and your browser send to our server passes through it, including TIN documents and the permission request in step 1 of section 3, and with it your IP address (your network address). A return on its way to the BIR passes through it sealed, and the upload to the BIR stays encrypted. A return kept online, and one given to the owner of a shared TIN, is not sealed in that way: it passes through Cloudflare, encrypted on its way to Cloudflare and from there to our server, as the documents do. For the check against robots at sign-in, your browser runs a script from Cloudflare, which reads technical details of the browser. The name of a certificate's file holds the TIN, the branch and the year; the certificate itself is encrypted. Where a TIN has a Buwiz address, each BIR confirmation sent there passes through it, with the TIN and the return's file name in it, and is held there until our server has taken it or finally refused it, for at most 30 days. Cloudflare's own list of received messages (sender, address, subject, time, the result of its checks, accepted or not) is kept for about a month. Mails you write to "<a href="mailto:support@buwiz.com">"support@buwiz.com"</a>" arrive there too, with your address, your message and what you attach."</td>
                                 </tr>
                                 <tr>
                                     <td>"Neon"</td>
                                     <td>"Our database (hosted in Singapore)"</td>
-                                    <td>"Everything listed in sections 1, 3 and 4 as held by us, including encrypted profile details, the encrypted returns kept online, the encrypted personal details sent to verify a TIN, verification-paper records, sharing records and encrypted confirmations, but not the TIN documents themselves or the server logs"</td>
+                                    <td>"Everything listed in sections 1, 3 and 4 as held by us, including encrypted profile details, the encrypted returns kept online and drafts kept for an owner, the encrypted suggestions and changes of tax profiles, the records of certificates of registration, the encrypted personal details sent to verify a TIN, verification-paper records, sharing records and encrypted confirmations, but not the TIN documents themselves or the server logs"</td>
                                 </tr>
                                 <tr>
                                     <td>"Amazon Web Services"</td>
@@ -400,6 +432,8 @@ pub async fn privacy_page(cx: &Cx) -> Result<impl View> {
                         <li>"confirmation-copy settings and queued copies, the BIR's letters that came to those TINs' Buwiz addresses, and your marks for the letters you opened;"</li>
                         <li>"the records of the returns you sent, with their tickets and receipts, and the filing record of your TINs;"</li>
                         <li>"the returns kept online;"</li>
+                        <li>"your certificates of registration, the BIR forms of your tax profiles, and the suggestions and changes made to them;"</li>
+                        <li>"the drafts that other accounts kept in your account, and the name you gave your account;"</li>
                         <li>"the records of the codes we sent to the account's email address."</li>
                     </ul>
                     <p>"If a stored document cannot be deleted at that moment, our server tries again every hour until it is gone."</p>
@@ -415,6 +449,7 @@ pub async fn privacy_page(cx: &Cx) -> Result<impl View> {
                         <li>"the BIR's confirmations of returns you sent for a TIN that another account shared with you, which belong to that account;"</li>
                         <li>"that account's filing record of those returns, which then no longer says which account sent them;"</li>
                         <li>"the returns you sent for such a TIN that were given to its owner (section 1), which are the owner's;"</li>
+                        <li>"the drafts you kept in the account of such a TIN's owner, and what you changed in that owner's tax profile or the owner approved there, without your email address;"</li>
                         <li>"copies of your returns that an account you showed them to already has on its devices;"</li>
                         <li>"the records of whether the BIR's servers could be reached (section 1), which hold scrambled codes instead of your account;"</li>
                         <li>"the mails you wrote to support, with your address, and our answers (section 12);"</li>

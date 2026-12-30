@@ -1939,9 +1939,9 @@ null), exactly as `GET …/details` does on the owner's own row: `404`
 already means there is no live grant, and the app must tell an ended share
 apart from details not filled in yet. A share by form without the tax
 profile is `403 profile_not_shared`, and the row has no `owner_details`.
-`owner_forms` beside the details is the owner's list of forms, as `GET
-…/forms` answers it, absent while the owner's app sent none. On a share by form or
-a managed one, never on one from before, `owner_year_facts` is what `GET
+On a share by form or a managed one, never on one from before, `owner_forms` beside
+the details is the owner's list of forms, as `GET …/forms` answers it, absent while
+the owner's app sent none, `owner_year_facts` is what `GET
 …/year-facts` answers the owner, and on a branch `head_office_facts` is
 `{"years"}` with the head office's facts that count for it. A stored row that cannot be read is
 `500 internal`; none of it is shown.

@@ -2170,7 +2170,12 @@ pub async fn owner_details(
     else {
         return Err(ApiError::not_found());
     };
-    let forms = profile_forms::read(&state.db, owner.account_id, &owner.tin_root, &owner.branch_code).await?;
+    // The years are not among what a share from before shows.
+    let forms = if grant.chosen {
+        profile_forms::read(&state.db, owner.account_id, &owner.tin_root, &owner.branch_code).await?
+    } else {
+        None
+    };
     profile_details::details_response(
         &state.db,
         &state.config.document_key,

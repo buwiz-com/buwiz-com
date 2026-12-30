@@ -270,6 +270,10 @@ pub fn router(state: AppState, pages: topcoat::router::Router) -> Router {
             get(sharing::owner_details).merge(signed(&state, put(crate::account::managed::put_details))),
         )
         .route("/api/tax-profiles/{id}/owner-forms", signed(&state, put(crate::account::managed::put_forms)))
+        .route("/api/clients", signed(&state, post(crate::account::client_list::add)))
+        .route("/api/clients/check", signed(&state, post(crate::account::client_list::check)))
+        .route("/api/clients/word", get(crate::account::client_list::read_word))
+        .route("/api/clients/{id}", signed(&state, delete(crate::account::client_list::stop)))
         .route("/api/tax-profiles/{id}/owner-year-facts", signed(&state, put(crate::account::managed::put_facts)))
         .route(
             "/api/tax-profiles/{id}/cor",

@@ -4234,3 +4234,39 @@ async fn migration_52_up_and_down(db: PgPool) {
     MIGRATOR.run(&db).await.unwrap();
     assert_eq!(versions(&db).await, embedded());
 }
+
+/// Migration 53 (adding clients of a firm): the down file refuses while a firm
+/// gave its word for a client, and restores the schema exactly.
+#[sqlx::test(migrations = false)]
+async fn migration_53_up_and_down(db: PgPool) {
+    let release_before = || Migrator {
+        migrations: Cow::Owned(MIGRATOR.iter().filter(|migration| migration.version <= 52).cloned().collect()),
+        ..Migrator::DEFAULT
+    };
+    let down = include_str!("../migrations/0053_clients_add.down.sql");
+    release_before().run(&db).await.unwrap();
+    let schema_before = schema(&db).await;
+    MIGRATOR.run(&db).await.unwrap();
+    MIGRATOR.undo(&db, 53).await.unwrap();
+    assert_eq!(versions(&db).await, embedded_through(53));
+    exec(
+        &db,
+        "INSERT INTO managed_words (managed_id, account_id, account_email, tin_root, branch_code, version)
+         VALUES (gen_random_uuid(), gen_random_uuid(), 'ben@example.test', '000777001', '00000', 1)",
+    )
+    .await;
+    let mut tx = db.begin().await.unwrap();
+    let refused = sqlx::raw_sql(down).execute(&mut *tx).await.unwrap_err();
+    assert!(refused.to_string().contains("refusing to roll back"), "{refused}");
+    tx.rollback().await.unwrap();
+    exec(&db, "DELETE FROM managed_words").await;
+
+    let mut tx = db.begin().await.unwrap();
+    sqlx::raw_sql(down).execute(&mut *tx).await.unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(versions(&db).await, embedded_through(52));
+    assert_eq!(schema(&db).await, schema_before, "the schema before 53 is restored exactly");
+    release_before().run(&db).await.unwrap();
+    MIGRATOR.run(&db).await.unwrap();
+    assert_eq!(versions(&db).await, embedded());
+}

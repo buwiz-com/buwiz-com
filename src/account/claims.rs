@@ -486,7 +486,8 @@ async fn save(
         // verify them — another account owns the TIN — so they must not
         // block adds. A grant is live only while its owner row lives and
         // the owner's account is unbanned (D30): one that died with the
-        // owner row does not exempt the row. Nor does a firm's client count.
+        // owner row does not exempt the row. Nor does a firm's client count,
+        // nor one it stopped working for: its returns keep the row.
         let waiting: i64 = sqlx::query_scalar(&format!(
             "SELECT count(*) FROM tin_claims c WHERE c.account_id = $1 AND c.status = 'unverified'
              AND NOT EXISTS (SELECT 1 FROM claim_grants g
@@ -495,7 +496,7 @@ async fn save(
                              WHERE g.grantee_claim_id = c.id
                                AND g.revoked_at IS NULL AND g.left_at IS NULL
                                AND ogc.{live} AND oa.banned_at IS NULL)
-             AND NOT EXISTS (SELECT 1 FROM managed_tins m WHERE m.claim_id = c.id AND m.ended_at IS NULL)",
+             AND NOT EXISTS (SELECT 1 FROM managed_tins m WHERE m.claim_id = c.id)",
             live = gate::LIVE_SQL
         ))
         .bind(account_id)
@@ -2653,6 +2654,9 @@ const COR_PAGES_PER_SIGN_IN: u32 = 600;
 const RETURN_SAVES_PER_ACCOUNT: u32 = 2_000;
 /// Calls of `/api/mail/…` one sign-in may make in [`PROFILE_READS_WINDOW`].
 /// The app asks every 10 minutes and after a letter was opened.
+
+/// Looks at and adds of a firm's clients per sign-in, in [`PROFILE_READS_WINDOW`].
+const CLIENT_CALLS_PER_SIGN_IN: usize = 60;
 const MAIL_CALLS_PER_SIGN_IN: u32 = 60;
 
 /// Once a limiter's map of sign-ins is full (100,000 in one window), the
@@ -2687,6 +2691,9 @@ pub struct ProfileLimits {
     /// Pages of certificates of registration, 600 in 10 minutes: a TIN has up
     /// to 300 (relay-protocol.md §10).
     pub cor_pages: RateLimiter<Uuid>,
+    /// Looks at and adds of a firm's clients, 60 in 10 minutes
+    /// (relay-protocol.md §10).
+    pub clients: RateLimiter<Uuid>,
     /// Mail's boxes and read marks (`/api/mail/…`), 60 in 10 minutes
     /// (relay-protocol.md §14.5).
     pub mail: RateLimiter<Uuid>,
@@ -2739,6 +2746,11 @@ impl Default for ProfileLimits {
                 RETURN_SAVES_PER_ACCOUNT,
                 PROFILE_WRITES_WINDOW,
                 RETURN_SAVES_PER_ACCOUNT * PAST_FULL_SIGN_INS,
+            ),
+            clients: RateLimiter::with_overflow_budget(
+                CLIENT_CALLS_PER_SIGN_IN,
+                PROFILE_READS_WINDOW,
+                CLIENT_CALLS_PER_SIGN_IN * PAST_FULL_SIGN_INS,
             ),
             mail: RateLimiter::with_overflow_budget(
                 MAIL_CALLS_PER_SIGN_IN,

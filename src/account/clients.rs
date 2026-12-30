@@ -18,7 +18,7 @@ use crate::filing::gate::{self, Standing};
 
 /// The condition on an account `a` that is offered clients. Never a practice
 /// account.
-fn offered_sql(switch: ManagedTins) -> &'static str {
+pub(super) fn offered_sql(switch: ManagedTins) -> &'static str {
     match switch {
         ManagedTins::Off => "false",
         ManagedTins::Test => "(a.fixed_code_hash IS NULL AND a.test_account)",

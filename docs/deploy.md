@@ -2305,6 +2305,22 @@ stop the service, run the down file as for
 [migration 33](#migration-33-mail-boxes) (the version must then be 40) and
 put the previous binaries back.
 
+## Migration 42 (the forms of a tax profile)
+
+The release that keeps the forms of a tax profile runs migration 42 when it
+starts: the table `claim_forms`, empty. The release before keeps working beside
+it, and does not start again on a database at 42.
+
+**Rolling back.** The down file refuses, changing nothing, while a list is kept.
+Read-only, the count:
+```sql
+SELECT count(*) FROM claim_forms;   -- 0
+```
+If it is not 0, keep this release and bring the fix in a new one. If it is 0,
+stop the service, run the down file as for
+[migration 33](#migration-33-mail-boxes) (the version must then be 41) and
+put the previous binaries back.
+
 ## Cloudflare rules for sign-in
 
 Set in the Cloudflare dashboard on the buwiz.com zone, not by this

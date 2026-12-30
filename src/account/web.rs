@@ -32,6 +32,7 @@ use crate::account::oauth;
 use crate::account::person::Typed;
 use crate::account::pin_reset;
 use crate::account::profile_details;
+use crate::account::profile_forms;
 use crate::account::roles::{self, Power, Role, Staff};
 use crate::account::sharing::{self, ReturnsChoice};
 use crate::account::tin::Tin;

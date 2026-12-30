@@ -30,6 +30,7 @@ use crate::account::access::{self, Access, Wish};
 use crate::account::accounts::normalize_email;
 use crate::account::oauth::Bearer;
 use crate::account::profile_details;
+use crate::account::profile_forms::{self, Listed};
 use crate::account::roles;
 use crate::account::tin::{self, Tin};
 use crate::base::error::ApiError;
@@ -541,10 +542,13 @@ pub async fn ask(
     if open.is_some() {
         return Err(ApiError::conflict("request_already_open", "A request to file for this TIN is already open."));
     }
-    // While a share lives, what was refused waits, not the rest.
+    // While a share lives, what was refused waits, not the rest. An invite
+    // that was accepted answered the ask too, and refused nothing.
     let answered: Vec<(String, Option<Value>, Option<Value>)> = sqlx::query_as(
-        "SELECT state, asked, allowed FROM claim_access_requests
-         WHERE claim_id = $1 AND state IN ('declined', 'view', 'file') AND answered_at > $2",
+        "SELECT r.state, r.asked, r.allowed FROM claim_access_requests r
+         WHERE r.claim_id = $1 AND r.state IN ('declined', 'view', 'file') AND r.answered_at > $2
+           AND NOT EXISTS (SELECT 1 FROM claim_invites i
+                           WHERE i.grant_id = r.grant_id AND i.answered_at = r.answered_at)",
     )
     .bind(claim_id)
     .bind(OffsetDateTime::now_utc() - REASK_WAIT)
@@ -557,7 +561,7 @@ pub async fn ask(
             (Some(_), Some(wanted), Some(asked)) => {
                 let refused = match Access::stored(allowed.as_ref())? {
                     Some(allowed) => asked.beyond(&allowed),
-                    None => declined.then_some(asked),
+                    None => Some(asked),
                 };
                 refused.is_some_and(|refused| refused.overlaps(wanted))
             }
@@ -927,12 +931,18 @@ pub async fn answer(
     let asked = Access::stored(asked.as_ref())?;
     let listed = profile_forms::listed(&mut *tx, owner_claim_id).await?;
     let allowed = access::answered(&body.answer, body.wish, asked.as_ref(), listed.as_ref())?;
-    let ask = Asked { request_id, claim_id, owner_claim_id, owner_account_id };
+    let ask = Asked { request_id, claim_id, owner_claim_id, owner_account_id, by_form: asked.is_some() };
     match settle(&mut tx, &ask, allowed.as_ref()).await? {
         Settled::Done => {}
         Settled::SharedAlready => {
             tx.commit().await?;
             return Err(ApiError::conflict("share_exists", "These rows are already shared."));
+        }
+        Settled::WholeTin => {
+            return Err(ApiError::conflict(
+                "share_exists",
+                "The whole TIN is shared already. Choose the forms on the share itself, or decline.",
+            ));
         }
         Settled::TooMany => {
             return Err(ApiError::conflict("too_many_shares", "This TIN is shared with too many accounts already."));
@@ -951,6 +961,8 @@ struct Asked {
     claim_id: Uuid,
     owner_claim_id: Uuid,
     owner_account_id: Uuid,
+    /// It named forms, or everything.
+    by_form: bool,
 }
 
 /// How an answer ended.
@@ -958,6 +970,10 @@ enum Settled {
     Done,
     /// The ask is answered by the share there was, which stays as it is.
     SharedAlready,
+    /// An ask by form where the whole TIN is shared, and the answer is not
+    /// managed: one share cannot be both. Nothing is written, the ask stays
+    /// open.
+    WholeTin,
     /// The owner row's 20 live grants are all taken: nothing is written.
     TooMany,
 }
@@ -990,6 +1006,7 @@ async fn settle(tx: &mut sqlx::PgConnection, ask: &Asked, allowed: Option<&Acces
                 Some(has) if !allowed.is_legacy() && (!has.is_legacy() || *allowed == Access::Managed) => {
                     access::store(tx, existing, &has.merged(allowed)).await?;
                 }
+                _ if ask.by_form => return Ok(Settled::WholeTin),
                 has => {
                     state = has.as_ref().map_or("view", Access::role).to_owned();
                     detail = "already_shared".to_owned();
@@ -1730,8 +1747,36 @@ pub async fn create_invite(
     let mut tx = state.db.begin().await?;
     expire_invites(&mut tx).await?;
     // An open invite for the same address answers as itself (the owner
-    // learns nothing new: they typed the address).
-    if let Some(invite) = open_invite(&mut *tx, claim_id, &hash).await? {
+    // learns nothing new: they typed the address), and offers from now on
+    // what this call says.
+    if let Some(mut invite) = open_invite(&mut *tx, claim_id, &hash).await? {
+        if (invite.role.as_str(), &invite.offered) != (offer.role(), &offered) {
+            let changed =
+                sqlx::query("UPDATE claim_invites SET role = $2, offered = $3 WHERE id = $1 AND state = 'open'")
+                    .bind(invite.id)
+                    .bind(offer.role())
+                    .bind(&offered)
+                    .execute(&mut *tx)
+                    .await?
+                    .rows_affected();
+            if changed != 1 {
+                return Err(ApiError::conflict("invite_answered", "This invitation was answered just now."));
+            }
+            offer.role().clone_into(&mut invite.role);
+            invite.offered = offered;
+            audit(
+                &mut *tx,
+                "invited",
+                Audit {
+                    owner_account_id: Some(bearer.account.id),
+                    owner_claim_id: Some(claim_id),
+                    invite_id: Some(invite.id),
+                    detail: offer.summary(),
+                    ..Audit::default()
+                },
+            )
+            .await?;
+        }
         tx.commit().await?;
         return Ok((StatusCode::CREATED, Json(json!({ "invite": invite.json() }))).into_response());
     }
@@ -2276,13 +2321,15 @@ pub struct WebRequest {
     pub branch_code: String,
     pub registered_name: String,
     pub asked_at: OffsetDateTime,
+    /// What it asks for, None of an app that does not know forms.
+    pub asked: Option<Value>,
 }
 
 /// The open asks to this account's approved rows, oldest first.
 pub async fn web_requests(db: &PgPool, account_id: Uuid) -> sqlx::Result<Vec<WebRequest>> {
     sqlx::query_as(
         "SELECT r.id, r.claim_id, r.owner_claim_id, a.email AS requester_email,
-                oc.tin_root, oc.branch_code, oc.registered_name, r.asked_at
+                oc.tin_root, oc.branch_code, oc.registered_name, r.asked_at, r.asked
          FROM claim_access_requests r
          JOIN tin_claims oc ON oc.id = r.owner_claim_id AND oc.account_id = $1
          JOIN tin_claims c ON c.id = r.claim_id
@@ -2392,9 +2439,13 @@ pub async fn answer_web(
     let Ok(allowed) = access::answered(answer, Wish::default(), asked.as_ref(), listed.as_ref()) else {
         return Ok(WebAnswer::InApp);
     };
-    let ask = Asked { request_id, claim_id: asker_claim_id, owner_claim_id: claim_id, owner_account_id: account_id };
-    if matches!(settle(&mut tx, &ask, allowed.as_ref()).await?, Settled::TooMany) {
-        return Ok(WebAnswer::TooMany);
+    let by_form = asked.is_some();
+    let ask =
+        Asked { request_id, claim_id: asker_claim_id, owner_claim_id: claim_id, owner_account_id: account_id, by_form };
+    match settle(&mut tx, &ask, allowed.as_ref()).await? {
+        Settled::Done | Settled::SharedAlready => {}
+        Settled::WholeTin => return Ok(WebAnswer::InApp),
+        Settled::TooMany => return Ok(WebAnswer::TooMany),
     }
     tx.commit().await?;
     Ok(WebAnswer::Done)

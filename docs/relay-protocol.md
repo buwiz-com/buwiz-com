@@ -1555,6 +1555,34 @@ that TIN and branch.
 | 409 | `version_conflict` | The body's version is not the stored version; the answer has a top-level `current` |
 | 429 | `rate_limited` | Over 60 details writes per sign-in an hour, or the list limit, with `Retry-After` |
 
+### The forms of a tax profile
+
+```
+GET /api/tax-profiles/{id}/forms
+PUT /api/tax-profiles/{id}/forms   {"version": 1, "years": [ {"year": 2026, "forms": ["1701Q", "2551Q"]} ]}
+```
+
+The forms the owner files, year by year, for accounts whose rows have
+`"sharing": 2` ([section 10](#10-sharing-a-tin-ask-to-file-invites-and-grants)):
+an owner allows another account only forms that are among them. BIR app scope,
+the account's own live row, no practice account and no test TIN. Both answer
+`{"version", "updated_at", "years"}`, years and forms in order; `version` 0
+before the first write. The PUT replaces the whole list at the version it read,
+as the details' does. A form is its code without the version. At most 30 years;
+a year with an empty list has no forms, a year left out says nothing. Kept by
+account, TIN and branch as the details are, and gone with them. Reads and writes
+count to the limits of the details.
+
+| HTTP | `code` | When |
+|---|---|---|
+| 400 | `bad_form` | Not a form's code without the version, or twice in a year |
+| 400 | `bad_field` | A year outside 1990 to 2100 or named twice, over 30 years, a bad version; with `field` |
+| 400 | `test_tin` | A test TIN takes no sharing |
+| 403 | `account_practice` | A practice account |
+| 403 | `sharing_forms_off` | Not offered to the account |
+| 404 | `not_found` | No live row with this id on this account |
+| 409 | `version_conflict` | The version is not the stored one; the answer has a top-level `current` |
+
 ## 10. Sharing a TIN: Ask to file, invites and grants
 
 The owner of a verified TIN can let another Buwiz account view it or file
@@ -1647,6 +1675,15 @@ row's `access_request` too. The owner's list has `more` beside `asked`.
 - `view` and `file` stay for apps that do not know forms. On an ask by form
   `file` allows what was asked and `view` the same forms to view. On one for
   `managed`, `view` shares the whole TIN to view, and `file` is `400`.
+- Once the owner's app sent the forms of the tax profile
+  ([section 9](#the-forms-of-a-tax-profile)), a form of `asked` that is not
+  among them has `"in_profile": false` in the owner's list, never in what the
+  asker reads. Allowing it is `400 form_not_in_profile` with `form`, here, in
+  an invite and in `PUT …/access`, where one that is shared may stay. `view`
+  and `file` leave it out, and are `400` when nothing is left.
+- Where the whole TIN is shared already, an ask for `managed` is allowed as
+  such or declined; any other answer is `409 share_exists`, and the ask stays
+  open. An accepted invite answers an open ask, and nothing of it waits.
 
 | HTTP | `code` | When |
 |---|---|---|
@@ -1705,8 +1742,8 @@ An invite in the owner's list is `{"id", "email_hint", "role", "state",
 "created_at", "expires_at"}` — the masked TIN and registered name of the
 owner's row and the inviting account's email, as the owner chose that
 address. Times are Unix seconds. A second invite to the same address on
-the same row answers the open invite again (`201`, the same body, its
-expiry unchanged).
+the same row answers the open invite again (`201`, the same id, its
+expiry unchanged), which offers from now on what the second one says.
 
 Only an account whose address is proven (it signed in with a code mailed
 there) and hashes to the invite's sees it in `GET /api/invites` and can
@@ -1804,7 +1841,9 @@ saved details answers `200` with empty details (`version` 0, `updated_at`
 null), exactly as `GET …/details` does on the owner's own row: `404`
 already means there is no live grant, and the app must tell an ended share
 apart from details not filled in yet. A share by form without the tax
-profile is `403 profile_not_shared`, and the row has no `owner_details`. A stored row that cannot be read is
+profile is `403 profile_not_shared`, and the row has no `owner_details`.
+`owner_forms` beside the details is the owner's list of forms, as `GET
+…/forms` answers it, absent while the owner's app sent none. A stored row that cannot be read is
 `500 internal`; none of it is shown.
 
 ### Sending through a grant

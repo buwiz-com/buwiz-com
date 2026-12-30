@@ -3015,6 +3015,10 @@ impl Sharing {
         profile["shared"] = self.shared.clone();
         if let Some(client) = &self.client {
             profile["managed"] = client.json();
+            // A word of its own: "approved" reads as proven by this account.
+            if row.status == "unverified" || profile["can_send"] == true {
+                profile["status"] = json!("managed");
+            }
         }
         let tin = Tin::parse_any(&row.tin_root, &row.branch_code);
         if self.by_form && tin.is_ok_and(|tin| !tin.is_test()) {

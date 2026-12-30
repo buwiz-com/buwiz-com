@@ -2127,8 +2127,9 @@ takes its place:
 
 `state` is `ok`, `owner_asked` (it sends; the owner has until
 `answer_due_at`) or one of the reasons above. `taxpayer` is `person` or
-`company`; `cor` is `missing` or `kept`. `status`, `can_send` and `message` of
-the row agree with the gate. Such a row has no `confirmation_email`, and does
+`company`; `cor` is `missing` or `kept`. The row's
+`status` is `managed`, or its own while it is in review or sent back and does
+not send; `can_send`, `next` and `message` agree with the gate. Such a row has no `confirmation_email`, and does
 not count towards the 20 TINs not verified. Its returns are kept online as
 those of an active TIN are, and the firm reads the filings it sent for it.
 A test TIN is never a client.

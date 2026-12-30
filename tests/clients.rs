@@ -105,7 +105,7 @@ async fn assert_held(site: &Site, firm: &Firm, code: &str, reason: &str) {
     let row = row(site, firm).await;
     assert_eq!((&row["can_send"], &row["managed"]["state"]), (&json!(false), &json!(reason)), "{row}");
     assert_eq!(row["message"], body["error"]["message"]);
-    assert_eq!(row["status"], if code == "tin_pending" { "pending" } else { "paused" });
+    assert_eq!((&row["status"], &row["next"]), (&json!("managed"), &json!("wait")));
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -115,7 +115,7 @@ async fn a_client_sends_while_every_condition_holds(db: PgPool) {
     let (status, given) = ticket(&site, &firm, "122026Q1").await;
     assert_eq!(status, 201, "{given}");
     let listed = row(&site, &firm).await;
-    assert_eq!((&listed["status"], &listed["can_send"]), (&json!("approved"), &json!(true)));
+    assert_eq!((&listed["status"], &listed["can_send"]), (&json!("managed"), &json!(true)));
     let managed = &listed["managed"];
     assert_eq!((&managed["state"], &managed["taxpayer"]), (&json!("ok"), &json!("company")));
     assert_eq!((&managed["cor"], &managed["answer_due_at"]), (&json!("missing"), &Value::Null));

@@ -2582,6 +2582,18 @@ stop the service, run the down file as for
 [migration 33](#migration-33-mail-boxes) (the version must then be 55) and
 put the previous binaries back.
 
+## Migration 57 (what is told about a firm's clients)
+
+The release that mails a firm and the owner of a client's TIN runs migration 57
+when it starts: the table `client_notes`, empty. The release before does not start again on
+a database at 57. Before `MANAGED_TINS` is on for anybody, the privacy policy
+must name these mails.
+
+**Rolling back.** Stop the service, run the down file as for
+[migration 33](#migration-33-mail-boxes) (the version must then be 56) and
+put the previous binaries back. The notes go; what they told is in the clients'
+lines and the accounts' history.
+
 ## Cloudflare rules for sign-in
 
 Set in the Cloudflare dashboard on the buwiz.com zone, not by this

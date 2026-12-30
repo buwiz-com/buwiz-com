@@ -21,6 +21,7 @@ use uuid::Uuid;
 
 use crate::account::access::{self, Access, Level, Wish};
 use crate::account::accounts::Account;
+use crate::account::client_notes;
 use crate::account::clients::{self, ANSWER_DUE, Ended, OWNER, ROW};
 use crate::account::firms;
 use crate::account::oauth::Bearer;
@@ -32,7 +33,7 @@ use crate::base::state::AppState;
 
 /// The lines `m` of the firms' rows `c` (account `a`) that ask the owner's active
 /// row `o`.
-fn asking_sql(switch: ManagedTins) -> String {
+pub(super) fn asking_sql(switch: ManagedTins) -> String {
     format!(
         "managed_tins m JOIN tin_claims c ON c.id = m.claim_id AND m.ended_at IS NULL AND {ROW}
          JOIN accounts a ON a.id = c.account_id AND {}
@@ -244,6 +245,7 @@ pub async fn answer(
     let frozen = *answer == Answer::NotHired && firms::freeze_reported(&mut tx, firm).await?;
     tx.commit().await?;
     tracing::info!(%question, account = %owner.id, "a firm's question answered");
+    client_notes::soon(state);
     if frozen {
         let state = state.clone();
         tokio::spawn(async move { firms::mail_frozen(&state, firm).await });

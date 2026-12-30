@@ -2225,6 +2225,32 @@ version of its text, the account and the time. `GET /api/clients/word` answers
 `404` where the row has none. The row stays not verified, with what was filed;
 `DELETE /api/tax-profiles/{id}` takes away one nothing was sent for.
 
+**The firm's news.** `GET /api/clients/news?since=` lists what happened to the
+firm's clients, oldest first, 100 a page:
+
+```json
+{ "news": [ { "id": "…", "at": 1790000000, "tax_profile_id": "…", "name": "Juana Santos",
+              "what": "claimed", "until": 1792592000 } ],
+  "next": "…", "more": false }
+```
+
+| `what` | |
+|---|---|
+| `claimed` | The TIN is active on its owner's account; the firm files until `until` and the owner decides |
+| `answer_late` | The owner did not decide in time; sending waits |
+| `allowed_all`, `allowed_forms` | The owner shares everything, or chosen forms |
+| `ended` | The firm files for the TIN no more |
+| `cor_late` | The client's paper is not there; sending waits |
+| `frozen`, `lifted` | Buwiz stopped the sending for all clients, or lifted that; `tax_profile_id` and `name` are null |
+
+An app passes over any other `what`. `until` is null but for `claimed`. Read on with `next`
+as in [the filings](#55-the-filing-record); an entry can come twice, so keep them
+by `id`. Each is kept for 120 days, and is there within the hour, an answer and a decision of
+Buwiz at once. The firm is mailed the same, once each, and a week before a paper
+or an answer is due; the owner is mailed that a firm waits for an answer, and
+again a week before it is due. A mail names the TIN by its last digits. What
+the client's row says holds, whatever the news said.
+
 **A client's paper.** Its certificate of registration or, for a person without
 one, the TIN ID. It is due 30 days after the client was added; until then the
 client is filed for, and after that sending waits until the paper is there.

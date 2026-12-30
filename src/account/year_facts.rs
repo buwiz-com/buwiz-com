@@ -177,6 +177,15 @@ impl YearFacts {
             .collect()
     }
 
+    /// The `409` of another account while the owner's app has not written them again after
+    /// a new yes: a write before it would look as if the owner's own were taken out.
+    pub(crate) fn check_written(&self) -> Result<(), ApiError> {
+        if self.stopped {
+            return Err(ApiError::conflict("facts_waiting", "The owner's app has not sent its tax facts again yet."));
+        }
+        Ok(())
+    }
+
     pub(crate) fn conflict(&self) -> ApiError {
         ApiError::WithFields {
             status: StatusCode::CONFLICT,

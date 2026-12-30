@@ -1675,7 +1675,8 @@ else `403 year_facts_off`. Within about an hour after neither says yes any more 
 deleted here with the changes a firm made to them, and the version moves on: after a new
 yes the answer, and the `current` of a conflict, has `"stopped": true` with no years until
 the next write. That is not another device's taking out: the app keeps its own and writes
-them again. The list of forms goes by the same yes where no share by form keeps it. The other rules,
+them again, an empty list too if it has none. Until then another account's write or
+suggestion of a fact is `409 facts_waiting`. The list of forms goes by the same yes where no share by form keeps it. The other rules,
 limits and refusals are those of the forms above. Both answer `{"version", "updated_at",
 "years"}`; the PUT replaces them all. A fact that is absent, `null` or empty is
 not set, and a year without one is left out. One version stands for all the years,

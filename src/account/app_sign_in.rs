@@ -1047,6 +1047,11 @@ async fn mail(state: &AppState, email: &str, code: &IssuedCode, words: AppCodeWo
 /// Mails Admins and Support (as BIR uptime's alerts do) `subject` and
 /// `text`. A failure is logged.
 pub(crate) async fn mail_staff(state: &AppState, subject: &str, text: &str) {
+    mail_staff_but(state, subject, text, None).await;
+}
+
+/// [`mail_staff`] without the one of them whom it is about.
+pub(crate) async fn mail_staff_but(state: &AppState, subject: &str, text: &str, about: Option<&str>) {
     let to = match roles::staff_emails(&state.db, &state.config.admin_emails).await {
         Ok(to) => to,
         Err(error) => {
@@ -1054,7 +1059,7 @@ pub(crate) async fn mail_staff(state: &AppState, subject: &str, text: &str) {
             return;
         }
     };
-    for address in &to {
+    for address in to.iter().filter(|address| Some(address.as_str()) != about) {
         if let Err(error) = state.mailer.send_notice(address, subject, text).await {
             tracing::error!(error = ?error, "sign-in: a staff alert could not be sent to one address");
         }

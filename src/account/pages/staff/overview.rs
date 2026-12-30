@@ -173,7 +173,7 @@ pub async fn overview_page(cx: &Cx) -> Result<impl View> {
         .collect();
     let waiting_firms = firms::waiting(db).await?;
     let reported_firms = firms::reported(db).await?;
-    let reported_accounts = reports::waiting(db).await?;
+    let reported_accounts = reports::waiting(db, viewer.account.id).await?;
     let sent_twice = record::sent_twice(db).await?;
     let oldest = numbers.oldest_waiting.map(short_span);
     Ok(view! {

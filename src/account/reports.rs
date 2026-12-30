@@ -16,7 +16,7 @@ use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 use crate::account::admin::required_reason;
-use crate::account::app_sign_in::mail_staff;
+use crate::account::app_sign_in::mail_staff_but;
 use crate::account::blocks::Of;
 use crate::account::claims::DecideError;
 use crate::account::notice::Notice;
@@ -99,8 +99,16 @@ pub async fn add(State(state): State<AppState>, bearer: Bearer, body: Bytes) -> 
     };
     let (nonce, ciphertext) = sealed.unzip();
     let mut tx = state.db.begin().await?;
-    // Held, so that reports at once count one after another.
-    sqlx::query("SELECT 1 FROM accounts WHERE id = $1 FOR UPDATE").bind(account.id).execute(&mut *tx).await?;
+    // Both held, so that reports at once count one after another, for either.
+    let held: Vec<(Uuid, String)> =
+        sqlx::query_as("SELECT id, email FROM accounts WHERE id IN ($1, $2) ORDER BY id FOR UPDATE")
+            .bind(account.id)
+            .bind(reported)
+            .fetch_all(&mut *tx)
+            .await?;
+    let Some((_, reported_email)) = held.into_iter().find(|(id, _)| *id == reported) else {
+        return Err(ApiError::not_found());
+    };
     let today: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM account_reports WHERE account_id = $1 AND created_at > now() - interval '1 day'",
     )
@@ -139,13 +147,13 @@ pub async fn add(State(state): State<AppState>, bearer: Bearer, body: Bytes) -> 
                 "A person reported an account. What they wrote is on its page.\n\n{}/staff/users/{reported}?tab=account",
                 state.config.account_origin
             );
-            mail_staff(&state, "An account was reported", &text).await;
+            mail_staff_but(&state, "An account was reported", &text, Some(&reported_email)).await;
         });
     }
     Ok((StatusCode::CREATED, Json(json!({ "report": { "id": id } }))).into_response())
 }
 
-/// A report that waits for a look, as staff read it.
+/// A report, as staff read it.
 pub struct Report {
     pub id: Uuid,
     /// None once the account that made it is gone.
@@ -154,13 +162,22 @@ pub struct Report {
     pub why: &'static str,
     pub text: Option<String>,
     pub created_at: OffsetDateTime,
+    /// Once staff looked: when, who, and what they found.
+    pub done: Option<Done>,
 }
 
-/// What staff read about an account: the reports that wait, how many were looked at,
-/// and how many accounts blocked it, never which.
+pub struct Done {
+    pub at: OffsetDateTime,
+    /// None once that account is gone.
+    pub by: Option<String>,
+    pub note: String,
+}
+
+/// What staff read about an account: its reports, those that wait first, and how many
+/// accounts blocked it, never which.
+#[derive(Default)]
 pub struct Standing {
     pub reports: Vec<Report>,
-    pub done: i64,
     pub blocks: i64,
 }
 
@@ -174,25 +191,34 @@ struct Stored {
     nonce: Option<Vec<u8>>,
     ciphertext: Option<Vec<u8>>,
     created_at: OffsetDateTime,
+    done_at: Option<OffsetDateTime>,
+    done_by: Option<String>,
+    done_note: Option<String>,
 }
 
-pub async fn of(db: &PgPool, key: &[u8; 32], account_id: Uuid) -> anyhow::Result<Standing> {
+impl Stored {
+    fn text(&self, key: &[u8; 32]) -> anyhow::Result<Option<String>> {
+        let (Some(nonce), Some(ciphertext)) = (&self.nonce, &self.ciphertext) else { return Ok(None) };
+        Ok(Some(String::from_utf8(crypto::open(key, &context(self.id), nonce, ciphertext)?)?))
+    }
+}
+
+pub async fn of(db: &PgPool, key: &[u8; 32], account_id: Uuid) -> sqlx::Result<Standing> {
     let stored: Vec<Stored> = sqlx::query_as(
-        "SELECT r.id, r.account_id, a.email, r.kind, r.why, r.nonce, r.ciphertext, r.created_at
-         FROM account_reports r LEFT JOIN accounts a ON a.id = r.account_id
-         WHERE r.reported_id = $1 AND r.done_at IS NULL ORDER BY r.created_at, r.id LIMIT 50",
+        "SELECT r.id, r.account_id, a.email, r.kind, r.why, r.nonce, r.ciphertext, r.created_at,
+                r.done_at, d.email AS done_by, r.done_note
+         FROM account_reports r LEFT JOIN accounts a ON a.id = r.account_id LEFT JOIN accounts d ON d.id = r.done_by
+         WHERE r.reported_id = $1 ORDER BY r.done_at DESC NULLS FIRST, r.created_at, r.id LIMIT 50",
     )
     .bind(account_id)
     .fetch_all(db)
     .await?;
     let mut reports = Vec::with_capacity(stored.len());
     for report in stored {
-        let text = match report.nonce.zip(report.ciphertext) {
-            Some((nonce, ciphertext)) => {
-                Some(String::from_utf8(crypto::open(key, &context(report.id), &nonce, &ciphertext)?)?)
-            }
-            None => None,
-        };
+        let text = report.text(key).unwrap_or_else(|error| {
+            tracing::error!(report = %report.id, error = ?error, "a report's text could not be read");
+            Some("(This text could not be read.)".to_owned())
+        });
         reports.push(Report {
             id: report.id,
             by: report.account_id.zip(report.email),
@@ -200,16 +226,14 @@ pub async fn of(db: &PgPool, key: &[u8; 32], account_id: Uuid) -> anyhow::Result
             why: words(&WHY, &report.why),
             text,
             created_at: report.created_at,
+            done: report.done_at.zip(report.done_note).map(|(at, note)| Done { at, by: report.done_by, note }),
         });
     }
-    let (done, blocks) = sqlx::query_as(
-        "SELECT (SELECT count(*) FROM account_reports WHERE reported_id = $1 AND done_at IS NOT NULL),
-                (SELECT count(*) FROM account_blocks WHERE blocked_id = $1)",
-    )
-    .bind(account_id)
-    .fetch_one(db)
-    .await?;
-    Ok(Standing { reports, done, blocks })
+    let blocks = sqlx::query_scalar("SELECT count(DISTINCT account_id) FROM account_blocks WHERE blocked_id = $1")
+        .bind(account_id)
+        .fetch_one(db)
+        .await?;
+    Ok(Standing { reports, blocks })
 }
 
 /// An account with reports that wait, and how many.
@@ -220,13 +244,15 @@ pub struct Waiting {
     pub reports: i64,
 }
 
-/// The longest first.
-pub async fn waiting(db: &PgPool) -> sqlx::Result<Vec<Waiting>> {
+/// Those that staff did not ban yet, the longest first, without the one who reads it.
+pub async fn waiting(db: &PgPool, reader: Uuid) -> sqlx::Result<Vec<Waiting>> {
     sqlx::query_as(
         "SELECT a.id AS account_id, a.email, count(*) AS reports
          FROM account_reports r JOIN accounts a ON a.id = r.reported_id WHERE r.done_at IS NULL
+           AND a.banned_at IS NULL AND a.id <> $1
          GROUP BY a.id ORDER BY min(r.created_at), a.id LIMIT 20",
     )
+    .bind(reader)
     .fetch_all(db)
     .await
 }

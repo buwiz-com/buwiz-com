@@ -2165,7 +2165,8 @@ caller), so that a certificate or a draft is reported as such. A block takes the
 
 At most 10 a day for an account, then `429`. `404` for an id that is gone or not the caller's,
 `403 rules_off` as above. The other account is not told. Staff read it on the site, with how
-many accounts blocked the account. It is kept for 12 months.
+many accounts blocked the account. It is kept for 12 months, or until
+the reported account is deleted.
 
 ### Sending through a grant
 

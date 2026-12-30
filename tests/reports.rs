@@ -103,13 +103,49 @@ async fn staff_see_a_report_and_take_it_off_the_list(db: PgPool) {
     let done = world.site.post(&path, &world.staff, "reason=Looked&tab=account").await;
     assert!(location(&done).contains("notice=report_done"), "{}", location(&done));
     let page = world.page().await;
-    assert!(!page.contains("It pretends to be") && page.contains("Reports looked at in 12 months"), "{page}");
+    for part in ["It pretends to be somebody else", "Looked at by helper@example.test on", ": Looked"] {
+        assert!(page.contains(part), "{part}: {page}");
+    }
+    let overview = text(world.site.get("/staff", &world.staff).await).await;
+    assert!(overview.contains("1 report waits"), "{overview}");
+    // One that cannot be opened leaves the page readable, and a ban empties the list.
+    sqlx::query("UPDATE account_reports SET ciphertext = nonce WHERE id = $1").bind(ids[0]).execute(&db).await.unwrap();
+    assert!(world.page().await.contains("This text could not be read."));
+    sqlx::query("UPDATE accounts SET banned_at = now(), banned_by = id, ban_reason = 'Looked' WHERE id = $1")
+        .bind(world.ben)
+        .execute(&db)
+        .await
+        .unwrap();
+    let overview = text(world.site.get("/staff", &world.staff).await).await;
+    assert!(!overview.contains("Reported accounts"), "{overview}");
     assert_eq!(world.mails(), 1);
 
     sqlx::query("UPDATE account_reports SET created_at = now() - interval '13 months'").execute(&db).await.unwrap();
     reports::upkeep(&db).await.unwrap();
     let left: i64 = sqlx::query_scalar("SELECT count(*) FROM account_reports").fetch_one(&db).await.unwrap();
     assert_eq!(left, 0);
+}
+
+/// Staff who are reported read nothing of it: not by mail, nor on their own page.
+#[sqlx::test(migrations = "./migrations")]
+async fn reported_staff_are_not_told(db: PgPool) {
+    let world = world(&db).await;
+    sqlx::query("UPDATE accounts SET role = 'support' WHERE id = $1").bind(world.ben).execute(&db).await.unwrap();
+    let ben = world.site.person_session(world.ben).await;
+    assert_eq!(world.report(&world.ana_token, json!({ "grant": world.grant, "why": "abuse" })).await.0, 201);
+    for _ in 0..200 {
+        if world.mails() > 0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert_eq!(world.mails(), 1);
+    assert!(world.site.state.mailer.notices().iter().all(|mail| mail.to != "ben@example.test"));
+    for path in [format!("/staff/users/{}?tab=account", world.ben), "/staff".to_owned()] {
+        let page = text(world.site.get(&path, &ben).await).await;
+        assert!(!page.contains("Reported"), "{path}: {page}");
+    }
+    assert!(world.page().await.contains("ana@example.test"));
 }
 
 /// How many accounts blocked it shows a pattern; which ones is not said.
@@ -136,7 +172,7 @@ async fn a_report_names_something_of_the_other_account(db: PgPool) {
     sqlx::query(
         "INSERT INTO firm_drafts (account_id, id, firm_id, tin_root, branch_code, form_type, period, form_family,
                                   version, size_bytes, nonce, ciphertext)
-         SELECT id, $1, $2, $3, '00000', '1701Qv2018', '2026Q1', '1701Q', 1, 1, decode(repeat('01', 12), 'hex'), '\x00'
+         SELECT id, $1, $2, $3, '00000', '1701Qv2018', '2026Q1', '1701Q', 1, 1, decode(repeat('01', 12), 'hex'), decode('00', 'hex')
          FROM accounts WHERE email = 'ana@example.test'",
     )
     .bind(draft)

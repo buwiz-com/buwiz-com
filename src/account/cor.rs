@@ -1,0 +1,576 @@
+//! The certificates of registration (CORs) of a TIN, kept for its owner, and
+//! which year uses which (relay-protocol.md, section 10).
+//!
+//! They have a store of their own ([`AppState::cor`]). A paper's name there
+//! has the TIN in it, so that the folders can be read; it is therefore never
+//! logged, and the papers themselves are sealed.
+
+use axum::Json;
+use axum::body::Bytes;
+use axum::extract::multipart::MultipartError;
+use axum::extract::{Multipart, Path, State};
+use axum::response::{IntoResponse, Response};
+use http::{StatusCode, header};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sqlx::{PgConnection, PgPool};
+use time::OffsetDateTime;
+use uuid::Uuid;
+
+use crate::account::access;
+use crate::account::claims::{MAX_FILE_BYTES, sniff};
+use crate::account::oauth::Bearer;
+use crate::account::profile_forms::check_year;
+use crate::account::sharing::{OwnRow, own_row};
+use crate::base::crypto;
+use crate::base::error::ApiError;
+use crate::base::state::AppState;
+use crate::base::storage::{DocumentStore, ObjectStore};
+use crate::uptime::keys::RateLimiter;
+
+const MAX_PAGES: usize = 10;
+const MAX_CERTIFICATES: i64 = 30;
+/// The pages of one certificate together.
+const MAX_BYTES: usize = 40 * 1024 * 1024;
+
+struct Page {
+    content_type: &'static str,
+    bytes: Vec<u8>,
+}
+
+struct Sealed {
+    page: i32,
+    content_type: &'static str,
+    size: i32,
+    nonce: Vec<u8>,
+    ciphertext: Option<Vec<u8>>,
+    object_key: Option<String>,
+}
+
+fn context(claim_id: Uuid, certificate_id: Uuid, page: i32) -> Vec<u8> {
+    format!("cor/{claim_id}/{certificate_id}/{page}").into_bytes()
+}
+
+/// The paper's name in the store. The certificate's id keeps it from ever
+/// being another's, whoever has the TIN later.
+fn object_key(row: &OwnRow, year: i32, certificate_id: Uuid, page: i32, content_type: &str) -> String {
+    let extension = match content_type {
+        "application/pdf" => "pdf",
+        "image/jpeg" => "jpg",
+        "image/png" => "png",
+        "image/webp" => "webp",
+        _ => "heic",
+    };
+    format!("{}/{}/{year}/cor-{certificate_id}-{page}.{extension}", row.tin_root, row.branch_code)
+}
+
+/// A key as the log may name it: without its folders, which have the TIN.
+fn logged(key: &str) -> &str {
+    key.rsplit('/').next().unwrap_or_default()
+}
+
+fn off() -> ApiError {
+    ApiError::forbidden("cor_off", "Certificates of registration are not kept for this account.")
+}
+
+fn too_large() -> ApiError {
+    ApiError::Client {
+        status: StatusCode::PAYLOAD_TOO_LARGE,
+        code: "file_too_large",
+        message: "A page is at most 10 MB, and a certificate at most 40 MB.",
+    }
+}
+
+/// The store and the caller's own active TIN. Reading and deleting stay open
+/// to an account that is no longer offered this.
+async fn owned<'a>(
+    state: &'a AppState,
+    bearer: &Bearer,
+    profile_id: Uuid,
+    limit: &RateLimiter<Uuid>,
+) -> Result<(&'a DocumentStore, OwnRow), ApiError> {
+    bearer.require_app()?;
+    limit.check(bearer.grant_id, OffsetDateTime::now_utc()).map_err(ApiError::rate_limited)?;
+    let store = state.cor.as_ref().ok_or_else(off)?;
+    let row = own_row(&state.db, bearer.account.id, profile_id).await?;
+    if row.status == "approved" { Ok((store, row)) } else { Err(ApiError::not_found()) }
+}
+
+async fn check_offered(state: &AppState, account_id: Uuid) -> Result<(), ApiError> {
+    if access::offered(state, account_id).await? { Ok(()) } else { Err(off()) }
+}
+
+/// Holds the TIN's row while its certificates change: false once it ended.
+async fn hold(tx: &mut PgConnection, claim_id: Uuid) -> sqlx::Result<bool> {
+    let held: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM tin_claims WHERE id = $1 AND status = 'approved' FOR UPDATE")
+            .bind(claim_id)
+            .fetch_optional(tx)
+            .await?;
+    Ok(held.is_some())
+}
+
+async fn listed(db: &PgPool, claim_id: Uuid) -> sqlx::Result<Value> {
+    #[derive(sqlx::FromRow)]
+    struct Row {
+        id: Uuid,
+        added_at: OffsetDateTime,
+        page: i32,
+        content_type: String,
+        size_bytes: i32,
+    }
+    let rows: Vec<Row> = sqlx::query_as(
+        "SELECT c.id, c.added_at, p.page, p.content_type, p.size_bytes
+         FROM cor_certificates c JOIN cor_pages p ON p.certificate_id = c.id
+         WHERE c.claim_id = $1 ORDER BY c.added_at, c.id, p.page",
+    )
+    .bind(claim_id)
+    .fetch_all(db)
+    .await?;
+    let certificates: Vec<Value> = rows
+        .chunk_by(|a, b| a.id == b.id)
+        .map(|pages| {
+            json!({
+                "id": pages[0].id,
+                "added_at": pages[0].added_at.unix_timestamp(),
+                "pages": pages.iter().map(|page| json!({
+                    "page": page.page, "content_type": page.content_type, "size": page.size_bytes,
+                })).collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+    let years: Vec<(i32, Uuid)> =
+        sqlx::query_as("SELECT year, certificate_id FROM cor_years WHERE claim_id = $1 ORDER BY year")
+            .bind(claim_id)
+            .fetch_all(db)
+            .await?;
+    let years: Vec<Value> =
+        years.iter().map(|(year, certificate)| json!({ "year": year, "certificate": certificate })).collect();
+    Ok(json!({ "certificates": certificates, "years": years }))
+}
+
+fn no_store(status: StatusCode, answer: Value) -> Response {
+    (status, [(header::CACHE_CONTROL, "no-store")], Json(answer)).into_response()
+}
+
+/// `GET /api/tax-profiles/{id}/cor`.
+pub async fn list(
+    State(state): State<AppState>,
+    Path(profile_id): Path<Uuid>,
+    bearer: Bearer,
+) -> Result<Response, ApiError> {
+    let (_, row) = owned(&state, &bearer, profile_id, &state.profile_limits.reads).await?;
+    Ok(no_store(StatusCode::OK, listed(&state.db, row.id).await?))
+}
+
+/// The year and the pages of an upload, each checked as it comes in.
+async fn read_upload(mut multipart: Multipart) -> Result<(i32, Vec<Page>), ApiError> {
+    const BAD: &str = "Send year, and each page as a file named page.";
+    let bad = |error: MultipartError| {
+        if error.status() == StatusCode::PAYLOAD_TOO_LARGE {
+            too_large()
+        } else {
+            ApiError::bad_request("bad_request", BAD)
+        }
+    };
+    let (mut year, mut pages, mut total) = (None, Vec::new(), 0);
+    while let Some(mut field) = multipart.next_field().await.map_err(bad)? {
+        match field.name() {
+            Some("year") => {
+                let typed = field.text().await.map_err(bad)?;
+                let typed = typed.trim().parse().map_err(|_| ApiError::bad_request("bad_request", BAD))?;
+                check_year(typed)?;
+                year = Some(typed);
+            }
+            Some("page") => {
+                if pages.len() == MAX_PAGES {
+                    return Err(ApiError::bad_request("bad_file", "A certificate has at most 10 pages."));
+                }
+                let mut bytes = Vec::new();
+                while let Some(chunk) = field.chunk().await.map_err(bad)? {
+                    total += chunk.len();
+                    if bytes.len() + chunk.len() > MAX_FILE_BYTES || total > MAX_BYTES {
+                        return Err(too_large());
+                    }
+                    bytes.extend_from_slice(&chunk);
+                }
+                let content_type = sniff(&bytes).ok_or_else(|| {
+                    ApiError::bad_request("bad_file", "A page is a PDF, JPEG, PNG, WebP or HEIC file.")
+                })?;
+                pages.push(Page { content_type, bytes });
+            }
+            _ => return Err(ApiError::bad_request("bad_request", BAD)),
+        }
+    }
+    match year {
+        Some(year) if !pages.is_empty() => Ok((year, pages)),
+        _ => Err(ApiError::bad_request("bad_request", BAD)),
+    }
+}
+
+/// The certificate of the same pages, if the TIN has it, else whether there is
+/// room for one more.
+async fn known(db: impl sqlx::PgExecutor<'_>, claim_id: Uuid, digest: &[u8]) -> Result<Option<Uuid>, ApiError> {
+    let (known, count): (Option<Uuid>, i64) = sqlx::query_as(
+        "SELECT (SELECT id FROM cor_certificates WHERE claim_id = $1 AND digest = $2),
+                (SELECT count(*) FROM cor_certificates WHERE claim_id = $1)",
+    )
+    .bind(claim_id)
+    .bind(digest)
+    .fetch_one(db)
+    .await?;
+    if known.is_none() && count >= MAX_CERTIFICATES {
+        return Err(ApiError::conflict(
+            "too_many_certificates",
+            "A TIN keeps at most 30 certificates. Delete one first.",
+        ));
+    }
+    Ok(known)
+}
+
+/// Seals the pages and, with an object store, puts them there. Their names are
+/// written down first, so what is left of an upload that fails is deleted.
+async fn put_pages(
+    state: &AppState,
+    store: &DocumentStore,
+    row: &OwnRow,
+    (certificate_id, year): (Uuid, i32),
+    pages: Vec<Page>,
+) -> Result<Vec<Sealed>, ApiError> {
+    let mut sealed = Vec::with_capacity(pages.len());
+    for (page, Page { content_type, bytes }) in (1..).zip(pages) {
+        let (nonce, ciphertext) =
+            crypto::seal(&state.config.document_key, &context(row.id, certificate_id, page), &bytes)?;
+        let object_key = store.is_objects().then(|| object_key(row, year, certificate_id, page, content_type));
+        let size = i32::try_from(bytes.len()).unwrap_or(i32::MAX);
+        sealed.push(Sealed { page, content_type, size, nonce, ciphertext: Some(ciphertext), object_key });
+    }
+    let DocumentStore::Objects(objects) = store else { return Ok(sealed) };
+    let keys: Vec<&str> = sealed.iter().filter_map(|page| page.object_key.as_deref()).collect();
+    sqlx::query(
+        "INSERT INTO cor_object_deletes (object_key, due_at) SELECT unnest($1::text[]), now() + interval '1 hour'",
+    )
+    .bind(&keys)
+    .execute(&state.db)
+    .await?;
+    for page in &mut sealed {
+        if let (Some(key), Some(ciphertext)) = (&page.object_key, page.ciphertext.take()) {
+            objects.put(key, ciphertext).await?;
+        }
+    }
+    Ok(sealed)
+}
+
+async fn set_year(tx: &mut PgConnection, claim_id: Uuid, year: i32, certificate_id: Uuid) -> sqlx::Result<()> {
+    sqlx::query(
+        "INSERT INTO cor_years (claim_id, year, certificate_id) VALUES ($1, $2, $3)
+         ON CONFLICT (claim_id, year) DO UPDATE SET certificate_id = EXCLUDED.certificate_id",
+    )
+    .bind(claim_id)
+    .bind(year)
+    .bind(certificate_id)
+    .execute(tx)
+    .await?;
+    Ok(())
+}
+
+/// `POST /api/tax-profiles/{id}/cor`: a certificate, used for `year`. The same
+/// pages again are the certificate that is there.
+pub async fn add(
+    State(state): State<AppState>,
+    Path(profile_id): Path<Uuid>,
+    bearer: Bearer,
+    multipart: Multipart,
+) -> Result<Response, ApiError> {
+    let (store, row) = owned(&state, &bearer, profile_id, &state.profile_limits.writes).await?;
+    check_offered(&state, bearer.account.id).await?;
+    let (year, pages) = read_upload(multipart).await?;
+    let digest: Vec<u8> = pages.iter().flat_map(|page| crypto::sha256(&page.bytes)).collect();
+    let digest = crypto::sha256(&digest);
+    let new_id = Uuid::new_v4();
+    let sealed = match known(&state.db, row.id, &digest).await? {
+        Some(_) => None,
+        None => Some(put_pages(&state, store, &row, (new_id, year), pages).await?),
+    };
+    let mut tx = state.db.begin().await?;
+    if !hold(&mut tx, row.id).await? {
+        return Err(ApiError::not_found());
+    }
+    let (certificate_id, status) = match (known(&mut *tx, row.id, &digest).await?, sealed) {
+        (Some(there), _) => (there, StatusCode::OK),
+        (None, Some(sealed)) => {
+            insert(&mut tx, row.id, new_id, &digest, sealed).await?;
+            (new_id, StatusCode::CREATED)
+        }
+        (None, None) => {
+            return Err(ApiError::conflict("try_again", "This certificate was just deleted. Send it again."));
+        }
+    };
+    set_year(&mut tx, row.id, year, certificate_id).await?;
+    tx.commit().await?;
+    let mut answer = listed(&state.db, row.id).await?;
+    answer["certificate"] = json!(certificate_id);
+    Ok(no_store(status, answer))
+}
+
+async fn insert(
+    tx: &mut PgConnection,
+    claim_id: Uuid,
+    certificate_id: Uuid,
+    digest: &[u8],
+    pages: Vec<Sealed>,
+) -> sqlx::Result<()> {
+    sqlx::query("INSERT INTO cor_certificates (id, claim_id, digest) VALUES ($1, $2, $3)")
+        .bind(certificate_id)
+        .bind(claim_id)
+        .bind(digest)
+        .execute(&mut *tx)
+        .await?;
+    for page in pages {
+        sqlx::query("DELETE FROM cor_object_deletes WHERE object_key = $1")
+            .bind(&page.object_key)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query(
+            "INSERT INTO cor_pages (certificate_id, page, content_type, size_bytes, nonce, ciphertext, object_key)
+             VALUES ($1, $2, $3, $4, $5, $6, $7)",
+        )
+        .bind(certificate_id)
+        .bind(page.page)
+        .bind(page.content_type)
+        .bind(page.size)
+        .bind(page.nonce)
+        .bind(page.ciphertext)
+        .bind(page.object_key)
+        .execute(&mut *tx)
+        .await?;
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct YearBody {
+    /// Named in every body: one left out is no wish for none.
+    #[serde(deserialize_with = "Option::deserialize")]
+    certificate: Option<Uuid>,
+}
+
+/// `PUT /api/tax-profiles/{id}/cor/years/{year}`: the year uses this
+/// certificate of the TIN, or with null none.
+pub async fn put_year(
+    State(state): State<AppState>,
+    Path((profile_id, year)): Path<(Uuid, i32)>,
+    bearer: Bearer,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let (_, row) = owned(&state, &bearer, profile_id, &state.profile_limits.writes).await?;
+    check_year(year)?;
+    let YearBody { certificate } = serde_json::from_slice(&body)
+        .map_err(|_| ApiError::bad_request("bad_request", "Send certificate, the id of one, or null."))?;
+    if certificate.is_some() {
+        check_offered(&state, bearer.account.id).await?;
+    }
+    let mut tx = state.db.begin().await?;
+    if !hold(&mut tx, row.id).await? {
+        return Err(ApiError::not_found());
+    }
+    if let Some(certificate) = certificate {
+        let there: Option<Uuid> = sqlx::query_scalar("SELECT id FROM cor_certificates WHERE id = $1 AND claim_id = $2")
+            .bind(certificate)
+            .bind(row.id)
+            .fetch_optional(&mut *tx)
+            .await?;
+        set_year(&mut tx, row.id, year, there.ok_or_else(ApiError::not_found)?).await?;
+    } else {
+        sqlx::query("DELETE FROM cor_years WHERE claim_id = $1 AND year = $2")
+            .bind(row.id)
+            .bind(year)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    Ok(no_store(StatusCode::OK, listed(&state.db, row.id).await?))
+}
+
+/// `DELETE /api/tax-profiles/{id}/cor/{certificate_id}`: one that no year uses.
+pub async fn delete(
+    State(state): State<AppState>,
+    Path((profile_id, certificate_id)): Path<(Uuid, Uuid)>,
+    bearer: Bearer,
+) -> Result<Response, ApiError> {
+    let (store, row) = owned(&state, &bearer, profile_id, &state.profile_limits.writes).await?;
+    let mut tx = state.db.begin().await?;
+    if !hold(&mut tx, row.id).await? {
+        return Err(ApiError::not_found());
+    }
+    let years: Vec<i32> =
+        sqlx::query_scalar("SELECT year FROM cor_years WHERE claim_id = $1 AND certificate_id = $2 ORDER BY year")
+            .bind(row.id)
+            .bind(certificate_id)
+            .fetch_all(&mut *tx)
+            .await?;
+    if !years.is_empty() {
+        let error = json!({ "code": "cor_in_use", "message": "A year still uses this certificate." });
+        return Ok(no_store(StatusCode::CONFLICT, json!({ "error": error, "years": years })));
+    }
+    let keys: Vec<Option<String>> = sqlx::query_scalar("SELECT object_key FROM cor_pages WHERE certificate_id = $1")
+        .bind(certificate_id)
+        .fetch_all(&mut *tx)
+        .await?;
+    let gone = sqlx::query("DELETE FROM cor_certificates WHERE id = $1 AND claim_id = $2")
+        .bind(certificate_id)
+        .bind(row.id)
+        .execute(&mut *tx)
+        .await?;
+    if gone.rows_affected() == 0 {
+        return Err(ApiError::not_found());
+    }
+    tx.commit().await?;
+    // It is gone for the owner; the store may take its time.
+    if store.is_objects() {
+        let state = state.clone();
+        tokio::spawn(async move {
+            if let Err(error) = delete_objects(&state, keys).await {
+                tracing::warn!(error = ?error, "a certificate's pages are left to the upkeep");
+            }
+        });
+    }
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+/// `GET /api/tax-profiles/{id}/cor/{certificate_id}/pages/{page}`: the paper.
+pub async fn page(
+    State(state): State<AppState>,
+    Path((profile_id, certificate_id, page)): Path<(Uuid, Uuid, i32)>,
+    bearer: Bearer,
+) -> Result<Response, ApiError> {
+    let (store, row) = owned(&state, &bearer, profile_id, &state.profile_limits.cor_pages).await?;
+    let (content_type, bytes) =
+        open(&state, store, row.id, certificate_id, page).await?.ok_or_else(ApiError::not_found)?;
+    let headers = [
+        (header::CONTENT_TYPE, content_type.as_str()),
+        (header::CACHE_CONTROL, "no-store"),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+    ];
+    Ok((headers, bytes).into_response())
+}
+
+async fn open(
+    state: &AppState,
+    store: &DocumentStore,
+    claim_id: Uuid,
+    certificate_id: Uuid,
+    page: i32,
+) -> anyhow::Result<Option<(String, Vec<u8>)>> {
+    type Row = (String, Vec<u8>, Option<Vec<u8>>, Option<String>);
+    let row: Option<Row> = sqlx::query_as(
+        "SELECT p.content_type, p.nonce, p.ciphertext, p.object_key
+         FROM cor_pages p JOIN cor_certificates c ON c.id = p.certificate_id
+         WHERE c.id = $1 AND c.claim_id = $2 AND p.page = $3",
+    )
+    .bind(certificate_id)
+    .bind(claim_id)
+    .bind(page)
+    .fetch_optional(&state.db)
+    .await?;
+    let Some((content_type, nonce, ciphertext, object_key)) = row else { return Ok(None) };
+    let ciphertext = match (ciphertext, object_key, store) {
+        (Some(ciphertext), ..) => ciphertext,
+        (None, Some(key), DocumentStore::Objects(objects)) => objects
+            .get(&key)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("a certificate's page is not in the store: {}", logged(&key)))?,
+        _ => anyhow::bail!("a certificate's page is in the object store, which is not set"),
+    };
+    let bytes =
+        crypto::open(&state.config.document_key, &context(claim_id, certificate_id, page), &nonce, &ciphertext)?;
+    Ok(Some((content_type, bytes)))
+}
+
+/// Deletes one object that is written down as left, and the line on it. A
+/// store that refuses is asked again in an hour. False then.
+async fn delete_object(db: &PgPool, store: &ObjectStore, key: &str) -> sqlx::Result<bool> {
+    if let Err(error) = store.delete(key).await {
+        let attempts: Option<i32> = sqlx::query_scalar(
+            "UPDATE cor_object_deletes SET attempts = attempts + 1, due_at = now() + interval '1 hour'
+             WHERE object_key = $1 RETURNING attempts",
+        )
+        .bind(key)
+        .fetch_optional(db)
+        .await?;
+        tracing::warn!(paper = logged(key), ?attempts, error = ?error, "could not delete a certificate's page; the upkeep tries again");
+        return Ok(false);
+    }
+    sqlx::query("DELETE FROM cor_object_deletes WHERE object_key = $1").bind(key).execute(db).await?;
+    Ok(true)
+}
+
+/// The pages of a certificate just deleted, up to the first that is refused.
+async fn delete_objects(state: &AppState, keys: Vec<Option<String>>) -> sqlx::Result<()> {
+    let Some(DocumentStore::Objects(store)) = &state.cor else { return Ok(()) };
+    for key in keys.iter().flatten() {
+        if !delete_object(&state.db, store, key).await? {
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// The hourly upkeep: certificates go once their TIN's row ended, and the
+/// objects that are left to delete.
+pub async fn upkeep(state: &AppState) -> sqlx::Result<()> {
+    let db = &state.db;
+    sqlx::query(
+        "DELETE FROM cor_certificates c
+         WHERE NOT EXISTS (SELECT 1 FROM tin_claims t WHERE t.id = c.claim_id AND t.status = 'approved')",
+    )
+    .execute(db)
+    .await?;
+    let Some(DocumentStore::Objects(store)) = &state.cor else {
+        let left: i64 = sqlx::query_scalar("SELECT count(*) FROM cor_object_deletes").fetch_one(db).await?;
+        if left > 0 {
+            tracing::error!(left, "files of certificates are left to delete, and their store is not set");
+        }
+        return Ok(());
+    };
+    // A page that is kept is never deleted, whatever is written down.
+    sqlx::query(
+        "DELETE FROM cor_object_deletes d WHERE EXISTS (SELECT 1 FROM cor_pages p WHERE p.object_key = d.object_key)",
+    )
+    .execute(db)
+    .await?;
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(240);
+    while std::time::Instant::now() < end {
+        let key: Option<String> = sqlx::query_scalar(
+            "SELECT object_key FROM cor_object_deletes WHERE due_at <= now() ORDER BY due_at LIMIT 1",
+        )
+        .fetch_optional(db)
+        .await?;
+        let Some(key) = key else { break };
+        delete_object(db, store, &key).await?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_key_is_logged_without_the_tin() {
+        let row = OwnRow {
+            id: Uuid::nil(),
+            tin_root: "000555049".into(),
+            branch_code: "00000".into(),
+            kind: "business".into(),
+            registered_name: "A".into(),
+            trade_name: None,
+            status: "approved".into(),
+            paused: false,
+        };
+        let key = object_key(&row, 2026, Uuid::nil(), 2, "image/jpeg");
+        assert_eq!(key, "000555049/00000/2026/cor-00000000-0000-0000-0000-000000000000-2.jpg");
+        assert_eq!(logged(&key), "cor-00000000-0000-0000-0000-000000000000-2.jpg");
+    }
+}

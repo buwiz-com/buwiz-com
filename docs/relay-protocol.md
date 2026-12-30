@@ -1969,6 +1969,30 @@ where `SHARING_FORMS` is on, and the owner is told of every change.
 - Ending or lowering the share stops the writing at once and undoes nothing. To
   put a value back, the owner writes `was` again.
 
+### Certificates of registration
+
+An owner's active row of the list has `"cor": true` where the server keeps them: a
+store of its own is set and `SHARING_FORMS` offers this section. No other row has
+any; the papers are sealed, and go with the TIN.
+
+- `GET /api/tax-profiles/{id}/cor`: `{"certificates":[{"id","added_at",
+  "pages":[{"page","content_type","size"}]}],"years":[{"year","certificate"}]}`.
+- `POST …/cor`, multipart: `year`, and each page in order as a file named
+  `page`. A new certificate, used for that year; the answer is the list with its
+  id as `certificate`. `201`, or `200` for pages that are kept already, so a
+  repeat is safe.
+- `PUT …/cor/years/{year}` `{"certificate": id}`: that year uses this one too;
+  `null`, none; it is always named.
+- `DELETE …/cor/{certificate_id}`: `204`, or `409 cor_in_use` with `years` while a
+  year uses it.
+- `GET …/cor/{certificate_id}/pages/{page}`: the paper.
+
+PDF, JPEG, PNG, WebP or HEIC, judged by the file itself. At most 10 MB a page, 10
+pages and 40 MB a certificate, 30 certificates a TIN: `400 bad_file`,
+`413 file_too_large`, `409 too_many_certificates`. `403 cor_off` where they are
+not kept; an account that is no longer offered this still reads and deletes what
+it has.
+
 ### Sending through a grant
 
 The gate (`own`, `of_claim`, every user of the sendable rule) is

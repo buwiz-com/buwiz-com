@@ -2426,6 +2426,31 @@ stop the service, run the down file as for
 [migration 33](#migration-33-mail-boxes) (the version must then be 47) and
 put the previous binaries back.
 
+## Migration 49 (certificates of registration)
+
+The release that keeps certificates of registration runs migration 49 when it
+starts: four tables, empty. The release before keeps working beside it, and does
+not start again on a database at 49. Without `COR_S3_BUCKET` none is kept and
+nothing changes. Its settings stand beside the others ([above](#secrets)):
+`COR_S3_BUCKET`, a private bucket of its own without a public address, and
+`COR_S3_ACCESS_KEY_ID` and `COR_S3_SECRET_ACCESS_KEY`, "Object Read & Write",
+limited to that bucket. The endpoint and region are those of `S3_*`. A paper's
+name there has the TIN in it: before the bucket is set, the privacy policy must
+name the certificates and that the store sees the TIN. Once it is set, leave it
+set until both counts below are 0: without it no file is deleted, and the log
+says how many are left.
+
+**Rolling back.** The down file refuses, changing nothing, while a certificate is
+kept or a file is left to delete. Read-only, the counts:
+```sql
+SELECT count(*) FROM cor_certificates;     -- 0
+SELECT count(*) FROM cor_object_deletes;   -- 0
+```
+If either is not 0, keep this release and bring the fix in a new one. If both are
+0, stop the service, run the down file as for
+[migration 33](#migration-33-mail-boxes) (the version must then be 48) and
+put the previous binaries back.
+
 ## Cloudflare rules for sign-in
 
 Set in the Cloudflare dashboard on the buwiz.com zone, not by this

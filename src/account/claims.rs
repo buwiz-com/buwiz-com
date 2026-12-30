@@ -2645,6 +2645,8 @@ pub const PROFILE_WRITES_PER_SIGN_IN: u32 = 60;
 pub const PROFILE_WRITES_WINDOW: Duration = Duration::hours(1);
 /// Reads of returns kept online, in [`PROFILE_READS_WINDOW`].
 const RETURN_READS_PER_SIGN_IN: u32 = 3_000;
+/// Pages of certificates of registration one sign-in may read in the same time.
+const COR_PAGES_PER_SIGN_IN: u32 = 600;
 /// Saves of them, and as many deletes, in [`PROFILE_WRITES_WINDOW`].
 const RETURN_SAVES_PER_ACCOUNT: u32 = 2_000;
 /// Calls of `/api/mail/…` one sign-in may make in [`PROFILE_READS_WINDOW`].
@@ -2680,6 +2682,9 @@ pub struct ProfileLimits {
     pub return_saves: RateLimiter<Uuid>,
     /// Deletes of one return, as many again.
     pub return_deletes: RateLimiter<Uuid>,
+    /// Pages of certificates of registration, 600 in 10 minutes: a TIN has up
+    /// to 300 (relay-protocol.md §10).
+    pub cor_pages: RateLimiter<Uuid>,
     /// Mail's boxes and read marks (`/api/mail/…`), 60 in 10 minutes
     /// (relay-protocol.md §14.5).
     pub mail: RateLimiter<Uuid>,
@@ -2717,6 +2722,11 @@ impl Default for ProfileLimits {
                 RETURN_READS_PER_SIGN_IN,
                 PROFILE_READS_WINDOW,
                 RETURN_READS_PER_SIGN_IN * PAST_FULL_SIGN_INS,
+            ),
+            cor_pages: RateLimiter::with_overflow_budget(
+                COR_PAGES_PER_SIGN_IN,
+                PROFILE_READS_WINDOW,
+                COR_PAGES_PER_SIGN_IN * PAST_FULL_SIGN_INS,
             ),
             return_saves: RateLimiter::with_overflow_budget(
                 RETURN_SAVES_PER_ACCOUNT,
@@ -2976,6 +2986,8 @@ struct Sharing {
     by_form: bool,
     /// On an owner's row: suggestions that wait and changes not read yet.
     waiting: (i64, i64),
+    /// Whether the server keeps certificates of registration.
+    cor: bool,
 }
 
 impl Sharing {
@@ -2990,6 +3002,9 @@ impl Sharing {
             if row.status == "approved" {
                 profile["open_suggestions"] = json!(self.waiting.0);
                 profile["unread_changes"] = json!(self.waiting.1);
+                if self.cor {
+                    profile["cor"] = json!(true);
+                }
             }
         }
     }
@@ -3083,6 +3098,7 @@ async fn sharing_of(
             standing: None,
             by_form,
             waiting: (of(&open, *id), of(&unread, *id)),
+            cor: state.cor.is_some(),
         };
         if let Some((_, state, asked_at, answered_at, asked, allowed)) =
             requests.iter().find(|request| request.0 == *id)

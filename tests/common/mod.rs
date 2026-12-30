@@ -176,6 +176,16 @@ impl Site {
         Self { db, router: buwiz_cloud::app(state.clone()), state }
     }
 
+    /// [`Site::with_config`] that keeps certificates of registration in `cor`.
+    pub fn with_cor(db: PgPool, cor: DocumentStore, change: impl FnOnce(&mut Config)) -> Self {
+        let mut config = test_config(NO_DOWNLOADS, vec![STAFF.into()]);
+        change(&mut config);
+        let key = ed25519_dalek::SigningKey::from_bytes(&[9; 32]);
+        let sender = SenderLink::new("http://127.0.0.1:9", Zeroizing::new("unused".into()));
+        let state = AppState::new(config, db.clone(), DocumentStore::Database, key, sender).with_cor(Some(cor));
+        Self { db, router: buwiz_cloud::app(state.clone()), state }
+    }
+
     /// A site that mails through `ses`, with the confirmations on.
     pub fn with_ses(db: PgPool, ses: &Ses) -> Self {
         let mut config = test_config(NO_DOWNLOADS, vec![STAFF.into()]);

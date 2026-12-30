@@ -37,6 +37,7 @@ use crate::account::roles::{self, Power, Role, Staff};
 use crate::account::sharing;
 use crate::account::tin::Tin;
 use crate::account::tin_claims_api;
+use crate::base::error::ApiError;
 use crate::base::state::AppState;
 use crate::filing::devices;
 use crate::filing::submissions;
@@ -387,6 +388,8 @@ pub fn router(state: AppState, pages: topcoat::router::Router) -> Router {
         // Sharing a TIN, the owner side on My TINs: answer an ask to file,
         // change a role, revoke an access (docs/relay-protocol.md section 10).
         .route("/tins/claims/{claim_id}/requests/{request_id}/answer", post(answer_request_web))
+        .route("/tins/claims/{claim_id}/suggestions/{suggestion_id}/answer", post(answer_suggestion_web))
+        .route("/tins/changes/read", post(read_changes_web))
         .route("/tins/claims/{claim_id}/grants/{grant_id}/revoke", post(revoke_grant_web))
         .route("/tins/claims/{claim_id}/grants/{grant_id}/role", post(change_grant_web))
         .route("/tins/claims/{claim_id}/grants/{grant_id}/mail", post(change_mail_web))
@@ -2121,6 +2124,71 @@ async fn answer_request_web(
 #[derive(Deserialize)]
 pub struct AnswerRequestForm {
     answer: String,
+}
+
+/// My TINs: the owner answers a suggestion for the tax profile.
+async fn answer_suggestion_web(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((claim_id, suggestion_id)): Path<(Uuid, Uuid)>,
+    Form(form): Form<AnswerRequestForm>,
+) -> Response {
+    if let Err(refused) = same_origin(&state, &headers) {
+        return refused;
+    }
+    if let Err(redirect) = require_session(&state, &headers, "/tins").await {
+        return redirect;
+    }
+    let token = accounts::cookie(&headers, state.config.session_cookie()).unwrap_or_default();
+    let session = match accounts::session_details(&state.db, token).await {
+        Ok(Some(session)) => session,
+        Ok(None) => return see_other(link("/login", Some(Notice::SignInFirst), &[("next", "/tins")])),
+        Err(error) => return internal(error),
+    };
+    let approve = match form.answer.as_str() {
+        "approve" => true,
+        "decline" => false,
+        _ => return see_other(link("/tins", Some(Notice::ShareGone), &[])),
+    };
+    let which = (claim_id, suggestion_id);
+    let answered =
+        crate::account::suggestions::decide(&state, session.account.id, which, approve, session.session_id).await;
+    let notice = match answered {
+        Ok(_) if approve => Notice::SuggestionApproved,
+        Ok(_) => Notice::SuggestionDeclined,
+        Err(ApiError::WithFields { code: "suggestion_stale", .. }) => Notice::SuggestionStale,
+        Err(
+            ApiError::Client { code: "bad_field", .. }
+            | ApiError::Refused { code: "bad_field", .. }
+            | ApiError::WithFields { code: "bad_field", .. },
+        ) => Notice::SuggestionNeedsOther,
+        Err(ApiError::Client { code: "not_found" | "already_answered", .. }) => Notice::ShareGone,
+        Err(ApiError::Client { .. } | ApiError::Refused { .. } | ApiError::WithFields { .. }) => {
+            Notice::SuggestionInApp
+        }
+        Err(error) => return internal(error),
+    };
+    see_other(link("/tins", Some(notice), &[]))
+}
+
+/// My TINs: the owner has read the changes that the page showed, each a
+/// `change` of the form.
+async fn read_changes_web(State(state): State<AppState>, headers: HeaderMap, body: String) -> Response {
+    if let Err(refused) = same_origin(&state, &headers) {
+        return refused;
+    }
+    let account = match require_session(&state, &headers, "/tins").await {
+        Ok(account) => account,
+        Err(redirect) => return redirect,
+    };
+    let changes: Vec<Uuid> = form_urlencoded::parse(body.as_bytes())
+        .filter(|(name, _)| name == "change")
+        .filter_map(|(_, id)| id.parse().ok())
+        .collect();
+    match crate::account::managed::mark_read(&state.db, account.id, &changes).await {
+        Ok(()) => see_other(link("/tins", Some(Notice::ChangesRead), &[])),
+        Err(error) => internal(error),
+    }
 }
 
 /// My TINs, the People section: the owner revokes an access.

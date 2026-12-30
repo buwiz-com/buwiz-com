@@ -304,7 +304,7 @@ async fn my_tins_offers_no_role_for_a_share_by_form(db: PgPool) {
     let by_form = page().await;
     assert!(
         by_form.contains("returns of these forms that you keep online")
-            && by_form.contains("the forms you chose, see them in the app")
+            && by_form.contains("1701Q (file)")
             && !by_form.contains("Change to view only")
     );
 }

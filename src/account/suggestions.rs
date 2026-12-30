@@ -441,32 +441,41 @@ pub async fn list(
     access::check_offered(&state, bearer.account.id).await?;
     let key = &state.config.document_key;
     let row = own_row(&state.db, bearer.account.id, profile_id).await?;
-    let owners = row.status == "approved";
     let mut tx = state.db.begin().await?;
-    let (rows, owner_claim_id): (Vec<Row>, Uuid) = if owners {
-        let sql = format!("{} AND oc.id = $1 AND s.state = 'open' ORDER BY s.created_at, s.id", rows_sql());
-        (sqlx::query_as(&sql).bind(profile_id).fetch_all(&mut *tx).await?, profile_id)
+    let listed = if row.status == "approved" {
+        open_for_owner(&mut tx, key, profile_id).await?
     } else {
         let (grant_id, owner_claim_id) = share(&mut tx, bearer.account.id, profile_id).await?;
         let sql = format!(
             "{} AND g.id = $1 ORDER BY s.state = 'open' DESC, s.created_at DESC, s.id LIMIT {MAX_LISTED}",
             rows_sql()
         );
-        (sqlx::query_as(&sql).bind(grant_id).fetch_all(&mut *tx).await?, owner_claim_id)
+        let rows: Vec<Row> = sqlx::query_as(&sql).bind(grant_id).fetch_all(&mut *tx).await?;
+        let profile = Profile::read(&mut tx, key, owner_claim_id).await?;
+        rows.iter().map(|row| profile.json(row, key, false)).collect::<anyhow::Result<_>>()?
     };
-    let profile = Profile::read(&mut tx, key, owner_claim_id).await?;
-    let mut listed = Vec::new();
+    Ok(no_store(StatusCode::OK, json!({ "suggestions": listed })))
+}
+
+/// The open suggestions of every share of an owner's row, with who made each.
+pub(crate) async fn open_for_owner(
+    tx: &mut PgConnection,
+    key: &[u8; 32],
+    claim_id: Uuid,
+) -> Result<Vec<Value>, ApiError> {
+    let sql = format!("{} AND oc.id = $1 AND s.state = 'open' ORDER BY s.created_at, s.id", rows_sql());
+    let rows: Vec<Row> = sqlx::query_as(&sql).bind(claim_id).fetch_all(&mut *tx).await?;
+    let profile = Profile::read(tx, key, claim_id).await?;
+    let mut listed = Vec::with_capacity(rows.len());
     for row in &rows {
-        let mut answer = profile.json(row, key, owners)?;
-        if owners {
-            answer["by"] = json!({ "grant_id": row.grant_id, "email": row.email });
-            if let Some(name) = &row.firm_name {
-                answer["by"]["name"] = json!(name);
-            }
+        let mut answer = profile.json(row, key, true)?;
+        answer["by"] = json!({ "grant_id": row.grant_id, "email": row.email });
+        if let Some(name) = &row.firm_name {
+            answer["by"]["name"] = json!(name);
         }
         listed.push(answer);
     }
-    Ok(no_store(StatusCode::OK, json!({ "suggestions": listed })))
+    Ok(listed)
 }
 
 /// `DELETE /api/tax-profiles/{id}/suggestions/{suggestion_id}`: the caller
@@ -525,14 +534,26 @@ pub async fn answer(
 ) -> Result<Response, ApiError> {
     bearer.require_app()?;
     state.profile_limits.writes.check(bearer.grant_id, OffsetDateTime::now_utc()).map_err(ApiError::rate_limited)?;
-    access::check_offered(&state, bearer.account.id).await?;
     let approve = match serde_json::from_slice::<Answer>(&body).as_ref().map(|asked| asked.answer.as_str()) {
         Ok("approve") => true,
         Ok("decline") => false,
         _ => return Err(ApiError::bad_request("bad_request", "answer is approve or decline.")),
     };
+    let answer = decide(&state, bearer.account.id, (profile_id, id), approve, bearer.grant_id).await?;
+    Ok(no_store(StatusCode::OK, answer))
+}
+
+/// The owner's answer, from the app or My TINs, by the sign-in `written_by`.
+pub(crate) async fn decide(
+    state: &AppState,
+    owner: Uuid,
+    (profile_id, id): (Uuid, Uuid),
+    approve: bool,
+    written_by: Uuid,
+) -> Result<Value, ApiError> {
+    access::check_offered(state, owner).await?;
     let key = &state.config.document_key;
-    if own_row(&state.db, bearer.account.id, profile_id).await?.status != "approved" {
+    if own_row(&state.db, owner, profile_id).await?.status != "approved" {
         return Err(ApiError::not_found());
     }
     let mut tx = state.db.begin().await?;
@@ -563,7 +584,7 @@ pub async fn answer(
             About::Detail(field) => {
                 if !done {
                     let fields = profile.details.with(&[(field, &content.value)])?;
-                    if !profile.details.write(&mut tx, key, fields, bearer.grant_id).await? {
+                    if !profile.details.write(&mut tx, key, fields, written_by).await? {
                         return Err(profile.details.conflict(true));
                     }
                 }
@@ -604,7 +625,7 @@ pub async fn answer(
     cor::drop_unkept(&mut tx, profile_id).await?;
     tx.commit().await?;
     tracing::info!(suggestion = %id, grant = %row.grant_id, state = state_now, "a suggestion for a tax profile was answered");
-    Ok(no_store(StatusCode::OK, answer))
+    Ok(answer)
 }
 
 /// How many open ones wait for the owner on each of these rows of the account.

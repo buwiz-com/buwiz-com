@@ -26,6 +26,7 @@ pub mod person;
 pub mod pin_reset;
 pub mod profile_details;
 pub mod profile_forms;
+pub mod profile_news;
 pub mod roles;
 pub mod seed;
 pub mod ses;

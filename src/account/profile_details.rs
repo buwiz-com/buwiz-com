@@ -56,8 +56,8 @@ const PERSON_FIELDS: [&str; 6] = ["first_name", "middle_name", "no_middle_name",
 /// The facts a branch can take from its head office. On a branch row an
 /// empty string for one of these is a deliberate blank, kept as `""` and
 /// distinct from an absent key; on the head office it is stored as absent.
-const BRANCH_BLANK_FIELDS: [&str; 5] = ["registered_address", "zip_code", "rdo_code", "phone", "email"];
-const HEAD_OFFICE: &str = "00000";
+pub(crate) const BRANCH_BLANK_FIELDS: [&str; 5] = ["registered_address", "zip_code", "rdo_code", "phone", "email"];
+pub(crate) const HEAD_OFFICE: &str = "00000";
 
 const TAXPAYER_TYPES: [&str; 6] = ["individual", "corporation", "partnership", "cooperative", "estate", "trust"];
 const VERSION_CONFLICT: &str = "The profile details changed on another device. Read them again before writing.";

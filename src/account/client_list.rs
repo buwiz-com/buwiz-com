@@ -429,7 +429,10 @@ async fn insert(
     sqlx::query(
         "INSERT INTO managed_tins (id, claim_id, firm_claim_id, taxpayer, opened_at, cor_due_at, asked_ref,
                                    email_nonce, email_ciphertext)
-         VALUES ($1, $2, $3, $4, CASE WHEN $5 THEN now() END, now() + interval '30 days', $6, $7, $8)",
+         VALUES ($1, $2, $3, $4, CASE WHEN $5 THEN now() END,
+                 -- Its paper may be there from when it was a client before.
+                 CASE WHEN NOT EXISTS (SELECT 1 FROM cor_certificates p WHERE p.claim_id = $2)
+                      THEN now() + interval '30 days' END, $6, $7, $8)",
     )
     .bind(id)
     .bind(claim_id)

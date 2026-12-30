@@ -2528,6 +2528,25 @@ stop the service, run the down file as for
 [migration 33](#migration-33-mail-boxes) (the version must then be 52) and
 put the previous binaries back.
 
+## Migration 54 (the paper of a firm's client)
+
+The release that keeps the certificate or the TIN ID of a firm's client runs
+migration 54 when it starts: one column on `cor_certificates`. The papers go to
+the certificates' own store, so `COR_S3_BUCKET` is set before `MANAGED_TINS` is on
+for anybody: without it no client's paper can be sent, and each one is held after
+30 days. The release before does not start again on a database at 54.
+
+**Rolling back.** The down file refuses, changing nothing, while a client's paper
+is kept. Read-only, the count:
+```sql
+SELECT count(*) FROM cor_certificates c JOIN tin_claims t ON t.id = c.claim_id
+WHERE c.paper <> 'cor' OR t.status <> 'approved';   -- 0
+```
+If it is not 0, keep this release and bring the fix in a new one. If it is 0,
+stop the service, run the down file as for
+[migration 33](#migration-33-mail-boxes) (the version must then be 53) and
+put the previous binaries back.
+
 ## Cloudflare rules for sign-in
 
 Set in the Cloudflare dashboard on the buwiz.com zone, not by this

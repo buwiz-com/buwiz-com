@@ -272,6 +272,12 @@ pub fn router(state: AppState, pages: topcoat::router::Router) -> Router {
         .route("/api/tax-profiles/{id}/owner-forms", signed(&state, put(crate::account::managed::put_forms)))
         .route("/api/clients", signed(&state, post(crate::account::client_list::add)))
         .route("/api/clients/check", signed(&state, post(crate::account::client_list::check)))
+        .route(
+            "/api/clients/{id}/cor",
+            signed(&state, get(crate::account::cor::read_client).post(crate::account::cor::add_client))
+                .layer(DefaultBodyLimit::max(CLAIM_BODY_LIMIT)),
+        )
+        .route("/api/clients/{id}/cor/pages/{page}", signed(&state, get(crate::account::cor::client_page)))
         .route("/api/clients/word", get(crate::account::client_list::read_word))
         .route("/api/clients/{id}", signed(&state, delete(crate::account::client_list::stop)))
         .route("/api/tax-profiles/{id}/owner-year-facts", signed(&state, put(crate::account::managed::put_facts)))

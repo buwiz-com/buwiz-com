@@ -4270,3 +4270,41 @@ async fn migration_53_up_and_down(db: PgPool) {
     MIGRATOR.run(&db).await.unwrap();
     assert_eq!(versions(&db).await, embedded());
 }
+
+/// Migration 54 (the paper of a firm's client): the down file refuses while one
+/// is kept, and restores the schema exactly.
+#[sqlx::test(migrations = false)]
+async fn migration_54_up_and_down(db: PgPool) {
+    let release_before = || Migrator {
+        migrations: Cow::Owned(MIGRATOR.iter().filter(|migration| migration.version <= 53).cloned().collect()),
+        ..Migrator::DEFAULT
+    };
+    let down = include_str!("../migrations/0054_clients_cor.down.sql");
+    release_before().run(&db).await.unwrap();
+    let schema_before = schema(&db).await;
+    MIGRATOR.run(&db).await.unwrap();
+    MIGRATOR.undo(&db, 54).await.unwrap();
+    assert_eq!(versions(&db).await, embedded_through(54));
+    exec(
+        &db,
+        "WITH ben AS (INSERT INTO accounts (email) VALUES ('ben@example.test') RETURNING id),
+              listed AS (INSERT INTO tin_claims (account_id, kind, tin_root, branch_code, registered_name, status)
+                         SELECT id, 'business', '000777001', '00000', 'Ana', 'unverified' FROM ben RETURNING id)
+         INSERT INTO cor_certificates (id, claim_id, digest) SELECT gen_random_uuid(), id, decode(repeat('00', 32), 'hex') FROM listed",
+    )
+    .await;
+    let mut tx = db.begin().await.unwrap();
+    let refused = sqlx::raw_sql(down).execute(&mut *tx).await.unwrap_err();
+    assert!(refused.to_string().contains("refusing to roll back"), "{refused}");
+    tx.rollback().await.unwrap();
+    exec(&db, "DELETE FROM cor_certificates").await;
+
+    let mut tx = db.begin().await.unwrap();
+    sqlx::raw_sql(down).execute(&mut *tx).await.unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(versions(&db).await, embedded_through(53));
+    assert_eq!(schema(&db).await, schema_before, "the schema before 54 is restored exactly");
+    release_before().run(&db).await.unwrap();
+    MIGRATOR.run(&db).await.unwrap();
+    assert_eq!(versions(&db).await, embedded());
+}

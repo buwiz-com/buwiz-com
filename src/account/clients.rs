@@ -26,6 +26,14 @@ pub(super) fn offered_sql(switch: ManagedTins) -> &'static str {
     }
 }
 
+/// Whether clients are offered to the account.
+pub async fn offered(db: impl PgExecutor<'_>, account_id: Uuid, switch: ManagedTins) -> sqlx::Result<bool> {
+    sqlx::query_scalar(&format!("SELECT {} FROM accounts a WHERE a.id = $1", offered_sql(switch)))
+        .bind(account_id)
+        .fetch_one(db)
+        .await
+}
+
 /// Where a live line `m` of the row `c` of the account `a` stands, by the name
 /// the apps read.
 fn state_sql(switch: ManagedTins) -> String {

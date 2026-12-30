@@ -871,6 +871,13 @@
 .device-row form { margin: 0; }
 .share-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .home .btn.device-remove { height: 36px; padding: 0 14px; font-size: 13px; }
+/* A firm's forms one by one, folded under its answers. */
+.firm-forms { flex: 1 1 100%; min-width: 0; padding-left: 52px; font-size: 14px; }
+.firm-forms summary { min-height: 36px; line-height: 36px; font-weight: 700; cursor: pointer; }
+.firm-forms form { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; padding: 8px 0; }
+.firm-forms label { display: flex; align-items: center; gap: 10px; }
+.firm-forms select { min-height: 36px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--surface); color: var(--text); font: inherit; }
+@media (max-width: 480px) { .firm-forms { padding-left: 0; } }
 /* "Can read mail" under a person on My TINs: a line of its own, in step with the text. */
 .mail-switch { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; flex: 1 1 100%; min-width: 0; padding-left: 52px; }
 .mail-switch button { display: inline-flex; align-items: center; gap: 10px; min-height: 36px; padding: 0; border: 0; border-radius: 8px; background: none; font-size: 14px; font-weight: 700; text-align: left; }

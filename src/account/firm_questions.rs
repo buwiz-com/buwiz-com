@@ -6,7 +6,7 @@
 //! beside the active row of the same TIN, read when it is asked for. So an approval
 //! never waits for it, and one that staff take back leaves the line as it was.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use axum::Json;
 use axum::body::Bytes;
@@ -25,11 +25,12 @@ use crate::account::client_notes;
 use crate::account::clients::{self, ANSWER_DUE, Ended, OWNER, ROW};
 use crate::account::firms;
 use crate::account::oauth::Bearer;
-use crate::account::profile_forms;
+use crate::account::profile_forms::{self, Listed};
 use crate::account::sharing::{self, Audit};
 use crate::base::config::ManagedTins;
 use crate::base::error::ApiError;
 use crate::base::state::AppState;
+use crate::sender::identity::ReturnKey;
 
 /// The lines `m` of the firms' rows `c` (account `a`) that ask the owner's active
 /// row `o`.
@@ -64,6 +65,8 @@ pub struct Question {
     pub email: String,
     pub since: OffsetDateTime,
     pub answer_due_at: OffsetDateTime,
+    /// Where the firm's sending stands, as its own row says.
+    pub state: String,
     /// The forms it filed for the TIN and how many of each.
     #[sqlx(json)]
     pub filed: Vec<Filed>,
@@ -75,10 +78,23 @@ pub struct Filed {
     pub count: i64,
 }
 
+impl Question {
+    /// The forms to choose among: what the firm filed, marked, and the others of
+    /// the owner's tax profile, or every form while that names none.
+    pub fn choice(&self, listed: Option<&Listed>) -> Vec<(String, bool)> {
+        let mut forms: BTreeMap<String, bool> = match listed {
+            Some(listed) => listed.forms().map(|form| (form.to_owned(), false)).collect(),
+            None => ReturnKey::families().into_iter().map(|form| (form.to_owned(), false)).collect(),
+        };
+        forms.extend(self.filed.iter().map(|filed| (filed.form.clone(), true)));
+        forms.into_iter().collect()
+    }
+}
+
 /// The questions on the owner's active row, the oldest first.
 pub async fn on_row(db: &PgPool, owner_claim_id: Uuid, switch: ManagedTins) -> sqlx::Result<Vec<Question>> {
     sqlx::query_as(&format!(
-        "SELECT m.id, a.firm_name, a.email, m.started_at AS since, {ANSWER_DUE} AS answer_due_at,
+        "SELECT m.id, a.firm_name, a.email, m.started_at AS since, {ANSWER_DUE} AS answer_due_at, {} AS state,
                 (SELECT fc.registered_name FROM tin_claims fc
                  WHERE fc.id = m.firm_claim_id AND fc.status = 'approved') AS registered_name,
                 (SELECT coalesce(json_agg(json_build_object('form', f.form_family, 'count', f.n) ORDER BY f.form_family), '[]')
@@ -87,6 +103,7 @@ pub async fn on_row(db: &PgPool, owner_claim_id: Uuid, switch: ManagedTins) -> s
                          AND r.state IN ('filed', 'confirmed', 'maybe')
                        GROUP BY form_family) f) AS filed
          FROM {} WHERE o.id = $1 ORDER BY m.started_at, m.id",
+        clients::state_sql(switch),
         asking_sql(switch)
     ))
     .bind(owner_claim_id)
@@ -307,6 +324,25 @@ impl AnswerBody {
             _ => return Err(ApiError::bad_request("bad_request", "answer is manage, forms, end or not_hired.")),
         })
     }
+}
+
+/// What the owner chose on My TINs, read as an app's answer: `answer`, and for
+/// `forms` a level by `form_` and the form, empty for nothing, and `profile`.
+pub fn read_web(fields: Vec<(String, String)>) -> Result<Answer, ApiError> {
+    let mut said = String::new();
+    let mut forms = Vec::new();
+    let mut profile = false;
+    for (name, value) in fields {
+        match name.strip_prefix("form_") {
+            Some(form) if !value.is_empty() => forms.push(json!({ "form": form, "level": value })),
+            Some(_) => {}
+            None if name == "answer" => said = value,
+            None => profile |= name == "profile",
+        }
+    }
+    let body = json!({ "answer": said, "forms": forms, "profile": profile });
+    let body: AnswerBody = serde_json::from_value(body).map_err(|error| ApiError::Internal(error.into()))?;
+    body.read()
 }
 
 /// `POST /api/tax-profiles/{id}/firm-questions/{question}/answer`: `200` with the

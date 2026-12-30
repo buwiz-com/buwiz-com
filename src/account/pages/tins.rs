@@ -6,7 +6,10 @@
 
 use super::*;
 use crate::account::access::Access;
+use crate::account::clients;
+use crate::account::firm_questions::{self, Question};
 use crate::account::person::{self, GENDERS, Person, SUFFIXES};
+use crate::account::profile_forms;
 use crate::account::profile_news;
 use crate::account::sharing;
 
@@ -16,6 +19,25 @@ pub async fn tins_page(cx: &Cx) -> Result<impl View> {
     let mut claims = claims::for_account(&state(cx).db, account.id).await?;
     let share_requests = sharing::web_requests(&state(cx).db, account.id).await?;
     let share_grants = sharing::web_grants(&state(cx).db, account.id).await?;
+    // The firms that file for a TIN here, each until the owner answered, and
+    // the rows that are this account's own clients.
+    let switch = state(cx).config.managed_tins;
+    let rows: Vec<Uuid> = claims.iter().map(|claim| claim.id).collect();
+    let asked = firm_questions::open_on(&state(cx).db, &rows, switch).await?;
+    let choosing = !asked.is_empty() && crate::account::access::offered(state(cx), account.id).await?;
+    let mut firms = Vec::new();
+    for claim in claims.iter().filter(|claim| asked.contains_key(&claim.id)) {
+        let listed = profile_forms::listed(&state(cx).db, claim.id).await?;
+        for question in firm_questions::on_row(&state(cx).db, claim.id, switch).await? {
+            let forms = question.choice(listed.as_ref());
+            firms.push((claim.id, claim.tin(), question, forms));
+        }
+    }
+    let clients: std::collections::HashMap<Uuid, &'static str> = clients::live_of(&state(cx).db, &rows, switch)
+        .await?
+        .into_iter()
+        .map(|line| (line.claim_id, line.message()))
+        .collect();
     let accesses = crate::account::access::of_grants(
         &state(cx).db,
         &share_grants.iter().map(|grant| grant.id).collect::<Vec<_>>(),
@@ -89,13 +111,25 @@ pub async fn tins_page(cx: &Cx) -> Result<impl View> {
                 <div class="tin-grid">
                     #[key(claim.id.as_u128())]
                     for (claim, copy) in claims.into_iter().map(|claim| { let copy = copies.remove(&claim.id).map(|copy| (copy, codes.remove(&claim.id))); (claim, copy) }).collect::<Vec<_>>() {
-                        tin_card(mail: with_a_box.contains(&claim.id), claim: claim, copy: copy)
+                        tin_card(mail: with_a_box.contains(&claim.id), client: clients.get(&claim.id).copied(), claim: claim, copy: copy)
                     }
                     <a class="tin-add" href="/tins/new">
                         <span class="tin-add-icon">icon(name: "add")</span>
                         "Add another TIN"
                     </a>
                 </div>
+                if !firms.is_empty() {
+                    <section class="devices share-firms" aria-labelledby="firms-h">
+                        <h2 id="firms-h">"A firm files for you"</h2>
+                        <p class="page-lead">"These firms added your TIN as their client before it was active here. Decide what each may do. You can file yourself in the meantime."</p>
+                        <ul class="device-list">
+                            #[key(question.id.as_u128())]
+                            for (claim_id, tin, question, forms) in firms {
+                                firm_row(claim_id: claim_id, tin: tin, question: question, forms: forms, choosing: choosing)
+                            }
+                        </ul>
+                    </section>
+                }
                 if !share_requests.is_empty() {
                     <section class="devices share-asks" aria-labelledby="share-asks-h">
                         <h2 id="share-asks-h">"Asks to file"</h2>
@@ -339,6 +373,7 @@ async fn tin_card(
     claim: ClaimRow,
     copy: Option<(crate::filing::copy::State, Option<String>)>,
     mail: bool,
+    client: Option<&'static str>,
 ) -> Result<impl View> {
     let (label, status_icon, tone) = status_look(claim.shown_status());
     let status = claim.shown_status().to_owned();
@@ -368,6 +403,9 @@ async fn tin_card(
             <div class="tin-card-top">
                 kind_pill(kind: claim.kind.clone())
                 pill(label: label.to_owned(), icon_name: status_icon, tone: format!("status-{tone}"))
+                if client.is_some() {
+                    pill(label: "Your client".to_owned(), icon_name: "group", tone: "status-unverified".to_owned())
+                }
                 if test_tin {
                     pill(label: "Test TIN".to_owned(), icon_name: "science", tone: "status-unverified".to_owned())
                 }
@@ -379,7 +417,9 @@ async fn tin_card(
                     <span class="tin-trade">(trade)</span>
                 }
             </div>
-            if status == "unverified" {
+            if client.is_some() && status == "unverified" {
+                ""
+            } else if status == "unverified" {
                 <ol class="track" aria-label="Review progress">
                     <li class="done">"Saved"</li>
                     <li class="">"Papers"</li>
@@ -393,6 +433,7 @@ async fn tin_card(
                 </ol>
             }
             match status.as_str() {
+                "unverified" if client.is_some() => <p class="tin-note unverified">(client.unwrap_or_default())</p>,
                 "unverified" => <p class="tin-note unverified">"Not verified yet. You can prepare and save returns for this TIN in the app. To send them to the BIR, verify it with " (verify_with) "."</p>,
                 "approved" if test_tin => <p class="tin-note unverified">"A test TIN, active since " (claim.decided_at.map(date).unwrap_or_default()) ". You can prepare returns for it in the app; Buwiz never sends them to the BIR."</p>,
                 "approved" => <p class="tin-note active">"Active since " (claim.decided_at.map(date).unwrap_or_default()) ". File from the Buwiz app."</p>,
@@ -442,6 +483,8 @@ async fn tin_card(
                 copy_box(claim_id: claim.id, state: state, code_to: code_to)
             }
             match status.as_str() {
+                // The Buwiz app stops working for a client.
+                "unverified" if client.is_some() => "",
                 "unverified" => {
                     <div class="tin-actions">
                         <a class="btn btn-solid btn-small" href=(verify)>icon(name: "verified_user") "Verify to send"</a>
@@ -1313,6 +1356,89 @@ pub mod claim_id {
 /// What a form at any level opens besides, on an ask and on a share by form.
 const FORMS_ARE_VIEWED: &str =
     "They can also see your returns of these forms that you keep online, drafts too, and what was filed.";
+
+/// A firm that files for a TIN of this account, and the owner's answers: all of
+/// it, chosen forms, no more, or that the firm is not theirs.
+#[component]
+async fn firm_row(
+    claim_id: Uuid,
+    tin: Tin,
+    question: Question,
+    forms: Vec<(String, bool)>,
+    choosing: bool,
+) -> Result<impl View> {
+    let answer = format!("/tins/claims/{claim_id}/firms/{}/answer", question.id);
+    let filed: Vec<String> = question.filed.iter().map(|filed| format!("{} ({})", filed.form, filed.count)).collect();
+    let filed = if filed.is_empty() { "nothing yet".to_owned() } else { filed.join(", ") };
+    let due = match question.state.as_str() {
+        "owner_asked" => {
+            format!("It can send for you until {}. After that it waits for your answer.", date(question.answer_due_at))
+        }
+        "answer_late" => "It can send nothing for you until you answer.".to_owned(),
+        _ => "It can send nothing for you now.".to_owned(),
+    };
+    let name = question.registered_name.clone().unwrap_or_else(|| question.email.clone());
+    Ok(view! {
+        <li class="device-row share-row">
+            <span class="device-icon">icon(name: "group")</span>
+            <span class="device-text">
+                <strong>(name.clone())</strong>
+                if question.registered_name.is_some() {
+                    <span>(question.email.clone())</span>
+                }
+                <span>(format!("for {} since {}", tin.masked(), short_date(question.since)))</span>
+                <span>(format!("Filed: {filed}"))</span>
+                <span>(due)</span>
+            </span>
+            <span class="share-actions">
+                if choosing {
+                    <form method="post" action=(answer.clone())>
+                        <input type="hidden" name="answer" value="manage" />
+                        <button class="btn btn-solid device-remove" type="submit">"Let it do everything"</button>
+                    </form>
+                }
+                <form method="post" action=(answer.clone())>
+                    <input type="hidden" name="answer" value="end" />
+                    <button class="btn btn-ghost device-remove" type="submit">"It does nothing more"</button>
+                </form>
+                <form
+                    method="post"
+                    action=(answer.clone())
+                    data-confirm=(format!("You never hired {name}?"))
+                    data-confirm-detail="It can send nothing for you, and Buwiz stops its sending for all its clients until a person looked at it."
+                    data-confirm-label="I never hired it"
+                    data-confirm-tone="danger"
+                >
+                    <input type="hidden" name="answer" value="not_hired" />
+                    <button class="btn btn-quiet device-remove" type="submit">"I never hired it"</button>
+                </form>
+            </span>
+            if choosing {
+                <details class="firm-forms">
+                    <summary>"Choose form by form"</summary>
+                    <form method="post" action=(answer)>
+                        <input type="hidden" name="answer" value="forms" />
+                        #[key(form.clone())]
+                        for (form, filed) in forms {
+                            <label>
+                                (form.clone())
+                                <select name=(format!("form_{form}"))>
+                                    <option value="">"Nothing"</option>
+                                    <option value="view">"View"</option>
+                                    <option value="prepare">"Prepare"</option>
+                                    <option value="file" selected=(filed)>"File"</option>
+                                </select>
+                            </label>
+                        }
+                        <label><input type="checkbox" name="profile" value="on" /> "Your tax profile too"</label>
+                        <p class="fine">(FORMS_ARE_VIEWED)</p>
+                        <button class="btn btn-ghost btn-small" type="submit">"Save this choice"</button>
+                    </form>
+                </details>
+            }
+        </li>
+    })
+}
 
 /// The name another account gave itself, which nobody checked.
 fn calls_itself(name: &str) -> String {

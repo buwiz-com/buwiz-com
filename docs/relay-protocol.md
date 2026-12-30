@@ -1647,6 +1647,9 @@ row's `access_request` too. The owner's list has `more` beside `asked`.
 - `view` and `file` stay for apps that do not know forms. On an ask by form
   `file` allows what was asked and `view` the same forms to view. On one for
   `managed`, `view` shares the whole TIN to view, and `file` is `400`.
+- Where the whole TIN is shared already, an ask for `managed` is allowed as
+  such or declined; any other answer is `409 share_exists`, and the ask stays
+  open. An accepted invite answers an open ask, and nothing of it waits.
 
 | HTTP | `code` | When |
 |---|---|---|
@@ -1705,8 +1708,8 @@ An invite in the owner's list is `{"id", "email_hint", "role", "state",
 "created_at", "expires_at"}` — the masked TIN and registered name of the
 owner's row and the inviting account's email, as the owner chose that
 address. Times are Unix seconds. A second invite to the same address on
-the same row answers the open invite again (`201`, the same body, its
-expiry unchanged).
+the same row answers the open invite again (`201`, the same id, its
+expiry unchanged), which offers from now on what the second one says.
 
 Only an account whose address is proven (it signed in with a code mailed
 there) and hashes to the invite's sees it in `GET /api/invites` and can

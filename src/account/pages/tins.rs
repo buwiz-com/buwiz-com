@@ -5,6 +5,7 @@
 //! or a business TIN follows the chosen radio button in CSS (`:has()`).
 
 use super::*;
+use crate::account::access::Access;
 use crate::account::person::{self, GENDERS, Person, SUFFIXES};
 use crate::account::sharing;
 
@@ -1264,22 +1265,36 @@ async fn share_request_row(request: sharing::WebRequest) -> Result<impl View> {
     let tin = crate::account::tin::Tin::parse_any(&request.tin_root, &request.branch_code)
         .expect("stored TINs have the shape of one");
     let answer = format!("/tins/claims/{}/requests/{}/answer", request.owner_claim_id, request.id);
+    // An ask by form: one word allows what it names, or the same to view.
+    let asked = Access::stored(request.asked.as_ref())?;
+    let (allow, view) = match &asked {
+        None => (Some("Allow filing"), "Allow view"),
+        Some(Access::Managed) => (None, "Allow view of the whole TIN"),
+        Some(_) => (Some("Allow what is asked"), "Allow the same to view only"),
+    };
+    let asks = if asked.is_some() { "asks for access to " } else { "asks to file for " };
+    let what = asked.as_ref().map(|asked| format!("for {}", asked.words()));
     Ok(view! {
         <li class="device-row share-row">
             <span class="device-icon">icon(name: "person_add")</span>
             <span class="device-text">
                 <strong>(request.requester_email.clone())</strong>
-                <span>"asks to file for " (tin.masked()) " · " (request.registered_name.clone())</span>
+                <span>(asks) (tin.masked()) " · " (request.registered_name.clone())</span>
+                if let Some(what) = what {
+                    <span>(what)</span>
+                }
                 <span>(format!("asked {}", short_date(request.asked_at)))</span>
             </span>
             <span class="share-actions">
-                <form method="post" action=(answer.clone())>
-                    <input type="hidden" name="answer" value="file" />
-                    <button class="btn btn-solid device-remove" type="submit">"Allow filing"</button>
-                </form>
+                if let Some(allow) = allow {
+                    <form method="post" action=(answer.clone())>
+                        <input type="hidden" name="answer" value="file" />
+                        <button class="btn btn-solid device-remove" type="submit">(allow)</button>
+                    </form>
+                }
                 <form method="post" action=(answer.clone())>
                     <input type="hidden" name="answer" value="view" />
-                    <button class="btn btn-ghost device-remove" type="submit">"Allow view"</button>
+                    <button class="btn btn-ghost device-remove" type="submit">(view)</button>
                 </form>
                 <form method="post" action=(answer)>
                     <input type="hidden" name="answer" value="decline" />

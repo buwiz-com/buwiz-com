@@ -137,6 +137,18 @@ impl Access {
         }
     }
 
+    /// As the website says it to the owner.
+    pub fn words(&self) -> String {
+        match self {
+            Self::Legacy { role } => role.clone(),
+            Self::Managed => "every form and the tax profile".to_owned(),
+            Self::Forms { forms, profile } => {
+                let forms = forms.iter().map(|(form, level)| format!("{form} ({})", level.name()));
+                forms.chain(profile.then(|| "the tax profile".to_owned())).collect::<Vec<_>>().join(", ")
+            }
+        }
+    }
+
     /// What of this is above what `has` allows, or None. A `legacy` side
     /// says nothing of single forms: against one, all of this is above.
     pub fn beyond(&self, has: &Self) -> Option<Self> {
@@ -171,14 +183,15 @@ impl Access {
         }
     }
 
-    /// Whether both name a form, the tax profile, or everything.
+    /// Whether anything is named by both.
     pub fn overlaps(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Forms { forms, profile }, Self::Forms { forms: others, profile: other_profile }) => {
                 (*profile && *other_profile) || forms.keys().any(|form| others.contains_key(form))
             }
-            (Self::Managed, Self::Managed) => true,
-            _ => false,
+            (Self::Legacy { .. }, _) | (_, Self::Legacy { .. }) => false,
+            // Everything has every form in it.
+            _ => true,
         }
     }
 

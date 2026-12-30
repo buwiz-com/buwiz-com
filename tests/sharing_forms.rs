@@ -533,3 +533,88 @@ async fn without_the_setting_no_call_names_forms(db: PgPool) {
     assert_eq!(list["profiles"][0]["sharing"], Value::Null);
     assert_eq!(list["profiles"][0]["shared"]["role"], "file");
 }
+
+/// What was refused waits seven days, also asked for in another way; an
+/// invite that answered an ask refused nothing.
+#[sqlx::test(migrations = "./migrations")]
+async fn what_was_refused_waits(db: PgPool) {
+    let site = site(&db, SharingForms::On);
+    let mut people = shared(&site).await;
+    allow(&db, people.grant, &[("1701Q", "file")]).await;
+    let asked = ask(&site, &people, json!({ "forms": one("2550Q", "file") })).await.1;
+    assert_eq!(answer(&site, &people, &asked, json!({ "answer": "decline" })).await.0, 200);
+    let everything = json!({ "managed": true });
+    assert_eq!(code(&ask(&site, &people, everything.clone()).await), (409, "request_too_soon"));
+
+    // Everything asked, the whole TIN to view answered.
+    for table in ["claim_access_requests", "claim_grants"] {
+        sqlx::query(&format!("DELETE FROM {table}")).execute(&db).await.unwrap();
+    }
+    let asked = ask(&site, &people, everything.clone()).await.1;
+    assert_eq!(answer(&site, &people, &asked, json!({ "answer": "view" })).await.0, 200);
+    assert_eq!(code(&ask(&site, &people, everything).await), (409, "request_too_soon"));
+
+    for table in ["claim_access_requests", "claim_grants"] {
+        sqlx::query(&format!("DELETE FROM {table}")).execute(&db).await.unwrap();
+    }
+    people.firm_token = app_token(&db, people.firm).await;
+    let both = json!([{ "form": "1701Q", "level": "file" }, { "form": "2550Q", "level": "file" }]);
+    assert_eq!(ask(&site, &people, json!({ "forms": both })).await.0, 201);
+    let invites = format!("/api/tax-profiles/{}/invites", people.owner_row);
+    let offer = json!({ "email": "ben@example.test", "forms": one("1701Q", "prepare") });
+    let made = call(&site, &people.owner_token, "POST", &invites, Some(offer)).await.1;
+    let accept = format!("/api/invites/{}/accept", made["invite"]["id"].as_str().unwrap());
+    assert_eq!(call(&site, &people.firm_token, "POST", &accept, None).await.0, 201);
+    let (status, asked) = ask(&site, &people, json!({ "forms": one("2550Q", "file") })).await;
+    assert_eq!(status, 201, "the owner never refused it: {asked}");
+}
+
+/// Everything asked where the whole TIN is shared: forms are chosen on the
+/// share itself, and the ask stays open until it is allowed or declined.
+#[sqlx::test(migrations = "./migrations")]
+async fn everything_asked_on_a_share_of_the_whole_tin(db: PgPool) {
+    let site = site(&db, SharingForms::On);
+    let people = shared(&site).await;
+    let asked = ask(&site, &people, json!({ "managed": true })).await.1;
+    let some = json!({ "answer": "allow", "forms": one("1701Q", "file") });
+    assert_eq!(code(&answer(&site, &people, &asked, some).await), (409, "share_exists"));
+    assert_eq!(code(&answer(&site, &people, &asked, json!({ "answer": "view" })).await), (409, "share_exists"));
+    let (status, answered) = answer(&site, &people, &asked, json!({ "answer": "allow", "managed": true })).await;
+    assert_eq!((status, &answered["request"]["allowed"]["kind"]), (200, &json!("managed")), "still open: {answered}");
+    assert_eq!(read(&site, &people).await.0["kind"], "managed");
+}
+
+/// An invite made again for the same address offers what the owner said last.
+#[sqlx::test(migrations = "./migrations")]
+async fn the_last_offer_counts(db: PgPool) {
+    let site = site(&db, SharingForms::On);
+    let people = unshared(&site).await;
+    let invites = format!("/api/tax-profiles/{}/invites", people.owner_row);
+    let invite = async |body: Value| call(&site, &people.owner_token, "POST", &invites, Some(body)).await;
+    let first = invite(json!({ "email": "ben@example.test", "role": "file" })).await.1;
+    let (status, second) = invite(json!({ "email": "ben@example.test", "forms": one("1701Q", "view") })).await;
+    let offered = forms_of(one("1701Q", "view"), false);
+    assert_eq!((status, &second["invite"]["id"]), (201, &first["invite"]["id"]), "{second}");
+    assert_eq!((&second["invite"]["offered"], &second["invite"]["role"]), (&offered, &json!("view")));
+    let accept = format!("/api/invites/{}/accept", first["invite"]["id"].as_str().unwrap());
+    assert_eq!(call(&site, &people.firm_token, "POST", &accept, None).await.0, 201);
+    assert_eq!(read(&site, &people).await.0, offered);
+}
+
+/// My TINs says what is asked, and offers only the words that can answer it.
+#[sqlx::test(migrations = "./migrations")]
+async fn my_tins_says_what_is_asked(db: PgPool) {
+    let site = site(&db, SharingForms::On);
+    let people = unshared(&site).await;
+    let cookie = site.person_session(people.owner).await;
+    let page = async || text(site.get("/tins", &cookie).await).await;
+    let asked = ask(&site, &people, json!({ "forms": one("1701Q", "view"), "profile": true })).await.1;
+    let by_form = page().await;
+    assert!(by_form.contains("for 1701Q (view), the tax profile") && by_form.contains("Allow what is asked"));
+    assert!(!by_form.contains("Allow filing"));
+    assert_eq!(answer(&site, &people, &asked, json!({ "answer": "file" })).await.0, 200);
+    sqlx::query("DELETE FROM claim_grants").execute(&db).await.unwrap();
+    assert_eq!(ask(&site, &people, json!({ "managed": true })).await.0, 201);
+    let everything = page().await;
+    assert!(everything.contains("for every form and the tax profile") && !everything.contains("Allow what is asked"));
+}

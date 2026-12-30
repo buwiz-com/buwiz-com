@@ -2647,7 +2647,12 @@ pub async fn tax_profiles(
             .await?;
         }
         let profiles: Vec<Value> = entries.into_iter().map(|entry| entry.json).collect();
-        return Ok(Json(json!({ "include": "all", "profiles": profiles })));
+        let mut answer = json!({ "include": "all", "profiles": profiles });
+        // Whether an app that adds or verifies a personal TIN asks for its person.
+        if full {
+            answer["takes_person"] = json!(state.config.claim_person);
+        }
+        return Ok(Json(answer));
     }
     let profiles = if include.contains(&"pending") {
         profiles_with_open(&state.db, bearer.account.id, full).await?

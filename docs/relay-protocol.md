@@ -181,6 +181,12 @@ except that a paused TIN is left out; a test TIN that can send is listed,
 with `"test_only": true`. `tests/fixtures/tax_profiles_all.json`
 is the golden example; [accounts.md](accounts.md#licence-gate) has more.
 
+Beside `profiles` the `app` scope also reads `takes_person`: true while the server
+keeps the details of a personal TIN's person ([section 8.1](#81-read-one-row)),
+`CLAIM_PERSON`. An app asks for them only then; without the field, or on false, it asks
+for nothing and sends no `person`. A row that has a `person`, or was sent back for
+`person_details_missing`, takes them whatever this says.
+
 Each `include=all` row also has `next`, what the app does with it, from
 the same rule as `status`:
 

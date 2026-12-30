@@ -376,6 +376,12 @@ async fn off_no_detail_is_asked_or_kept(db: PgPool) {
     let token = app_token(&db, owner).await;
     assert!(!text(site.get("/tins/new", &cookie).await).await.contains("name=\"birth_date\""));
 
+    // The app reads whether to ask.
+    let list = "/api/tax-profiles?include=all";
+    assert_eq!(api(&site, Method::GET, list, &token, json!({})).await.1["takes_person"], false);
+    let on = Site::new(db.clone());
+    assert_eq!(api(&on, Method::GET, list, &token, json!({})).await.1["takes_person"], true);
+
     // Added on the site, with and without the details.
     let details = || PERSON.iter().map(|&(name, value)| (name, Text(value))).collect::<Vec<_>>();
     assert_eq!(location(&site.upload_as_is("/tins/claims", &cookie, &PERSONAL).await), "/tins?notice=claim_submitted");

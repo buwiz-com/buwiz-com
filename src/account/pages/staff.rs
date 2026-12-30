@@ -2530,7 +2530,7 @@ async fn firm_card(
                         )
                     }
                     if may_delete && firm.frozen_at.is_some() {
-                        act(id: "act-firm-delete".to_owned(), label: "Delete the account", small: true, question: "Delete this account for good?".to_owned(), detail: "Only when the person asked support for it from the account's address. The account, its TINs, clients and returns go, and it can't be undone. Your reason stays in the history: leave names out of it.".to_owned(),
+                        act(id: "act-firm-delete".to_owned(), label: "Delete the account", small: true, question: "Delete this account for good?".to_owned(), detail: "Only when the person asked support for it from the account's address. The account, its TINs, clients and returns go, and it can't be undone. For 12 months, a new account from the same address sends nothing for clients or shared TINs until you lift that. Your reason stays in the history: leave names out of it.".to_owned(),
                             <form class="sx-form" method="post" action=(format!("{action}/delete"))>
                                 tab_field(tab: "tins")
                                 <label class="sx-field">

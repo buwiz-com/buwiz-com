@@ -169,7 +169,7 @@ async fn a_stopped_firm_sends_for_its_own_tins_only(db: PgPool) {
     assert_eq!(status, 201, "{given}");
 
     firm.decide("freeze").await;
-    let paused = json!("Sending for your clients is paused. Write to support@buwiz.com.");
+    let paused = json!("Sending for clients and for TINs shared with you is paused. Write to support@buwiz.com.");
     assert_eq!(firm.sends("000445000").await, (false, paused.clone()));
     assert_eq!(firm.sends(SHARED).await, (false, paused));
     assert!(firm.sends(FIRM_ROOT).await.0);
@@ -351,4 +351,95 @@ async fn an_admin_deletes_a_stopped_firms_account(db: PgPool) {
     assert_eq!(line, (admin_id, "boss@example.test".to_owned(), Some("Asked".to_owned())));
     let overview = text(firm.site.get("/staff", &admin).await).await;
     assert!(overview.contains("deleted the account of a stopped firm:"), "{overview}");
+}
+
+/// A stopped firm does not start afresh from its address once its account is deleted.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_deleted_firm_comes_back_stopped(db: PgPool) {
+    let mut firm = Firm::new(&db).await;
+    firm.add(0..1).await;
+    let (_, admin) = firm.site.staff_with_role("boss@example.test", "admin").await;
+    let delete = async |firm: &Firm| {
+        firm.decide("freeze").await;
+        let path = format!("/staff/users/{}/firm/delete", firm.account);
+        firm.site.post(&path, &admin, "email=ben%40example.test&reason=Asked").await;
+    };
+    let again = async |firm: &mut Firm| {
+        let (account, _) = firm.site.person("ben@example.test").await;
+        add_claim(&db, account, FIRM_ROOT, "approved").await;
+        firm.token = app_token(&db, account).await;
+        firm.account = account;
+    };
+    let kept =
+        async || -> i64 { sqlx::query_scalar("SELECT count(*) FROM stopped_firms").fetch_one(&db).await.unwrap() };
+    let ask = async |firm: &Firm| {
+        let request = Request::builder()
+            .method("POST")
+            .uri("/api/clients/check")
+            .header(header::AUTHORIZATION, format!("Bearer {}", firm.token))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(json!({ "rows": [{ "ref": "a", "tin": "000445900", "branch": "00000" }] }).to_string()))
+            .unwrap();
+        let response = firm.site.send(request).await;
+        let status = response.status().as_u16();
+        let body: Value = serde_json::from_str(&text(response).await).unwrap();
+        (status, body["error"]["code"].clone())
+    };
+    delete(&firm).await;
+    assert_eq!(kept().await, 1);
+    again(&mut firm).await;
+    let (status, code) = ask(&firm).await;
+    assert_eq!(code, "firm_frozen", "{status}");
+    assert_eq!(ask(&firm).await.1, "firm_frozen");
+    assert!(firm.page().await.contains("Sending stopped"));
+    let why: Vec<Option<String>> =
+        sqlx::query_scalar("SELECT reason FROM account_audit WHERE account_id = $1 AND action = 'firm_frozen'")
+            .bind(firm.account)
+            .fetch_all(&db)
+            .await
+            .unwrap();
+    assert_eq!(
+        why,
+        [Some("The account that this address had before was deleted while its firm was stopped.".to_owned())]
+    );
+
+    // Staff lift it: it goes on, and nothing is remembered.
+    firm.decide("lift").await;
+    assert_eq!((ask(&firm).await.0, kept().await), (200, 0));
+
+    // It is forgotten after 12 months, by the read and by the upkeep.
+    delete(&firm).await;
+    sqlx::query("UPDATE stopped_firms SET deleted_at = now() - interval '12 months 1 day'").execute(&db).await.unwrap();
+    again(&mut firm).await;
+    assert_eq!((ask(&firm).await.0, kept().await), (200, 1));
+    buwiz_cloud::account::firms::upkeep(&db).await.unwrap();
+    assert_eq!(kept().await, 0);
+
+    // Signing in is enough: the new account is stopped before it asks for anything, so
+    // it sends for no TIN shared with it either. A second sign-in stops nothing anew.
+    delete(&firm).await;
+    for _ in 0..2 {
+        sqlx::query("UPDATE email_codes SET created_at = now() - interval '2 hours'").execute(&db).await.unwrap();
+        firm.site.post("/auth/email/start", "", "email=ben%40example.test").await;
+        let (_, code) = firm.site.state.mailer.sign_in_codes().last().unwrap().clone();
+        let form = format!("email=ben%40example.test&code={code}");
+        assert_eq!(firm.site.post("/auth/email/verify", "", &form).await.status().as_u16(), 303);
+    }
+    let stops: (bool, i64) = sqlx::query_as(
+        "SELECT EXISTS (SELECT 1 FROM managing_firms f WHERE f.account_id = a.id AND f.frozen_at IS NOT NULL),
+                (SELECT count(*) FROM account_audit h WHERE h.account_id = a.id AND h.action = 'firm_frozen')
+         FROM accounts a WHERE a.email = 'ben@example.test'",
+    )
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert_eq!(stops, (true, 1));
+
+    // Its person may delete it, and the stop is still remembered.
+    let new: Uuid =
+        sqlx::query_scalar("SELECT id FROM accounts WHERE email = 'ben@example.test'").fetch_one(&db).await.unwrap();
+    let mut connection = db.acquire().await.unwrap();
+    let refused = buwiz_cloud::account::deletion::refusal(&mut connection, &[], new, "ben@example.test").await.unwrap();
+    assert!(refused.is_none());
+    assert_eq!(kept().await, 1);
 }

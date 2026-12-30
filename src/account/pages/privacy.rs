@@ -470,6 +470,7 @@ pub async fn privacy_page(cx: &Cx) -> Result<impl View> {
                         <li>"the returns you sent for such a TIN that were given to its owner (section 1), which are the owner's;"</li>
                         <li>"the drafts you kept in the account of such a TIN's owner, and what you changed in that owner's tax profile or the owner approved there, without your email address;"</li>
                         <li>"if you have a firm: that you confirmed a client's authorization, with the TIN, the time and your account's id, and the filing record and the returns of a client whose TIN is active with its owner, which are the owner's;"</li>
+                        <li>"if our staff deleted the account of a firm whose sending they had stopped: for 12 months a scrambled code of its email address with the date, so that a new account from that address sends nothing for clients or for TINs shared with it until our staff have looked at it;"</li>
                         <li>"copies of your returns that an account you showed them to already has on its devices;"</li>
                         <li>"the records of whether the BIR's servers could be reached (section 1), which hold scrambled codes instead of your account;"</li>
                         <li>"the mails you wrote to support, with your address, and our answers (section 12);"</li>

@@ -17,6 +17,7 @@ use crate::account::notice::Notice;
 use crate::account::roles::{self, Power, Staff};
 use crate::base::config::Config;
 use crate::base::state::AppState;
+use crate::uptime::keys::hmac_sha256;
 
 /// The condition that the account with the id `account`, an SQL text, is frozen.
 pub fn frozen_sql(account: &str) -> String {
@@ -237,6 +238,13 @@ pub async fn decide(
         .execute(&mut *tx)
         .await?;
     }
+    // Looked at and let go on: nothing holds its next account.
+    if decision == Decision::Lift {
+        sqlx::query("DELETE FROM stopped_firms WHERE address_hash = $1")
+            .bind(address_hash(&config.document_key, &target.email))
+            .execute(&mut *tx)
+            .await?;
+    }
     let line = Line {
         account_id: target.id,
         action,
@@ -277,17 +285,98 @@ pub(super) async fn freeze_reported(tx: &mut PgConnection, firm: Uuid) -> sqlx::
     if changed.rows_affected() == 0 {
         return Ok(false);
     }
+    audit_stop(tx, firm, "The owner of a client's TIN said that this firm is not theirs.").await?;
+    Ok(true)
+}
+
+/// The history's line of a stop that is Buwiz's own.
+async fn audit_stop(tx: &mut PgConnection, firm: Uuid, reason: &str) -> sqlx::Result<()> {
     let line = Line {
         account_id: firm,
         action: "firm_frozen",
         old_value: None,
         new_value: None,
         source: Source::App,
-        reason: Some("The owner of a client's TIN said that this firm is not theirs."),
+        reason: Some(reason),
     };
     let email = sqlx::query_scalar("SELECT email FROM accounts WHERE id = $1").bind(firm).fetch_one(&mut *tx).await?;
-    audit(tx, &Account { id: firm, email }, line).await?;
+    audit(tx, &Account { id: firm, email }, line).await
+}
+
+/// How long a stopped firm is remembered after its account was deleted.
+const REMEMBERED: &str = "interval '12 months'";
+
+/// What is kept of the address of a stopped firm.
+fn address_hash(key: &[u8; 32], email: &str) -> Vec<u8> {
+    hmac_sha256(key, format!("stopped-firm\n{}", email.to_lowercase()).as_bytes()).to_vec()
+}
+
+/// Remembers that the firm of this address was stopped when its account was deleted.
+pub(super) async fn remember_stopped(tx: &mut PgConnection, key: &[u8; 32], email: &str) -> sqlx::Result<()> {
+    sqlx::query(
+        "INSERT INTO stopped_firms (address_hash) VALUES ($1)
+         ON CONFLICT (address_hash) DO UPDATE SET deleted_at = now()",
+    )
+    .bind(address_hash(key, email))
+    .execute(tx)
+    .await?;
+    Ok(())
+}
+
+/// Why the history says a returned firm was stopped.
+const RETURNED: &str = "The account that this address had before was deleted while its firm was stopped.";
+
+/// Whether the account is stopped only because its address came back
+/// ([`stop_returned`]). Such a person may delete it: the memory is not on its rows.
+pub async fn is_returned(db: impl PgExecutor<'_>, account_id: Uuid) -> sqlx::Result<bool> {
+    let last: Option<Option<String>> = sqlx::query_scalar(
+        "SELECT reason FROM account_audit WHERE account_id = $1 AND action IN ('firm_frozen', 'firm_lifted')
+         ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(account_id)
+    .fetch_optional(db)
+    .await?;
+    Ok(last.flatten().as_deref() == Some(RETURNED))
+}
+
+/// Stops an account whose address had a firm that was deleted while stopped, until staff
+/// looked: at each sign-in, so before it can send for a client or a shared TIN, and when
+/// it adds clients. True when this did it. Staff who decided about the firm before did so
+/// knowing it.
+pub(super) async fn stop_returned(tx: &mut PgConnection, key: &[u8; 32], account_id: Uuid) -> sqlx::Result<bool> {
+    let email: String =
+        sqlx::query_scalar("SELECT email FROM accounts WHERE id = $1").bind(account_id).fetch_one(&mut *tx).await?;
+    let stopped = sqlx::query(&format!(
+        "INSERT INTO managing_firms (account_id, frozen_at)
+         SELECT $1, now() FROM stopped_firms WHERE address_hash = $2 AND deleted_at > now() - {REMEMBERED}
+         ON CONFLICT DO NOTHING"
+    ))
+    .bind(account_id)
+    .bind(address_hash(key, &email))
+    .execute(&mut *tx)
+    .await?;
+    if stopped.rows_affected() == 0 {
+        return Ok(false);
+    }
+    audit_stop(tx, account_id, RETURNED).await?;
     Ok(true)
+}
+
+/// Mails staff that a stopped firm came back, on its own task. A failure is logged.
+pub fn mail_returned(state: &AppState, account_id: Uuid) {
+    let text = format!(
+        "Somebody signed in with an address whose earlier account was deleted while its firm was stopped. The new \
+         account sends nothing for clients or shared TINs until a person looked and lifted it.\n\n{}/staff/users/{account_id}?tab=tins",
+        state.config.account_origin
+    );
+    let state = state.clone();
+    tokio::spawn(async move { mail_staff(&state, "A stopped firm came back", &text).await });
+}
+
+/// The hourly upkeep: a stopped firm is forgotten in the end.
+pub async fn upkeep(db: &PgPool) -> sqlx::Result<()> {
+    sqlx::query(&format!("DELETE FROM stopped_firms WHERE deleted_at < now() - {REMEMBERED}")).execute(db).await?;
+    Ok(())
 }
 
 /// Mails staff that a firm was stopped. A failure is logged.

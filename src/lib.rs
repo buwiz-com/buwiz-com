@@ -137,6 +137,9 @@ pub async fn run() -> anyhow::Result<()> {
                 if let Err(error) = account::cor::upkeep(&state).await {
                     tracing::error!(error = ?error, "certificates upkeep failed");
                 }
+                if let Err(error) = account::firms::upkeep(&state.db).await {
+                    tracing::error!(error = ?error, "stopped firms upkeep failed");
+                }
                 if let Err(error) = account::managed::upkeep(&state.db).await {
                     tracing::error!(error = ?error, "changes upkeep failed");
                 }

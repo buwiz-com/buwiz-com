@@ -84,8 +84,9 @@ async fn refusal_for(
     if banned {
         return Ok(Some(Notice::DeleteBanned));
     }
-    // As the ban: the stop is on a row that goes with the account.
-    if !staff && firms::is_frozen(&mut *db, account_id).await? {
+    // As the ban: the stop is on a row that goes with the account. That of an address
+    // that came back is remembered beside it.
+    if !staff && firms::is_frozen(&mut *db, account_id).await? && !firms::is_returned(&mut *db, account_id).await? {
         return Ok(Some(Notice::DeleteFirmFrozen));
     }
     let named: bool = sqlx::query_scalar(NAMED_ELSEWHERE).bind(account_id).fetch_one(&mut *db).await?;
@@ -177,7 +178,8 @@ pub async fn delete(
 
 /// An Admin deletes the account of a firm whose sending is stopped, when the person
 /// asked support for it: they cannot do it themselves ([`refusal`]). `typed` is the
-/// account's address, so that no other one goes by mistake. The rest is as in [`delete`].
+/// account's address, so that no other one goes by mistake. The stop is remembered
+/// ([`firms::remember_stopped`]); the rest is as in [`delete`].
 pub async fn delete_stopped_firm(
     db: &PgPool,
     store: &DocumentStore,
@@ -207,6 +209,7 @@ pub async fn delete_stopped_firm(
     if refusal_for(&mut tx, &config.admin_emails, account_id, &email, true).await?.is_some() {
         return Err(DecideError::Refused(Notice::DeleteHeld));
     }
+    firms::remember_stopped(&mut tx, &config.document_key, &email).await?;
     let objects = take_away(&mut tx, account_id, &email, &actor.account, Some(&reason)).await?;
     tx.commit().await?;
     crate::account::claims::delete_objects(db, store, &objects).await;

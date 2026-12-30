@@ -2647,6 +2647,17 @@ was mailed of. Stop the service, run the down file as for
 [migration 33](#migration-33-mail-boxes) (the version must then be 58) and
 put the previous binaries back.
 
+## Migration 60 (stopped firms whose account was deleted)
+
+The release that remembers a stopped firm after an Admin deleted its account runs
+migration 60 when it starts: the empty table `stopped_firms`. It has no switch of its own:
+only a firm with clients (`MANAGED_TINS`) can be stopped. The release before does not start
+again on a database at 60.
+
+**Rolling back.** The down file refuses while a stopped firm is remembered. Else stop the
+service, run the down file as for [migration 33](#migration-33-mail-boxes) (the version must
+then be 59) and put the previous binaries back.
+
 ## Cloudflare rules for sign-in
 
 Set in the Cloudflare dashboard on the buwiz.com zone, not by this

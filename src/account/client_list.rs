@@ -17,7 +17,7 @@ use axum::response::{IntoResponse, Response};
 use http::StatusCode;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
-use sqlx::PgConnection;
+use sqlx::{PgConnection, Postgres, Transaction};
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
@@ -92,6 +92,19 @@ async fn firm(tx: &mut PgConnection, account_id: Uuid, switch: ManagedTins) -> R
     .fetch_optional(&mut *tx)
     .await?;
     own.ok_or_else(|| refused("firm_not_checked", "Verify your own business TIN first, then add clients."))
+}
+
+/// A transaction that holds the account's lock, with the firm's own TIN ([`firm`]). A
+/// stopped firm that comes back with a new account is stopped here, before it adds any.
+async fn begin(state: &AppState, account_id: Uuid) -> Result<(Transaction<'static, Postgres>, Uuid), ApiError> {
+    let mut tx = state.db.begin().await?;
+    let own = firm(&mut tx, account_id, state.config.managed_tins).await?;
+    if firms::stop_returned(&mut tx, &state.config.document_key, account_id).await? {
+        tx.commit().await?;
+        firms::mail_returned(state, account_id);
+        return Err(refused("firm_frozen", clients::Hold::Frozen.message()));
+    }
+    Ok((tx, own))
 }
 
 /// What a TIN is to the firm.
@@ -272,8 +285,7 @@ pub async fn check(State(state): State<AppState>, bearer: Bearer, body: Bytes) -
     let asked: Check = serde_json::from_slice(&body).map_err(bad_body)?;
     check_rows(&asked.rows)?;
     let account_id = bearer.account.id;
-    let mut tx = state.db.begin().await?;
-    firm(&mut tx, account_id, state.config.managed_tins).await?;
+    let (mut tx, _) = begin(&state, account_id).await?;
     let (read, tins) = read_tins(&asked.rows);
     let seen = look(&mut tx, account_id, &tins).await?;
     let mut left = first_left(&mut tx, account_id).await?;
@@ -380,8 +392,7 @@ pub async fn add(State(state): State<AppState>, bearer: Bearer, body: Bytes) -> 
         }
     }
     let account = &bearer.account;
-    let mut tx = state.db.begin().await?;
-    let firm_claim = firm(&mut tx, account.id, state.config.managed_tins).await?;
+    let (mut tx, firm_claim) = begin(&state, account.id).await?;
     let (read, tins) = read_tins(&rows);
     hold(&mut tx, account.id, &tins).await?;
     let seen = look(&mut tx, account.id, &tins).await?;

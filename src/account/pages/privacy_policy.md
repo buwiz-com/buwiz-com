@@ -630,6 +630,9 @@ If a stored document cannot be deleted at that moment, our server tries again ev
   owner approved there, without your email address;
 - if you have a firm: that you confirmed a client's authorization, with the TIN, the time and your account's id, and
   the filing record and the returns of a client whose TIN is active with its owner, which are the owner's;
+- if our staff deleted the account of a firm whose sending they had stopped: for 12 months a scrambled code of its email
+  address with the date, so that a new account from that address sends nothing for clients or for TINs shared with it
+  until our staff have looked at it;
 - copies of your returns that an account you showed them to already has on its devices;
 - the records of whether the BIR's servers could be reached (section 1), which hold scrambled codes instead of your
   account;

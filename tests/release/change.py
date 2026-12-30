@@ -36,7 +36,8 @@ NEWEST = max(int(path.name[:4]) for path in MIGRATIONS.glob("*.sql"))
 # Whose rows must be the same after each change. Sign-ins and tokens change with use.
 KEPT = (
     "accounts tin_claims claim_grants claim_access_requests claim_invites claim_audit grant_audit account_audit "
-    "claim_details claim_documents tickets submissions tin_confirmations"
+    "claim_details claim_documents tickets submissions tin_confirmations tin_confirmation_signatures tin_mail_reads "
+    "tin_copy_settings tin_copy_audit devices oauth_clients pin_resets claim_handoffs"
 ).split()
 
 work = pathlib.Path(tempfile.mkdtemp())
@@ -153,7 +154,7 @@ def put(folder, wait=90):
 
 def ask(method, path, body=None, headers=None):
     connection = http.client.HTTPConnection("127.0.0.1", PORT, timeout=20)
-    connection.request(method, path, body, {"Host": f"localhost:{PORT}"} | (headers or {}))
+    connection.request(method, path, body, {"Host": f"account.localhost:{PORT}"} | (headers or {}))
     response = connection.getresponse()
     answer = response.status, response.headers, response.read().decode("utf-8", "replace")
     connection.close()
@@ -291,6 +292,12 @@ def goes_on(owner, staff, app, first):
 
 
 def main(old, new):
+    # It changes the database it is given and takes it back and forth.
+    host = urllib.parse.urlparse(os.environ["DATABASE_URL"]).hostname
+    assert host in ("localhost", "127.0.0.1"), "only a database on this machine"
+    tables = sql("SELECT count(*) FROM information_schema.tables WHERE table_schema = 'public'")
+    assert tables == "0", "only an empty database"
+
     say(f"1. the release before, on an empty database, up to {BEFORE}")
     put(old)
     assert version() == BEFORE, version()
@@ -322,6 +329,14 @@ def main(old, new):
     staff.approve(claim)
     print("a new person signs up and has a TIN approved")
 
+    if NEWEST == BEFORE:
+        put(old)
+        time.sleep(5)
+        same_rows(kept, rows(known))
+        goes_on(owner, staff, app, first)
+        say("ALL RIGHT, and no migration between the two")
+        return
+
     say("3. the release before does not start on the newer database")
     stop()
     start(old, "buwiz-cloud")
@@ -344,6 +359,11 @@ def main(old, new):
     assert newcomer.send("GET", "/tins")[0] == 200
     assert sql(f"SELECT status FROM tin_claims WHERE id = '{claim}'") == "approved"
     print("who came in between is there too")
+
+    pending = [path for path in MIGRATIONS.glob("*.up.sql") if int(path.name[:4]) > BEFORE]
+    if not any("ALTER TABLE tin_claims" in path.read_text() for path in pending):
+        say("ALL RIGHT, and no migration waits for the lock of the last step")
+        return
 
     say("5. this release again, while somebody holds a lock for 25 seconds")
     holder = subprocess.Popen(

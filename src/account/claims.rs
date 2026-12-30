@@ -3124,6 +3124,9 @@ async fn sharing_of(
                 sharing.shared = json!({ "role": grant.role, "since": grant.created_at.unix_timestamp() });
                 if let Some(access) = accesses.remove(&grant.id).filter(|access| by_form || !access.is_legacy()) {
                     sharing.shared["access"] = access.json();
+                    if by_form && state.cor.is_some() && access.shows_cor() {
+                        sharing.shared["cor"] = json!(true);
+                    }
                     if by_form && access.prepares() {
                         sharing.shared["takes_drafts"] = json!(takers.contains(&grant.owner_claim_id));
                     }

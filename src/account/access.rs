@@ -79,6 +79,12 @@ pub enum Access {
 }
 
 impl Access {
+    /// Whether it shows the certificates of registration: with the tax profile,
+    /// but never on a share from before there were any.
+    pub fn shows_cor(&self) -> bool {
+        matches!(self, Self::Managed | Self::Forms { profile: true, .. })
+    }
+
     pub fn is_legacy(&self) -> bool {
         matches!(self, Self::Legacy { .. })
     }

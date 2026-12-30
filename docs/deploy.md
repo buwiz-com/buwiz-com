@@ -2451,6 +2451,26 @@ If either is not 0, keep this release and bring the fix in a new one. If both ar
 [migration 33](#migration-33-mail-boxes) (the version must then be 48) and
 put the previous binaries back.
 
+## Migration 50 (certificates on a share)
+
+The release where an account of a share reads the owner's certificates and
+suggests one runs migration 50 when it starts: two columns and two wider checks.
+The release before keeps working beside it, and does not start again on a
+database at 50. Before `SHARING_FORMS` is on for anybody with `COR_S3_BUCKET` set,
+the privacy policy must say who reads a certificate and who may add one.
+
+**Rolling back.** The down file refuses, changing nothing, while a certificate
+was suggested or added on a share. Read-only, the count:
+```sql
+SELECT (SELECT count(*) FROM cor_certificates WHERE NOT kept)
+     + (SELECT count(*) FROM profile_suggestions WHERE field = 'cor')
+     + (SELECT count(*) FROM profile_changes WHERE field = 'cor');   -- 0
+```
+If it is not 0, keep this release and bring the fix in a new one. If it is 0,
+stop the service, run the down file as for
+[migration 33](#migration-33-mail-boxes) (the version must then be 49) and
+put the previous binaries back.
+
 ## Cloudflare rules for sign-in
 
 Set in the Cloudflare dashboard on the buwiz.com zone, not by this

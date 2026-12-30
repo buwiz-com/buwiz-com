@@ -334,7 +334,7 @@ async fn firm(db: &PgPool, owner_row: Uuid, sent: Sent) -> Firm {
     let site = site(db);
     let (id, _) = site.person("firm@example.test").await;
     let row = add_claim(db, id, ROOT, "unverified").await;
-    sqlx::query("UPDATE tin_claims SET gives_owner_since = now() WHERE id = $1").bind(row).execute(db).await.unwrap();
+    sqlx::query("UPDATE tin_claims SET gives_owner_to = (SELECT id FROM accounts WHERE email = 'ana@example.test') WHERE id = $1").bind(row).execute(db).await.unwrap();
     sqlx::query("INSERT INTO claim_grants (owner_claim_id, grantee_claim_id, role) VALUES ($1, $2, 'file')")
         .bind(owner_row)
         .bind(row)

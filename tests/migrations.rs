@@ -4526,19 +4526,19 @@ async fn migration_61_up_and_down(db: PgPool) {
     let schema_before = schema(&db).await;
     MIGRATOR.run(&db).await.unwrap();
     MIGRATOR.undo(&db, 61).await.unwrap();
-    let down = include_str!("../migrations/0061_gives_owner.down.sql");
+    let down = include_str!("../migrations/0061_gives_owner_to.down.sql");
     exec(
         &db,
         "WITH ben AS (INSERT INTO accounts (email) VALUES ('ben@example.test') RETURNING id)
-         INSERT INTO tin_claims (account_id, tin_root, branch_code, registered_name, status, kind, gives_owner_since)
-         SELECT id, '000444300', '00000', 'ANA SAMPLE', 'unverified', 'personal', now() FROM ben",
+         INSERT INTO tin_claims (account_id, tin_root, branch_code, registered_name, status, kind, gives_owner_to)
+         SELECT id, '000444300', '00000', 'ANA SAMPLE', 'unverified', 'personal', id FROM ben",
     )
     .await;
     let mut tx = db.begin().await.unwrap();
     let refused = sqlx::raw_sql(down).execute(&mut *tx).await.unwrap_err();
     assert!(refused.to_string().contains("refusing to roll back"), "{refused}");
     tx.rollback().await.unwrap();
-    exec(&db, "UPDATE tin_claims SET gives_owner_since = NULL").await;
+    exec(&db, "UPDATE tin_claims SET gives_owner_to = NULL").await;
     let mut tx = db.begin().await.unwrap();
     sqlx::raw_sql(down).execute(&mut *tx).await.unwrap();
     tx.commit().await.unwrap();

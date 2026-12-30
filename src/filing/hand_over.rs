@@ -57,7 +57,7 @@ fn for_an_owner() -> String {
          LEFT JOIN claim_grants g ON g.owner_claim_id = oc.id AND g.grantee_claim_id = r.id AND g.role = 'file'
                             AND g.revoked_at IS NULL AND g.left_at IS NULL
          LEFT JOIN submissions s ON s.id = f.submission_id
-         WHERE f.filer_account_id = $1 AND r.gives_owner_since IS NOT NULL
+         WHERE f.filer_account_id = $1 AND r.gives_owner_to = oc.account_id
            AND (g.id IS NOT NULL OR EXISTS (
                  SELECT 1 FROM managed_tins m
                  WHERE m.id = f.managed_id AND m.ended_as IN ('managed', 'forms', 'ended') AND m.ended_by = oc.account_id))",
@@ -77,12 +77,33 @@ pub async fn offered(db: impl PgExecutor<'_>, config: &Config, account_id: Uuid)
         .await
 }
 
-/// Of these rows of a TIN, those whose person agreed that its owner gets the returns.
-pub async fn agreed(db: impl PgExecutor<'_>, rows: &[Uuid]) -> sqlx::Result<Vec<Uuid>> {
-    sqlx::query_scalar("SELECT id FROM tin_claims WHERE id = ANY($1) AND gives_owner_since IS NOT NULL")
-        .bind(rows)
-        .fetch_all(db)
-        .await
+/// That the account of the row `r` files, or filed, for the owner of the row `oc`: by a
+/// live share for filing, or for a client whose owner answered since, unless that the
+/// firm is not theirs. As in [`for_an_owner`].
+fn files_for() -> String {
+    format!(
+        "oc.tin_root = r.tin_root AND oc.branch_code = r.branch_code AND oc.status = 'approved'
+         AND oc.account_id <> r.account_id AND r.{}
+         AND (EXISTS (SELECT 1 FROM claim_grants g WHERE g.owner_claim_id = oc.id AND g.grantee_claim_id = r.id
+                        AND g.role = 'file' AND g.revoked_at IS NULL AND g.left_at IS NULL)
+              OR EXISTS (SELECT 1 FROM managed_tins m JOIN tin_claims mr ON mr.id = m.claim_id
+                         WHERE mr.account_id = r.account_id AND mr.tin_root = r.tin_root AND mr.branch_code = r.branch_code
+                           AND m.ended_as IN ('managed', 'forms', 'ended') AND m.ended_by = oc.account_id))",
+        gate::LIVE_SQL
+    )
+}
+
+/// Of these rows, those that file for an owner, each with whether its person agreed that
+/// this owner gets the returns.
+pub async fn asked(db: impl PgExecutor<'_>, rows: &[Uuid]) -> sqlx::Result<Vec<(Uuid, bool)>> {
+    sqlx::query_as(&format!(
+        "SELECT r.id, coalesce(r.gives_owner_to = oc.account_id, false) FROM tin_claims r JOIN tin_claims oc ON {}
+         WHERE r.id = ANY($1)",
+        files_for()
+    ))
+    .bind(rows)
+    .fetch_all(db)
+    .await
 }
 
 #[derive(Deserialize)]
@@ -92,8 +113,8 @@ struct Agreed {
 }
 
 /// `PUT /api/tax-profiles/{id}/gives-owner`: the person says whether the owner of this
-/// TIN also gets the returns filed for it, on the account's own row of a TIN that is
-/// shared with it for filing or was a client's. No is always taken; what was given stays.
+/// TIN also gets the returns filed for it, on the account's own row. The yes is for the
+/// owner of now. No is always taken; what was given stays.
 pub async fn agree(
     State(state): State<AppState>,
     Path(row): Path<Uuid>,
@@ -110,19 +131,19 @@ pub async fn agree(
             "Returns are not given to the owner of a TIN for this account.",
         ));
     }
-    let said = sqlx::query(&format!(
-        "UPDATE tin_claims c SET gives_owner_since = CASE WHEN $3 THEN coalesce(c.gives_owner_since, now()) END
-         WHERE c.id = $1 AND c.account_id = $2 AND c.{}
-           AND (NOT $3 OR EXISTS (SELECT 1 FROM managed_tins m WHERE m.claim_id = c.id)
-                OR EXISTS (SELECT 1 FROM claim_grants g WHERE g.grantee_claim_id = c.id AND g.role = 'file'
-                             AND g.revoked_at IS NULL AND g.left_at IS NULL))",
-        gate::LIVE_SQL
-    ))
-    .bind(row)
-    .bind(bearer.account.id)
-    .bind(on)
-    .execute(&state.db)
-    .await?;
+    let sql = if on {
+        format!(
+            "UPDATE tin_claims r SET gives_owner_to = oc.account_id FROM tin_claims oc
+             WHERE r.id = $1 AND r.account_id = $2 AND {}",
+            files_for()
+        )
+    } else {
+        format!(
+            "UPDATE tin_claims r SET gives_owner_to = NULL WHERE r.id = $1 AND r.account_id = $2 AND r.{}",
+            gate::LIVE_SQL
+        )
+    };
+    let said = sqlx::query(&sql).bind(row).bind(bearer.account.id).execute(&state.db).await?;
     if said.rows_affected() == 0 {
         return Err(ApiError::not_found());
     }
@@ -145,12 +166,13 @@ pub async fn list(
     {
         return Ok(no_store_json(filings::page(Vec::new(), since, reader, "")));
     }
-    let everybody = state.config.returns_online == ReturnsOnline::On && state.config.hand_over == HandOver::On;
+    let online = state.config.returns_online == ReturnsOnline::On;
+    let everybody = online && state.config.hand_over == HandOver::On;
     // An owner without room is left out, as one who keeps none is: the two
     // look the same to the account that filed.
     let filings: Vec<Filing> = sqlx::query_as(&format!(
         "SELECT {} FROM {from} AND f.state IN ('filed', 'confirmed') AND f.handed_over_at IS NULL
-           AND (($2 AND {covered}) OR (NOT $2 AND oa.test_account AND oa.fixed_code_hash IS NULL)) AND coalesce(oa.returns_online, $3)
+           AND oa.fixed_code_hash IS NULL AND ($2 OR oa.test_account) AND (NOT $7 OR {covered}) AND coalesce(oa.returns_online, $3)
            AND ($4::timestamptz IS NULL OR (f.changed_at, f.id) > ($4, $5))
            AND oc.id NOT IN (
                SELECT o.id FROM (SELECT DISTINCT oc.id, oc.account_id, oc.tin_root, oc.branch_code
@@ -169,6 +191,7 @@ pub async fn list(
     .bind(since.map(|(at, _)| at))
     .bind(since.map(|(_, id)| id))
     .bind(PAGE + 1)
+    .bind(online)
     .fetch_all(&state.db)
     .await?;
     Ok(no_store_json(filings::page(filings, since, reader, "")))
@@ -210,7 +233,8 @@ struct Sent {
     xml_sha256: Option<Vec<u8>>,
 }
 
-/// The filing `id` of the account `filer`, while it may hand it over.
+/// The filing `id` of the account `filer`, while it may hand it over. Its own row is held
+/// too, so that a no waits for a hand-over under way and none follows it.
 async fn filed(db: impl PgExecutor<'_>, filer: Uuid, id: Uuid) -> Result<Filed, ApiError> {
     sqlx::query_as(&format!(
         "SELECT oc.account_id AS owner, oc.id AS owner_claim_id, r.id AS own_claim_id, g.id AS grant_id,
@@ -218,7 +242,7 @@ async fn filed(db: impl PgExecutor<'_>, filer: Uuid, id: Uuid) -> Result<Filed, 
                 f.state IN ('filed', 'confirmed') AS arrived, f.handed_over_at IS NOT NULL AS marked,
                 EXISTS (SELECT 1 FROM saved_returns o WHERE o.account_id = oc.account_id AND o.id = f.id) AS stored,
                 f.ticket_jti, s.id AS submission_id, s.form_type, s.period, s.filename, s.xml_sha256
-         FROM {} AND f.id = $2 FOR UPDATE OF f",
+         FROM {} AND f.id = $2 FOR UPDATE OF f FOR SHARE OF r",
         for_an_owner()
     ))
     .bind(filer)

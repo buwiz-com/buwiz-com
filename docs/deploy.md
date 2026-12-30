@@ -2668,8 +2668,9 @@ does not start again on a database at 61.
 does nothing without `RETURNS_ONLINE` and `FILING_RECORD`. The privacy policy, the stores'
 answers and an app that asks the person come first.
 
-**Rolling back.** The down file refuses while somebody agreed. Else stop the service, run
-the down file as for [migration 33](#migration-33-mail-boxes) (the version must then be 60)
+**Rolling back.** The release before asks nobody: set `RETURNS_ONLINE` to `off` first, or it
+gives every return that waits. The down file refuses while somebody agreed. Else stop the
+service, run the down file as for [migration 33](#migration-33-mail-boxes) (the version must then be 60)
 and put the previous binaries back.
 
 ## Cloudflare rules for sign-in

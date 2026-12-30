@@ -990,13 +990,14 @@ PUT /api/filings/{id}/return
   account chose for its own returns does not matter.
 - **Only after the filing person's yes.** `PUT /api/tax-profiles/{id}/gives-owner`
   `{"on": true}` on the account's own row, one that is shared with it for filing or was a
-  client's, answers `200 {"gives_owner": true}`. The app asks when a person accepts such a
+  client's whose owner answered, answers `200 {"gives_owner": true}`. The app asks when a person accepts such a
   share and beside Queue, in words like "The owner of this TIN also gets a copy of this
   return if they keep returns online." Before it, and after `{"on": false}`, the list below
-  is empty for the TIN and a hand-over is `404`. A yes covers what was filed before it; a no
-  is always taken, and what was given stays. The row in `include=all` has
-  `"gives_owner": true` or `false` where `HAND_OVER` offers this and the row files for
-  somebody else; without the field the app asks nothing. `403 hand_over_off`, and nothing
+  is empty for the TIN and a hand-over is `404`. The yes is for the TIN's owner of that time: a new owner is a new
+  question. It covers what was filed before it; a no is always taken, and what was given
+  stays. The row in `include=all` has
+  `"gives_owner": true` or `false` where `HAND_OVER` offers this and the row files, or
+  filed as for a client, for an owner who is there; without the field the app asks nothing. `403 hand_over_off`, and nothing
   listed or taken, where it is not offered.
 - Each hand-over is in the share's record (`return_given`).
 - **A client's returns.** What a firm filed for a TIN as for a client is handed over

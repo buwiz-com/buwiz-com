@@ -61,7 +61,7 @@ impl World {
         .execute(&self.db)
         .await
         .unwrap();
-        exec(&self.db, "UPDATE tin_claims SET gives_owner_since = now() WHERE id = $1", firm.row).await;
+        exec(&self.db, "UPDATE tin_claims SET gives_owner_to = (SELECT id FROM accounts WHERE email = 'ana@example.test') WHERE id = $1", firm.row).await;
         firm
     }
 
@@ -278,6 +278,10 @@ async fn the_answer_outlives_the_owners_row(db: PgPool) {
     let filing = world.filed(&ben).await;
     world.approve().await;
     world.answer("ben@example.test", json!({ "answer": "end" })).await;
+    // The firm still reads what it agreed to, and can take it back.
+    let (_, list) = world.call(&ben, "GET", "/api/tax-profiles?include=all", None).await;
+    let row = list["profiles"].as_array().unwrap().iter().find(|row| row["id"] == json!(ben.row)).unwrap();
+    assert_eq!(row["gives_owner"], true, "{row}");
     exec(&world.db, "UPDATE tin_claims SET status = 'removed' WHERE id = $1", world.ana.row).await;
     assert!(world.list(&ben, TO_GIVE).await.is_empty());
     let (eve, _) = world.site.person("eve@example.test").await;

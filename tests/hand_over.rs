@@ -28,7 +28,8 @@ fn site(db: &PgPool, online: ReturnsOnline) -> Site {
 }
 
 /// The person agreed that the TIN's owner gets the returns filed on this row.
-const AGREED: &str = "UPDATE tin_claims SET gives_owner_since = now() WHERE id = $1";
+const AGREED: &str =
+    "UPDATE tin_claims SET gives_owner_to = (SELECT id FROM accounts WHERE email = 'ana@example.test') WHERE id = $1";
 
 async fn call(site: &Site, token: &str, method: &str, path: &str, body: Option<&Value>) -> (u16, Value) {
     let request = Request::builder()
@@ -522,7 +523,7 @@ async fn a_firm_learns_nothing_else_of_the_owners_returns(db: PgPool) {
 async fn an_owner_gets_nothing_before_the_filers_yes(db: PgPool) {
     let on = site(&db, ReturnsOnline::On);
     let people = people(&on).await;
-    run(&db, "UPDATE tin_claims SET gives_owner_since = NULL WHERE id = $1", people.ben_row).await;
+    run(&db, "UPDATE tin_claims SET gives_owner_to = NULL WHERE id = $1", people.ben_row).await;
     let first = filing(&db, &people, people.ben, "filed").await;
     let said = async |site: &Site, token: &str, row: Uuid, yes: bool| {
         call(site, token, "PUT", &format!("/api/tax-profiles/{row}/gives-owner"), Some(&json!({ "on": yes }))).await
@@ -543,6 +544,12 @@ async fn an_owner_gets_nothing_before_the_filers_yes(db: PgPool) {
     assert_eq!(said(&on, &people.ben_token, people.ben_row, true).await, (200, json!({ "gives_owner": true })));
     assert_eq!(shown(&on, &people.ben_token).await, Some(json!(true)));
     assert_eq!(asked_for(&on, &people.ben_token).await.len(), 1, "one filed before the yes comes too");
+
+    // The yes was for this owner: another one is another question.
+    run(&db, "UPDATE tin_claims SET gives_owner_to = gen_random_uuid() WHERE id = $1", people.ben_row).await;
+    assert_eq!(shown(&on, &people.ben_token).await, Some(json!(false)));
+    assert!(asked_for(&on, &people.ben_token).await.is_empty());
+    run(&db, AGREED, people.ben_row).await;
 
     // Off: not offered, not asked, not taken.
     let off = Site::with_config(db.clone(), |config| {

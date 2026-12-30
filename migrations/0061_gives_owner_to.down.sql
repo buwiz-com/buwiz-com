@@ -9,12 +9,12 @@ SET LOCAL lock_timeout = '10s';
 LOCK TABLE tin_claims IN ACCESS EXCLUSIVE MODE;
 DO $$
 BEGIN
-    IF EXISTS (SELECT 1 FROM tin_claims WHERE gives_owner_since IS NOT NULL) THEN
+    IF EXISTS (SELECT 1 FROM tin_claims WHERE gives_owner_to IS NOT NULL) THEN
         RAISE EXCEPTION 'refusing to roll back: people answered whether an owner gets their returns. Go forward instead.';
     END IF;
 END
 $$;
 
-ALTER TABLE tin_claims DROP COLUMN gives_owner_since;
+ALTER TABLE tin_claims DROP COLUMN gives_owner_to;
 
 DELETE FROM _sqlx_migrations WHERE version = 61;

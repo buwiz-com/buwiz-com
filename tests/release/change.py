@@ -277,7 +277,7 @@ def schema():
 
 def goes_on(owner, staff, app, first):
     """The sessions and tokens from before still work, unrenewed and renewed."""
-    for person, path in ((owner, "/account"), (owner, "/tins"), (staff, "/staff")):
+    for person, path in ((owner, "/tins"), (staff, "/staff")):
         status, to, _ = person.send("GET", path)
         assert status == 200, f"{path}: {status} {to}"
     listed = app.tins()

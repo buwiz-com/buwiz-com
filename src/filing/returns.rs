@@ -839,7 +839,7 @@ pub async fn save(
 
 #[derive(Deserialize)]
 pub struct Read {
-    version: i32,
+    pub(super) version: i32,
 }
 
 /// `DELETE /api/returns/{id}?version=`: drops the content at once and leaves

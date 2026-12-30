@@ -38,7 +38,8 @@ use crate::sender::identity::ReturnKey;
 
 /// The drafts of others kept for one TIN.
 const PER_TIN: i64 = 500;
-/// The rows for one TIN, the marks of those that are gone too.
+/// The rows for one TIN, the marks of those that are gone too. Those the
+/// owner deleted do not count: only the owner makes them.
 const ROWS_PER_TIN: i64 = 3 * PER_TIN;
 /// What the drafts of others may take in one owner's account, beside what
 /// the owner keeps.
@@ -53,13 +54,14 @@ fn context(owner: Uuid, id: Uuid, version: i32) -> Vec<u8> {
 }
 
 /// Which of these rows of owners take a draft now: the owner keeps returns
-/// online and there is room for one of any size, not counting the draft
-/// `but`. Why one does not is never told.
+/// online and there is room for one of `bytes`, not counting the draft `but`.
+/// Why one does not is never told.
 pub async fn takers(
     db: impl PgExecutor<'_>,
     config: &Config,
     owner_claims: &[Uuid],
     but: Uuid,
+    bytes: usize,
 ) -> sqlx::Result<HashSet<Uuid>> {
     let everybody = match config.returns_online {
         ReturnsOnline::Off => return Ok(HashSet::new()),
@@ -72,15 +74,15 @@ pub async fn takers(
          WHERE oc.id = ANY($1) AND ($2 OR (oa.test_account AND oa.fixed_code_hash IS NULL))
            AND coalesce(oa.returns_online, $3)
            AND (SELECT count(*) FILTER (WHERE k.removed_at IS NULL AND {of_tin}) < {PER_TIN}
-                       AND count(*) FILTER (WHERE {of_tin}) < {ROWS_PER_TIN}
-                       AND coalesce(sum(k.size_bytes), 0) <= {room}
-                FROM firm_drafts k WHERE k.account_id = oc.account_id AND k.id <> $4)",
-        room = MAX_ACCOUNT_BYTES - MAX_BYTES as i64
+                       AND count(*) FILTER (WHERE NOT k.owner_removed AND {of_tin}) < {ROWS_PER_TIN}
+                       AND coalesce(sum(k.size_bytes), 0) + $5 <= {MAX_ACCOUNT_BYTES}
+                FROM firm_drafts k WHERE k.account_id = oc.account_id AND k.id <> $4)"
     ))
     .bind(owner_claims)
     .bind(everybody)
     .bind(config.returns_online_start)
     .bind(but)
+    .bind(bytes as i64)
     .fetch_all(db)
     .await?;
     Ok(taking.into_iter().collect())
@@ -94,6 +96,17 @@ struct Owner {
     grant_id: Uuid,
     tin_root: String,
     branch_code: String,
+}
+
+/// Holds both accounts until the transaction ends, before anything of theirs.
+/// An account's deletion takes them in that order too.
+pub(super) async fn hold_accounts(tx: &mut PgConnection, owner: Uuid, firm: Uuid) -> sqlx::Result<()> {
+    sqlx::query("SELECT 1 FROM accounts WHERE id IN ($1, $2) ORDER BY id FOR KEY SHARE")
+        .bind(owner)
+        .bind(firm)
+        .execute(tx)
+        .await?;
+    Ok(())
 }
 
 /// The owner of a TIN shared with `firm`, while the share lives. The share is
@@ -232,6 +245,7 @@ pub async fn save(
     // Whose turn to wait for; all of it is read again once it came.
     let owner = owner_of(&mut *state.db.acquire().await?, firm, profile_id).await?.account_id;
     let mut tx = returns::turn(&state.db, owner).await?;
+    hold_accounts(&mut tx, owner, firm).await?;
     let owner = owner_of(&mut tx, firm, profile_id).await?;
     if !may_prepare(&mut tx, owner.grant_id, family).await? {
         return Err(returns::refuse(
@@ -241,10 +255,13 @@ pub async fn save(
             Map::from_iter([("form".to_owned(), json!(family))]),
         ));
     }
-    if !takers(&mut *tx, &state.config, &[owner.claim_id], id).await?.contains(&owner.claim_id) {
+    let stored = Draft::find(&mut *tx, owner.account_id, id).await?;
+    // Room is for the largest draft, unless this one has its place already.
+    let has_its_place = stored.as_ref().is_some_and(|stored| stored.is_of(firm, &owner) && !stored.removed);
+    let bytes = if has_its_place { content.len() } else { MAX_BYTES };
+    if !takers(&mut *tx, &state.config, &[owner.claim_id], id, bytes).await?.contains(&owner.claim_id) {
         return Err(ApiError::forbidden("owner_takes_none", "The owner of this TIN takes no returns online now."));
     }
-    let stored = Draft::find(&mut *tx, owner.account_id, id).await?;
     match &stored {
         Some(stored) if !stored.is_of(firm, &owner) || stored.form_family != family => {
             return Err(ApiError::conflict("another_return", "A draft keeps its TIN and form; save this one as new."));
@@ -265,13 +282,12 @@ pub async fn save(
     let version = asked.version + 1;
     let (nonce, ciphertext) =
         crypto::seal(&returns::sealing_key(&state.config), &context(owner.account_id, id, version), &content)?;
-    let period_key = ReturnKey::of(&asked.form, &asked.period).map_or_else(|| asked.period.clone(), |key| key.period);
     sqlx::query(
         "INSERT INTO firm_drafts (account_id, id, firm_id, tin_root, branch_code, form_type, period, form_family,
-             period_key, version, size_bytes, nonce, ciphertext)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
-         ON CONFLICT (account_id, id) DO UPDATE SET form_type = $6, period = $7, period_key = $9, version = $10,
-             size_bytes = $11, nonce = $12, ciphertext = $13, removed_at = NULL, changed_at = clock_timestamp()",
+             version, size_bytes, nonce, ciphertext)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+         ON CONFLICT (account_id, id) DO UPDATE SET form_type = $6, period = $7, version = $9,
+             size_bytes = $10, nonce = $11, ciphertext = $12, removed_at = NULL, changed_at = clock_timestamp()",
     )
     .bind(owner.account_id)
     .bind(id)
@@ -281,7 +297,6 @@ pub async fn save(
     .bind(&asked.form)
     .bind(&asked.period)
     .bind(family)
-    .bind(&period_key)
     .bind(version)
     .bind(i32::try_from(content.len()).map_err(anyhow::Error::from)?)
     .bind(&nonce)
@@ -321,11 +336,12 @@ pub async fn show_own(
     Ok(no_store_json(json!({ "draft": draft.whole(&state.config, owner.account_id, profile_id)? })))
 }
 
-/// `DELETE /api/tax-profiles/{id}/owner-drafts/{draft_id}`: the firm takes its
-/// draft back. Said again, it is done already.
+/// `DELETE /api/tax-profiles/{id}/owner-drafts/{draft_id}?version=`: the firm
+/// takes the version it knows back. Said again, it is done already.
 pub async fn take_back(
     State(state): State<AppState>,
     Path((profile_id, id)): Path<(Uuid, Uuid)>,
+    Query(read): Query<returns::Read>,
     bearer: Bearer,
 ) -> Result<Response, ApiError> {
     bearer.require_app()?;
@@ -334,7 +350,11 @@ pub async fn take_back(
     limit.check(firm, OffsetDateTime::now_utc()).map_err(ApiError::rate_limited)?;
     let owner = owner_of(&mut *state.db.acquire().await?, firm, profile_id).await?.account_id;
     let mut tx = returns::turn(&state.db, owner).await?;
-    let (owner, _) = own(&mut tx, firm, profile_id, id).await?;
+    hold_accounts(&mut tx, owner, firm).await?;
+    let (owner, stored) = own(&mut tx, firm, profile_id, id).await?;
+    if !stored.removed && stored.version != read.version {
+        return Err(returns::conflict(Some(stored.whole(&state.config, owner.account_id, profile_id)?)));
+    }
     let version = remove(&mut tx, owner.account_id, id, false).await?;
     tx.commit().await?;
     Ok(no_store_json(json!({ "draft": { "id": id, "deleted": true, "version": version } })))
@@ -361,26 +381,31 @@ async fn remove(tx: &mut PgConnection, owner: Uuid, id: Uuid, by_owner: bool) ->
     .await
 }
 
-/// The filed return took the place of what `firm` had prepared of it.
+/// The filed return took the place of what `firm` had prepared of it: its draft
+/// of that very form and period. Where it has several of them, none can be
+/// told to be the one, and the app takes back its own.
 pub(super) async fn filed(
     tx: &mut PgConnection,
     owner: Uuid,
     firm: Uuid,
     (tin_root, branch_code): (&str, &str),
-    (family, period_key): (&str, &str),
+    (family, period): (&str, &str),
 ) -> sqlx::Result<()> {
     sqlx::query(
         "UPDATE firm_drafts SET version = version + 1, size_bytes = 0, nonce = NULL, ciphertext = NULL,
              removed_at = now(), changed_at = clock_timestamp()
          WHERE account_id = $1 AND firm_id = $2 AND tin_root = $3 AND branch_code = $4 AND form_family = $5
-           AND period_key = $6 AND removed_at IS NULL",
+           AND period = $6 AND removed_at IS NULL
+           AND (SELECT count(*) FROM firm_drafts o
+                WHERE o.account_id = $1 AND o.firm_id = $2 AND o.tin_root = $3 AND o.branch_code = $4
+                  AND o.form_family = $5 AND o.period = $6 AND o.removed_at IS NULL) = 1",
     )
     .bind(owner)
     .bind(firm)
     .bind(tin_root)
     .bind(branch_code)
     .bind(family)
-    .bind(period_key)
+    .bind(period)
     .execute(tx)
     .await?;
     Ok(())
@@ -509,9 +534,22 @@ pub async fn delete(State(state): State<AppState>, Path(id): Path<Uuid>, bearer:
 }
 
 /// The hourly upkeep, as for the owner's own returns: marks go after 90 days,
-/// and the drafts of a TIN 30 days after it left the owner's account.
+/// and the drafts of a TIN 30 days after it left the owner's account. The mark
+/// of one the owner deleted stays while the other account has a share of the
+/// TIN: without it, a device long unused would bring the draft back.
 pub async fn upkeep(db: &PgPool) -> sqlx::Result<()> {
-    sqlx::query("DELETE FROM firm_drafts WHERE removed_at < now() - interval '90 days'").execute(db).await?;
+    sqlx::query(&format!(
+        "DELETE FROM firm_drafts d WHERE d.removed_at < now() - interval '90 days'
+         AND NOT (d.owner_removed AND EXISTS (
+             SELECT 1 FROM claim_grants g
+             JOIN tin_claims gc ON gc.id = g.grantee_claim_id AND gc.account_id = d.firm_id AND gc.{}
+             JOIN tin_claims oc ON oc.id = g.owner_claim_id AND oc.account_id = d.account_id
+                               AND oc.tin_root = d.tin_root AND oc.branch_code = d.branch_code
+             WHERE g.revoked_at IS NULL AND g.left_at IS NULL))",
+        gate::LIVE_SQL
+    ))
+    .execute(db)
+    .await?;
     let live = format!(
         "EXISTS (SELECT 1 FROM tin_claims c WHERE c.account_id = d.account_id AND c.tin_root = d.tin_root
                    AND c.branch_code = d.branch_code AND c.{})",

@@ -17,9 +17,8 @@ CREATE TABLE firm_drafts (
     branch_code   text NOT NULL CHECK (branch_code ~ '^[0-9]{5}$'),
     form_type     text NOT NULL,
     period        text NOT NULL,
-    -- The same without the form's version, as in filed_returns.
+    -- The form without its version, as in filed_returns.
     form_family   text NOT NULL,
-    period_key    text NOT NULL,
     version       int NOT NULL CHECK (version > 0),
     size_bytes    int NOT NULL CHECK (size_bytes >= 0),
     nonce         bytea CHECK (length(nonce) = 12),

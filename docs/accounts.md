@@ -361,7 +361,8 @@ signed in to the account hears `401 invalid_token` on its calls and
   the address and a hint of it), the person's address, sealed, in their
   copy setting and with each confirmation already copied
   (`tin_copy_sends`), the grantee's own row for a TIN that was shared (with
-  the TIN and its registered name), its records of the returns it sent, and
+  the TIN and its registered name), its records of the returns it sent, the
+  drafts the person kept for an owner (`firm_drafts`, without who made them), and
   the confirmations of returns the person sent for a TIN shared with them.
 - A code mailed to a confirmation-copy address, until the hourly upkeep
   deletes it 30 days after it was made.

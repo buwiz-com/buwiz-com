@@ -2348,6 +2348,10 @@ put the previous binaries back. The columns are there again, and show nothing.
 The release where an account of a share keeps drafts in the owner's account
 runs migration 44 when it starts: the table `firm_drafts`, empty. The release
 before keeps working beside it, and does not start again on a database at 44.
+Before `SHARING_FORMS` is on for anybody, the privacy policy must also say that
+a draft for a shared TIN is stored in the owner's account and shown there before
+it is filed, whether or not the account that prepares it keeps its own returns
+online, and that it stays there when the share or that account ends.
 
 **Rolling back.** The down file refuses, changing nothing, while a draft or the
 mark of one is kept. Read-only, the count:

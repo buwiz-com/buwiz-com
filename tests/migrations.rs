@@ -3931,8 +3931,8 @@ async fn migration_44_up_and_down(db: PgPool) {
         "WITH ana AS (INSERT INTO accounts (email) VALUES ('ana@example.test') RETURNING id),
               ben AS (INSERT INTO accounts (email) VALUES ('ben@example.test') RETURNING id)
          INSERT INTO firm_drafts (account_id, id, firm_id, tin_root, branch_code, form_type, period, form_family,
-             period_key, version, size_bytes, nonce, ciphertext)
-         SELECT ana.id, gen_random_uuid(), ben.id, '000777001', '00000', '1701Qv2018', '2026Q1', '1701Q', '2026Q1', 1, 1,
+             version, size_bytes, nonce, ciphertext)
+         SELECT ana.id, gen_random_uuid(), ben.id, '000777001', '00000', '1701Qv2018', '2026Q1', '1701Q', 1, 1,
                 decode(repeat('00', 12), 'hex'), decode('00', 'hex') FROM ana, ben",
     )
     .await;

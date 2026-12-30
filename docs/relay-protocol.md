@@ -1011,18 +1011,21 @@ PUT /api/tax-profiles/{id}/owner-drafts/{draft_id}
   another_return`. The answer is `{"draft":{"id","deleted":false,
   "tax_profile_id","form","period","version","size","changed_at"}}`.
 - `GET` answers it with its `content`, for another device of that account.
-  `DELETE` takes it back; both sides then read `{"id","deleted":true,
+  `DELETE …?version=` takes back the version the app knows, `409
+  version_conflict` with `current` for another; both sides then read `{"id","deleted":true,
   "version","changed_at"}`.
 - `"takes_drafts"` in `shared` on the row says whether the owner takes one
   now; it is there where the share lets a form be prepared. `403
   owner_takes_none` when the owner keeps no returns online or has no room: the
-  two cannot be told apart. Drafts of others have room of their own, 500 for one
+  two cannot be told apart. One that is kept already can change while the room
+  lasts. Drafts of others have room of their own, 500 for one
   TIN and 64 MB for the account, and never use up the owner's.
 - `403 form_not_shared` with `form` for a form it may not prepare; `404` where
   the share ended, and for reading or taking back a draft whose form went lower.
 - `410 owner_removed` once the owner deleted it: the app sends it no more.
-- When its return was filed and handed over, the draft goes by itself. It is
-  found by TIN, form and period.
+- When its return was filed and handed over, the draft goes by itself, where
+  exactly one of that account's drafts has its form and its whole `period`. The
+  app takes any other back itself.
 
 The owner reads them with `GET /api/returns/from-firms?since=`, paged as `GET
 /api/returns`, and `…/from-firms/{draft_id}` with the `content`. Each has `"by":

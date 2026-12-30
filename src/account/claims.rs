@@ -593,8 +593,8 @@ pub struct Papers {
 }
 
 /// The person sends the papers for their own TIN saved as not verified. It
-/// is the same claim, now waiting for review from this moment. Without
-/// `claim_person` the details of the person are passed over.
+/// is the same claim, now waiting for review from this moment. The details of the
+/// person count by [`takes_person`].
 pub async fn send_papers(
     db: &PgPool,
     store: &DocumentStore,
@@ -620,8 +620,9 @@ pub async fn send_papers(
     let kind = ClaimKind::parse(&kind).expect("stored kinds are valid");
     let (registered_name, trade_name) =
         check_names(&papers.registered_name, &papers.trade_name).map_err(SubmitError::Invalid)?;
+    let takes_person = takes_person(claim_person, person::is_kept(&mut *tx, claim_id).await?, &[]);
     let person = match kind {
-        ClaimKind::Personal if claim_person => {
+        ClaimKind::Personal if takes_person => {
             Some(papers.person.check().map_err(|_| SubmitError::Invalid(Notice::PersonMissing))?)
         }
         _ => None,

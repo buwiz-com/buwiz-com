@@ -725,10 +725,12 @@ async fn load_claim(cx: &Cx, reviewer: &Staff, claim_id: Uuid) -> Result<Option<
     let compare = comparison(&claim, kind, reading.as_ref(), person.as_ref());
     let claim_person = state(cx).config.claim_person;
     let offered_reasons = fix_reasons_for(&claim.kind, claim_person).collect();
-    // What a claim has or was asked for shows with the switch off too; only the check waits.
+    // What a claim has, was asked for or was checked for shows with the switch off too; only
+    // a new check waits.
+    let checks = claims::bir_checks(db, claim_id).await?;
     let shows_person = claims::takes_person(claim_person, person.is_some(), &claim.fix_reasons);
-    let bir_check = if claim.is_open() && shows_person {
-        Some(bir_check_view(&claim, kind, person.as_ref(), claims::bir_checks(db, claim_id).await?))
+    let bir_check = if claim.is_open() && (shows_person || !checks.is_empty()) {
+        Some(bir_check_view(&claim, kind, person.as_ref(), checks))
     } else {
         None
     };

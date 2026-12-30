@@ -1204,7 +1204,7 @@ pub mod claim_id {
                                 <input id="registered_name" type="text" name="registered_name" maxlength="200" value=(claim.registered_name.clone()) required=(true)>
                             </div>
                             if personal {
-                                if state(cx).config.claim_person {
+                                if claims::takes_person(state(cx).config.claim_person, person.is_some(), &[]) {
                                     person_boxes(person: person.clone(), required: true)
                                 }
                             } else {

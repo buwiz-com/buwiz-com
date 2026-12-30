@@ -451,6 +451,24 @@ async fn a_claim_asked_for_them_takes_them_with_the_switch_off(db: PgPool) {
     assert_eq!(location(&sent), "/tins?notice=claim_resent");
     assert_eq!(kept(&db).await, 1);
 
+    // A TIN saved with them while it was on takes them with its papers too.
+    let token = app_token(&db, owner).await;
+    let add = json!({"kind": "personal", "tin": "123456781", "registered_name": "SANTOS, ANA MARIE", "person": ana()});
+    let (_, answer) = api(&on, Method::POST, "/api/tax-profiles", &token, add).await;
+    let later: Uuid = answer["profile"]["id"].as_str().unwrap().parse().unwrap();
+    assert!(
+        text(off.get(&format!("/tins/claims/{later}/verify"), &cookie).await).await.contains("value=\"1990-01-15\"")
+    );
+    let papers = with(&PERSONAL[2..], person_but("last_name", Some("Santos-Cruz")));
+    let sent = off.upload_as_is(&format!("/tins/claims/{later}/papers"), &cookie, &papers).await;
+    assert_eq!(location(&sent), "/tins?notice=claim_submitted");
+    assert_eq!(person(&off, &token, later).await["last_name"], "Santos-Cruz");
+
+    // A check staff recorded stays on the page.
+    on.post(&format!("/staff/claims/{claim}/bir-check"), &staff, "result=differs&note=Other+name").await;
+    let page = text(off.get(&format!("/staff/claims/{claim}"), &staff).await).await;
+    assert!(page.contains("Does not match at the BIR"), "{page}");
+
     // Staff read them without a check to record, and the person can correct them.
     let page = text(off.get(&format!("/staff/claims/{claim}"), &staff).await).await;
     assert!(page.contains("Reyes") && !page.contains("/bir-check"));
@@ -458,7 +476,6 @@ async fn a_claim_asked_for_them_takes_them_with_the_switch_off(db: PgPool) {
     assert!(text(off.get(&fix, &cookie).await).await.contains("value=\"1990-01-15\""));
     let mut right = ana();
     right["birth_date"] = json!("1990-01-16");
-    let token = app_token(&db, owner).await;
     let send = format!("/api/tax-profiles/{claim}/send-for-review");
     assert_eq!(api(&off, Method::POST, &send, &token, json!({ "person": right })).await.0, 200);
     assert_eq!(person(&off, &token, claim).await["birth_date"], "1990-01-16");

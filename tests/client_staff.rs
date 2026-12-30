@@ -327,6 +327,7 @@ async fn an_admin_deletes_a_stopped_firms_account(db: PgPool) {
     sqlx::query("UPDATE accounts SET role = NULL WHERE id = $1").bind(firm.account).execute(&db).await.unwrap();
 
     assert_eq!(delete(own).await, "/staff/users?notice=account_deleted_staff");
+    assert_eq!(delete(own).await, "/staff/users?notice=account_missing");
     let left: i64 = sqlx::query_scalar(
         "SELECT (SELECT count(*) FROM accounts WHERE id = $1) + (SELECT count(*) FROM tin_claims WHERE account_id = $1)
               + (SELECT count(*) FROM managed_tins)",

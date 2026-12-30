@@ -2806,7 +2806,9 @@ async fn delete_stopped_firm(
     };
     let (db, store, config) = (&state.db, &state.documents, &state.config);
     let outcome = deletion::delete_stopped_firm(db, store, config, &staff, account_id, &form.email, &form.reason).await;
-    let back_to = if outcome.is_ok() { "/staff/users" } else { &back_to };
+    // An account that is gone, now or by an earlier try, has no page to go back to.
+    let gone = matches!(outcome, Ok(_) | Err(DecideError::Refused(Notice::AccountMissing)));
+    let back_to = if gone { "/staff/users" } else { &back_to };
     staff_outcome(back_to, outcome)
 }
 

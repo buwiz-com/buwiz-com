@@ -1971,9 +1971,9 @@ where `SHARING_FORMS` is on, and the owner is told of every change.
 
 ### Certificates of registration
 
-A row of the list has `"cor": true` where the server keeps them: a store of its
-own is set and `SHARING_FORMS` offers this section. Only on the owner's own
-active row; the papers are sealed, and go with the TIN.
+An owner's active row of the list has `"cor": true` where the server keeps them: a
+store of its own is set and `SHARING_FORMS` offers this section. No other row has
+any; the papers are sealed, and go with the TIN.
 
 - `GET /api/tax-profiles/{id}/cor`: `{"certificates":[{"id","added_at",
   "pages":[{"page","content_type","size"}]}],"years":[{"year","certificate"}]}`.
@@ -1982,7 +1982,7 @@ active row; the papers are sealed, and go with the TIN.
   id as `certificate`. `201`, or `200` for pages that are kept already, so a
   repeat is safe.
 - `PUT …/cor/years/{year}` `{"certificate": id}`: that year uses this one too;
-  `null`, none.
+  `null`, none; it is always named.
 - `DELETE …/cor/{certificate_id}`: `204`, or `409 cor_in_use` with `years` while a
   year uses it.
 - `GET …/cor/{certificate_id}/pages/{page}`: the paper.

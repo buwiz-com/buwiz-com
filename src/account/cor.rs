@@ -26,6 +26,7 @@ use crate::base::crypto;
 use crate::base::error::ApiError;
 use crate::base::state::AppState;
 use crate::base::storage::{DocumentStore, ObjectStore};
+use crate::uptime::keys::RateLimiter;
 
 const MAX_PAGES: usize = 10;
 const MAX_CERTIFICATES: i64 = 30;
@@ -86,11 +87,9 @@ async fn owned<'a>(
     state: &'a AppState,
     bearer: &Bearer,
     profile_id: Uuid,
-    writes: bool,
+    limit: &RateLimiter<Uuid>,
 ) -> Result<(&'a DocumentStore, OwnRow), ApiError> {
     bearer.require_app()?;
-    let limits = &state.profile_limits;
-    let limit = if writes { &limits.writes } else { &limits.reads };
     limit.check(bearer.grant_id, OffsetDateTime::now_utc()).map_err(ApiError::rate_limited)?;
     let store = state.cor.as_ref().ok_or_else(off)?;
     let row = own_row(&state.db, bearer.account.id, profile_id).await?;
@@ -160,7 +159,7 @@ pub async fn list(
     Path(profile_id): Path<Uuid>,
     bearer: Bearer,
 ) -> Result<Response, ApiError> {
-    let (_, row) = owned(&state, &bearer, profile_id, false).await?;
+    let (_, row) = owned(&state, &bearer, profile_id, &state.profile_limits.reads).await?;
     Ok(no_store(StatusCode::OK, listed(&state.db, row.id).await?))
 }
 
@@ -283,7 +282,7 @@ pub async fn add(
     bearer: Bearer,
     multipart: Multipart,
 ) -> Result<Response, ApiError> {
-    let (store, row) = owned(&state, &bearer, profile_id, true).await?;
+    let (store, row) = owned(&state, &bearer, profile_id, &state.profile_limits.writes).await?;
     check_offered(&state, bearer.account.id).await?;
     let (year, pages) = read_upload(multipart).await?;
     let digest: Vec<u8> = pages.iter().flat_map(|page| crypto::sha256(&page.bytes)).collect();
@@ -352,6 +351,8 @@ async fn insert(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct YearBody {
+    /// Named in every body: one left out is no wish for none.
+    #[serde(deserialize_with = "Option::deserialize")]
     certificate: Option<Uuid>,
 }
 
@@ -363,7 +364,7 @@ pub async fn put_year(
     bearer: Bearer,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    let (_, row) = owned(&state, &bearer, profile_id, true).await?;
+    let (_, row) = owned(&state, &bearer, profile_id, &state.profile_limits.writes).await?;
     check_year(year)?;
     let YearBody { certificate } = serde_json::from_slice(&body)
         .map_err(|_| ApiError::bad_request("bad_request", "Send certificate, the id of one, or null."))?;
@@ -398,7 +399,7 @@ pub async fn delete(
     Path((profile_id, certificate_id)): Path<(Uuid, Uuid)>,
     bearer: Bearer,
 ) -> Result<Response, ApiError> {
-    let (store, row) = owned(&state, &bearer, profile_id, true).await?;
+    let (store, row) = owned(&state, &bearer, profile_id, &state.profile_limits.writes).await?;
     let mut tx = state.db.begin().await?;
     if !hold(&mut tx, row.id).await? {
         return Err(ApiError::not_found());
@@ -426,10 +427,14 @@ pub async fn delete(
         return Err(ApiError::not_found());
     }
     tx.commit().await?;
-    if let DocumentStore::Objects(store) = store {
-        for key in keys.iter().flatten() {
-            delete_object(&state.db, store, key).await?;
-        }
+    // It is gone for the owner; the store may take its time.
+    if store.is_objects() {
+        let state = state.clone();
+        tokio::spawn(async move {
+            if let Err(error) = delete_objects(&state, keys).await {
+                tracing::warn!(error = ?error, "a certificate's pages are left to the upkeep");
+            }
+        });
     }
     Ok(StatusCode::NO_CONTENT.into_response())
 }
@@ -440,7 +445,7 @@ pub async fn page(
     Path((profile_id, certificate_id, page)): Path<(Uuid, Uuid, i32)>,
     bearer: Bearer,
 ) -> Result<Response, ApiError> {
-    let (store, row) = owned(&state, &bearer, profile_id, false).await?;
+    let (store, row) = owned(&state, &bearer, profile_id, &state.profile_limits.cor_pages).await?;
     let (content_type, bytes) =
         open(&state, store, row.id, certificate_id, page).await?.ok_or_else(ApiError::not_found)?;
     let headers = [
@@ -501,6 +506,17 @@ async fn delete_object(db: &PgPool, store: &ObjectStore, key: &str) -> sqlx::Res
     Ok(true)
 }
 
+/// The pages of a certificate just deleted, up to the first that is refused.
+async fn delete_objects(state: &AppState, keys: Vec<Option<String>>) -> sqlx::Result<()> {
+    let Some(DocumentStore::Objects(store)) = &state.cor else { return Ok(()) };
+    for key in keys.iter().flatten() {
+        if !delete_object(&state.db, store, key).await? {
+            break;
+        }
+    }
+    Ok(())
+}
+
 /// The hourly upkeep: certificates go once their TIN's row ended, and the
 /// objects that are left to delete.
 pub async fn upkeep(state: &AppState) -> sqlx::Result<()> {
@@ -511,7 +527,13 @@ pub async fn upkeep(state: &AppState) -> sqlx::Result<()> {
     )
     .execute(db)
     .await?;
-    let Some(DocumentStore::Objects(store)) = &state.cor else { return Ok(()) };
+    let Some(DocumentStore::Objects(store)) = &state.cor else {
+        let left: i64 = sqlx::query_scalar("SELECT count(*) FROM cor_object_deletes").fetch_one(db).await?;
+        if left > 0 {
+            tracing::error!(left, "files of certificates are left to delete, and their store is not set");
+        }
+        return Ok(());
+    };
     // A page that is kept is never deleted, whatever is written down.
     sqlx::query(
         "DELETE FROM cor_object_deletes d WHERE EXISTS (SELECT 1 FROM cor_pages p WHERE p.object_key = d.object_key)",

@@ -106,6 +106,7 @@ async fn an_owner_keeps_certificates_by_year(db: PgPool) {
     // The same as the year before.
     assert_eq!(ana.call(&site, "PUT", "cor/years/2027", json!({ "certificate": id })).await.0, 200);
     assert_eq!(ana.call(&site, "DELETE", &format!("cor/{other}"), Value::Null).await.0, 204);
+    assert_eq!(code(&ana.call(&site, "PUT", "cor/years/2027", json!({})).await), (400, "bad_request"));
     let used = ana.call(&site, "DELETE", &format!("cor/{id}"), Value::Null).await;
     assert_eq!((code(&used), &used.1["years"]), ((409, "cor_in_use"), &json!([2026, 2027])));
     for year in [2026, 2027] {
@@ -113,6 +114,7 @@ async fn an_owner_keeps_certificates_by_year(db: PgPool) {
     }
     assert_eq!(ana.call(&site, "DELETE", &format!("cor/{id}"), Value::Null).await.0, 204);
     assert_eq!(ana.call(&site, "GET", "cor", Value::Null).await.1, json!({ "certificates": [], "years": [] }));
+    cor::upkeep(&site.state).await.unwrap();
     assert!(objects.of_claim_all().is_empty() && left(&db).await == 0);
 }
 
@@ -130,15 +132,26 @@ async fn what_is_refused(db: PgPool) {
     let id = ana.add(&site, 2026, &[PDF]).await.1["certificate"].as_str().unwrap().to_owned();
 
     // Another account, also on its own row, sees and changes none of it.
-    let (ben, _) = site.person("ben@example.test").await;
-    let row = add_claim(&db, ben, "000555050", "approved").await;
-    let ben = Owner { token: app_token(&db, ben).await, row };
+    let (ben_id, _) = site.person("ben@example.test").await;
+    let row = add_claim(&db, ben_id, "000555050", "approved").await;
+    let ben = Owner { token: app_token(&db, ben_id).await, row };
     let stranger = Owner { token: ben.token.clone(), row: ana.row };
     assert_eq!(stranger.call(&site, "GET", "cor", Value::Null).await.0, 404);
     for (method, path) in [("GET", format!("cor/{id}/pages/1")), ("DELETE", format!("cor/{id}"))] {
         assert_eq!(ben.call(&site, method, &path, Value::Null).await.0, 404, "{method}");
     }
     assert_eq!(ben.call(&site, "PUT", "cor/years/2026", json!({ "certificate": id })).await.0, 404);
+
+    // The list says where they are kept: on an owner's active row.
+    add_claim(&db, ben_id, "000555051", "unverified").await;
+    let request = Request::builder()
+        .uri("/api/tax-profiles?include=all")
+        .header("authorization", format!("Bearer {}", ben.token))
+        .body(Body::empty())
+        .unwrap();
+    let list: Value = serde_json::from_str(&text(site.send(request).await).await).unwrap();
+    let kept: Vec<_> = list["profiles"].as_array().unwrap().iter().map(|row| (&row["status"], &row["cor"])).collect();
+    assert_eq!(kept, [(&json!("approved"), &json!(true)), (&json!("unverified"), &Value::Null)]);
 
     sqlx::query(
         "INSERT INTO cor_certificates (id, claim_id, digest)

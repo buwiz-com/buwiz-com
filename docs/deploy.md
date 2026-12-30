@@ -2436,7 +2436,9 @@ nothing changes. Its settings stand beside the others ([above](#secrets)):
 `COR_S3_ACCESS_KEY_ID` and `COR_S3_SECRET_ACCESS_KEY`, "Object Read & Write",
 limited to that bucket. The endpoint and region are those of `S3_*`. A paper's
 name there has the TIN in it: before the bucket is set, the privacy policy must
-name the certificates and that the store sees the TIN.
+name the certificates and that the store sees the TIN. Once it is set, leave it
+set until both counts below are 0: without it no file is deleted, and the log
+says how many are left.
 
 **Rolling back.** The down file refuses, changing nothing, while a certificate is
 kept or a file is left to delete. Read-only, the counts:

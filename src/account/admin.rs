@@ -88,7 +88,7 @@ pub struct Line<'a> {
     pub reason: Option<&'a str>,
 }
 
-pub(crate) async fn audit(tx: &mut Transaction<'_, Postgres>, actor: &Account, line: Line<'_>) -> sqlx::Result<()> {
+pub(crate) async fn audit(tx: &mut PgConnection, actor: &Account, line: Line<'_>) -> sqlx::Result<()> {
     sqlx::query(
         "INSERT INTO account_audit (account_id, action, old_value, new_value, actor_id, actor_email, source, reason)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
@@ -101,7 +101,7 @@ pub(crate) async fn audit(tx: &mut Transaction<'_, Postgres>, actor: &Account, l
     .bind(&actor.email)
     .bind(line.source.as_str())
     .bind(line.reason)
-    .execute(&mut **tx)
+    .execute(tx)
     .await?;
     Ok(())
 }

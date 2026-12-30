@@ -58,15 +58,16 @@ fn state_sql(switch: ManagedTins) -> String {
 }
 
 /// The active row `o` of the TIN of `c` on another account; there is one at most.
-const OWNER: &str = "o.tin_root = c.tin_root AND o.branch_code = c.branch_code AND o.status = 'approved'
+pub(super) const OWNER: &str = "o.tin_root = c.tin_root AND o.branch_code = c.branch_code AND o.status = 'approved'
                      AND o.account_id <> c.account_id";
 /// The firm's row `c` while a line speaks for it. Once the firm proved the TIN
 /// itself the row stands on its own, paused or not.
-const ROW: &str = "c.status IN ('unverified', 'pending', 'needs_fix')";
+pub(super) const ROW: &str = "c.status IN ('unverified', 'pending', 'needs_fix')";
 /// The client's paper is there: its certificate or, for a person, the TIN ID.
 pub(super) const PAPER: &str = "EXISTS (SELECT 1 FROM cor_certificates p WHERE p.claim_id = m.claim_id
                              AND (p.paper = 'cor' OR m.taxpayer = 'person'))";
-const ANSWER_DUE: &str = "coalesce(m.answer_due_at, o.decided_at + interval '30 days')";
+/// By when the owner answers.
+pub(super) const ANSWER_DUE: &str = "coalesce(m.answer_due_at, o.decided_at + interval '30 days')";
 
 /// The condition on a claim `c` of the account `a` that sends for a client.
 pub fn sendable_sql(switch: ManagedTins) -> String {
@@ -221,6 +222,7 @@ pub async fn end(db: impl PgExecutor<'_>, claim_id: Uuid, ended_as: Ended) -> sq
         Ended::Managed => "managed",
         Ended::Forms => "forms",
         Ended::Ended => "ended",
+        Ended::NotHired => "not_hired",
     };
     sqlx::query("UPDATE managed_tins SET ended_at = now(), ended_as = $2, email_nonce = NULL, email_ciphertext = NULL WHERE claim_id = $1 AND ended_at IS NULL")
         .bind(claim_id)
@@ -237,6 +239,8 @@ pub enum Ended {
     /// A share that is less than everything.
     Forms,
     Ended,
+    /// The firm is not theirs.
+    NotHired,
 }
 
 /// The live lines of these rows.

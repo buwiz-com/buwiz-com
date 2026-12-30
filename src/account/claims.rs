@@ -44,6 +44,7 @@ use uuid::Uuid;
 use crate::account::access::{self, Access};
 use crate::account::accounts::Account;
 use crate::account::clients;
+use crate::account::firm_questions;
 use crate::account::firms;
 use crate::account::managed;
 use crate::account::notice::Notice;
@@ -3002,6 +3003,8 @@ struct Sharing {
     cor: bool,
     /// The firm's client on the row.
     client: Option<clients::Line>,
+    /// On an owner's row: firms that ask whether they go on.
+    firm_questions: i64,
 }
 
 impl Sharing {
@@ -3031,6 +3034,9 @@ impl Sharing {
             if row.status == "unverified" || profile["can_send"] == true {
                 profile["status"] = json!("managed");
             }
+        }
+        if self.firm_questions > 0 {
+            profile["firm_questions"] = json!(self.firm_questions);
         }
         let tin = Tin::parse_any(&row.tin_root, &row.branch_code);
         if self.by_form && tin.is_ok_and(|tin| !tin.is_test()) {
@@ -3125,6 +3131,7 @@ async fn sharing_of(
         Default::default()
     };
     let frozen = !grants.is_empty() && firms::is_frozen(db, account_id).await?;
+    let questions = firm_questions::open_on(db, ids, state.config.managed_tins).await?;
     let mut lines = clients::live_of(db, ids, state.config.managed_tins).await?;
     let of =
         |counts: &[(Uuid, i64)], id: Uuid| counts.iter().find(|(row, _)| *row == id).map_or(0, |(_, count)| *count);
@@ -3138,6 +3145,7 @@ async fn sharing_of(
             waiting: (of(&open, *id), of(&unread, *id)),
             cor: state.cor.is_some(),
             client: None,
+            firm_questions: questions.get(id).copied().unwrap_or(0),
         };
         if let Some((_, state, asked_at, answered_at, asked, allowed)) =
             requests.iter().find(|request| request.0 == *id)

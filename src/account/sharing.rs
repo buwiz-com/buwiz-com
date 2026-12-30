@@ -1033,22 +1033,10 @@ async fn settle(tx: &mut sqlx::PgConnection, ask: &Asked, allowed: Option<&Acces
                 }
             }
         } else {
-            // Grants are capped at 20 live per owner row (D14). The row is
-            // locked first, so two answers at once cannot both pass the count.
-            sqlx::query("SELECT id FROM tin_claims WHERE id = $1 FOR UPDATE")
-                .bind(ask.owner_claim_id)
-                .fetch_one(&mut *tx)
-                .await?;
-            let live_grants: i64 = sqlx::query_scalar(
-                "SELECT count(*) FROM claim_grants WHERE owner_claim_id = $1 AND revoked_at IS NULL AND left_at IS NULL",
-            )
-            .bind(ask.owner_claim_id)
-            .fetch_one(&mut *tx)
-            .await?;
-            if live_grants >= MAX_LIVE_GRANTS_PER_ROW {
+            let Some(made) = share_new(tx, ask.owner_claim_id, ask.claim_id, allowed).await? else {
                 return Ok(Settled::TooMany);
-            }
-            grant_id = Some(make_grant(tx, ask.owner_claim_id, ask.claim_id, allowed).await?);
+            };
+            grant_id = Some(made);
         }
     }
     if allowed.is_none() {
@@ -1084,6 +1072,27 @@ async fn settle(tx: &mut sqlx::PgConnection, ask: &Asked, allowed: Option<&Acces
     )
     .await?;
     Ok(settled)
+}
+
+/// A new share, unless the owner row's 20 live ones (D14) are all taken. The row
+/// is locked first, so two answers at once cannot both pass the count.
+pub(super) async fn share_new(
+    tx: &mut sqlx::PgConnection,
+    owner_claim_id: Uuid,
+    grantee_claim_id: Uuid,
+    access: &Access,
+) -> sqlx::Result<Option<Uuid>> {
+    sqlx::query("SELECT id FROM tin_claims WHERE id = $1 FOR UPDATE").bind(owner_claim_id).fetch_one(&mut *tx).await?;
+    let live_grants: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM claim_grants WHERE owner_claim_id = $1 AND revoked_at IS NULL AND left_at IS NULL",
+    )
+    .bind(owner_claim_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if live_grants >= MAX_LIVE_GRANTS_PER_ROW {
+        return Ok(None);
+    }
+    make_grant(tx, owner_claim_id, grantee_claim_id, access).await.map(Some)
 }
 
 /// A new share of the owner's row with the other account's.
@@ -1164,6 +1173,12 @@ async fn grant_json(state: &AppState, owner: Uuid, grant_id: Uuid, mail_on: bool
         }
         json
     }))
+}
+
+/// The share as its owner's app reads it.
+pub(super) async fn grant_of(state: &AppState, owner: Uuid, grant_id: Uuid) -> sqlx::Result<Option<Value>> {
+    let mail_on = mail_box::is_on(&state.db, &state.config, owner).await?;
+    grant_json(state, owner, grant_id, mail_on).await
 }
 
 /// `GET /api/tax-profiles/{id}/grants`: the live grants of the owner's

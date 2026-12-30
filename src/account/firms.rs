@@ -3,10 +3,11 @@
 //! look opens it for more. A frozen firm sends for no other TIN than its own, be it
 //! a client's or one shared with it.
 
-use sqlx::{PgExecutor, PgPool};
+use sqlx::{PgConnection, PgExecutor, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
+use crate::account::accounts::Account;
 use crate::account::admin::{Line, Source, audit, lock_account, required_reason};
 use crate::account::app_sign_in::mail_staff;
 use crate::account::claims::DecideError;
@@ -199,4 +200,42 @@ pub async fn mail_look(state: &AppState, account_id: Uuid) {
         state.config.account_origin
     );
     mail_staff(state, "A firm waits for a look", &text).await;
+}
+
+/// Stops a firm whose client said that it is not theirs, until staff looked.
+/// False when it was stopped already.
+///
+/// The history's line is Buwiz's own and names the firm alone.
+pub(super) async fn freeze_reported(tx: &mut PgConnection, firm: Uuid) -> sqlx::Result<bool> {
+    let changed = sqlx::query(
+        "INSERT INTO managing_firms (account_id, frozen_at) VALUES ($1, now())
+         ON CONFLICT (account_id) DO UPDATE SET frozen_at = now() WHERE managing_firms.frozen_at IS NULL",
+    )
+    .bind(firm)
+    .execute(&mut *tx)
+    .await?;
+    if changed.rows_affected() == 0 {
+        return Ok(false);
+    }
+    let line = Line {
+        account_id: firm,
+        action: "firm_frozen",
+        old_value: None,
+        new_value: None,
+        source: Source::App,
+        reason: Some("The owner of a client's TIN said that this firm is not theirs."),
+    };
+    let email = sqlx::query_scalar("SELECT email FROM accounts WHERE id = $1").bind(firm).fetch_one(&mut *tx).await?;
+    audit(tx, &Account { id: firm, email }, line).await?;
+    Ok(true)
+}
+
+/// Mails staff that a firm was stopped. A failure is logged.
+pub async fn mail_frozen(state: &AppState, account_id: Uuid) {
+    let text = format!(
+        "The owner of a client's TIN said that this firm is not theirs. Nothing is sent for its clients until a \
+         person looked and lifted it. Its other clients wait too, so look soon.\n\n{}/staff/users/{account_id}?tab=tins",
+        state.config.account_origin
+    );
+    mail_staff(state, "A firm was stopped: an owner says it is not theirs", &text).await;
 }

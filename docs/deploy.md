@@ -2490,6 +2490,25 @@ stop the service, run the down file as for
 [migration 33](#migration-33-mail-boxes) (the version must then be 50) and
 put the previous binaries back.
 
+## Migration 52 (the clients of a firm)
+
+The release that lets a firm file for clients runs migration 52 when it starts:
+the tables `managed_tins` and `managing_firms`, both empty. Nothing is written to
+them and nothing is sent by them while `MANAGED_TINS` is off, its default. The
+release before keeps working beside it, and does not start again on a database
+at 52. Setting `MANAGED_TINS` back to `off` stops every send for a client at
+once and keeps the clients.
+
+**Rolling back.** The down file refuses, changing nothing, while a firm has or
+had a client. Read-only, the count:
+```sql
+SELECT (SELECT count(*) FROM managed_tins) + (SELECT count(*) FROM managing_firms);   -- 0
+```
+If it is not 0, keep this release and bring the fix in a new one. If it is 0,
+stop the service, run the down file as for
+[migration 33](#migration-33-mail-boxes) (the version must then be 51) and
+put the previous binaries back.
+
 ## Cloudflare rules for sign-in
 
 Set in the Cloudflare dashboard on the buwiz.com zone, not by this

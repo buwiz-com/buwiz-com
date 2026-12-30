@@ -104,7 +104,7 @@ async fn a_lab_deployment_still_takes_a_v1_send(db: PgPool) {
         .unwrap();
     assert!(xml_kept);
     assert!(matches!(
-        submissions::claim_for_relay(&site.db, ana, id, Deployment::Lab).await.unwrap(),
+        submissions::claim_for_relay(&site.db, ana, id, Deployment::Lab, Default::default()).await.unwrap(),
         RelayStart::Send(_)
     ));
 }
@@ -143,13 +143,13 @@ async fn the_relay_sends_v2_and_fails_a_leftover_v1_row_on_a_public_deployment(d
     // The v2 send still works: its row is locked for the send.
     let v2 = v2_row(db, ana, claim).await;
     assert!(matches!(
-        submissions::claim_for_relay(db, ana, v2, Deployment::Public).await.unwrap(),
+        submissions::claim_for_relay(db, ana, v2, Deployment::Public, Default::default()).await.unwrap(),
         RelayStart::Send(_)
     ));
 
     // The leftover v1 row is not locked; its relay fails it with the reason.
     let v1 = v1_leftover(db, ana, claim).await;
-    let start = submissions::claim_for_relay(db, ana, v1, Deployment::Public).await.unwrap();
+    let start = submissions::claim_for_relay(db, ana, v1, Deployment::Public, Default::default()).await.unwrap();
     let RelayStart::Answer(Control::Result { status, error, receipt: None }) = start else { panic!("not a refusal") };
     assert_eq!(status, "failed");
     assert!(error.unwrap().contains("(v1_retired)"));
@@ -173,7 +173,10 @@ async fn the_relay_sends_v2_and_fails_a_leftover_v1_row_on_a_public_deployment(d
 
     // On a lab deployment the same row would have been locked for a send.
     let lab = v1_leftover(db, ana, claim).await;
-    assert!(matches!(submissions::claim_for_relay(db, ana, lab, Deployment::Lab).await.unwrap(), RelayStart::Send(_)));
+    assert!(matches!(
+        submissions::claim_for_relay(db, ana, lab, Deployment::Lab, Default::default()).await.unwrap(),
+        RelayStart::Send(_)
+    ));
 }
 
 /// The upkeep-first ordering: the upkeep runs before the app ever opens the
@@ -202,7 +205,7 @@ async fn a_leftover_v1_row_is_failed_by_the_upkeep_and_the_relay_answers_the_rea
 
     // Opening the relay after the upkeep answers failed with the same
     // reason: the row can never be sent here.
-    let start = submissions::claim_for_relay(db, ana, v1, Deployment::Public).await.unwrap();
+    let start = submissions::claim_for_relay(db, ana, v1, Deployment::Public, Default::default()).await.unwrap();
     let RelayStart::Answer(Control::Result { status, error, receipt: None }) = start else { panic!("not a refusal") };
     assert_eq!(status, "failed");
     assert!(error.unwrap().contains("(v1_retired)"));

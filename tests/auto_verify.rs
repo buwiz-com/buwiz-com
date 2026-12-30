@@ -183,7 +183,7 @@ async fn a_clear_tin_id_activates_by_itself_and_waits_for_a_staff_check(db: PgPo
     );
     // It sends.
     let tin = Tin::parse("000123453", "").unwrap();
-    assert!(gate::own(&site.db, ana, &tin).await.unwrap().can_send());
+    assert!(gate::own(&site.db, ana, &tin, Default::default()).await.unwrap().can_send());
 
     // Staff see it in its tab, with its count, and the card to confirm it.
     let tab = auto_tab(&site, &support_cookie).await;
@@ -506,7 +506,7 @@ async fn an_activation_nobody_confirms_in_30_days_is_paused_with_its_papers(db: 
     );
     assert_eq!(papers(&site.db, claim).await, (2, 1));
     let tin = Tin::parse("000123501", "").unwrap();
-    assert_eq!(gate::own(&site.db, ana, &tin).await.unwrap(), gate::Standing::Paused);
+    assert_eq!(gate::own(&site.db, ana, &tin, Default::default()).await.unwrap(), gate::Standing::Paused);
     // Once.
     assert!(verify::upkeep(&site.db).await.unwrap().is_empty());
     let page = text(site.get(&format!("/staff/claims/{claim}"), &admin).await).await;
@@ -518,7 +518,7 @@ async fn an_activation_nobody_confirms_in_30_days_is_paused_with_its_papers(db: 
     assert_eq!(location(&response), format!("/staff/claims/{claim}?notice=reason_missing"));
     let response = site.post(&format!("/staff/claims/{claim}/confirm"), &admin, "reason=Papers+checked").await;
     assert_eq!(location(&response), format!("/staff/claims/{claim}?notice=auto_confirmed"));
-    assert!(gate::own(&site.db, ana, &tin).await.unwrap().can_send());
+    assert!(gate::own(&site.db, ana, &tin, Default::default()).await.unwrap().can_send());
     assert_eq!(papers(&site.db, claim).await, (0, 0));
     let mut actions: Vec<String> = claim_audit_lines(&site.db, ana).await.into_iter().map(|line| line.0).collect();
     // Confirming writes its two lines in one transaction, at one time.
@@ -532,7 +532,7 @@ async fn an_activation_nobody_confirms_in_30_days_is_paused_with_its_papers(db: 
     site.post(&format!("/staff/claims/{claim}/pause"), &admin, "reason=Complaint").await;
     site.post(&format!("/staff/claims/{claim}/confirm"), &admin, "").await;
     let tin = Tin::parse("000123502", "").unwrap();
-    assert_eq!(gate::own(&site.db, bob, &tin).await.unwrap(), gate::Standing::Paused);
+    assert_eq!(gate::own(&site.db, bob, &tin, Default::default()).await.unwrap(), gate::Standing::Paused);
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -781,7 +781,7 @@ async fn only_an_admin_confirms_a_paused_activation(db: PgPool) {
     assert!(shown.contains("an admin confirms it"), "{shown}");
     assert!(!row(&site.db, claim).await.4);
     let tin = Tin::parse("000123571", "").unwrap();
-    assert_eq!(gate::own(&site.db, ana, &tin).await.unwrap(), gate::Standing::Paused);
+    assert_eq!(gate::own(&site.db, ana, &tin, Default::default()).await.unwrap(), gate::Standing::Paused);
 
     // An Admin: the reason is asked for, and kept on the resume line.
     let shown = text(site.get(&page, &admin).await).await;
@@ -790,7 +790,7 @@ async fn only_an_admin_confirms_a_paused_activation(db: PgPool) {
     assert_eq!(location(&response), format!("{page}?notice=reason_missing"));
     let response = site.post(&confirm, &admin, "reason=Papers+checked").await;
     assert_eq!(location(&response), format!("{page}?notice=auto_confirmed"));
-    assert!(gate::own(&site.db, ana, &tin).await.unwrap().can_send());
+    assert!(gate::own(&site.db, ana, &tin, Default::default()).await.unwrap().can_send());
     let resumed = claim_audit_lines(&site.db, ana).await.into_iter().find(|line| line.0 == "resumed").unwrap();
     assert_eq!((resumed.2.as_str(), resumed.3.as_str()), ("boss@example.test", "web"));
     assert!(resumed.4.as_deref().unwrap().contains("Papers checked"), "{resumed:?}");
@@ -807,7 +807,7 @@ async fn only_an_admin_confirms_a_paused_activation(db: PgPool) {
     let response = site.post(&format!("{page}/confirm"), &admin, "").await;
     assert_eq!(location(&response), format!("{page}?notice=auto_confirmed"));
     let tin = Tin::parse("000123572", "").unwrap();
-    assert_eq!(gate::own(&site.db, bob, &tin).await.unwrap(), gate::Standing::Paused);
+    assert_eq!(gate::own(&site.db, bob, &tin, Default::default()).await.unwrap(), gate::Standing::Paused);
 }
 
 /// A test TIN's audit lines mask it as ***-***-000-…, as a real TIN ending

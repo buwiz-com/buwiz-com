@@ -322,7 +322,10 @@ async fn a_waiting_return_is_failed_when_its_tin_stops_being_active(db: PgPool) 
     let removed = claim(db, ana, "000333004", "approved").await;
 
     let v1 = submission(db, ana, active, "ready", false).await;
-    assert!(matches!(submissions::claim_for_relay(db, ana, v1, Deployment::Lab).await.unwrap(), RelayStart::Send(_)));
+    assert!(matches!(
+        submissions::claim_for_relay(db, ana, v1, Deployment::Lab, Default::default()).await.unwrap(),
+        RelayStart::Send(_)
+    ));
     assert_eq!(stored(db, v1).await.0, "sending");
 
     let v2 = submission(db, ana, paused, "ready", true).await;
@@ -342,14 +345,15 @@ async fn a_waiting_return_is_failed_when_its_tin_stops_being_active(db: PgPool) 
         (v2_revoked, &failed_not_active, false),
         (v1_removed, &failed_not_active, true),
     ] {
-        let start = submissions::claim_for_relay(db, ana, id, Deployment::Lab).await.unwrap();
+        let start = submissions::claim_for_relay(db, ana, id, Deployment::Lab, Default::default()).await.unwrap();
         assert_eq!(answered(start), ("failed".to_owned(), Some(error.clone())));
         // A v2 envelope goes with its ticket; a v1 return may be sent again
         // once the TIN is active.
         assert_eq!(stored(db, id).await, ("failed".to_owned(), Some(error.clone()), kept));
     }
 
-    let (status, error) = answered(submissions::claim_for_relay(db, ana, elsewhere, Deployment::Lab).await.unwrap());
+    let (status, error) =
+        answered(submissions::claim_for_relay(db, ana, elsewhere, Deployment::Lab, Default::default()).await.unwrap());
     assert_eq!(status, "sending");
     assert_eq!(error.as_deref(), Some("this submission cannot be sent now (status sending)"));
     assert_eq!(stored(db, elsewhere).await.0, "sending");
@@ -357,7 +361,7 @@ async fn a_waiting_return_is_failed_when_its_tin_stops_being_active(db: PgPool) 
     // Resumed, the v1 return that failed goes out.
     resume(db, paused).await;
     assert!(matches!(
-        submissions::claim_for_relay(db, ana, v1_retry, Deployment::Lab).await.unwrap(),
+        submissions::claim_for_relay(db, ana, v1_retry, Deployment::Lab, Default::default()).await.unwrap(),
         RelayStart::Send(_)
     ));
 }
@@ -476,7 +480,8 @@ async fn the_relay_checks_the_account_again_when_it_starts(db: PgPool) {
     // A return of ana's tied to bob's active TIN (nothing writes that; it
     // stands for any slip): never sent, and read as not active.
     let crossed = submission(db, ana, bobs, "ready", false).await;
-    let (status, error) = answered(submissions::claim_for_relay(db, ana, crossed, Deployment::Lab).await.unwrap());
+    let (status, error) =
+        answered(submissions::claim_for_relay(db, ana, crossed, Deployment::Lab, Default::default()).await.unwrap());
     let failed_not_active = format!("{NOT_ACTIVE} (tin_not_active)");
     assert_eq!((status.as_str(), error.as_deref()), ("failed", Some(failed_not_active.as_str())));
     assert_eq!(stored(db, crossed).await.0, "failed");
@@ -494,12 +499,14 @@ async fn the_relay_checks_the_account_again_when_it_starts(db: PgPool) {
         .unwrap();
     let failed_banned = format!("{BANNED} (account_banned)");
     for (id, kept) in [(v1, true), (v2, false)] {
-        let (status, error) = answered(submissions::claim_for_relay(db, ana, id, Deployment::Lab).await.unwrap());
+        let (status, error) =
+            answered(submissions::claim_for_relay(db, ana, id, Deployment::Lab, Default::default()).await.unwrap());
         assert_eq!((status.as_str(), error.as_deref()), ("failed", Some(failed_banned.as_str())));
         assert_eq!(stored(db, id).await, ("failed".to_owned(), Some(failed_banned.clone()), kept));
     }
     // A send already under way keeps its own outcome.
-    let (status, _) = answered(submissions::claim_for_relay(db, ana, busy, Deployment::Lab).await.unwrap());
+    let (status, _) =
+        answered(submissions::claim_for_relay(db, ana, busy, Deployment::Lab, Default::default()).await.unwrap());
     assert_eq!(status, "sending");
 
     // Ban lifted: the v1 return may go again.
@@ -508,7 +515,10 @@ async fn the_relay_checks_the_account_again_when_it_starts(db: PgPool) {
         .execute(db)
         .await
         .unwrap();
-    assert!(matches!(submissions::claim_for_relay(db, ana, v1, Deployment::Lab).await.unwrap(), RelayStart::Send(_)));
+    assert!(matches!(
+        submissions::claim_for_relay(db, ana, v1, Deployment::Lab, Default::default()).await.unwrap(),
+        RelayStart::Send(_)
+    ));
 }
 
 /// Makes `account` a practice account: the test label and a fixed code
@@ -582,7 +592,9 @@ async fn a_practice_account_never_sends(db: PgPool) {
     // envelope goes, nothing is handed to the Sender.
     let failed = format!("{PRACTICE} (account_practice)");
     for (id, kept) in [(v1, true), (v2, false)] {
-        let (status, error) = answered(submissions::claim_for_relay(db, reviewer, id, Deployment::Lab).await.unwrap());
+        let (status, error) = answered(
+            submissions::claim_for_relay(db, reviewer, id, Deployment::Lab, Default::default()).await.unwrap(),
+        );
         assert_eq!((status.as_str(), error.as_deref()), ("failed", Some(failed.as_str())));
         assert_eq!(stored(db, id).await, ("failed".to_owned(), Some(failed.clone()), kept));
     }
@@ -608,7 +620,7 @@ async fn a_practice_account_never_sends(db: PgPool) {
     assert_eq!(response.status(), StatusCode::CREATED);
     let v1 = submission(db, reviewer, active, "ready", false).await;
     assert!(matches!(
-        submissions::claim_for_relay(db, reviewer, v1, Deployment::Lab).await.unwrap(),
+        submissions::claim_for_relay(db, reviewer, v1, Deployment::Lab, Default::default()).await.unwrap(),
         RelayStart::Send(_)
     ));
 }
@@ -673,7 +685,7 @@ async fn an_active_test_tin_sends_after_the_account_checks(db: PgPool) {
         assert_eq!(view["status"], "ready", "{view}");
         let id: Uuid = view["id"].as_str().unwrap().parse().unwrap();
         assert!(matches!(
-            submissions::claim_for_relay(db, ana, id, Deployment::Lab).await.unwrap(),
+            submissions::claim_for_relay(db, ana, id, Deployment::Lab, Default::default()).await.unwrap(),
             RelayStart::Send(_)
         ));
     }
@@ -692,7 +704,8 @@ async fn an_active_test_tin_sends_after_the_account_checks(db: PgPool) {
     let sealed = json!({ "ticket": before["ticket"], "envelope": envelope });
     assert_eq!(refusal(device.post(&site, "/api/v2/submissions", &sealed).await).await, practice);
     let failed = format!("{PRACTICE} (account_practice)");
-    let (status, error) = answered(submissions::claim_for_relay(db, ana, v1, Deployment::Lab).await.unwrap());
+    let (status, error) =
+        answered(submissions::claim_for_relay(db, ana, v1, Deployment::Lab, Default::default()).await.unwrap());
     assert_eq!((status.as_str(), error.as_deref()), ("failed", Some(failed.as_str())));
 
     // Banned as well: the ban's answer comes first.
@@ -707,7 +720,8 @@ async fn an_active_test_tin_sends_after_the_account_checks(db: PgPool) {
     assert_eq!(refusal(post_v1(&site, &device.token, &test_v1_body(tin)).await).await, banned);
     assert_eq!(refusal(device.post(&site, "/api/v2/submissions", &sealed).await).await, banned);
     let failed = format!("{BANNED} (account_banned)");
-    let (status, error) = answered(submissions::claim_for_relay(db, ana, v2, Deployment::Lab).await.unwrap());
+    let (status, error) =
+        answered(submissions::claim_for_relay(db, ana, v2, Deployment::Lab, Default::default()).await.unwrap());
     assert_eq!((status.as_str(), error.as_deref()), ("failed", Some(failed.as_str())));
     assert_eq!(count(db, "SELECT count(*) FROM submissions WHERE status = 'sending'").await, 2);
 }
@@ -734,7 +748,8 @@ async fn a_paused_test_tin_is_refused_as_paused(db: PgPool) {
     let sealed = json!({ "ticket": before["ticket"], "envelope": { "kid": "k", "enc": "e", "ct": "c" } });
     assert_eq!(refusal(device.post(&site, "/api/v2/submissions", &sealed).await).await, paused);
     let failed = format!("{PAUSED} (tin_paused)");
-    let (status, error) = answered(submissions::claim_for_relay(db, ana, waiting, Deployment::Lab).await.unwrap());
+    let (status, error) =
+        answered(submissions::claim_for_relay(db, ana, waiting, Deployment::Lab, Default::default()).await.unwrap());
     assert_eq!((status.as_str(), error.as_deref()), ("failed", Some(failed.as_str())));
 }
 
@@ -783,7 +798,7 @@ async fn the_sql_and_the_rust_forms_of_the_gate_agree(db: PgPool) {
             assert_eq!(live, standing != gate::Standing::NotActive, "{status}");
             // The gate's own read agrees with both.
             let tin = buwiz_cloud::tin::Tin::parse(&format!("000{root}"), "").unwrap();
-            let own = gate::own(db, ana, &tin).await.unwrap();
+            let own = gate::own(db, ana, &tin, Default::default()).await.unwrap();
             assert_eq!(own, if live { standing.clone() } else { gate::Standing::NotActive }, "{status}");
         }
     }
@@ -817,7 +832,7 @@ async fn the_sql_and_the_rust_forms_of_the_gate_agree(db: PgPool) {
             let standing = gate::classify(id, status, paused, &[]);
             assert_eq!(sendable, standing.can_send(), "{status} paused={paused}");
             let tin = buwiz_cloud::tin::Tin::parse_any("000000000", &format!("{branch:05}")).unwrap();
-            let own = gate::own(db, ana, &tin).await.unwrap();
+            let own = gate::own(db, ana, &tin, Default::default()).await.unwrap();
             // A test TIN stands as any TIN: active and unpaused, it sends
             // (as a dry run, the Sender's doing); paused, it is paused.
             let expected = match (status, paused) {
@@ -826,7 +841,11 @@ async fn the_sql_and_the_rust_forms_of_the_gate_agree(db: PgPool) {
                 _ => gate::Standing::NotActive,
             };
             assert_eq!((&standing, &own), (&expected, &expected), "{status} paused={paused}");
-            assert_eq!(gate::of_claim(db, ana, id).await.unwrap(), expected, "{status} paused={paused}");
+            assert_eq!(
+                gate::of_claim(db, ana, id, Default::default()).await.unwrap(),
+                expected,
+                "{status} paused={paused}"
+            );
         }
     }
     let index: String =

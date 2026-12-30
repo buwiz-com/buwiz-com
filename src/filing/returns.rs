@@ -775,6 +775,7 @@ pub async fn save(
                     SELECT 1 FROM claim_grants g JOIN tin_claims oc ON oc.id = g.owner_claim_id
                     WHERE g.grantee_claim_id = c.id AND g.revoked_at IS NULL AND g.left_at IS NULL
                       AND oc.status = 'approved')
+                OR EXISTS (SELECT 1 FROM managed_tins m WHERE m.claim_id = c.id AND m.ended_at IS NULL)
          FROM tin_claims c WHERE c.id = $1 AND c.account_id = $2 AND c.{}",
         gate::LIVE_SQL
     ))

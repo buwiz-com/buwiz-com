@@ -1121,6 +1121,7 @@ Gatekeeper (`buwiz-cloud`):
 | `RETURNS_ONLINE_START` | `on`: an account keeps returns online until its person stops it. `off` (default): only once its person turned it on |
 | `COVERS_END` | `on`: an account whose cover ended keeps no new returns online ([section 5.6](#56-returns-kept-online)). `off` (default): no cover ends |
 | `SHARING_FORMS` | Who may ask, answer, invite and share form by form, and is told what a share allows ([section 10](#10-sharing-a-tin-ask-to-file-invites-and-grants)): `off` (default), `test` (accounts with the test label) or `on`; never a practice account. What a share allows holds in every setting. Another value stops the start |
+| `MANAGED_TINS` | Who may file for clients whose TIN no account has proven ([section 10](#clients-of-a-firm)): `off` (default), `test` (accounts with the test label) or `on`; never a practice account. Off also stops the sends for the clients there are. Another value stops the start |
 | `TIN_TEST_SENDER` | The one address whose mail to a test TIN is kept, as a test letter (design D53, [section 11.2](#112-the-answers)): one plain address, never one at `bir.gov.ph`; another value stops the start. Unset, a test TIN takes no mail. The mail server has the same value |
 
 Sender (`buwiz-sender`):
@@ -2086,6 +2087,49 @@ expired, an ask expired (the lazy 30-day one, or the row's own end), role
 changed, reading the mail turned on or off, grant revoked, left, ended,
 and each ticket or v1 return made under a grant (sender, owner, grant,
 both rows, ticket or return).
+
+### Clients of a firm
+
+A firm can file for a client whose TIN no account has proven, with its own
+row of that TIN. The row stays `unverified`; what lets it send is a line of
+its own (`managed_tins`), which counts as neither the client's claim nor a
+share. Where `MANAGED_TINS` offers it, the row sends every form while all of
+this holds, asked anew at the ticket, at the spend and at the relay:
+
+- the firm's own business TIN, the one the client stands on, is active and not
+  paused;
+- Buwiz has not paused sending for the firm's clients;
+- the client is open: the firm's first ones are at once, the rest after Buwiz
+  looked at the firm;
+- the client's certificate of registration is kept, or not due yet;
+- the TIN is active on no other account, or its owner still has time to answer
+  the firm: 30 days from the day the TIN became active.
+
+A share of the owner that lives comes first and is read as above. A row in
+review or sent back keeps its own refusal. Otherwise a client that does not
+send is refused with the codes every app knows and a top-level `reason`:
+
+| HTTP | `code` | `reason` |
+|---|---|---|
+| 403 | `tin_pending` | `waits_for_look` |
+| 403 | `tin_paused` | `firm_not_active`, `frozen`, `cor_late`, `tin_paused` (the owner's row is paused), `answer_late` or `off` |
+| 403 | `tin_share_ended` | none: the owner ended it, or said the firm is not theirs |
+
+The row in `include=all` has `managed`, only while the line lives and no share
+takes its place:
+
+```json
+"managed": { "since": 1790000000, "state": "ok", "taxpayer": "person",
+             "cor": "missing", "cor_due_at": 1791000000, "answer_due_at": null }
+```
+
+`state` is `ok`, `owner_asked` (it sends; the owner has until
+`answer_due_at`) or one of the reasons above. `taxpayer` is `person` or
+`company`; `cor` is `missing` or `kept`. `status`, `can_send` and `message` of
+the row agree with the gate. Such a row has no `confirmation_email`, and does
+not count towards the 20 TINs not verified. Its returns are kept online as
+those of an active TIN are, and the firm reads the filings it sent for it.
+A test TIN is never a client.
 
 ## 11. BIR confirmations from the mail server (S4)
 

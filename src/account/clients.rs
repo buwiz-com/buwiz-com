@@ -1,0 +1,210 @@
+//! The clients of a firm (docs/relay-protocol.md, section 10): a TIN that no
+//! account has proven, for which a firm files with its own row of it. The gate
+//! ([`crate::filing::gate`]) asks [`Line::standing`] beside the shares.
+//!
+//! A line sends while all of this holds, asked anew each time: the switch
+//! (`MANAGED_TINS`) is on for the account, the firm is not frozen, its own
+//! business TIN is active, the client is open, its certificate of registration is
+//! there or not due yet, and the TIN has no owner, or one that still has time
+//! to answer.
+
+use serde_json::{Value, json};
+use sqlx::PgExecutor;
+use time::OffsetDateTime;
+use uuid::Uuid;
+
+use crate::base::config::ManagedTins;
+use crate::filing::gate::{self, Standing};
+
+/// The condition on an account `a` that is offered clients. Never a practice
+/// account.
+fn offered_sql(switch: ManagedTins) -> &'static str {
+    match switch {
+        ManagedTins::Off => "false",
+        ManagedTins::Test => "(a.fixed_code_hash IS NULL AND a.test_account)",
+        ManagedTins::On => "(a.fixed_code_hash IS NULL)",
+    }
+}
+
+/// Where a live line `m` of the row `c` of the account `a` stands, by the name
+/// the apps read.
+fn state_sql(switch: ManagedTins) -> String {
+    format!(
+        "CASE
+            WHEN NOT {offered} THEN 'off'
+            WHEN EXISTS (SELECT 1 FROM managing_firms f WHERE f.account_id = c.account_id AND f.frozen_at IS NOT NULL)
+                THEN 'frozen'
+            WHEN NOT EXISTS (SELECT 1 FROM tin_claims fc WHERE fc.id = m.firm_claim_id AND fc.account_id = c.account_id
+                               AND fc.kind = 'business' AND fc.status = 'approved' AND fc.paused_at IS NULL)
+                THEN 'firm_not_active'
+            WHEN m.opened_at IS NULL THEN 'waits_for_look'
+            WHEN m.cor_due_at <= now() THEN 'cor_late'
+            ELSE coalesce((
+                SELECT CASE WHEN o.paused_at IS NOT NULL THEN 'tin_paused'
+                            WHEN {ANSWER_DUE} > now() THEN 'owner_asked'
+                            ELSE 'answer_late' END
+                FROM tin_claims o WHERE {OWNER}), 'ok')
+         END",
+        offered = offered_sql(switch)
+    )
+}
+
+/// The active row `o` of the TIN of `c` on another account; there is one at most.
+const OWNER: &str = "o.tin_root = c.tin_root AND o.branch_code = c.branch_code AND o.status = 'approved'
+                     AND o.account_id <> c.account_id";
+const ANSWER_DUE: &str = "coalesce(m.answer_due_at, o.decided_at + interval '30 days')";
+
+/// The condition on a claim `c` of the account `a` that sends for a client.
+pub fn sendable_sql(switch: ManagedTins) -> String {
+    format!(
+        "EXISTS (SELECT 1 FROM managed_tins m WHERE m.claim_id = c.id AND m.ended_at IS NULL AND c.{}
+                   AND {} IN ('ok', 'owner_asked'))",
+        gate::LIVE_SQL,
+        state_sql(switch)
+    )
+}
+
+/// Why nothing is sent for a client now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hold {
+    Off,
+    Frozen,
+    FirmNotActive,
+    WaitsForLook,
+    CorLate,
+    TinPaused,
+    AnswerLate,
+}
+
+impl Hold {
+    /// The reason as the apps read it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Frozen => "frozen",
+            Self::FirmNotActive => "firm_not_active",
+            Self::WaitsForLook => "waits_for_look",
+            Self::CorLate => "cor_late",
+            Self::TinPaused => "tin_paused",
+            Self::AnswerLate => "answer_late",
+        }
+    }
+
+    fn parse(name: &str) -> Option<Self> {
+        [
+            Self::Off,
+            Self::Frozen,
+            Self::FirmNotActive,
+            Self::WaitsForLook,
+            Self::CorLate,
+            Self::TinPaused,
+            Self::AnswerLate,
+        ]
+        .into_iter()
+        .find(|hold| hold.name() == name)
+    }
+
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::Off => "Filing for clients is not available now. Write to support@buwiz.com.",
+            Self::Frozen => "Sending for your clients is paused. Write to support@buwiz.com.",
+            Self::FirmNotActive => "Your own business TIN must be active to send for this client.",
+            Self::WaitsForLook => "Buwiz looks at your firm once before you can send for more clients. This one waits.",
+            Self::CorLate => "This client's certificate of registration is late. Add it to send again.",
+            Self::TinPaused => gate::PAUSED_MESSAGE,
+            Self::AnswerLate => "The owner of this TIN has not answered yet. You can send again once they allow it.",
+        }
+    }
+}
+
+/// The newest line of a row.
+#[derive(sqlx::FromRow)]
+pub struct Line {
+    pub claim_id: Uuid,
+    taxpayer: String,
+    started_at: OffsetDateTime,
+    cor_due_at: Option<OffsetDateTime>,
+    ended_as: Option<String>,
+    /// Set while the TIN has an owner.
+    answer_due_at: Option<OffsetDateTime>,
+    state: String,
+}
+
+impl Line {
+    /// Where the row stands through this line. None where it says nothing: a
+    /// line the firm or staff ended, or one a share took the place of.
+    pub fn standing(&self) -> Option<Standing> {
+        match (self.ended_as.as_deref(), self.state.as_str()) {
+            (Some("ended" | "not_hired"), _) => Some(Standing::ShareEnded),
+            (Some(_), _) => None,
+            (None, "ok" | "owner_asked") => Some(Standing::Sendable { claim_id: self.claim_id }),
+            // A state this does not know never sends.
+            (None, state) => Some(Standing::Held(Hold::parse(state).unwrap_or(Hold::Off))),
+        }
+    }
+
+    pub fn is_live(&self) -> bool {
+        self.ended_as.is_none()
+    }
+
+    /// `managed` of the firm's row in the list of TINs.
+    pub fn json(&self) -> Value {
+        json!({
+            "since": self.started_at.unix_timestamp(),
+            "state": self.state,
+            "taxpayer": self.taxpayer,
+            "cor": if self.cor_due_at.is_some() { "missing" } else { "kept" },
+            "cor_due_at": self.cor_due_at.map(OffsetDateTime::unix_timestamp),
+            "answer_due_at": self.answer_due_at.map(OffsetDateTime::unix_timestamp),
+        })
+    }
+}
+
+fn lines_sql(switch: ManagedTins) -> String {
+    format!(
+        "SELECT m.claim_id, m.taxpayer, m.started_at, m.cor_due_at, m.ended_as,
+                (SELECT {ANSWER_DUE} FROM tin_claims o WHERE {OWNER}) AS answer_due_at, {} AS state
+         FROM managed_tins m JOIN tin_claims c ON c.id = m.claim_id JOIN accounts a ON a.id = c.account_id
+         WHERE c.{}",
+        state_sql(switch),
+        gate::LIVE_SQL
+    )
+}
+
+/// The newest line of the live row `claim_id`.
+pub async fn of_claim(db: impl PgExecutor<'_>, claim_id: Uuid, switch: ManagedTins) -> sqlx::Result<Option<Line>> {
+    newest(db, claim_id, switch, "").await
+}
+
+/// [`of_claim`], held until the transaction ends: what ends the line or changes
+/// its dates waits for a send that was allowed by it.
+pub async fn of_claim_for_share(
+    db: impl PgExecutor<'_>,
+    claim_id: Uuid,
+    switch: ManagedTins,
+) -> sqlx::Result<Option<Line>> {
+    newest(db, claim_id, switch, "FOR SHARE OF m").await
+}
+
+async fn newest(
+    db: impl PgExecutor<'_>,
+    claim_id: Uuid,
+    switch: ManagedTins,
+    lock: &str,
+) -> sqlx::Result<Option<Line>> {
+    sqlx::query_as(&format!(
+        "{} AND m.claim_id = $1 ORDER BY m.ended_at IS NULL DESC, m.started_at DESC LIMIT 1 {lock}",
+        lines_sql(switch)
+    ))
+    .bind(claim_id)
+    .fetch_optional(db)
+    .await
+}
+
+/// The live lines of these rows.
+pub async fn live_of(db: impl PgExecutor<'_>, claims: &[Uuid], switch: ManagedTins) -> sqlx::Result<Vec<Line>> {
+    sqlx::query_as(&format!("{} AND m.claim_id = ANY($1) AND m.ended_at IS NULL", lines_sql(switch)))
+        .bind(claims)
+        .fetch_all(db)
+        .await
+}

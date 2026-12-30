@@ -7,7 +7,7 @@ mod common;
 
 use axum::body::Body;
 use axum::http::Request;
-use buwiz_cloud::base::config::{FilingRecord, ReturnsOnline, SharingForms};
+use buwiz_cloud::base::config::{FilingRecord, HandOver, ReturnsOnline, SharingForms};
 use buwiz_cloud::base::crypto;
 use buwiz_cloud::filing::firm_drafts;
 use serde_json::{Value, json};
@@ -24,6 +24,7 @@ fn site(db: &PgPool) -> Site {
         config.returns_online = ReturnsOnline::On;
         config.sharing_forms = SharingForms::On;
         config.filing_record = FilingRecord::Warn;
+        config.hand_over = HandOver::On;
     })
 }
 
@@ -347,6 +348,9 @@ async fn a_filed_return_takes_its_drafts_place(db: PgPool) {
     .fetch_one(&db)
     .await
     .unwrap();
+    let agreed = "UPDATE tin_claims SET gives_owner_to = (SELECT id FROM accounts WHERE email = 'ana@example.test')
+                  WHERE id = (SELECT grantee_claim_id FROM claim_grants WHERE id = $1)";
+    run(&db, agreed, people.grant).await;
     let whole =
         json!({ "content": { "record": {}, "filed": { "submitted_payload": SENT }, "form": { "tax_due": "7" } } });
     let path = format!("/api/filings/{filing}/return");

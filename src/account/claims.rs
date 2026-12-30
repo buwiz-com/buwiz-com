@@ -2649,8 +2649,8 @@ pub async fn tax_profiles(
         let profiles: Vec<Value> = entries.into_iter().map(|entry| entry.json).collect();
         let mut answer = json!({ "include": "all", "profiles": profiles });
         // Whether an app that adds or verifies a personal TIN asks for its person.
-        if full {
-            answer["takes_person"] = json!(state.config.claim_person);
+        if full && state.config.claim_person {
+            answer["takes_person"] = json!(true);
         }
         return Ok(Json(answer));
     }

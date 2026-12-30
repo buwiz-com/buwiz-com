@@ -378,7 +378,7 @@ async fn off_no_detail_is_asked_or_kept(db: PgPool) {
 
     // The app reads whether to ask.
     let list = "/api/tax-profiles?include=all";
-    assert_eq!(api(&site, Method::GET, list, &token, json!({})).await.1["takes_person"], false);
+    assert_eq!(api(&site, Method::GET, list, &token, json!({})).await.1.get("takes_person"), None);
     let on = Site::new(db.clone());
     assert_eq!(api(&on, Method::GET, list, &token, json!({})).await.1["takes_person"], true);
 

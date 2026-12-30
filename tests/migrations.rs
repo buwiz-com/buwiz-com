@@ -4484,3 +4484,30 @@ async fn migration_59_up_and_down(db: PgPool) {
     MIGRATOR.run(&db).await.unwrap();
     assert_eq!(versions(&db).await, embedded());
 }
+
+/// Migration 60 (stopped firms whose account was deleted): the down file restores the
+/// schema exactly, and refuses while one is remembered.
+#[sqlx::test(migrations = false)]
+async fn migration_60_up_and_down(db: PgPool) {
+    let release_before = || Migrator {
+        migrations: Cow::Owned(MIGRATOR.iter().filter(|migration| migration.version <= 59).cloned().collect()),
+        ..Migrator::DEFAULT
+    };
+    release_before().run(&db).await.unwrap();
+    let schema_before = schema(&db).await;
+    MIGRATOR.run(&db).await.unwrap();
+    let down = include_str!("../migrations/0060_stopped_firms.down.sql");
+    exec(&db, "INSERT INTO stopped_firms (address_hash) VALUES ('x')").await;
+    let mut tx = db.begin().await.unwrap();
+    let refused = sqlx::raw_sql(down).execute(&mut *tx).await.unwrap_err();
+    assert!(refused.to_string().contains("a stopped firm is remembered"), "{refused}");
+    tx.rollback().await.unwrap();
+    exec(&db, "DELETE FROM stopped_firms").await;
+    let mut tx = db.begin().await.unwrap();
+    sqlx::raw_sql(down).execute(&mut *tx).await.unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(versions(&db).await, embedded_through(59));
+    assert_eq!(schema(&db).await, schema_before, "the schema before 60 is restored exactly");
+    MIGRATOR.run(&db).await.unwrap();
+    assert_eq!(versions(&db).await, embedded());
+}

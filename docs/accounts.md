@@ -440,8 +440,11 @@ and when it is typed:
   account: "Delete the account" beside the stop on its TINs tab, with its address typed
   and a reason. It is for a request that came from the account's address. The same goes
   and stays as above, the `deleted` line names the Admin and the reason, and the other
-  refusals of this list hold. The stop goes with the account: only the history, by the
-  account's id, says that there was one.
+  refusals of this list hold. For 12
+  months `stopped_firms` keeps a keyed hash of the address and the day, nothing else of
+  the account. When a new account of that address first looks up or adds clients, its firm
+  is stopped (nothing is added), its history says why and staff get a mail. Lifting that
+  stop ends the memory too.
 
 **Sign-in records** are deleted by the hourly upkeep
 (`accounts::upkeep`): codes 30 days after they were made, and device and

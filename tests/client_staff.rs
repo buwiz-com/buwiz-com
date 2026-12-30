@@ -352,3 +352,66 @@ async fn an_admin_deletes_a_stopped_firms_account(db: PgPool) {
     let overview = text(firm.site.get("/staff", &admin).await).await;
     assert!(overview.contains("deleted the account of a stopped firm:"), "{overview}");
 }
+
+/// A stopped firm does not start afresh from its address once its account is deleted.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_deleted_firm_comes_back_stopped(db: PgPool) {
+    let mut firm = Firm::new(&db).await;
+    firm.add(0..1).await;
+    let (_, admin) = firm.site.staff_with_role("boss@example.test", "admin").await;
+    let delete = async |firm: &Firm| {
+        firm.decide("freeze").await;
+        let path = format!("/staff/users/{}/firm/delete", firm.account);
+        firm.site.post(&path, &admin, "email=ben%40example.test&reason=Asked").await;
+    };
+    let again = async |firm: &mut Firm| {
+        let (account, _) = firm.site.person("ben@example.test").await;
+        add_claim(&db, account, FIRM_ROOT, "approved").await;
+        firm.token = app_token(&db, account).await;
+        firm.account = account;
+    };
+    let kept =
+        async || -> i64 { sqlx::query_scalar("SELECT count(*) FROM stopped_firms").fetch_one(&db).await.unwrap() };
+    let ask = async |firm: &Firm| {
+        let request = Request::builder()
+            .method("POST")
+            .uri("/api/clients/check")
+            .header(header::AUTHORIZATION, format!("Bearer {}", firm.token))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(json!({ "rows": [{ "ref": "a", "tin": "000445900", "branch": "00000" }] }).to_string()))
+            .unwrap();
+        let response = firm.site.send(request).await;
+        let status = response.status().as_u16();
+        let body: Value = serde_json::from_str(&text(response).await).unwrap();
+        (status, body["error"]["code"].clone())
+    };
+    delete(&firm).await;
+    assert_eq!(kept().await, 1);
+    again(&mut firm).await;
+    let (status, code) = ask(&firm).await;
+    assert_eq!(code, "firm_frozen", "{status}");
+    assert_eq!(ask(&firm).await.1, "firm_frozen");
+    assert!(firm.page().await.contains("Sending stopped"));
+    let why: Vec<Option<String>> =
+        sqlx::query_scalar("SELECT reason FROM account_audit WHERE account_id = $1 AND action = 'firm_frozen'")
+            .bind(firm.account)
+            .fetch_all(&db)
+            .await
+            .unwrap();
+    assert_eq!(
+        why,
+        [Some("The account that this address had before was deleted while its firm was stopped.".to_owned())]
+    );
+
+    // Staff lift it: it goes on, and nothing is remembered.
+    firm.decide("lift").await;
+    assert_eq!((ask(&firm).await.0, kept().await), (200, 0));
+
+    // It is forgotten after 12 months, by the read and by the upkeep.
+    delete(&firm).await;
+    sqlx::query("UPDATE stopped_firms SET deleted_at = now() - interval '12 months 1 day'").execute(&db).await.unwrap();
+    again(&mut firm).await;
+    assert_eq!((ask(&firm).await.0, kept().await), (200, 1));
+    buwiz_cloud::account::firms::upkeep(&db).await.unwrap();
+    assert_eq!(kept().await, 0);
+}

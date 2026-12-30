@@ -184,9 +184,9 @@ async fn the_first_twenty_are_open_and_a_day_has_its_limit(db: PgPool) {
     assert_eq!((added[19], added[20]), ("added", "waits"));
     assert_eq!(count(&db, "SELECT count(*) FROM managed_tins WHERE opened_at IS NULL").await, 1);
 
-    let rest = Some(json!({ "rows": rows(21, 200) }));
+    let rest = Some(json!({ "rows": rows(21, 40) }));
     assert_eq!(call(&site, &token, "POST", "/api/clients/check", rest).await.0, 200);
-    let one_more = Some(json!({ "rows": rows(200, 201) }));
+    let one_more = Some(json!({ "rows": rows(40, 41) }));
     let over = call(&site, &token, "POST", "/api/clients/check", one_more).await;
     assert_eq!(code(&over), (429, "rate_limited"));
     // A TIN looked at before is no new one.
@@ -231,17 +231,26 @@ async fn a_firm_stops_working_for_a_client(db: PgPool) {
     assert_eq!(count(&db, sealed).await, 0);
 }
 
-/// 200 rows, each as long as it may be, fit in one call.
+/// 200 rows, each as long as it may be, fit in one call of a firm that staff
+/// opened; the day's limit refuses them to any other, and adds nothing.
 #[sqlx::test(migrations = "./migrations")]
 async fn a_full_list_fits(db: PgPool) {
     let site = site(&db);
-    let (_, token) = firm(&site).await;
-    let rows = (0..200)
+    let (ben, token) = firm(&site).await;
+    let rows: Vec<Value> = (0..200)
         .map(|n| {
             json!({ "ref": format!("{n:064}"), "tin": format!("000446{n:03}"), "branch": "00000", "name": "ñ".repeat(100),
                     "taxpayer": "company", "email": format!("{}@example.test", "a".repeat(240)) })
         })
         .collect();
+    let added = call(&site, &token, "POST", "/api/clients", list(rows.clone())).await;
+    assert_eq!(code(&added), (429, "rate_limited"));
+    assert_eq!(count(&db, "SELECT count(*) FROM managed_tins").await, 0);
+    sqlx::query("INSERT INTO managing_firms (account_id, opened_at) VALUES ($1, now())")
+        .bind(ben)
+        .execute(&db)
+        .await
+        .unwrap();
     let added = call(&site, &token, "POST", "/api/clients", list(rows)).await;
     assert_eq!(states(&added).len(), 200);
     assert_eq!(count(&db, "SELECT count(*) FROM managed_tins").await, 200);

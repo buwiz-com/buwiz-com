@@ -929,6 +929,15 @@ async fn my_tins_deletes_what_is_kept(db: PgPool) {
     let (_, other) = site.person("ben@example.test").await;
     assert_eq!(location(&site.post("/returns/delete", &other, "").await), "/tins?notice=returns_deleted");
     assert!(page().await.contains("Returns on your account"));
+    // While another change of the account holds its turn, the page says so.
+    let mut other = db.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 37))")
+        .bind(ana.to_string())
+        .execute(&mut *other)
+        .await
+        .unwrap();
+    assert_eq!(location(&site.post("/returns/delete", &cookie, "").await), "/tins?notice=returns_busy");
+    other.rollback().await.unwrap();
     assert_eq!(location(&site.post("/returns/delete", &cookie, "").await), "/tins?notice=returns_deleted");
     assert!(!page().await.contains("Returns on your account"));
     let (_, list) = call(&site, &token, "GET", "/api/returns", None).await;

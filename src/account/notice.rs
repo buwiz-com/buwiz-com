@@ -133,6 +133,7 @@ notices! {
     BanAdmin = "ban_admin" => error "Change this person's role first; an admin can't be banned.",
     TestMarked = "test_marked" => info "Marked as a test account.",
     ReturnsDeleted = "returns_deleted" => info "Deleted. No returns are kept on your account now.",
+    ReturnsBusy = "returns_busy" => error "Nothing was deleted: your account is saving returns now. Try again in a minute.",
     ShareAnswered = "share_answered" => info "Answer saved.",
     ShareRevoked = "share_revoked" => info "Access revoked. That account can no longer use this TIN.",
     ShareRoleChanged = "share_role_changed" => info "Access changed.",

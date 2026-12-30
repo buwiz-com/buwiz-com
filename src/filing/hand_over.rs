@@ -175,6 +175,7 @@ pub async fn give(
     // Whose turn to wait for; all of it is read again once it came.
     let owner = filed(&state.db, filer, id).await?.owner;
     let mut tx = returns::turn(&state.db, owner).await?;
+    firm_drafts::hold_accounts(&mut tx, owner, filer).await?;
     let filed = filed(&mut *tx, filer, id).await?;
     let done = json!({ "handed_over": true });
     if filed.marked {
@@ -201,7 +202,7 @@ pub async fn give(
     let tin = (filed.tin_root.as_str(), filed.branch_code.as_str());
     // One answer whatever the reason: how full the owner is stays the owner's.
     // Room is for the largest return, whatever this one's size, as in [`list`].
-    if !returns::kept_for(&state, owner).await?
+    if !returns::kept(&mut *tx, &state.config, owner).await?
         || !returns::turned_on(&mut *tx, &state.config, owner).await?
         || returns::full(&mut *tx, owner, tin, id, returns::MAX_BYTES).await?.is_some()
     {
@@ -223,7 +224,7 @@ pub async fn give(
         handed_over: true,
     };
     returns::write(&mut *tx, &state.config, &new).await?;
-    firm_drafts::filed(&mut tx, owner, filer, tin, (&filed.form_family, &filed.period_key)).await?;
+    firm_drafts::filed(&mut tx, owner, filer, tin, (&filed.form_family, period)).await?;
     mark(&mut tx, id).await?;
     let line = Audit {
         owner_account_id: Some(owner),

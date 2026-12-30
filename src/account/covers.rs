@@ -24,6 +24,9 @@ pub fn covered_sql(config: &Config, account: &str) -> String {
 }
 
 pub async fn covered(db: impl PgExecutor<'_>, config: &Config, account_id: Uuid) -> sqlx::Result<bool> {
+    if !config.covers_end {
+        return Ok(true);
+    }
     sqlx::query_scalar(&format!("SELECT {}", covered_sql(config, "$1::uuid"))).bind(account_id).fetch_one(db).await
 }
 

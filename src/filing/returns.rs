@@ -20,7 +20,7 @@ use axum::response::Response;
 use http::StatusCode;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
-use sqlx::PgPool;
+use sqlx::{PgExecutor, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
@@ -140,16 +140,21 @@ pub(super) fn body_of(body: Result<Bytes, BytesRejection>) -> Result<Bytes, ApiE
 /// Whether returns are kept online for the account: `RETURNS_ONLINE` and,
 /// where that is on, its cover.
 pub async fn kept_for(state: &AppState, account_id: Uuid) -> sqlx::Result<bool> {
-    match state.config.returns_online {
+    kept(&state.db, &state.config, account_id).await
+}
+
+/// [`kept_for`] for who holds a connection already.
+pub(super) async fn kept(db: impl PgExecutor<'_>, config: &Config, account_id: Uuid) -> sqlx::Result<bool> {
+    match config.returns_online {
         ReturnsOnline::Off => Ok(false),
         ReturnsOnline::Test => {
             // Not a practice account, whose code store reviewers use.
             sqlx::query_scalar("SELECT test_account AND fixed_code_hash IS NULL FROM accounts WHERE id = $1")
                 .bind(account_id)
-                .fetch_one(&state.db)
+                .fetch_one(db)
                 .await
         }
-        ReturnsOnline::On => covers::covered(&state.db, &state.config, account_id).await,
+        ReturnsOnline::On => covers::covered(db, config, account_id).await,
     }
 }
 
@@ -870,7 +875,7 @@ pub async fn save(
 
 #[derive(Deserialize)]
 pub struct Read {
-    version: i32,
+    pub(super) version: i32,
 }
 
 /// `DELETE /api/returns/{id}?version=`: drops the content at once and leaves

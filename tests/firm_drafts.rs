@@ -97,6 +97,11 @@ impl People {
         self.firm(site, "PUT", id, Some(body)).await
     }
 
+    async fn take_back(&self, site: &Site, id: Uuid, version: i32) -> (u16, Value) {
+        let path = format!("/api/tax-profiles/{}/owner-drafts/{id}?version={version}", self.ben_row);
+        call(site, &self.ben_token, "DELETE", &path, None).await
+    }
+
     /// The owner's list of them.
     async fn listed(&self, site: &Site) -> Value {
         let (status, page) = call(site, &self.ana_token, "GET", "/api/returns/from-firms", None).await;
@@ -185,8 +190,12 @@ async fn an_older_version_is_refused_with_the_newer_one(db: PgPool) {
     assert_eq!(people.save(&site, id, &a_draft(1, "1701Qv2018")).await.1["draft"]["version"], 2);
     run(&db, "UPDATE grant_forms SET level = 'prepare' WHERE grant_id = $1", people.grant).await;
     assert_eq!(code(&people.save(&site, id, &a_draft(2, "2550Qv2024")).await), (409, "another_return"));
-    // Taken back, and kept again on the version of its mark.
-    assert_eq!(people.firm(&site, "DELETE", id, None).await.1["draft"]["version"], 3);
+    // Taken back at the version that is there, and kept again on its mark's.
+    let refused = people.take_back(&site, id, 1).await;
+    assert_eq!((code(&refused), &refused.1["current"]["version"]), ((409, "version_conflict"), &json!(2)));
+    for version in [2, 2] {
+        assert_eq!(people.take_back(&site, id, version).await.1["draft"]["version"], 3);
+    }
     assert_eq!(people.listed(&site).await["returns"][0]["deleted"], true);
     assert_eq!(people.firm(&site, "GET", id, None).await.1["draft"]["deleted"], true);
     assert_eq!(people.save(&site, id, &a_draft(3, "1701Qv2018")).await.1["draft"]["version"], 4);
@@ -232,7 +241,7 @@ async fn a_draft_stays_with_the_owner_when_the_share_ends(db: PgPool) {
     // To view alone: the firm reads it no more, and the owner is told.
     run(&db, "UPDATE grant_forms SET level = 'view' WHERE grant_id = $1", people.grant).await;
     assert_eq!(people.firm(&site, "GET", id, None).await.0, 404);
-    assert_eq!(people.firm(&site, "DELETE", id, None).await.0, 404);
+    assert_eq!(people.take_back(&site, id, 1).await.0, 404);
     let page = call(&site, &people.ana_token, "GET", &next, None).await.1;
     assert_eq!((&page["returns"][0]["ended"], &page["returns"][0]["by"]["grant_id"]), (&json!(true), &Value::Null));
 
@@ -264,15 +273,27 @@ async fn the_owner_takes_none_for_one_reason_as_for_the_other(db: PgPool) {
     run(
         &db,
         "INSERT INTO firm_drafts (account_id, id, firm_id, tin_root, branch_code, form_type, period, form_family,
-             period_key, version, size_bytes, nonce, ciphertext)
-         SELECT account_id, gen_random_uuid(), firm_id, tin_root, branch_code, form_type, period, form_family, period_key,
-                1, 1, nonce, ciphertext FROM firm_drafts, generate_series(1, 499) WHERE id = $1",
+             version, size_bytes, nonce, ciphertext)
+         SELECT account_id, gen_random_uuid(), firm_id, tin_root, branch_code, form_type, period, form_family, 1, 1, nonce, ciphertext FROM firm_drafts, generate_series(1, 499) WHERE id = $1",
         id,
     )
     .await;
     let full = people.save(&site, Uuid::new_v4(), &a_draft(0, "1701Qv2018")).await;
     assert_eq!((&full, takes().await), (&off, json!(false)));
     assert_eq!(people.save(&site, id, &a_draft(1, "1701Qv2018")).await.0, 200, "one that is there takes no new place");
+    // Near the end of the room for all of them, a small one can still change.
+    run(&db, "DELETE FROM firm_drafts WHERE id <> $1", id).await;
+    run(
+        &db,
+        "INSERT INTO firm_drafts (account_id, id, firm_id, tin_root, branch_code, form_type, period, form_family,
+             version, size_bytes, nonce, ciphertext)
+         SELECT account_id, gen_random_uuid(), firm_id, tin_root, branch_code, form_type, period, form_family, 1,
+                64 * 1024 * 1024 - 4096, nonce, ciphertext FROM firm_drafts WHERE id = $1",
+        id,
+    )
+    .await;
+    assert_eq!(people.save(&site, Uuid::new_v4(), &a_draft(0, "1701Qv2018")).await, off);
+    assert_eq!(people.save(&site, id, &a_draft(2, "1701Qv2018")).await.0, 200);
     // The owner's own room is not theirs to fill.
     let own = json!({ "tax_profile_id": people.ana_claim, "form": "1701Qv2018", "period": "2026Q1", "state": "draft",
         "version": 0, "content": a_draft(0, "")["content"] });
@@ -284,11 +305,13 @@ async fn the_owner_takes_none_for_one_reason_as_for_the_other(db: PgPool) {
 async fn a_filed_return_takes_its_drafts_place(db: PgPool) {
     let site = site(&db);
     let people = people(&site).await;
-    let (filed, other) = (Uuid::new_v4(), Uuid::new_v4());
+    let (filed, other, amended) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
     assert_eq!(people.save(&site, filed, &a_draft(0, "1701Qv2018")).await.0, 200);
     let mut next = a_draft(0, "1701Qv2018");
     next["period"] = json!("2026Q2");
     assert_eq!(people.save(&site, other, &next).await.0, 200);
+    next["period"] = json!("2026Q1V1");
+    assert_eq!(people.save(&site, amended, &next).await.0, 200);
     run(&db, "UPDATE claim_grants SET role = 'file' WHERE id = $1", people.grant).await;
     run(&db, "UPDATE grant_forms SET level = 'file' WHERE grant_id = $1 AND form_family = '1701Q'", people.grant).await;
     let submission: Uuid = sqlx::query_scalar(
@@ -320,7 +343,8 @@ async fn a_filed_return_takes_its_drafts_place(db: PgPool) {
     let page = people.listed(&site).await;
     let of =
         |id: Uuid| page["returns"].as_array().unwrap().iter().find(|draft| draft["id"] == json!(id)).unwrap().clone();
-    assert_eq!((&of(filed)["deleted"], &of(other)["deleted"]), (&json!(true), &json!(false)), "{page}");
+    let gone = [filed, other, amended].map(|id| of(id)["deleted"] == true);
+    assert_eq!(gone, [true, false, false], "{page}");
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -341,6 +365,21 @@ async fn the_upkeep_drops_marks_and_the_drafts_of_a_tin_that_left(db: PgPool) {
     let id = Uuid::new_v4();
     assert_eq!(people.save(&site, id, &a_draft(0, "1701Qv2018")).await.0, 200);
     let left = async || -> i64 { sqlx::query_scalar("SELECT count(*) FROM firm_drafts").fetch_one(&db).await.unwrap() };
+    // The mark of one the owner deleted lasts as long as the share.
+    let path = format!("/api/returns/from-firms/{id}");
+    assert_eq!(call(&site, &people.ana_token, "DELETE", &path, None).await.0, 200);
+    let taken = Uuid::new_v4();
+    assert_eq!(people.save(&site, taken, &a_draft(0, "1701Qv2018")).await.0, 200);
+    assert_eq!(people.take_back(&site, taken, 1).await.0, 200);
+    run(&db, "UPDATE firm_drafts SET removed_at = now() - interval '91 days' WHERE account_id = $1", people.ana).await;
+    firm_drafts::upkeep(&db).await.unwrap();
+    assert_eq!(left().await, 1);
+    assert_eq!(code(&people.save(&site, id, &a_draft(0, "1701Qv2018")).await), (410, "owner_removed"));
+    run(&db, "UPDATE claim_grants SET revoked_at = now() WHERE id = $1", people.grant).await;
+    firm_drafts::upkeep(&db).await.unwrap();
+    assert_eq!(left().await, 0);
+    run(&db, "UPDATE claim_grants SET revoked_at = NULL WHERE id = $1", people.grant).await;
+    assert_eq!(people.save(&site, id, &a_draft(0, "1701Qv2018")).await.0, 200);
     run(&db, "UPDATE tin_claims SET status = 'withdrawn', decided_at = now() WHERE id = $1", people.ana_claim).await;
     firm_drafts::upkeep(&db).await.unwrap();
     assert_eq!(left().await, 1);

@@ -115,7 +115,7 @@ pub async fn tins_page(cx: &Cx) -> Result<impl View> {
                 if returns_kept > 0 {
                     <section class="devices" aria-labelledby="returns-h">
                         <h2 id="returns-h">"Returns on your account"</h2>
-                        <p class="page-lead">(format!("{returns_kept} kept, with the drafts that others prepared for you. They stay until you delete them. Open them in the Buwiz app."))</p>
+                        <p class="page-lead">(format!("{returns_kept} kept, with the drafts that others prepared for you. They stay until you delete them; open them in the Buwiz app. Those of a TIN that is no longer on your account can't be opened, and are deleted 30 days after it left."))</p>
                         confirm_form(
                             label: "Delete them",
                             action: "/returns/delete".to_owned(),

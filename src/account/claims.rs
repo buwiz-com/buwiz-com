@@ -57,6 +57,7 @@ use crate::base::state::AppState;
 use crate::base::storage::DocumentStore;
 use crate::filing::firm_drafts;
 use crate::filing::gate;
+use crate::filing::returns;
 use crate::uptime::keys::RateLimiter;
 
 // The limits are macros too, so the notices that name them (notice.rs) are
@@ -3058,7 +3059,7 @@ async fn sharing_of(
         .filter(|grant| by_form && accesses.get(&grant.id).is_some_and(Access::prepares))
         .map(|grant| grant.owner_claim_id)
         .collect();
-    let takers = firm_drafts::takers(db, &state.config, &prepared, Uuid::nil()).await?;
+    let takers = firm_drafts::takers(db, &state.config, &prepared, Uuid::nil(), returns::MAX_BYTES).await?;
     for id in ids {
         let mut sharing = Sharing {
             owned_elsewhere: owned.contains(id),

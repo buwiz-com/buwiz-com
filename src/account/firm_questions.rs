@@ -82,7 +82,7 @@ pub async fn on_row(db: &PgPool, owner_claim_id: Uuid, switch: ManagedTins) -> s
                  WHERE fc.id = m.firm_claim_id AND fc.status = 'approved') AS registered_name,
                 (SELECT coalesce(json_agg(json_build_object('form', f.form_family, 'count', f.n) ORDER BY f.form_family), '[]')
                  FROM (SELECT form_family, count(*) AS n FROM filed_returns r
-                       WHERE r.owner_claim_id = c.id AND r.filer_account_id = a.id
+                       WHERE r.owner_claim_id = c.id AND r.managed_id IS NOT NULL
                          AND r.state IN ('filed', 'confirmed', 'maybe')
                        GROUP BY form_family) f) AS filed
          FROM {} WHERE o.id = $1 ORDER BY m.started_at, m.id",
@@ -192,10 +192,9 @@ pub async fn answer(
             // What the firm filed may be chosen beside the owner's own forms.
             let filed: Vec<String> = sqlx::query_scalar(
                 "SELECT DISTINCT form_family FROM filed_returns
-                 WHERE owner_claim_id = $1 AND filer_account_id = $2 AND state IN ('filed', 'confirmed', 'maybe')",
+                 WHERE owner_claim_id = $1 AND managed_id IS NOT NULL AND state IN ('filed', 'confirmed', 'maybe')",
             )
             .bind(claim_id)
-            .bind(firm)
             .fetch_all(&mut *tx)
             .await?;
             let filed =
@@ -235,6 +234,13 @@ pub async fn answer(
     // What the firm asked for meanwhile is answered with it.
     sharing::answer_ask(&mut tx, access.map_or("declined", Access::role), access.map(Access::json).as_ref(), line())
         .await?;
+    if *answer == Answer::NotHired {
+        // Read again by the owner's apps, now with its mark.
+        sqlx::query("UPDATE filed_returns SET changed_at = now() WHERE owner_claim_id = $1 AND managed_id IS NOT NULL")
+            .bind(claim_id)
+            .execute(&mut *tx)
+            .await?;
+    }
     let frozen = *answer == Answer::NotHired && firms::freeze_reported(&mut tx, firm).await?;
     tx.commit().await?;
     tracing::info!(%question, account = %owner.id, "a firm's question answered");

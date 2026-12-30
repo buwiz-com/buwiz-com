@@ -58,14 +58,21 @@ fn state_sql(switch: ManagedTins) -> String {
 }
 
 /// The active row `o` of the TIN of `c` on another account; there is one at most.
-pub(super) const OWNER: &str = "o.tin_root = c.tin_root AND o.branch_code = c.branch_code AND o.status = 'approved'
+pub(crate) const OWNER: &str = "o.tin_root = c.tin_root AND o.branch_code = c.branch_code AND o.status = 'approved'
                      AND o.account_id <> c.account_id";
 /// The firm's row `c` while a line speaks for it. Once the firm proved the TIN
 /// itself the row stands on its own, paused or not.
-pub(super) const ROW: &str = "c.status IN ('unverified', 'pending', 'needs_fix')";
+pub(crate) const ROW: &str = "c.status IN ('unverified', 'pending', 'needs_fix')";
 /// The client's paper is there: its certificate or, for a person, the TIN ID.
 pub(super) const PAPER: &str = "EXISTS (SELECT 1 FROM cor_certificates p WHERE p.claim_id = m.claim_id
                              AND (p.paper = 'cor' OR m.taxpayer = 'person'))";
+/// The row that a filing `f`, written on the row `fo`, belongs to: the active one
+/// of the TIN on another account when it was filed for a client, else `fo` itself.
+/// Nothing is moved when a TIN becomes active, so an approval that staff take
+/// back changes nothing that was written.
+pub(crate) const FILING_ROW: &str = "coalesce((SELECT o.id FROM tin_claims o
+             WHERE f.managed_id IS NOT NULL AND o.tin_root = fo.tin_root AND o.branch_code = fo.branch_code
+               AND o.status = 'approved' AND o.account_id <> fo.account_id LIMIT 1), fo.id)";
 /// By when the owner answers.
 pub(super) const ANSWER_DUE: &str = "coalesce(m.answer_due_at, o.decided_at + interval '30 days')";
 
@@ -224,11 +231,15 @@ pub async fn end(db: impl PgExecutor<'_>, claim_id: Uuid, ended_as: Ended) -> sq
         Ended::Ended => "ended",
         Ended::NotHired => "not_hired",
     };
-    sqlx::query("UPDATE managed_tins SET ended_at = now(), ended_as = $2, email_nonce = NULL, email_ciphertext = NULL WHERE claim_id = $1 AND ended_at IS NULL")
-        .bind(claim_id)
-        .bind(ended_as)
-        .execute(db)
-        .await?;
+    sqlx::query(&format!(
+        "UPDATE managed_tins SET ended_at = now(), ended_as = $2, email_nonce = NULL, email_ciphertext = NULL,
+             ended_by = (SELECT o.account_id FROM tin_claims c JOIN tin_claims o ON {OWNER} WHERE c.id = $1)
+         WHERE claim_id = $1 AND ended_at IS NULL"
+    ))
+    .bind(claim_id)
+    .bind(ended_as)
+    .execute(db)
+    .await?;
     Ok(())
 }
 

@@ -796,7 +796,14 @@ GET /api/filings?since=<next of the last read>
   `maybe_filed` (the send broke off) or `not_filed`. `being_filed` with an
   `until` in the past counts as `not_filed`: a ticket nothing came of. An app
   shows a state it does not know as "check with the BIR", never as not filed.
-- The owner reads all of an active TIN's filings. An account the TIN is shared
+- The owner reads all of an active TIN's filings, also what a firm filed for it
+  as for a client before the TIN was active ([section 10](#10-sharing-a-tin-ask-to-file-invites-and-grants)):
+  they are there from the first read, with `by` `another_account`, whatever the
+  owner answers about the firm. The firm goes on reading those it sent. From then on a
+  ticket of the owner and of a firm that waits for the answer is held against
+  all of them. After `not_hired` those of that firm read `"not_hired": true` for
+  the owner; the field is there only then. A firm that deletes its account leaves
+  them with the owner; before there is one they go with the account. An account the TIN is shared
   with, to view or to file, reads what it sent itself and those of the forms the
   share allows it, on a `managed` share all. A share of the whole TIN names no
   forms: there it reads the others' only with `FILING_RECORD_FIRMS=on`. When
@@ -976,6 +983,10 @@ PUT /api/filings/{id}/return
   the filing account can tell; how many, which and when it cannot. What the filing
   account chose for its own returns does not matter.
 - Each hand-over is in the share's record (`return_given`).
+- **A client's returns.** What a firm filed for a TIN as for a client is handed over
+  too, once its owner answered `manage`, `forms` or `end`: every form, with or
+  without a share. Never before the answer, nor after `not_hired`. The firm's
+  app reads the list below from the start when its row stops being `managed`.
 - `404` for a filing that this account did not send, that is not for another
   owner, or whose share ended or no longer lets it file.
 

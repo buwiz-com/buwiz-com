@@ -4,8 +4,9 @@
 //!
 //! It hangs on the filing record: only a return that this account sent, that
 //! went to the BIR, for a TIN of the owner's that is still shared with it for
-//! filing. The file inside must be the one that was sent; the form, the period
-//! and the file's name come from the send. The form's boxes and the record are
+//! filing, or that it filed for as for a client before the owner answered
+//! ([`crate::account::clients`]). The file inside must be the one that was
+//! sent; the form, the period and the file's name come from the send. The form's boxes and the record are
 //! the sender's word: this server does not read them, and the owner's app
 //! holds them against the file. The return's id is the filing's, so nothing
 //! of the owner's is ever written over, and each filing is handed over once:
@@ -22,6 +23,7 @@ use serde_json::{Value, json};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
+use crate::account::clients::FILING_ROW;
 use crate::account::covers;
 use crate::account::oauth::Bearer;
 use crate::account::sharing::{self, Audit};
@@ -36,21 +38,27 @@ use crate::filing::mail_box::no_store_json;
 use crate::filing::returns::{self, Since, Version, parse_since};
 
 /// The filings `f` that `$1` sent for the owner `oc` of a TIN shared with it
-/// for filing now, on its own row `r`. The owner's row is the one of today,
-/// also when the TIN was removed and added again since the filing.
+/// for filing now, on its own row `r`, and those it sent for a client whose owner
+/// answered since, unless the answer was that the firm is not theirs. The
+/// owner's row is the one of today, also when the TIN was removed and added
+/// again since the filing.
 fn for_an_owner() -> String {
     format!(
         "filed_returns f
-         JOIN tin_claims fo ON fo.id = f.owner_claim_id AND fo.account_id <> $1
-         JOIN tin_claims oc ON oc.account_id = fo.account_id AND oc.tin_root = fo.tin_root
-                           AND oc.branch_code = fo.branch_code AND oc.status = 'approved'
+         JOIN tin_claims fo ON fo.id = f.owner_claim_id
+         JOIN tin_claims fw ON fw.id = {FILING_ROW} AND fw.account_id <> $1
+         JOIN tin_claims oc ON oc.account_id = fw.account_id AND oc.tin_root = fw.tin_root
+                           AND oc.branch_code = fw.branch_code AND oc.status = 'approved'
          JOIN accounts oa ON oa.id = oc.account_id AND oa.banned_at IS NULL
-         JOIN claim_grants g ON g.owner_claim_id = oc.id AND g.role = 'file'
+         JOIN tin_claims r ON r.account_id = $1 AND r.tin_root = oc.tin_root AND r.branch_code = oc.branch_code AND r.{live}
+         LEFT JOIN claim_grants g ON g.owner_claim_id = oc.id AND g.grantee_claim_id = r.id AND g.role = 'file'
                             AND g.revoked_at IS NULL AND g.left_at IS NULL
-         JOIN tin_claims r ON r.id = g.grantee_claim_id AND r.account_id = $1 AND r.{}
          LEFT JOIN submissions s ON s.id = f.submission_id
-         WHERE f.filer_account_id = $1",
-        gate::LIVE_SQL
+         WHERE f.filer_account_id = $1
+           AND (g.id IS NOT NULL OR EXISTS (
+                 SELECT 1 FROM managed_tins m
+                 WHERE m.id = f.managed_id AND m.ended_as IN ('managed', 'forms', 'ended') AND m.ended_by = oc.account_id))",
+        live = gate::LIVE_SQL
     )
 }
 
@@ -109,7 +117,8 @@ struct Filed {
     owner: Uuid,
     owner_claim_id: Uuid,
     own_claim_id: Uuid,
-    grant_id: Uuid,
+    /// None for a client's return whose owner shares nothing.
+    grant_id: Option<Uuid>,
     tin_root: String,
     branch_code: String,
     form_family: String,
@@ -133,7 +142,7 @@ struct Sent {
     xml_sha256: Option<Vec<u8>>,
 }
 
-/// The filing `id` of the account `filer`, while the share lives.
+/// The filing `id` of the account `filer`, while it may hand it over.
 async fn filed(db: impl sqlx::PgExecutor<'_>, filer: Uuid, id: Uuid) -> Result<Filed, ApiError> {
     sqlx::query_as(&format!(
         "SELECT oc.account_id AS owner, oc.id AS owner_claim_id, r.id AS own_claim_id, g.id AS grant_id,
@@ -231,7 +240,7 @@ pub async fn give(
         grantee_account_id: Some(filer),
         owner_claim_id: Some(filed.owner_claim_id),
         grantee_claim_id: Some(filed.own_claim_id),
-        grant_id: Some(filed.grant_id),
+        grant_id: filed.grant_id,
         submission_id: filed.sent.submission_id,
         ticket_jti: filed.ticket_jti,
         ..Audit::default()

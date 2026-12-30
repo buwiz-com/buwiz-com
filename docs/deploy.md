@@ -2564,6 +2564,24 @@ stop the service, run the down file as for
 [migration 33](#migration-33-mail-boxes) (the version must then be 54) and
 put the previous binaries back.
 
+## Migration 56 (what firms filed for clients)
+
+The release that shows the owner of a TIN what a firm filed for it as for a
+client runs migration 56 when it starts: an empty column on `filed_returns`
+and one on `managed_tins`, neither of which reads the table. The release before
+does not start again on a database at 56.
+
+**Rolling back.** The down file refuses, changing nothing, once a return was filed
+for a client. Read-only, the counts:
+```sql
+SELECT (SELECT count(*) FROM filed_returns WHERE managed_id IS NOT NULL),
+       (SELECT count(*) FROM managed_tins WHERE ended_by IS NOT NULL);   -- 0, 0
+```
+If either is not 0, keep this release and bring the fix in a new one. If both are 0,
+stop the service, run the down file as for
+[migration 33](#migration-33-mail-boxes) (the version must then be 55) and
+put the previous binaries back.
+
 ## Cloudflare rules for sign-in
 
 Set in the Cloudflare dashboard on the buwiz.com zone, not by this

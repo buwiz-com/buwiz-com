@@ -232,6 +232,18 @@ pub fn router(state: AppState, pages: topcoat::router::Router) -> Router {
             signed(&state, get(crate::filing::returns::show_shown)),
         )
         .route(
+            "/api/tax-profiles/{id}/suggestions",
+            signed(&state, get(crate::account::suggestions::list).post(crate::account::suggestions::post)),
+        )
+        .route(
+            "/api/tax-profiles/{id}/suggestions/{suggestion_id}",
+            signed(&state, delete(crate::account::suggestions::take_back)),
+        )
+        .route(
+            "/api/tax-profiles/{id}/suggestions/{suggestion_id}/answer",
+            signed(&state, post(crate::account::suggestions::answer)),
+        )
+        .route(
             "/api/tax-profiles/{id}/owner-drafts/{draft_id}",
             signed(
                 &state,

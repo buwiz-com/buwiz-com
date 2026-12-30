@@ -29,6 +29,7 @@ pub mod seed;
 pub mod ses;
 pub mod sharing;
 pub mod staff;
+pub mod suggestions;
 pub mod tin;
 pub mod tin_check;
 pub mod tin_claims_api;

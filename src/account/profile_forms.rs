@@ -33,8 +33,8 @@ const BAD_PUT: &str = "Send a JSON object with version and years, each a year an
 /// A stored list as it is answered.
 #[derive(sqlx::FromRow)]
 pub struct ProfileForms {
-    version: i32,
-    years: Value,
+    pub version: i32,
+    pub years: Value,
     updated_at: OffsetDateTime,
 }
 
@@ -45,7 +45,7 @@ impl ProfileForms {
 }
 
 /// The answer for a profile, `version` 0 before the first write.
-fn answer(forms: Option<&ProfileForms>) -> Value {
+pub fn answer(forms: Option<&ProfileForms>) -> Value {
     forms.map_or_else(|| json!({ "version": 0, "updated_at": null, "years": [] }), ProfileForms::json)
 }
 
@@ -186,7 +186,55 @@ pub async fn put_forms(
     }
     let years = checked(body.years)?;
     let row = profile(&state, &bearer, claim_id).await?;
-    let statement = if body.version == 0 {
+    let written = write(&state.db, (bearer.account.id, &row.tin_root, &row.branch_code), body.version, &years).await?;
+    if written.is_none() {
+        let current = read(&state.db, bearer.account.id, &row.tin_root, &row.branch_code).await?;
+        return Err(version_conflict(current.as_ref()));
+    }
+    Ok(Json(answer(written.as_ref())).into_response())
+}
+
+/// The `409` of a write that was made from another version.
+pub fn version_conflict(current: Option<&ProfileForms>) -> ApiError {
+    ApiError::WithFields {
+        status: StatusCode::CONFLICT,
+        code: "version_conflict",
+        message: "The forms changed on another device. Read them again before writing.".to_owned(),
+        fields: Map::from_iter([("current".to_owned(), answer(current))]),
+    }
+}
+
+/// Whether the list names the form in that year.
+pub fn names(years: &Value, year: i32, form: &str) -> bool {
+    years.as_array().into_iter().flatten().any(|listed| {
+        listed["year"] == year
+            && listed["forms"].as_array().is_some_and(|forms| forms.iter().any(|named| named == form))
+    })
+}
+
+/// The list with the form in that year, or without it.
+pub fn with(years: &Value, year: i32, form: &str, on: bool) -> Result<Value, ApiError> {
+    let mut years: Vec<Year> = serde_json::from_value(years.clone()).map_err(anyhow::Error::from)?;
+    let at = years.iter().position(|listed| listed.year == year).unwrap_or_else(|| {
+        years.push(Year { year, forms: Vec::new() });
+        years.len() - 1
+    });
+    years[at].forms.retain(|named| named != form);
+    if on {
+        years[at].forms.push(form.to_owned());
+    }
+    checked(years)
+}
+
+/// Replaces the list of (account, TIN root, branch) at `version`; None where
+/// another version is there.
+pub async fn write(
+    db: impl PgExecutor<'_>,
+    (account_id, tin_root, branch_code): (Uuid, &str, &str),
+    version: i32,
+    years: &Value,
+) -> sqlx::Result<Option<ProfileForms>> {
+    let statement = if version == 0 {
         "INSERT INTO claim_forms (account_id, tin_root, branch_code, version, years) VALUES ($1, $2, $3, $4 + 1, $5)
          ON CONFLICT DO NOTHING RETURNING version, years, updated_at"
     } else {
@@ -194,24 +242,14 @@ pub async fn put_forms(
          WHERE account_id = $1 AND tin_root = $2 AND branch_code = $3 AND version = $4
          RETURNING version, years, updated_at"
     };
-    let written: Option<ProfileForms> = sqlx::query_as(statement)
-        .bind(bearer.account.id)
-        .bind(&row.tin_root)
-        .bind(&row.branch_code)
-        .bind(body.version)
-        .bind(&years)
-        .fetch_optional(&state.db)
-        .await?;
-    if written.is_none() {
-        let current = read(&state.db, bearer.account.id, &row.tin_root, &row.branch_code).await?;
-        return Err(ApiError::WithFields {
-            status: StatusCode::CONFLICT,
-            code: "version_conflict",
-            message: "The forms changed on another device. Read them again before writing.".to_owned(),
-            fields: Map::from_iter([("current".to_owned(), answer(current.as_ref()))]),
-        });
-    }
-    Ok(Json(answer(written.as_ref())).into_response())
+    sqlx::query_as(statement)
+        .bind(account_id)
+        .bind(tin_root)
+        .bind(branch_code)
+        .bind(version)
+        .bind(years)
+        .fetch_optional(db)
+        .await
 }
 
 /// The hourly upkeep: a list goes once the account has no live row for its TIN

@@ -101,8 +101,7 @@ async fn begin(state: &AppState, account_id: Uuid) -> Result<(Transaction<'stati
     let own = firm(&mut tx, account_id, state.config.managed_tins).await?;
     if firms::stop_returned(&mut tx, &state.config.document_key, account_id).await? {
         tx.commit().await?;
-        let state = state.clone();
-        tokio::spawn(async move { firms::mail_returned(&state, account_id).await });
+        firms::mail_returned(state, account_id);
         return Err(refused("firm_frozen", clients::Hold::Frozen.message()));
     }
     Ok((tx, own))

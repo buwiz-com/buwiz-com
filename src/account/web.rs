@@ -1317,11 +1317,11 @@ async fn email_verify(state: &AppState, form: EmailVerify) -> Response {
         return back_to_code_page(form, Notice::SignInBusy);
     };
     let redeemed = match app_sign_in::begin_waiting(&state.db).await {
-        Ok(tx) => accounts::redeem_code(tx, &email, &form.code).await,
+        Ok(tx) => accounts::redeem_code(tx, &state.config.document_key, &email, &form.code).await,
         Err(error) => Err(error.into()),
     };
-    let account = match redeemed {
-        Ok(account) => account,
+    let (account, stopped) = match redeemed {
+        Ok(redeemed) => redeemed,
         Err(CodeError::Invalid | CodeError::TooMany | CodeError::Busy) => {
             return back_to_code_page(form, Notice::CodeInvalid);
         }
@@ -1336,6 +1336,9 @@ async fn email_verify(state: &AppState, form: EmailVerify) -> Response {
     // The code is spent: what follows is a signed-in person's, not a guess,
     // and needs no place.
     drop(slot);
+    if stopped {
+        firms::mail_returned(state, account.id);
+    }
     // The code was right, but a banned account gets no session. Its code
     // was emailed like any other, so typing an email tells nothing. Only
     // to delete itself does it get one, which no page but `/delete` takes

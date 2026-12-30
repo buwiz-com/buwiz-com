@@ -268,7 +268,17 @@ async fn the_link_holds_no_share(db: PgPool) {
     assert!(text(world.site.get(&link, "").await).await.contains("This link stops nothing now"));
     let form = format!("token={}", link.rsplit('/').next().unwrap());
     world.site.post("/not-my-accountant", "", &form).await;
-    assert_eq!(world.count("SELECT count(*) FROM client_letters WHERE reported_at IS NOT NULL").await, 0);
+    let reported = "SELECT count(*) FROM client_letters WHERE reported_at IS NOT NULL";
+    assert_eq!(world.count(reported).await, 0);
+
+    // Not once the owner's TIN is not active any more: the share sends nothing then.
+    sqlx::query("UPDATE tin_claims SET status = 'removed', removed_at = now() WHERE id = $1")
+        .bind(owner)
+        .execute(&world.db)
+        .await
+        .unwrap();
+    world.site.post("/not-my-accountant", "", &form).await;
+    assert_eq!(world.count(reported).await, 1);
 }
 
 #[sqlx::test(migrations = "./migrations")]

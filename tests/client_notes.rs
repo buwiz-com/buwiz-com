@@ -258,3 +258,26 @@ async fn a_late_mail_that_is_no_longer_true_is_not_sent(db: PgPool) {
     .unwrap();
     assert_eq!(world.mailed(BEN).await, ["Sending for your clients goes on"]);
 }
+
+/// Notes that failed before wait behind those never tried.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_note_never_tried_goes_first(db: PgPool) {
+    let world = World::new(db).await;
+    world.exec("DELETE FROM client_notes").await;
+    sqlx::query(
+        "INSERT INTO client_notes (account_id, what, about, at, tries)
+         VALUES ($1, 'allowed_all', gen_random_uuid(), now() - interval '1 day', 1),
+                ($1, 'ended', gen_random_uuid(), now(), 0)",
+    )
+    .bind(world.ben)
+    .execute(&world.db)
+    .await
+    .unwrap();
+    let mailed = world.mailed(BEN).await;
+    assert_eq!(mailed.len(), 2);
+    let first: String = sqlx::query_scalar("SELECT what FROM client_notes ORDER BY mailed_at LIMIT 1")
+        .fetch_one(&world.db)
+        .await
+        .unwrap();
+    assert_eq!(first, "ended");
+}

@@ -153,7 +153,7 @@ def put(folder, wait=90):
 
 def ask(method, path, body=None, headers=None):
     connection = http.client.HTTPConnection("127.0.0.1", PORT, timeout=20)
-    connection.request(method, path, body, {"Host": f"localhost:{PORT}"} | (headers or {}))
+    connection.request(method, path, body, {"Host": f"account.localhost:{PORT}"} | (headers or {}))
     response = connection.getresponse()
     answer = response.status, response.headers, response.read().decode("utf-8", "replace")
     connection.close()

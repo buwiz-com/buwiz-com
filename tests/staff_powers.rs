@@ -192,6 +192,7 @@ const MATRIX: &[&str] = &[
     "/staff/users/{account_id}/ban",
     "/staff/users/{account_id}/unban",
     "/staff/users/{account_id}/firm",
+    "/staff/users/{account_id}/firm/clients/{letter_id}",
     "/staff/users/{account_id}/test",
     "/staff/users/{account_id}/test-tin",
     "/staff/users/{account_id}/fixed-code",
@@ -202,7 +203,7 @@ const MATRIX: &[&str] = &[
 /// `path` with its ids put back as the route's placeholders.
 fn route_of(path: &str) -> String {
     let path = path.split('?').next().unwrap();
-    let names = ["claim_id", "document_id", "account_id", "grant_id", "device_id"];
+    let names = ["claim_id", "document_id", "account_id", "grant_id", "device_id", "letter_id"];
     let mut parts = Vec::new();
     for (index, part) in path.split('/').enumerate() {
         if Uuid::parse_str(part).is_ok() {
@@ -212,6 +213,7 @@ fn route_of(path: &str) -> String {
                 "documents" => names[1],
                 "users" => names[2],
                 "devices" => names[4],
+                "clients" => names[5],
                 _ => names[3],
             };
             parts.push(format!("{{{name}}}"));
@@ -530,6 +532,20 @@ async fn roles_on_the_account_decide_staff_powers(db: PgPool) {
         let done = format!("{user}?notice=firm_frozen");
         let form = "decision=freeze&reason=Complaint";
         expect_post(site, (who, &cookie), &format!("{user}/firm"), form, false, &user, &done).await;
+
+        // A client that said the firm is not theirs: Support too.
+        let letter: Uuid = sqlx::query_scalar(
+            "INSERT INTO client_letters (account_id, tin_root, branch_code, firm, address_hash, token_hash, reported_at)
+             VALUES ($1, '000444301', '00000', 'BEN AND CO', $2, $2, now()) RETURNING id",
+        )
+        .bind(t.account)
+        .bind(t.account.as_bytes().as_slice())
+        .fetch_one(&site.db)
+        .await
+        .unwrap();
+        let path = format!("{user}/firm/clients/{letter}");
+        let done = format!("{user}?notice=client_lifted");
+        expect_post(site, (who, &cookie), &path, "decision=lift&reason=Checked", false, &user, &done).await;
     }
     let hit = site.hits.lock().unwrap().clone();
     let listed: std::collections::BTreeSet<String> = MATRIX.iter().map(|route| (*route).to_owned()).collect();
@@ -1227,6 +1243,7 @@ fn staff_posts(t: &Target, user: &str) -> Vec<(String, String)> {
         (format!("{user}/ban"), "reason=Abuse".into()),
         (format!("{user}/unban"), "reason=Sorted".into()),
         (format!("{user}/firm"), "decision=freeze&reason=Complaint".into()),
+        (format!("{user}/firm/clients/{}", Uuid::from_u128(1)), "decision=keep&reason=Checked".into()),
         (format!("{user}/test"), "test=on&reason=Trial".into()),
         (format!("{user}/test-tin"), "tin=000-000-000&kind=personal&registered_name=Test&reason=Trial".into()),
         (format!("{user}/fixed-code"), "code=730215&reason=Store+review".into()),

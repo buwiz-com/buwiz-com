@@ -17,7 +17,7 @@ use bir_core::profile::TaxpayerProfile;
 use bir_core::returns::{paid_mark_of, saved_from_kept};
 use bir_core::returns_proof::file_of;
 use bir_core::returns_sync::check_for_tests;
-use bir_submit::{KeptState, OnlineCopy, ReturnsError, ReturnsView, SaveReturn, Submitter};
+use bir_submit::{KeptState, OnlineCopy, ReturnsError, SaveReturn, Submitter};
 use serde_json::json;
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -95,7 +95,6 @@ impl Device {
 fn site(db: &PgPool) -> Site {
     Site::with_config(db.clone(), |config| {
         config.returns_online = ReturnsOnline::On;
-        config.firm_view = true;
         config.filing_record = FilingRecord::Warn;
     })
 }
@@ -538,7 +537,7 @@ async fn a_box_that_is_not_as_it_was_filed_is_not_shown_as_the_owners_return(db:
 }
 
 #[sqlx::test(migrations = "../migrations")]
-async fn a_firm_opens_the_returns_the_owner_shows_and_no_other(db: PgPool) {
+async fn a_firm_opens_the_returns_of_the_forms_it_was_allowed_and_no_other(db: PgPool) {
     let Ana { row, laptop, .. } = ana(&db).await;
     let firm = firm(&db, row, Sent::OfTheReturn).await;
     let (owner, reader) = (&laptop.account, &firm.device.account);
@@ -547,21 +546,21 @@ async fn a_firm_opens_the_returns_the_owner_shows_and_no_other(db: PgPool) {
     laptop.write(3, "the owner's");
     laptop.check().await;
     firm.device.check().await;
-    let offered = async || {
-        let tins = reader.account_tins(0).await.unwrap();
-        tins.rows.iter().find(|tin| tin.id == their_row).unwrap().shared.as_ref().unwrap().shows_returns
-    };
-    let share = owner.tin_shares(&own_row).await.unwrap().remove(0).id;
-    let show = async |view: ReturnsView| {
-        owner.show_returns(&own_row, &share, &view).await.unwrap();
+    // What the share allows from now on, and nothing else.
+    let allow = async |access: &str, form: Option<&str>| {
+        sqlx::query("UPDATE claim_grants SET access = $1, role = 'file'").bind(access).execute(&db).await.unwrap();
+        sqlx::query("DELETE FROM grant_forms").execute(&db).await.unwrap();
+        sqlx::query("INSERT INTO grant_forms (grant_id, form_family, level) SELECT g.id, f, 'view' FROM claim_grants g, unnest($1::text[]) f")
+            .bind(form.into_iter().collect::<Vec<_>>())
+            .execute(&db)
+            .await
+            .unwrap();
     };
 
-    // To file is not to view, also not what it filed itself.
-    assert!(!offered().await);
+    // A share of the whole TIN shows nothing, also not what the firm filed.
     assert!(matches!(reader.owner_returns(&their_row, None).await, Err(ReturnsError::NotFound)));
 
-    show(ReturnsView::Forms(vec!["2551Q".into()])).await;
-    assert!(offered().await);
+    allow("forms", Some("2551Q")).await;
     let page = reader.owner_returns(&their_row, None).await.unwrap();
     let mut ids: Vec<&str> = page.returns.iter().map(|online| &*online.id).collect();
     let (second, third, filed) = (laptop.id(2), laptop.id(3), firm.filing.to_string());
@@ -587,11 +586,11 @@ async fn a_firm_opens_the_returns_the_owner_shows_and_no_other(db: PgPool) {
     assert!(matches!(reader.return_online(&second).await, Err(ReturnsError::NotFound)));
     assert!(matches!(reader.owner_returns(&own_row, None).await, Err(ReturnsError::NotFound)));
 
-    // Another form alone, and nothing: a return reads as one that does not exist.
-    show(ReturnsView::Forms(vec!["1701Q".into()])).await;
+    // Another form alone: a return reads as one that does not exist.
+    allow("forms", Some("1701Q")).await;
     assert!(reader.owner_returns(&their_row, None).await.unwrap().returns.is_empty());
     assert!(matches!(reader.owner_return(&their_row, &second).await, Err(ReturnsError::NotFound)));
-    show(ReturnsView::Everything).await;
+    allow("managed", None).await;
     assert!(reader.owner_return(&their_row, &second).await.is_ok());
 
     // The owner's word that the tax was paid is there to be seen.
@@ -617,16 +616,10 @@ async fn a_firm_opens_the_returns_the_owner_shows_and_no_other(db: PgPool) {
     let mark = paid_mark_of(&here.content.unwrap()).unwrap();
     assert_eq!((mark.paid, &*mark.changed_at), (true, "2026-04-21T01:02:03+00:00"));
 
-    show(ReturnsView::Nothing).await;
-    assert!(!offered().await);
-    assert!(matches!(reader.owner_return(&their_row, &second).await, Err(ReturnsError::NotFound)));
-
-    // Who stops, or ends the share, shows nothing from then on.
-    show(ReturnsView::Everything).await;
+    // Who keeps none online, or ended the share, shows nothing.
     owner.keep_returns_online(false).await.unwrap();
-    owner.keep_returns_online(true).await.unwrap();
     assert!(matches!(reader.owner_returns(&their_row, None).await, Err(ReturnsError::NotFound)));
-    show(ReturnsView::Everything).await;
+    owner.keep_returns_online(true).await.unwrap();
     assert!(reader.owner_returns(&their_row, None).await.is_ok());
     sqlx::query("UPDATE claim_grants SET revoked_at = now()").execute(&db).await.unwrap();
     assert!(matches!(reader.owner_returns(&their_row, None).await, Err(ReturnsError::NotFound)));

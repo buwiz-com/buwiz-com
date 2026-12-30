@@ -149,7 +149,6 @@ fn config() -> Config {
         filing_record_firms: false,
         returns_online: Default::default(),
         returns_online_start: false,
-        firm_view: false,
         sharing_forms: Default::default(),
         trust_list: None,
         downloads_url: "http://127.0.0.1:9".into(),

@@ -3033,12 +3033,10 @@ async fn sharing_of(
         created_at: OffsetDateTime,
         owner_status: String,
         owner_paused: bool,
-        returns_view: String,
-        returns_forms: Vec<String>,
     }
     let grants: Vec<Shared> = sqlx::query_as(&format!(
         "SELECT g.id, g.grantee_claim_id, g.role, g.created_at, oc.status AS owner_status,
-                oc.paused_at IS NOT NULL AS owner_paused, g.returns_view, g.returns_forms
+                oc.paused_at IS NOT NULL AS owner_paused
          FROM claim_grants g
          JOIN tin_claims oc ON oc.id = g.owner_claim_id
          JOIN tin_claims gc ON gc.id = g.grantee_claim_id
@@ -3085,9 +3083,6 @@ async fn sharing_of(
                 sharing.shared = json!({ "role": grant.role, "since": grant.created_at.unix_timestamp() });
                 if let Some(access) = accesses.remove(&grant.id).filter(|access| by_form || !access.is_legacy()) {
                     sharing.shared["access"] = access.json();
-                }
-                if state.config.firm_view && grant.returns_view != "none" {
-                    sharing.shared["returns"] = json!({ "view": grant.returns_view, "forms": grant.returns_forms });
                 }
                 if grant.role == "file" && !grant.owner_paused {
                     sharing.standing = Some(gate::Standing::Sendable { claim_id: *id });

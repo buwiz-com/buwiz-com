@@ -2231,9 +2231,7 @@ there is shows nothing, and one more action in the check of
 `grant_audit.action`. The release before keeps working beside it, and does not
 start again on a database at 38.
 
-**Switching it on.** `FIRM_VIEW` is off until set: the owner is offered no
-choice and nothing is read. The privacy policy does not name this view: never
-turn it on without a policy that does.
+Migration 43 takes the choice away again: what is viewed follows the share.
 
 **Rolling back.** The down file refuses, changing nothing, once an owner has
 chosen: those lines are the record of who could view returns. Read-only, the
@@ -2320,6 +2318,25 @@ If it is not 0, keep this release and bring the fix in a new one. If it is 0,
 stop the service, run the down file as for
 [migration 33](#migration-33-mail-boxes) (the version must then be 41) and
 put the previous binaries back.
+
+## Migration 43 (what is viewed follows the share)
+
+The release where an account of a share views the returns and filings of the
+forms it was allowed runs migration 43 when it starts: the two columns of
+migration 38 go. It refuses, and the release does not start, where a live share
+has a choice in them. Read-only, before the deploy, on a database at 38 or
+later:
+```sql
+SELECT count(*) FROM claim_grants
+WHERE returns_view <> 'none' AND revoked_at IS NULL AND left_at IS NULL;   -- 0
+```
+A release from 38 to 42 does not work beside it: stop it first. The privacy
+policy must say what another account of a share views before `SHARING_FORMS`
+is on for anybody.
+
+**Rolling back.** Stop the service, run the down file as for
+[migration 33](#migration-33-mail-boxes) (the version must then be 42) and
+put the previous binaries back. The columns are there again, and show nothing.
 
 ## Cloudflare rules for sign-in
 

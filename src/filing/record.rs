@@ -197,8 +197,8 @@ pub(super) const STATE_NOW: &str = "CASE WHEN f.state = 'sending' AND EXISTS (
 
 /// The returns on record that are the asked one or replace it, and still
 /// count: a hold only while its ticket works and its sender and device may
-/// send, a failed send never, an amended return once it was sent. With `FILING_RECORD_FIRMS` off, an account the TIN is
-/// shared with is shown only what it sent itself.
+/// send, a failed send never, an amended return once it was sent. An account the TIN is
+/// shared with is shown what it sent itself and what the share lets it view.
 async fn known(
     tx: &mut sqlx::PgConnection,
     config: &Config,
@@ -207,7 +207,6 @@ async fn known(
     key: &ReturnKey,
 ) -> sqlx::Result<Vec<Known>> {
     let (instead, instead_year) = key.instead.clone().unzip();
-    let own_only = asked.account_id != owner && !config.filing_record_firms;
     sqlx::query_as(&format!(
         "SELECT f.form_family, f.period, f.amended, {STATE_NOW} AS state, f.filer_account_id, f.device_id,
                 f.ticket_jti, f.filed_at
@@ -215,7 +214,12 @@ async fn known(
          WHERE oc.account_id = $1 AND oc.tin_root = $2 AND oc.branch_code = $3
            AND ((f.form_family = $4 AND f.period = $5) OR (f.instead = $6 AND f.instead_year = $7))
            AND (f.amended IS DISTINCT FROM true OR f.state <> 'held')
-           AND (NOT $8 OR f.filer_account_id = $9)
+           AND ($9 = $1 OR f.filer_account_id = $9 OR EXISTS (
+                 SELECT 1 FROM claim_grants g
+                 JOIN tin_claims gc ON gc.id = g.grantee_claim_id AND gc.account_id = $9 AND gc.{live}
+                 JOIN tin_claims go ON go.id = g.owner_claim_id AND go.account_id = $1 AND go.tin_root = $2
+                      AND go.branch_code = $3 AND go.status = 'approved'
+                 WHERE g.revoked_at IS NULL AND g.left_at IS NULL AND {may_view}))
            AND (f.state IN ('sending', 'filed', 'confirmed', 'maybe')
                 OR (f.state = 'held' AND f.held_until > now()
                     AND NOT EXISTS (SELECT 1 FROM devices d WHERE d.id = f.device_id AND d.revoked_at IS NOT NULL)
@@ -226,7 +230,8 @@ async fn known(
                             AND {may_file}))))
          ORDER BY f.created_at DESC",
         live = gate::LIVE_SQL,
-        may_file = access::may_file_sql("f.form_family")
+        may_file = access::may_file_sql("f.form_family"),
+        may_view = access::may_view_sql("f.form_family", "$8")
     ))
     .bind(owner)
     .bind(asked.tin.root())
@@ -235,7 +240,7 @@ async fn known(
     .bind(&key.period)
     .bind(instead)
     .bind(instead_year)
-    .bind(own_only)
+    .bind(config.filing_record_firms)
     .bind(asked.account_id)
     .fetch_all(&mut *tx)
     .await

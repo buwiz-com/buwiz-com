@@ -11,6 +11,7 @@ use sqlx::PgPool;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
+use crate::account::access;
 use crate::account::oauth::Bearer;
 use crate::base::config::{Config, FilingRecord};
 use crate::base::error::ApiError;
@@ -28,8 +29,9 @@ pub(super) const PAGE: i64 = 100;
 
 /// The filings `$1` may read, as `f`, each with the reader's own row of the
 /// TIN as `r` and the owner's as `oc`: everything on record for a TIN active
-/// on the account; through a live share, what the reader sent itself, or
-/// everything when `$2` (`FILING_RECORD_FIRMS`) is true. A share lives as the
+/// on the account; through a live share, what the reader sent itself and what
+/// the share lets it view, which for a share of the whole TIN is everything
+/// when `$2` (`FILING_RECORD_FIRMS`) is true. A share lives as the
 /// gate reads it: both rows are live and the owner is not banned.
 fn visible() -> String {
     format!(
@@ -37,17 +39,20 @@ fn visible() -> String {
          JOIN tin_claims oc ON oc.id = f.owner_claim_id
          JOIN tin_claims r ON r.account_id = $1 AND r.tin_root = oc.tin_root AND r.branch_code = oc.branch_code
          WHERE ((oc.account_id = $1 AND r.status = 'approved')
-                OR (oc.account_id <> $1 AND r.{} AND ($2 OR f.filer_account_id = $1) AND EXISTS (
+                OR (oc.account_id <> $1 AND r.{} AND EXISTS (
                       SELECT 1 FROM claim_grants g JOIN tin_claims gc ON gc.id = g.owner_claim_id
                       JOIN accounts oa ON oa.id = gc.account_id AND oa.banned_at IS NULL
                       WHERE g.grantee_claim_id = r.id AND g.revoked_at IS NULL AND g.left_at IS NULL
-                        AND gc.account_id = oc.account_id AND gc.status = 'approved')))",
-        gate::LIVE_SQL
+                        AND gc.account_id = oc.account_id AND gc.status = 'approved'
+                        AND (f.filer_account_id = $1 OR {}))))",
+        gate::LIVE_SQL,
+        access::may_view_sql("f.form_family", "$2")
     )
 }
 
 /// What decides which filings `reader` may read, as a short text that changes
-/// with it: the TINs active on the account, the live shares and `firms`. It
+/// with it: the TINs active on the account, the live shares with what they
+/// allow, and `firms`. It
 /// goes with the cursor: a filing that comes into sight has not changed, so
 /// the reader's place in the list says nothing about it.
 async fn sight(db: &PgPool, reader: Uuid, firms: bool) -> sqlx::Result<String> {
@@ -55,7 +60,9 @@ async fn sight(db: &PgPool, reader: Uuid, firms: bool) -> sqlx::Result<String> {
         "SELECT left(md5(coalesce(string_agg(one, ' ' ORDER BY one), '')), 12) FROM (
              SELECT r.id::text AS one FROM tin_claims r WHERE r.account_id = $1 AND r.status = 'approved'
              UNION ALL
-             SELECT g.id::text || $2::boolean::text FROM claim_grants g
+             SELECT concat(g.id, $2::boolean, g.access, (SELECT string_agg(gf.form_family, ',' ORDER BY gf.form_family)
+                                                         FROM grant_forms gf WHERE gf.grant_id = g.id))
+             FROM claim_grants g
              JOIN tin_claims r ON r.id = g.grantee_claim_id AND r.account_id = $1 AND r.{}
              JOIN tin_claims gc ON gc.id = g.owner_claim_id AND gc.status = 'approved'
              JOIN accounts oa ON oa.id = gc.account_id AND oa.banned_at IS NULL

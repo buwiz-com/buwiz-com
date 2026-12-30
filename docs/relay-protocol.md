@@ -797,8 +797,10 @@ GET /api/filings?since=<next of the last read>
   `until` in the past counts as `not_filed`: a ticket nothing came of. An app
   shows a state it does not know as "check with the BIR", never as not filed.
 - The owner reads all of an active TIN's filings. An account the TIN is shared
-  with, to view or to file, reads what it sent itself; with
-  `FILING_RECORD_FIRMS=on` all of them. When the share ends it reads none.
+  with, to view or to file, reads what it sent itself and those of the forms the
+  share allows it, on a `managed` share all. A share of the whole TIN names no
+  forms: there it reads the others' only with `FILING_RECORD_FIRMS=on`. When
+  the share ends it reads none.
   A share counts while both accounts have the TIN live and the owner's
   account is not banned. The filings of a TIN that left the owner's account are kept unseen until the account is
   deleted, and count again when the TIN is added again.
@@ -974,33 +976,11 @@ returns on follows later, while the share lives, also when the owner removed
 the TIN and added it again since. It has the limit of the filings; handing
 over counts as a save.
 
-**What another account of a share may view.** Nothing with `FIRM_VIEW` off
-([section 7](#7-server-settings)): neither the other account's row nor a grant where nothing was chosen has
-`returns`, a choice other than `none` is `403 returns_off`, and the calls
-below answer `404`. With it on, nothing until the owner chooses, whatever the role:
-
-```json
-PUT /api/tax-profiles/{id}/grants/{grant_id}/returns
-
-{"view": "forms", "forms": ["1701Q", "2550Q"]}
-```
-
-- `view` is `none`, `forms` (codes without the version, at least one) or
-  `all`. Another shape is `400 bad_view`, an unknown code `400 bad_form`.
-  The answer is `200 {"grant":{…}}`. Only the owner; a practice account and
-  one whose returns are not kept online can only take it back
-  (`403 returns_off`, or `returns_not_on` before the person turned it on).
-  When the owner stops keeping returns online, every choice goes back to
-  `none`: who starts again chooses again.
-- The grant in the owner's list, and `shared` on the other account's row in
-  the TIN list, have `"returns": {"view","forms"}` while something is shown.
-  In the owner's list it is also there with `"view": "none"` where the server
-  offers the choice, so that an app knows it may show it; the other account's
-  row has no such field while nothing is shown.
-- Each change is in the share's history. My TINs shows who views returns,
-  lets the owner choose the same three views while returns are kept online,
-  and stops it with one press at any time. A choice made on
-  one side is there at the other's next read.
+**What another account of a share may view.** The forms the owner allowed it,
+at any level, and all of them on a `managed` share
+([section 10](#grants)). A share of the whole TIN shows none, whatever its role:
+its owner was never asked about viewing. While the owner keeps no returns
+online nothing is shown; what the share allows holds again after a new start.
 
 The other account reads on its **own** row:
 `GET /api/tax-profiles/{id}/owner-returns?since=` lists them as `GET
@@ -1008,7 +988,7 @@ The other account reads on its **own** row:
 content. Drafts of a shown form are among them. There is no call that changes
 or deletes them. `404` when nothing is shown, the share ended, or the form is
 not shown: a return that is not shown reads as one that does not exist. When
-`returns` on its row changes or goes, the app drops the copies it no longer
+`access` on its row changes or goes, the app drops the copies it no longer
 may view. The list starts over by itself when what is shown changed. A mark
 in it, `stopped` or not, takes the copy away here.
 
@@ -1080,10 +1060,9 @@ Gatekeeper (`buwiz-cloud`):
 | `TIN_PUSH_SECRET` | HMAC key of the mail server's pushes, 32+ characters ([section 11](#11-bir-confirmations-from-the-mail-server-s4)). Unset, the push answers `503 not_ready` |
 | `TIN_MAIL` | Who has Mail, the TIN's Buwiz address and copies (design D47, [section 14](#14-mail)): `off` (default), nobody; `test`, practice accounts have Mail with their test TIN's box, and nobody's TIN list has an address (`confirmation_email`) or a copy; `staff`, also accounts with a staff role, `ADMIN_EMAILS` included, with their address and copies; `on`, everybody. In all three a practice account has its test TIN's box alone, which names that TIN's address, and its TIN list has none. Another value stops the start. Receiving never depends on it |
 | `FILING_RECORD` | What a return that is on record already does to a ticket ([section 5.2](#52-ticket)): `off` (default), `warn` or `refuse`. Another value stops the start |
-| `FILING_RECORD_FIRMS` | `on`: an account a TIN is shared with is told of the owner's and others' filings too. `off` (default): only of its own |
+| `FILING_RECORD_FIRMS` | `on`: an account a whole TIN is shared with is told of the owner's and others' filings too. `off` (default): only of its own. A share by form tells of its forms in either |
 | `RETURNS_ONLINE` | Whose returns are kept online ([section 5.6](#56-returns-kept-online)): `off` (default), nobody's; `test`, accounts with the test label but for practice accounts; `on`, everybody's. Another value stops the start |
 | `RETURNS_ONLINE_START` | `on`: an account keeps returns online until its person stops it. `off` (default): only once its person turned it on |
-| `FIRM_VIEW` | `on`: an owner can let an account of a share view returns kept online ([section 5.6](#56-returns-kept-online)). `off` (default): it is not offered, no choice but `none` is taken, and nothing is read. Another value stops the start |
 | `SHARING_FORMS` | Who may ask, answer, invite and share form by form, and is told what a share allows ([section 10](#10-sharing-a-tin-ask-to-file-invites-and-grants)): `off` (default), `test` (accounts with the test label) or `on`; never a practice account. What a share allows holds in every setting. Another value stops the start |
 | `TIN_TEST_SENDER` | The one address whose mail to a test TIN is kept, as a test letter (design D53, [section 11.2](#112-the-answers)): one plain address, never one at `bir.gov.ph`; another value stops the start. Unset, a test TIN takes no mail. The mail server has the same value |
 

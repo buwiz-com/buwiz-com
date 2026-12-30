@@ -660,6 +660,43 @@ async fn a_firm_reads_its_own_filings_until_firms_are_on_and_nothing_after_the_s
     assert_eq!(read(&on, &firm_device, "/api/filings").await.1["filings"], json!([]));
 }
 
+/// A share by form tells of the forms it allows, in every setting: in the
+/// list, for one return and at a ticket.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_share_by_form_tells_of_its_forms(db: PgPool) {
+    let site = site(&db, FilingRecord::Warn);
+    let (_, claim, laptop, _) = ana(&site).await;
+    let (_, firm_device) = firm(&site, claim).await;
+    let (jti, _) = given(&site, &laptop, quarter(Some(false))).await;
+    sent(&db, jti).await;
+    let allow = async |forms: &[(&str, &str)]| {
+        sqlx::query("UPDATE claim_grants SET access = 'forms', profile = false").execute(&db).await.unwrap();
+        sqlx::query("DELETE FROM grant_forms").execute(&db).await.unwrap();
+        for (form, level) in forms {
+            sqlx::query("INSERT INTO grant_forms (grant_id, form_family, level) SELECT id, $1, $2 FROM claim_grants")
+                .bind(form)
+                .bind(level)
+                .execute(&db)
+                .await
+                .unwrap();
+        }
+    };
+    let listed = async |path: &str| read(&site, &firm_device, path).await.1["filings"].as_array().unwrap().len();
+    assert_eq!(listed("/api/filings").await, 0, "the whole TIN");
+    allow(&[("2550Q", "file")]).await;
+    let (_, page) = read(&site, &firm_device, "/api/filings").await;
+    assert_eq!(page["filings"], json!([]));
+    allow(&[("2550Q", "file"), ("1701Q", "view")]).await;
+    let next = format!("/api/filings?since={}", page["next"].as_str().unwrap().replace('=', "%3D"));
+    let (_, page) = read(&site, &firm_device, &next).await;
+    assert_eq!((&page["filings"][0]["by"], &page["from_start"]), (&json!("owner"), &json!(true)), "{page}");
+    allow(&[("1701Q", "file")]).await;
+    assert_eq!(given(&site, &firm_device, quarter(Some(false))).await.1["code"], "already_filed");
+    sqlx::query("DELETE FROM grant_forms").execute(&db).await.unwrap();
+    sqlx::query("UPDATE claim_grants SET access = 'managed', profile = true").execute(&db).await.unwrap();
+    assert_eq!(listed("/api/filings").await, 2, "the owner's and its own ticket");
+}
+
 /// A filing that comes into sight did not change: the list starts over, and
 /// says so.
 #[sqlx::test(migrations = "./migrations")]

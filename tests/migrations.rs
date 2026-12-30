@@ -3870,3 +3870,43 @@ async fn migration_42_up_and_down(db: PgPool) {
     MIGRATOR.run(&db).await.unwrap();
     assert_eq!(versions(&db).await, embedded());
 }
+
+/// Migration 43 (what is viewed follows the share): it refuses while a live
+/// share has a choice of its own, and the down file restores migration 42's
+/// schema exactly.
+#[sqlx::test(migrations = false)]
+async fn migration_43_up_and_down(db: PgPool) {
+    let release_before = || Migrator {
+        migrations: Cow::Owned(MIGRATOR.iter().filter(|migration| migration.version <= 42).cloned().collect()),
+        ..Migrator::DEFAULT
+    };
+    release_before().run(&db).await.unwrap();
+    let schema_before = schema(&db).await;
+    exec(
+        &db,
+        "WITH people AS (INSERT INTO accounts (email) VALUES ('ana@example.test'), ('ben@example.test') RETURNING id, email),
+              claims AS (INSERT INTO tin_claims (account_id, kind, tin_root, branch_code, registered_name, status, decided_at, verified_by)
+                         SELECT id, 'individual', '000777001', '00000', 'ANA SAMPLE',
+                                CASE WHEN email LIKE 'ana%' THEN 'approved' ELSE 'unverified' END,
+                                CASE WHEN email LIKE 'ana%' THEN now() END, CASE WHEN email LIKE 'ana%' THEN 'staff' END
+                         FROM people RETURNING id, status)
+         INSERT INTO claim_grants (owner_claim_id, grantee_claim_id, role, returns_view)
+         SELECT o.id, g.id, 'view', 'all' FROM claims o, claims g WHERE o.status = 'approved' AND g.status = 'unverified'",
+    )
+    .await;
+    let refused = MIGRATOR.run(&db).await.unwrap_err();
+    assert!(format!("{refused:?}").contains("an owner chose which returns a share shows"), "{refused:?}");
+    exec(&db, "UPDATE claim_grants SET returns_view = 'none'").await;
+    MIGRATOR.run(&db).await.unwrap();
+    MIGRATOR.undo(&db, 43).await.unwrap();
+    assert_eq!(versions(&db).await, embedded_through(43));
+
+    let mut tx = db.begin().await.unwrap();
+    sqlx::raw_sql(include_str!("../migrations/0043_view_by_form.down.sql")).execute(&mut *tx).await.unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(versions(&db).await, embedded_through(42));
+    assert_eq!(schema(&db).await, schema_before, "the schema before 43 is restored exactly");
+    release_before().run(&db).await.unwrap();
+    MIGRATOR.run(&db).await.unwrap();
+    assert_eq!(versions(&db).await, embedded());
+}

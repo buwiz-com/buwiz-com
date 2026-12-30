@@ -394,6 +394,7 @@ pub async fn store(tx: &mut PgConnection, grant_id: Uuid, access: &Access) -> sq
         .bind(access.role())
         .execute(&mut *tx)
         .await?;
+    drop_fact_suggestions(&mut *tx, grant_id).await?;
     sqlx::query("DELETE FROM grant_forms WHERE grant_id = $1").bind(grant_id).execute(&mut *tx).await?;
     if let Access::Forms { forms, .. } = access {
         sqlx::query(
@@ -415,9 +416,24 @@ pub async fn store_facts(tx: &mut PgConnection, grant_id: Uuid, said: Option<boo
         sqlx::query("UPDATE claim_grants SET year_facts = $2 AND profile AND access <> 'legacy' WHERE id = $1")
             .bind(grant_id)
             .bind(yes)
-            .execute(tx)
+            .execute(&mut *tx)
             .await?;
+        drop_fact_suggestions(tx, grant_id).await?;
     }
+    Ok(())
+}
+
+/// Without the owner's yes to the years' facts the share's suggestions about them go: each
+/// reads what the owner has now, and an approved one would write it.
+async fn drop_fact_suggestions(tx: &mut PgConnection, grant_id: Uuid) -> sqlx::Result<()> {
+    sqlx::query(
+        "DELETE FROM profile_suggestions s USING claim_grants g
+         WHERE g.id = $1 AND s.grant_id = g.id AND NOT g.year_facts
+           AND s.field IS NOT NULL AND s.field <> 'cor' AND s.year IS NOT NULL",
+    )
+    .bind(grant_id)
+    .execute(tx)
+    .await?;
     Ok(())
 }
 

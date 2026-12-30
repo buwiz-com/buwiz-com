@@ -76,7 +76,7 @@ fn list(years: &Years) -> Vec<Year> {
 
 impl YearFacts {
     pub(crate) async fn read(db: impl PgExecutor<'_>, key: &[u8; 32], of: Key<'_>) -> Result<Self, ApiError> {
-        let row: Option<(i32, Vec<u8>, Vec<u8>, OffsetDateTime)> = sqlx::query_as(
+        let row: Option<(i32, Option<Vec<u8>>, Option<Vec<u8>>, OffsetDateTime)> = sqlx::query_as(
             "SELECT version, nonce, ciphertext, updated_at FROM claim_year_facts
              WHERE account_id = $1 AND tin_root = $2 AND branch_code = $3",
         )
@@ -86,6 +86,10 @@ impl YearFacts {
         .fetch_optional(db)
         .await?;
         let Some((version, nonce, ciphertext, updated_at)) = row else { return Ok(Self::default()) };
+        // Taken back: the version alone is left.
+        let (Some(nonce), Some(ciphertext)) = (nonce, ciphertext) else {
+            return Ok(Self { version, updated_at: Some(updated_at), years: Years::new() });
+        };
         let opened = crypto::open(key, &context(of), &nonce, &ciphertext)?;
         let years: Vec<Year> = serde_json::from_slice(&opened).map_err(anyhow::Error::from)?;
         let years = years.into_iter().map(|Year { year, facts }| (year, facts)).collect();
@@ -415,21 +419,31 @@ pub async fn put_facts(
 /// branch, as the details do, and once nothing says yes to them any more: neither the
 /// person with returns kept online nor a live share.
 pub async fn upkeep(db: &PgPool) -> anyhow::Result<u64> {
-    Ok(drop_unkept(db, None).await?)
-}
-
-/// [`upkeep`], or the same at once for one account.
-pub(crate) async fn drop_unkept(db: impl PgExecutor<'_>, account_id: Option<Uuid>) -> sqlx::Result<u64> {
-    let done = sqlx::query(&format!(
+    let gone = sqlx::query(&format!(
         "DELETE FROM claim_year_facts f
-         WHERE ($1::uuid IS NULL OR f.account_id = $1) AND (NOT EXISTS (
+         WHERE NOT EXISTS (
              SELECT 1 FROM tin_claims c
              WHERE c.account_id = f.account_id AND c.tin_root = f.tin_root AND c.branch_code = f.branch_code
                AND c.{}
-         ) OR (NOT EXISTS (SELECT 1 FROM accounts a WHERE a.id = f.account_id AND a.returns_online IS TRUE AND a.year_facts_online)
-               AND NOT EXISTS ({} AND oc.account_id = f.account_id AND oc.tin_root = f.tin_root
-                                 AND (oc.branch_code = f.branch_code OR f.branch_code = '{HEAD_OFFICE}'))))",
-        gate::LIVE_SQL,
+         )",
+        gate::LIVE_SQL
+    ))
+    .execute(db)
+    .await?
+    .rows_affected();
+    Ok(gone + drop_unkept(db, None).await?)
+}
+
+/// The part of [`upkeep`] that goes by the yes, or the same at once for one account. The
+/// version stays and moves on, so that a device that was away is told of it.
+pub(crate) async fn drop_unkept(db: impl PgExecutor<'_>, account_id: Option<Uuid>) -> sqlx::Result<u64> {
+    let done = sqlx::query(&format!(
+        "UPDATE claim_year_facts f SET version = version + 1, nonce = NULL, ciphertext = NULL, updated_at = now()
+         WHERE ($1::uuid IS NULL OR f.account_id = $1) AND f.ciphertext IS NOT NULL
+           AND NOT EXISTS (SELECT 1 FROM accounts a
+                           WHERE a.id = f.account_id AND a.returns_online IS TRUE AND a.year_facts_online)
+           AND NOT EXISTS ({} AND oc.account_id = f.account_id AND oc.tin_root = f.tin_root
+                             AND (oc.branch_code = f.branch_code OR f.branch_code = '{HEAD_OFFICE}'))",
         shared_sql()
     ))
     .bind(account_id)

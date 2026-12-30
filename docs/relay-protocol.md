@@ -1672,7 +1672,7 @@ rows with `"year_facts": true`, which takes the person's yes: for every row wher
 online ([section 5.6](#56-returns-kept-online)), and for a row that is shared by form or
 managed with `"year_facts": true` on the share, with the head office of a shared branch;
 else `403 year_facts_off`. Within about an hour after neither says yes any more they are
-deleted here. The other rules,
+deleted here, and the version moves on: after a new yes a list from before is a conflict. The other rules,
 limits and refusals are those of the forms above. Both answer `{"version", "updated_at",
 "years"}`; the PUT replaces them all. A fact that is absent, `null` or empty is
 not set, and a year without one is left out. One version stands for all the years,
@@ -1948,7 +1948,9 @@ share_has_forms`: one word cannot say what it allows.
 tax profile says that the forms and tax facts of each year are kept online for it, and the
 app then sends `"year_facts": true` beside what it allows: in an answer to an ask, an
 invite, `PUT …/access` and an answer about a firm. An app that sends none shares the tax
-profile without them, and changes nothing on a share that has it. A grant reads
+profile without them, and changes nothing on a share that has it. An answer to an ask only adds; `PUT …/access` with
+false takes the yes away, and the share's suggestions about facts go with it. On an open
+invite a new offer needs its own yes. A grant reads
 `"year_facts"` beside `access`; without the tax profile it is false.
 
 `PUT …/access` says all of what a share allows, as `access` is read, without

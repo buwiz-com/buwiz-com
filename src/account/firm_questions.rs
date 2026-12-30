@@ -137,13 +137,15 @@ pub enum Answered {
 }
 
 /// The owner's answer: the line ends and the share starts in one transaction,
-/// so the firm is without neither.
+/// so the firm is without neither. `year_facts` is the owner's word on the tax facts of
+/// the years, if the page asked for it.
 pub async fn answer(
     state: &AppState,
     owner: &Account,
     owner_claim_id: Uuid,
     question: Uuid,
     answer: &Answer,
+    year_facts: Option<bool>,
 ) -> Result<Answered, ApiError> {
     if matches!(answer, Answer::Manage | Answer::Forms(_)) {
         access::check_offered(state, owner.id).await?;
@@ -231,6 +233,9 @@ pub async fn answer(
         },
         None => None,
     };
+    if let Some(grant_id) = grant_id {
+        access::store_facts(&mut tx, grant_id, year_facts).await?;
+    }
     if let Some(ended) = ended {
         clients::end(&mut *tx, claim_id, ended).await?;
     }
@@ -359,10 +364,9 @@ pub async fn answer_app(
         .map_err(|_| ApiError::bad_request("bad_request", "Send a JSON object with answer."))?;
     let year_facts = body.wish.year_facts;
     let said = body.read()?;
-    match answer(&state, &bearer.account, claim_id, question, &said).await? {
+    match answer(&state, &bearer.account, claim_id, question, &said, year_facts).await? {
         Answered::Done(None) => Ok(Json(json!({ "grant": null })).into_response()),
         Answered::Done(Some(grant_id)) => {
-            access::store_facts(&mut *state.db.acquire().await?, grant_id, year_facts).await?;
             let grant = sharing::grant_of(&state, bearer.account.id, grant_id).await?;
             Ok(Json(json!({ "grant": grant })).into_response())
         }

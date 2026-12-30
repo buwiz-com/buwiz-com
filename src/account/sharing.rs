@@ -961,8 +961,9 @@ pub async fn answer(
                 .bind(request_id)
                 .fetch_one(&mut *tx)
                 .await?;
+            // An answer adds to a share there was; only `PUT …/access` takes away.
             if let Some(grant_id) = made {
-                access::store_facts(&mut tx, grant_id, year_facts).await?;
+                access::store_facts(&mut tx, grant_id, year_facts.filter(|yes| *yes)).await?;
             }
         }
         Settled::SharedAlready => {
@@ -1352,7 +1353,11 @@ pub async fn change_access(
     .await?;
     let grantee_account_id = found.ok_or_else(ApiError::not_found)?;
     let has = access::of_grants(&mut *tx, &[grant_id]).await?.remove(&grant_id);
-    if year_facts == Some(true) || has.as_ref().is_none_or(|has| allowed.beyond(has).is_some()) {
+    let had_facts: bool = sqlx::query_scalar("SELECT year_facts FROM claim_grants WHERE id = $1")
+        .bind(grant_id)
+        .fetch_one(&mut *tx)
+        .await?;
+    if (year_facts == Some(true) && !had_facts) || has.as_ref().is_none_or(|has| allowed.beyond(has).is_some()) {
         may_give?;
     }
     allowed.check_listed(has.as_ref(), profile_forms::listed(&mut *tx, claim_id).await?.as_ref())?;
@@ -1636,7 +1641,8 @@ pub async fn create_invite(
     // learns nothing new: they typed the address), and offers from now on
     // what this call says.
     if let Some(mut invite) = open_invite(&mut *tx, claim_id, &hash).await? {
-        if (invite.role.as_str(), &invite.offered) != (offer.role(), &offered) {
+        let same_offer = (invite.role.as_str(), &invite.offered) == (offer.role(), &offered);
+        if !same_offer {
             let changed =
                 sqlx::query("UPDATE claim_invites SET role = $2, offered = $3 WHERE id = $1 AND state = 'open'")
                     .bind(invite.id)
@@ -1663,12 +1669,17 @@ pub async fn create_invite(
             )
             .await?;
         }
-        if let Some(yes) = year_facts {
-            sqlx::query("UPDATE claim_invites SET year_facts = $2 WHERE id = $1 AND state = 'open'")
+        // The yes belongs to the offer it came with.
+        if let Some(yes) = year_facts.or((!same_offer).then_some(false)) {
+            let changed = sqlx::query("UPDATE claim_invites SET year_facts = $2 WHERE id = $1 AND state = 'open'")
                 .bind(invite.id)
                 .bind(yes)
                 .execute(&mut *tx)
-                .await?;
+                .await?
+                .rows_affected();
+            if changed != 1 {
+                return Err(ApiError::conflict("invite_answered", "This invitation was answered just now."));
+            }
         }
         tx.commit().await?;
         return Ok((StatusCode::CREATED, Json(json!({ "invite": invite.json() }))).into_response());

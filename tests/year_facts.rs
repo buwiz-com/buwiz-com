@@ -284,7 +284,7 @@ async fn the_owners_devices_keep_them_without_sharing(db: PgPool) {
     // They go with the returns when the person deletes what is kept online; the list of
     // forms stays where sharing by form keeps it.
     let kept = async || -> (i64, i64) {
-        sqlx::query_as("SELECT (SELECT count(*) FROM claim_year_facts), (SELECT count(*) FROM claim_forms)")
+        sqlx::query_as("SELECT (SELECT count(ciphertext) FROM claim_year_facts), (SELECT count(*) FROM claim_forms)")
             .fetch_one(&db)
             .await
             .unwrap()
@@ -339,6 +339,22 @@ async fn a_share_keeps_facts_only_by_the_owners_yes(db: PgPool) {
     );
     assert_eq!(change(Value::Null).await["grant"]["year_facts"], true, "nothing said changes nothing");
 
+    // Taken back, what the share suggested about them goes, and so do they.
+    let suggestion =
+        Some(json!({ "facts_version": 1, "items": [{ "fact": "eopt_tier", "year": 2026, "value": "small" }] }));
+    assert_eq!(call(&site, &people.ben, "POST", &at(row, "suggestions"), suggestion).await.0, 201);
+    assert_eq!(change(json!(false)).await["grant"]["year_facts"], false);
+    let list = call(&site, &people.ben, "GET", &at(row, "suggestions"), None).await.1;
+    assert_eq!(list["suggestions"], json!([]));
+    assert_eq!(year_facts::upkeep(&db).await.unwrap(), 1);
+    // A device that was away does not write its old ones over what comes after.
+    assert_eq!(change(json!(true)).await["grant"]["year_facts"], true);
+    let old = Some(json!({ "version": 1, "years": [] }));
+    let late = call(&site, &people.ana, "PUT", &own, old).await;
+    assert_eq!((code(&late), &late.1["current"]["years"]), ((409, "version_conflict"), &json!([])));
+    let again = Some(json!({ "version": 2, "years": [{ "year": 2026, "facts": { "eopt_tier": "micro" } }] }));
+    assert_eq!(call(&site, &people.ana, "PUT", &own, again).await.1["version"], 3);
+
     assert_eq!(year_facts::upkeep(&db).await.unwrap(), 0);
     sqlx::query("UPDATE claim_grants SET revoked_at = now()").execute(&db).await.unwrap();
     assert_eq!(year_facts::upkeep(&db).await.unwrap(), 1);
@@ -369,4 +385,28 @@ async fn the_facts_have_a_word_of_their_own(db: PgPool) {
     });
     let list = call(&off, &people.ana, "GET", "/api/returns", None).await.1;
     assert!(list.get("facts").is_none(), "not asked where it is not offered: {list}");
+}
+
+/// An invite's yes comes with the share it makes, and belongs to the offer it came with.
+#[sqlx::test(migrations = "./migrations")]
+async fn an_invite_carries_the_yes(db: PgPool) {
+    let site = site(&db);
+    let people = people(&site).await;
+    let invite = async |body: Value| {
+        let mut asked = json!({ "email": "ben@example.test" });
+        asked.as_object_mut().unwrap().extend(body.as_object().unwrap().clone());
+        let made = call(&site, &people.ana, "POST", &at(people.head, "invites"), Some(asked)).await;
+        assert_eq!(made.0, 201, "{}", made.1);
+        let yes: bool = sqlx::query_scalar("SELECT year_facts FROM claim_invites").fetch_one(&db).await.unwrap();
+        (made.1["invite"]["id"].as_str().unwrap().to_owned(), yes)
+    };
+    assert!(invite(json!({ "profile": true, "year_facts": true })).await.1);
+    assert!(invite(json!({ "profile": true })).await.1, "the same offer again");
+    assert!(!invite(json!({ "managed": true })).await.1, "another offer without a word on them");
+    let (id, yes) = invite(json!({ "managed": true, "year_facts": true })).await;
+    assert!(yes);
+    let accepted = call(&site, &people.ben, "POST", &format!("/api/invites/{id}/accept"), None).await;
+    assert_eq!(accepted.0, 201, "{}", accepted.1);
+    let given: bool = sqlx::query_scalar("SELECT year_facts FROM claim_grants").fetch_one(&db).await.unwrap();
+    assert!(given);
 }

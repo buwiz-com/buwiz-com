@@ -6,7 +6,7 @@
 -- for it.
 SET LOCAL lock_timeout = '10s';
 
-LOCK TABLE accounts, claim_grants, claim_invites IN ACCESS EXCLUSIVE MODE;
+LOCK TABLE accounts, claim_grants, claim_invites, claim_year_facts IN ACCESS EXCLUSIVE MODE;
 DO $$
 BEGIN
     IF EXISTS (SELECT 1 FROM accounts WHERE year_facts_online)
@@ -17,6 +17,11 @@ BEGIN
 END
 $$;
 
+DELETE FROM claim_year_facts WHERE ciphertext IS NULL;
+ALTER TABLE claim_year_facts
+    DROP CONSTRAINT claim_year_facts_content_check,
+    ALTER COLUMN nonce SET NOT NULL,
+    ALTER COLUMN ciphertext SET NOT NULL;
 ALTER TABLE claim_invites DROP COLUMN year_facts;
 ALTER TABLE claim_grants DROP COLUMN year_facts;
 ALTER TABLE accounts DROP COLUMN year_facts_online;

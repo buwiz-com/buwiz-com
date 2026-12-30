@@ -839,12 +839,6 @@ impl OwnerDetails {
             fields.extend(validated.blanks.into_iter().map(|key| (key, Value::String(String::new()))));
         }
         keep_person_fields(&mut fields, &self.details.fields, input);
-        if OWNERS_ALONE.iter().any(|field| self.details.fields.contains_key(*field) && !fields.contains_key(*field)) {
-            return Err(ApiError::conflict(
-                "owner_must_approve",
-                "This taxpayer type clears a detail that is the owner's alone. Suggest the change instead.",
-            ));
-        }
         Ok(fields)
     }
 
@@ -855,6 +849,12 @@ impl OwnerDetails {
         let fields = self.replaced(&input)?;
         if expected != self.details.version {
             return Err(self.conflict(false));
+        }
+        if OWNERS_ALONE.iter().any(|field| self.details.fields.contains_key(*field) && !fields.contains_key(*field)) {
+            return Err(ApiError::conflict(
+                "owner_must_approve",
+                "This taxpayer type clears a detail that is the owner's alone. Suggest the change instead.",
+            ));
         }
         Ok(fields)
     }

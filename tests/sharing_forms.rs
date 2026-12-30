@@ -699,9 +699,17 @@ async fn only_forms_of_the_tax_profile_are_allowed(db: PgPool) {
     assert_eq!(list["requests"][0]["asked"]["forms"], marked, "{list}");
     let refused = answer(&site, &people, &asked, json!({ "answer": "allow", "forms": both })).await;
     assert_eq!((code(&refused), &refused.1["form"]), ((400, "form_not_in_profile"), &json!("2550Q")));
-    let (status, answered) = answer(&site, &people, &asked, json!({ "answer": "file" })).await;
+    for word in ["file", "view"] {
+        assert_eq!(code(&answer(&site, &people, &asked, json!({ "answer": word })).await), (400, "bad_request"));
+    }
+    let cookie = site.person_session(people.owner).await;
+    let page =
+        format!("/tins/claims/{}/requests/{}/answer", people.owner_row, asked["request"]["id"].as_str().unwrap());
+    assert!(location(&site.post(&page, &cookie, "answer=file").await).contains("share_in_app"));
+    let some = json!({ "answer": "allow", "forms": one("1701Q", "file") });
+    let (status, answered) = answer(&site, &people, &asked, some).await;
     let allowed = forms_of(one("1701Q", "file"), false);
-    assert_eq!((status, &answered["request"]["allowed"]), (200, &allowed), "one word leaves the other out");
+    assert_eq!((status, &answered["request"]["allowed"]), (200, &allowed), "still open: {answered}");
     assert_eq!(answered["request"]["asked"]["forms"], marked);
 
     let invites = format!("/api/tax-profiles/{}/invites", people.owner_row);
@@ -717,9 +725,13 @@ async fn only_forms_of_the_tax_profile_are_allowed(db: PgPool) {
     };
     assert_eq!(code(&set(both).await), (400, "form_not_in_profile"));
     assert_eq!(put_list(&site, &people, 1, json!([])).await.0, 200);
-    assert_eq!(set(one("1701Q", "view")).await.0, 200);
-
-    // One word that would allow nothing is answered in the app.
-    let asked = ask(&site, &people, json!({ "forms": one("0619E", "view") })).await.1;
-    assert_eq!(code(&answer(&site, &people, &asked, json!({ "answer": "view" })).await), (400, "bad_request"));
+    for (level, status) in [("file", 200), ("view", 200), ("prepare", 400)] {
+        assert_eq!(set(one("1701Q", level)).await.0, status, "{level}: it may stay or go lower");
+    }
+    // Everything had it too, so the owner can go down to it.
+    sqlx::query("UPDATE claim_grants SET access = 'managed', profile = true, role = 'file'")
+        .execute(&db)
+        .await
+        .unwrap();
+    assert_eq!(set(one("2550Q", "file")).await.0, 200);
 }

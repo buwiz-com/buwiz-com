@@ -1264,6 +1264,7 @@ async fn share_request_row(request: sharing::WebRequest) -> Result<impl View> {
     let tin = crate::account::tin::Tin::parse_any(&request.tin_root, &request.branch_code)
         .expect("stored TINs have the shape of one");
     let answer = format!("/tins/claims/{}/requests/{}/answer", request.owner_claim_id, request.id);
+    let allowing = answer.clone();
     // An ask by form: one word allows what it names, or the same to view.
     let asked = Access::stored(request.asked.as_ref())?;
     let (allow, view) = match &asked {
@@ -1286,7 +1287,7 @@ async fn share_request_row(request: sharing::WebRequest) -> Result<impl View> {
             </span>
             <span class="share-actions">
                 if let Some(allow) = allow {
-                    <form method="post" action=(answer.clone())>
+                    <form method="post" action=(allowing)>
                         <input type="hidden" name="answer" value="file" />
                         <button class="btn btn-solid device-remove" type="submit">(allow)</button>
                     </form>

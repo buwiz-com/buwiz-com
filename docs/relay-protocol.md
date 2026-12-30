@@ -1658,8 +1658,10 @@ row's `access_request` too. The owner's list has `more` beside `asked`.
   ([section 9](#the-forms-of-a-tax-profile)), a form of `asked` that is not
   among them has `"in_profile": false` in the owner's list, never in what the
   asker reads. Allowing it is `400 form_not_in_profile` with `form`, here, in
-  an invite and in `PUT …/access`, where one that is shared may stay. `view`
-  and `file` leave it out, and are `400` when nothing is left.
+  an invite and in `PUT …/access`, where one that is shared may stay at its
+  level or go lower. `view` and `file` are `400` on an ask with such a form:
+  one word never leaves something out unsaid. An open invite keeps the forms it
+  was made with, until the owner takes it back.
 - Where the whole TIN is shared already, an ask for `managed` is allowed as
   such or declined; any other answer is `409 share_exists`, and the ask stays
   open. An accepted invite answers an open ask, and nothing of it waits.

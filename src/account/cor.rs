@@ -1,5 +1,7 @@
 //! The certificates of registration (CORs) of a TIN, kept for its owner, and
-//! which year uses which (relay-protocol.md, section 10).
+//! which year uses which (relay-protocol.md, section 10); and the paper of a
+//! firm's client, kept under the firm's own row of the TIN, so that no owner
+//! who proves the TIN later reads it.
 //!
 //! They have a store of their own ([`AppState::cor`]). A paper's name there
 //! has the TIN in it, so that the folders can be read; it is therefore never
@@ -19,6 +21,7 @@ use uuid::Uuid;
 
 use crate::account::access;
 use crate::account::claims::{MAX_FILE_BYTES, sniff};
+use crate::account::clients;
 use crate::account::managed;
 use crate::account::oauth::Bearer;
 use crate::account::profile_forms::check_year;
@@ -54,9 +57,16 @@ fn context(claim_id: Uuid, certificate_id: Uuid, page: i32) -> Vec<u8> {
     format!("cor/{claim_id}/{certificate_id}/{page}").into_bytes()
 }
 
+/// What a paper is and the year of its folder.
+#[derive(Clone, Copy)]
+struct Name {
+    paper: &'static str,
+    year: i32,
+}
+
 /// The paper's name in the store. The certificate's id keeps it from ever
 /// being another's, whoever has the TIN later.
-fn object_key(row: &OwnRow, year: i32, certificate_id: Uuid, page: i32, content_type: &str) -> String {
+fn object_key(row: &OwnRow, name: Name, certificate_id: Uuid, page: i32, content_type: &str) -> String {
     let extension = match content_type {
         "application/pdf" => "pdf",
         "image/jpeg" => "jpg",
@@ -64,7 +74,8 @@ fn object_key(row: &OwnRow, year: i32, certificate_id: Uuid, page: i32, content_
         "image/webp" => "webp",
         _ => "heic",
     };
-    format!("{}/{}/{year}/cor-{certificate_id}-{page}.{extension}", row.tin_root, row.branch_code)
+    let (Name { paper, year }, root, branch) = (name, &row.tin_root, &row.branch_code);
+    format!("{root}/{branch}/{year}/{paper}-{certificate_id}-{page}.{extension}")
 }
 
 /// A key as the log may name it: without its folders, which have the TIN.
@@ -145,7 +156,7 @@ impl Certificates {
         let rows: Vec<Row> = sqlx::query_as(
             "SELECT c.id, c.kept, c.added_at, p.page, p.content_type, p.size_bytes
              FROM cor_certificates c JOIN cor_pages p ON p.certificate_id = c.id
-             WHERE c.claim_id = $1 ORDER BY c.added_at, c.id, p.page",
+             WHERE c.claim_id = $1 AND c.paper = 'cor' ORDER BY c.added_at, c.id, p.page",
         )
         .bind(claim_id)
         .fetch_all(&mut *tx)
@@ -206,25 +217,33 @@ pub async fn list(
     Ok(no_store(StatusCode::OK, listed(&state.db, row.id).await?))
 }
 
-/// The year and the pages of an upload, each checked as it comes in.
-async fn read_upload(mut multipart: Multipart) -> Result<(i32, Vec<Page>), ApiError> {
+/// The year and the pages of an upload.
+async fn read_upload(multipart: Multipart) -> Result<(i32, Vec<Page>), ApiError> {
     const BAD: &str = "Send year, and each page as a file named page.";
+    let (year, pages) = read_pages(multipart, "year", BAD).await?;
+    let year = year.trim().parse().map_err(|_| ApiError::bad_request("bad_request", BAD))?;
+    check_year(year)?;
+    Ok((year, pages))
+}
+
+/// The one word named `about` and the pages of an upload, each page checked as it
+/// comes in. `usage` is said of an upload that is not that.
+async fn read_pages(
+    mut multipart: Multipart,
+    about: &str,
+    usage: &'static str,
+) -> Result<(String, Vec<Page>), ApiError> {
     let bad = |error: MultipartError| {
         if error.status() == StatusCode::PAYLOAD_TOO_LARGE {
             too_large()
         } else {
-            ApiError::bad_request("bad_request", BAD)
+            ApiError::bad_request("bad_request", usage)
         }
     };
-    let (mut year, mut pages, mut total) = (None, Vec::new(), 0);
+    let (mut word, mut pages, mut total) = (None, Vec::new(), 0);
     while let Some(mut field) = multipart.next_field().await.map_err(bad)? {
         match field.name() {
-            Some("year") => {
-                let typed = field.text().await.map_err(bad)?;
-                let typed = typed.trim().parse().map_err(|_| ApiError::bad_request("bad_request", BAD))?;
-                check_year(typed)?;
-                year = Some(typed);
-            }
+            Some(name) if name == about => word = Some(field.text().await.map_err(bad)?),
             Some("page") => {
                 if pages.len() == MAX_PAGES {
                     return Err(ApiError::bad_request("bad_file", "A certificate has at most 10 pages."));
@@ -242,12 +261,12 @@ async fn read_upload(mut multipart: Multipart) -> Result<(i32, Vec<Page>), ApiEr
                 })?;
                 pages.push(Page { content_type, bytes });
             }
-            _ => return Err(ApiError::bad_request("bad_request", BAD)),
+            _ => return Err(ApiError::bad_request("bad_request", usage)),
         }
     }
-    match year {
-        Some(year) if !pages.is_empty() => Ok((year, pages)),
-        _ => Err(ApiError::bad_request("bad_request", BAD)),
+    match word {
+        Some(word) if !pages.is_empty() => Ok((word, pages)),
+        _ => Err(ApiError::bad_request("bad_request", usage)),
     }
 }
 
@@ -255,7 +274,7 @@ async fn read_upload(mut multipart: Multipart) -> Result<(i32, Vec<Page>), ApiEr
 /// room for one more.
 async fn known(db: impl sqlx::PgExecutor<'_>, claim_id: Uuid, digest: &[u8]) -> Result<Option<Uuid>, ApiError> {
     let (known, count): (Option<Uuid>, i64) = sqlx::query_as(
-        "SELECT (SELECT id FROM cor_certificates WHERE claim_id = $1 AND digest = $2),
+        "SELECT (SELECT id FROM cor_certificates WHERE claim_id = $1 AND digest = $2 AND paper = 'cor'),
                 (SELECT count(*) FROM cor_certificates WHERE claim_id = $1 AND kept)",
     )
     .bind(claim_id)
@@ -319,14 +338,14 @@ async fn put_pages(
     state: &AppState,
     store: &DocumentStore,
     row: &OwnRow,
-    (certificate_id, year): (Uuid, i32),
+    (certificate_id, name): (Uuid, Name),
     pages: Vec<Page>,
 ) -> Result<Vec<Sealed>, ApiError> {
     let mut sealed = Vec::with_capacity(pages.len());
     for (page, Page { content_type, bytes }) in (1..).zip(pages) {
         let (nonce, ciphertext) =
             crypto::seal(&state.config.document_key, &context(row.id, certificate_id, page), &bytes)?;
-        let object_key = store.is_objects().then(|| object_key(row, year, certificate_id, page, content_type));
+        let object_key = store.is_objects().then(|| object_key(row, name, certificate_id, page, content_type));
         let size = i32::try_from(bytes.len()).unwrap_or(i32::MAX);
         sealed.push(Sealed { page, content_type, size, nonce, ciphertext: Some(ciphertext), object_key });
     }
@@ -375,7 +394,7 @@ pub async fn add(
     let new_id = Uuid::new_v4();
     let sealed = match known(&state.db, row.id, &digest).await? {
         Some(_) => None,
-        None => Some(put_pages(&state, store, &row, (new_id, year), pages).await?),
+        None => Some(put_pages(&state, store, &row, (new_id, Name { paper: "cor", year }), pages).await?),
     };
     let mut tx = state.db.begin().await?;
     if !hold(&mut tx, row.id).await? {
@@ -403,6 +422,12 @@ async fn insert(
     digest: &[u8],
     pages: Vec<Sealed>,
 ) -> sqlx::Result<()> {
+    // The same pages that the firm sent as a TIN ID before it proved the TIN.
+    sqlx::query("DELETE FROM cor_certificates WHERE claim_id = $1 AND digest = $2 AND paper <> 'cor'")
+        .bind(claim_id)
+        .bind(digest)
+        .execute(&mut *tx)
+        .await?;
     sqlx::query("INSERT INTO cor_certificates (id, claim_id, digest, kept) VALUES ($1, $2, $3, $4)")
         .bind(certificate_id)
         .bind(claim_id)
@@ -636,7 +661,7 @@ pub async fn suggest(
     let new_id = Uuid::new_v4();
     let sealed = match known(&state.db, owner, &digest).await? {
         Some(_) => None,
-        None => Some(put_pages(&state, store, &row, (new_id, year), pages).await?),
+        None => Some(put_pages(&state, store, &row, (new_id, Name { paper: "cor", year }), pages).await?),
     };
 
     let key = &state.config.document_key;
@@ -697,6 +722,111 @@ pub async fn suggest(
     drop_unkept(&mut tx, owner).await?;
     tx.commit().await?;
     Ok(no_store(StatusCode::CREATED, json!({ "suggestions": [{ "id": id }], "certificate": certificate_id })))
+}
+
+/// The caller's own row of a client. Reading stays open while the switch is off.
+async fn client<'a>(
+    state: &'a AppState,
+    bearer: &Bearer,
+    profile_id: Uuid,
+    limit: &RateLimiter<Uuid>,
+) -> Result<(&'a DocumentStore, OwnRow), ApiError> {
+    bearer.require_app()?;
+    limit.check(bearer.grant_id, OffsetDateTime::now_utc()).map_err(ApiError::rate_limited)?;
+    let store = state.cor.as_ref().ok_or_else(off)?;
+    let row = own_row(&state.db, bearer.account.id, profile_id).await?;
+    let line = clients::of_claim(&state.db, row.id, state.config.managed_tins).await?;
+    if line.is_some_and(|line| line.is_live()) { Ok((store, row)) } else { Err(ApiError::not_found()) }
+}
+
+/// The paper of a client, null where there is none.
+async fn client_paper(db: &PgPool, claim_id: Uuid) -> sqlx::Result<Value> {
+    let paper: Option<Value> = sqlx::query_scalar(
+        "SELECT jsonb_build_object(
+             'id', c.id, 'paper', c.paper, 'added_at', extract(epoch FROM c.added_at)::bigint,
+             'pages', (SELECT jsonb_agg(jsonb_build_object('page', p.page, 'content_type', p.content_type,
+                                                           'size', p.size_bytes) ORDER BY p.page)
+                       FROM cor_pages p WHERE p.certificate_id = c.id))
+         FROM cor_certificates c WHERE c.claim_id = $1 ORDER BY c.added_at DESC, c.id LIMIT 1",
+    )
+    .bind(claim_id)
+    .fetch_optional(db)
+    .await?;
+    Ok(json!({ "paper": paper }))
+}
+
+/// `GET /api/clients/{id}/cor`.
+pub async fn read_client(
+    State(state): State<AppState>,
+    Path(profile_id): Path<Uuid>,
+    bearer: Bearer,
+) -> Result<Response, ApiError> {
+    let (_, row) = client(&state, &bearer, profile_id, &state.profile_limits.reads).await?;
+    Ok(no_store(StatusCode::OK, client_paper(&state.db, row.id).await?))
+}
+
+/// `GET /api/clients/{id}/cor/pages/{page}`.
+pub async fn client_page(
+    State(state): State<AppState>,
+    Path((profile_id, page)): Path<(Uuid, i32)>,
+    bearer: Bearer,
+) -> Result<Response, ApiError> {
+    let (store, row) = client(&state, &bearer, profile_id, &state.profile_limits.cor_pages).await?;
+    let there: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM cor_certificates WHERE claim_id = $1 ORDER BY added_at DESC, id LIMIT 1")
+            .bind(row.id)
+            .fetch_optional(&state.db)
+            .await?;
+    paper(&state, store, row.id, there.ok_or_else(ApiError::not_found)?, page).await
+}
+
+/// `POST /api/clients/{id}/cor`: the client's paper, in place of the one before.
+pub async fn add_client(
+    State(state): State<AppState>,
+    Path(profile_id): Path<Uuid>,
+    bearer: Bearer,
+    multipart: Multipart,
+) -> Result<Response, ApiError> {
+    const BAD: &str = "Send paper, cor or tin_id, and each page as a file named page.";
+    let (store, row) = client(&state, &bearer, profile_id, &state.profile_limits.writes).await?;
+    if !clients::offered(&state.db, bearer.account.id, state.config.managed_tins).await? {
+        return Err(ApiError::forbidden("clients_off", clients::Hold::Off.message()));
+    }
+    let (word, pages) = read_pages(multipart, "paper", BAD).await?;
+    let (kind, paper) = match word.trim() {
+        "cor" => ("cor", "cor"),
+        "tin_id" => ("tin_id", "tin-id"),
+        _ => return Err(ApiError::bad_request("bad_request", BAD)),
+    };
+    let digest: Vec<u8> = pages.iter().flat_map(|page| crypto::sha256(&page.bytes)).collect();
+    let digest = crypto::sha256(&digest);
+    let new_id = Uuid::new_v4();
+    let name = Name { paper, year: OffsetDateTime::now_utc().year() };
+    let sealed = put_pages(&state, store, &row, (new_id, name), pages).await?;
+    let mut tx = state.db.begin().await?;
+    // Holds the row and its line: uploads at once follow one another, and a
+    // client that ended or that the firm proved in the meantime takes no paper.
+    let taxpayer: Option<String> = sqlx::query_scalar(
+        "SELECT m.taxpayer FROM managed_tins m JOIN tin_claims t ON t.id = m.claim_id
+         WHERE t.id = $1 AND m.ended_at IS NULL AND t.status IN ('unverified', 'pending', 'needs_fix')
+         FOR UPDATE",
+    )
+    .bind(row.id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let taxpayer = taxpayer.ok_or_else(ApiError::not_found)?;
+    if kind == "tin_id" && taxpayer != "person" {
+        return Err(ApiError::bad_request("cor_needed", "A company needs its certificate of registration."));
+    }
+    sqlx::query("DELETE FROM cor_certificates WHERE claim_id = $1").bind(row.id).execute(&mut *tx).await?;
+    insert(&mut tx, row.id, (new_id, true), &digest, sealed).await?;
+    sqlx::query("UPDATE cor_certificates SET paper = $2 WHERE id = $1")
+        .bind(new_id)
+        .bind(kind)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(no_store(StatusCode::CREATED, client_paper(&state.db, row.id).await?))
 }
 
 async fn open(
@@ -760,8 +890,9 @@ async fn delete_objects(state: &AppState, keys: Vec<Option<String>>) -> sqlx::Re
     Ok(())
 }
 
-/// The hourly upkeep: certificates go once their TIN's row ended, and the
-/// objects that are left to delete.
+/// The hourly upkeep: certificates go once their TIN's row ended, a client's paper
+/// 30 days after the firm stopped working for it, and the objects that are left to
+/// delete.
 pub async fn upkeep(state: &AppState) -> sqlx::Result<()> {
     let db = &state.db;
     // A certificate waits 30 days for the owner's answer.
@@ -780,7 +911,10 @@ pub async fn upkeep(state: &AppState) -> sqlx::Result<()> {
     }
     sqlx::query(
         "DELETE FROM cor_certificates c
-         WHERE NOT EXISTS (SELECT 1 FROM tin_claims t WHERE t.id = c.claim_id AND t.status = 'approved')",
+         WHERE NOT EXISTS (SELECT 1 FROM tin_claims t WHERE t.id = c.claim_id AND t.status = 'approved' AND c.paper = 'cor')
+           AND NOT EXISTS (SELECT 1 FROM managed_tins m JOIN tin_claims t ON t.id = m.claim_id
+                           WHERE m.claim_id = c.claim_id AND t.status IN ('unverified', 'pending', 'needs_fix')
+                             AND (m.ended_at IS NULL OR m.ended_at > now() - interval '30 days'))",
     )
     .execute(db)
     .await?;
@@ -826,7 +960,7 @@ mod tests {
             status: "approved".into(),
             paused: false,
         };
-        let key = object_key(&row, 2026, Uuid::nil(), 2, "image/jpeg");
+        let key = object_key(&row, Name { paper: "cor", year: 2026 }, Uuid::nil(), 2, "image/jpeg");
         assert_eq!(key, "000555049/00000/2026/cor-00000000-0000-0000-0000-000000000000-2.jpg");
         assert_eq!(logged(&key), "cor-00000000-0000-0000-0000-000000000000-2.jpg");
     }

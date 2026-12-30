@@ -26,6 +26,14 @@ pub(super) fn offered_sql(switch: ManagedTins) -> &'static str {
     }
 }
 
+/// Whether clients are offered to the account.
+pub async fn offered(db: impl PgExecutor<'_>, account_id: Uuid, switch: ManagedTins) -> sqlx::Result<bool> {
+    sqlx::query_scalar(&format!("SELECT {} FROM accounts a WHERE a.id = $1", offered_sql(switch)))
+        .bind(account_id)
+        .fetch_one(db)
+        .await
+}
+
 /// Where a live line `m` of the row `c` of the account `a` stands, by the name
 /// the apps read.
 fn state_sql(switch: ManagedTins) -> String {
@@ -38,7 +46,7 @@ fn state_sql(switch: ManagedTins) -> String {
                                AND fc.kind = 'business' AND fc.status = 'approved' AND fc.paused_at IS NULL)
                 THEN 'firm_not_active'
             WHEN m.opened_at IS NULL THEN 'waits_for_look'
-            WHEN m.cor_due_at <= now() THEN 'cor_late'
+            WHEN m.cor_due_at <= now() AND NOT {PAPER} THEN 'cor_late'
             ELSE coalesce((
                 SELECT CASE WHEN o.paused_at IS NOT NULL THEN 'tin_paused'
                             WHEN {ANSWER_DUE} > now() THEN 'owner_asked'
@@ -55,6 +63,9 @@ const OWNER: &str = "o.tin_root = c.tin_root AND o.branch_code = c.branch_code A
 /// The firm's row `c` while a line speaks for it. Once the firm proved the TIN
 /// itself the row stands on its own, paused or not.
 const ROW: &str = "c.status IN ('unverified', 'pending', 'needs_fix')";
+/// The client's paper is there: its certificate or, for a person, the TIN ID.
+const PAPER: &str = "EXISTS (SELECT 1 FROM cor_certificates p WHERE p.claim_id = m.claim_id
+                             AND (p.paper = 'cor' OR m.taxpayer = 'person'))";
 const ANSWER_DUE: &str = "coalesce(m.answer_due_at, o.decided_at + interval '30 days')";
 
 /// The condition on a claim `c` of the account `a` that sends for a client.
@@ -165,7 +176,7 @@ impl Line {
 
 fn lines_sql(switch: ManagedTins) -> String {
     format!(
-        "SELECT m.claim_id, m.taxpayer, m.started_at, m.cor_due_at, m.ended_as,
+        "SELECT m.claim_id, m.taxpayer, m.started_at, CASE WHEN NOT {PAPER} THEN m.cor_due_at END AS cor_due_at, m.ended_as,
                 (SELECT {ANSWER_DUE} FROM tin_claims o WHERE {OWNER}) AS answer_due_at, {} AS state
          FROM managed_tins m JOIN tin_claims c ON c.id = m.claim_id JOIN accounts a ON a.id = c.account_id
          WHERE {ROW}",

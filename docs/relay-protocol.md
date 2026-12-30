@@ -2180,6 +2180,25 @@ version of its text, the account and the time. `GET /api/clients/word` answers
 `404` where the row has none. The row stays not verified, with what was filed;
 `DELETE /api/tax-profiles/{id}` takes away one nothing was sent for.
 
+**A client's paper.** Its certificate of registration or, for a person without
+one, the TIN ID. It is due 30 days after the client was added; until then the
+client is filed for, and after that sending waits until the paper is there.
+
+- `POST /api/clients/{tax_profile_id}/cor`, `multipart/form-data`: `paper`
+  (`cor` or `tin_id`) and each page in order as a file named `page`, within the
+  limits of [a certificate](#certificates-of-registration); `400 cor_needed` for a
+  `tin_id` of a company. `201` with what the
+  `GET` answers; it takes the place of the one before.
+- `GET /api/clients/{tax_profile_id}/cor`:
+  `{"paper": {"id", "paper", "added_at", "pages": [{"page", "content_type", "size"}]}}`,
+  or `{"paper": null}`.
+- `GET /api/clients/{tax_profile_id}/cor/pages/{page}`: the paper itself.
+
+`404` where the row is no client of the caller, `403 cor_off` on a server that
+keeps none. The paper is kept under the firm's row: whoever proves the TIN later
+does not read it. It is deleted 30 days after the firm stopped working for the
+client.
+
 | HTTP | `code` | When |
 |---|---|---|
 | 403 | `clients_off` | `MANAGED_TINS` does not offer it to this account |

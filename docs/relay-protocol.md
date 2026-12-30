@@ -988,6 +988,17 @@ PUT /api/filings/{id}/return
   cases cannot be told apart. That the owner keeps returns online, with room,
   the filing account can tell; how many, which and when it cannot. What the filing
   account chose for its own returns does not matter.
+- **Only after the filing person's yes.** `PUT /api/tax-profiles/{id}/gives-owner`
+  `{"on": true}` on the account's own row, one that is shared with it for filing or was a
+  client's whose owner answered, answers `200 {"gives_owner": true}`. The app asks when a person accepts such a
+  share and beside Queue, in words like "The owner of this TIN also gets a copy of this
+  return if they keep returns online." Before it, and after `{"on": false}`, the list below
+  is empty for the TIN and a hand-over is `404`. The yes is for the TIN's owner of that time: a new owner is a new
+  question. It covers what was filed before it; a no is always taken, and what was given
+  stays. The row in `include=all` has
+  `"gives_owner": true` or `false` where `HAND_OVER` offers this and the row files, or
+  filed as for a client, for an owner who is there; without the field the app asks nothing. `403 hand_over_off`, and nothing
+  listed or taken, where it is not offered.
 - Each hand-over is in the share's record (`return_given`).
 - **A client's returns.** What a firm filed for a TIN as for a client is handed over
   too, once its owner answered `manage`, `forms` or `end`: every form, with or
@@ -1136,6 +1147,7 @@ Gatekeeper (`buwiz-cloud`):
 | `FILING_RECORD_FIRMS` | `on`: an account a whole TIN is shared with is told of the owner's and others' filings too. `off` (default): only of its own. A share by form tells of its forms in either |
 | `YEAR_FACTS` | Whose app keeps the tax facts of each year on the account ([section 9](#the-facts-of-a-year)): `off` (default), nobody's but where sharing by form is on; `test`, accounts with the test label but for practice accounts; `on`, everybody's but theirs. Another value stops the start |
 | `CLAIM_PERSON` | `on`: a personal TIN's claim takes the details of its person ([section 8.1](#81-read-one-row)), and staff check claims with the BIR. `off` (default): the site does not ask for them, a `person` an app sends is checked and not kept, and `verification.person` stays null; a claim that has them, or was sent back for them, from while it was on still takes them. Another value stops the start |
+| `HAND_OVER` | Whether returns filed for a TIN's owner are given to the owner whole, once who filed them agreed ([section 5.6](#56-returns-kept-online)): `off` (default), nobody's; `test`, between accounts with the test label but for practice accounts; `on`, everybody's but theirs. Another value stops the start |
 | `CHANGES_MAIL` | Which owners get the daily mail about changes on a managed share ([section 10](#10-sharing-a-tin-ask-to-file-invites-and-grants)): `off` (default), nobody; `test`, accounts with the test label but for practice accounts; `on`, everybody but them; in each only where `SHARING_FORMS` is on for the account. Another value stops the start |
 | `RETURNS_ONLINE` | Whose returns are kept online ([section 5.6](#56-returns-kept-online)): `off` (default), nobody's; `test`, accounts with the test label but for practice accounts; `on`, everybody's. Another value stops the start |
 | `RETURNS_ONLINE_START` | `on`: an account keeps returns online until its person stops it. `off` (default): only once its person turned it on |

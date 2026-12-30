@@ -7,7 +7,7 @@ mod common;
 
 use axum::body::Body;
 use axum::http::{Request, header};
-use buwiz_cloud::base::config::{FilingRecord, ManagedTins, ReturnsOnline, SharingForms};
+use buwiz_cloud::base::config::{FilingRecord, HandOver, ManagedTins, ReturnsOnline, SharingForms};
 use buwiz_cloud::base::crypto;
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -40,6 +40,7 @@ impl World {
             config.sharing_forms = SharingForms::On;
             config.filing_record = FilingRecord::Warn;
             config.returns_online = ReturnsOnline::On;
+            config.hand_over = HandOver::On;
         });
         let ana = person(&site, "ana@example.test", "pending").await;
         exec(&db, "UPDATE accounts SET returns_online = true WHERE id = $1", ana.account).await;
@@ -60,6 +61,7 @@ impl World {
         .execute(&self.db)
         .await
         .unwrap();
+        exec(&self.db, "UPDATE tin_claims SET gives_owner_to = (SELECT id FROM accounts WHERE email = 'ana@example.test') WHERE id = $1", firm.row).await;
         firm
     }
 
@@ -238,6 +240,10 @@ async fn the_returns_come_after_the_answer(db: PgPool) {
         assert!(world.list(firm, TO_GIVE).await.is_empty(), "{email}: before the answer");
         assert_eq!(world.give(firm, *filing).await, 404);
         world.answer(email, answer.clone()).await;
+        // The question reads the same after every answer.
+        let (_, rows) = world.call(firm, "GET", "/api/tax-profiles?include=all", None).await;
+        let row = rows["profiles"].as_array().unwrap().iter().find(|row| row["id"] == json!(firm.row)).unwrap();
+        assert_eq!(row["gives_owner"], true, "{email}: {row}");
         assert_eq!(world.list(firm, TO_GIVE).await.len(), usize::from(*comes), "{email}");
         assert_eq!(world.give(firm, *filing).await, if *comes { 200 } else { 404 }, "{email}");
         assert!(world.list(firm, TO_GIVE).await.is_empty(), "{email}: once");
@@ -276,6 +282,10 @@ async fn the_answer_outlives_the_owners_row(db: PgPool) {
     let filing = world.filed(&ben).await;
     world.approve().await;
     world.answer("ben@example.test", json!({ "answer": "end" })).await;
+    // The firm still reads what it agreed to, and can take it back.
+    let (_, list) = world.call(&ben, "GET", "/api/tax-profiles?include=all", None).await;
+    let row = list["profiles"].as_array().unwrap().iter().find(|row| row["id"] == json!(ben.row)).unwrap();
+    assert_eq!(row["gives_owner"], true, "{row}");
     exec(&world.db, "UPDATE tin_claims SET status = 'removed' WHERE id = $1", world.ana.row).await;
     assert!(world.list(&ben, TO_GIVE).await.is_empty());
     let (eve, _) = world.site.person("eve@example.test").await;

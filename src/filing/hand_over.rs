@@ -12,7 +12,9 @@
 //! of the owner's is ever written over, and each filing is handed over once:
 //! from then on the return is the owner's alone.
 //! It is stored only while the owner keeps returns online; what the filing
-//! account chose for itself does not matter.
+//! account chose for itself does not matter. And it is given only once the person who
+//! filed said yes to that on this TIN ([`agree`]), where `HAND_OVER` offers it: an app
+//! that never asked gives nothing.
 
 use axum::body::Bytes;
 use axum::extract::rejection::BytesRejection;
@@ -20,6 +22,7 @@ use axum::extract::{Path, Query, State};
 use axum::response::Response;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use sqlx::PgExecutor;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
@@ -27,7 +30,7 @@ use crate::account::clients::FILING_ROW;
 use crate::account::covers;
 use crate::account::oauth::Bearer;
 use crate::account::sharing::{self, Audit};
-use crate::base::config::{FilingRecord, ReturnsOnline};
+use crate::base::config::{Config, FilingRecord, HandOver, ReturnsOnline};
 use crate::base::crypto;
 use crate::base::error::ApiError;
 use crate::base::state::AppState;
@@ -54,12 +57,98 @@ fn for_an_owner() -> String {
          LEFT JOIN claim_grants g ON g.owner_claim_id = oc.id AND g.grantee_claim_id = r.id AND g.role = 'file'
                             AND g.revoked_at IS NULL AND g.left_at IS NULL
          LEFT JOIN submissions s ON s.id = f.submission_id
-         WHERE f.filer_account_id = $1
+         WHERE f.filer_account_id = $1 AND r.gives_owner_to = oc.account_id
            AND (g.id IS NOT NULL OR EXISTS (
                  SELECT 1 FROM managed_tins m
                  WHERE m.id = f.managed_id AND m.ended_as IN ('managed', 'forms', 'ended') AND m.ended_by = oc.account_id))",
         live = gate::LIVE_SQL
     )
+}
+
+/// Whether `HAND_OVER` lets this account give returns to an owner, or take them as one.
+pub async fn offered(db: impl PgExecutor<'_>, config: &Config, account_id: Uuid) -> sqlx::Result<bool> {
+    if config.hand_over == HandOver::Off {
+        return Ok(false);
+    }
+    sqlx::query_scalar("SELECT fixed_code_hash IS NULL AND (test_account OR NOT $2) FROM accounts WHERE id = $1")
+        .bind(account_id)
+        .bind(config.hand_over == HandOver::Test)
+        .fetch_one(db)
+        .await
+}
+
+/// That the account of the row `r` files, or filed, for the owner of the row `oc`: by a
+/// live share for filing, or for a client whose owner answered since. An owner's answer
+/// that the firm is not theirs reads as the others, since a firm is not told of it; what
+/// is given goes by [`for_an_owner`] alone.
+fn files_for() -> String {
+    format!(
+        "oc.tin_root = r.tin_root AND oc.branch_code = r.branch_code AND oc.status = 'approved'
+         AND oc.account_id <> r.account_id AND r.{}
+         AND (EXISTS (SELECT 1 FROM claim_grants g WHERE g.owner_claim_id = oc.id AND g.grantee_claim_id = r.id
+                        AND g.role = 'file' AND g.revoked_at IS NULL AND g.left_at IS NULL)
+              OR EXISTS (SELECT 1 FROM managed_tins m JOIN tin_claims mr ON mr.id = m.claim_id
+                         WHERE mr.account_id = r.account_id AND mr.tin_root = r.tin_root AND mr.branch_code = r.branch_code
+                           AND m.ended_as IN ('managed', 'forms', 'ended', 'not_hired') AND m.ended_by = oc.account_id))",
+        gate::LIVE_SQL
+    )
+}
+
+/// Of these rows, those that file for an owner, each with whether its person agreed that
+/// this owner gets the returns.
+pub async fn asked(db: impl PgExecutor<'_>, rows: &[Uuid]) -> sqlx::Result<Vec<(Uuid, bool)>> {
+    sqlx::query_as(&format!(
+        "SELECT r.id, coalesce(r.gives_owner_to = oc.account_id, false) FROM tin_claims r JOIN tin_claims oc ON {}
+         WHERE r.id = ANY($1)",
+        files_for()
+    ))
+    .bind(rows)
+    .fetch_all(db)
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Agreed {
+    on: bool,
+}
+
+/// `PUT /api/tax-profiles/{id}/gives-owner`: the person says whether the owner of this
+/// TIN also gets the returns filed for it, on the account's own row. The yes is for the
+/// owner of now. No is always taken; what was given stays.
+pub async fn agree(
+    State(state): State<AppState>,
+    Path(row): Path<Uuid>,
+    bearer: Bearer,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    bearer.require_app()?;
+    state.profile_limits.writes.check(bearer.grant_id, OffsetDateTime::now_utc()).map_err(ApiError::rate_limited)?;
+    let Agreed { on } = serde_json::from_slice(&body)
+        .map_err(|_| ApiError::bad_request("bad_request", "Send a JSON object with on, true or false."))?;
+    if on && !offered(&state.db, &state.config, bearer.account.id).await? {
+        return Err(ApiError::forbidden(
+            "hand_over_off",
+            "Returns are not given to the owner of a TIN for this account.",
+        ));
+    }
+    let sql = if on {
+        format!(
+            "UPDATE tin_claims r SET gives_owner_to = oc.account_id FROM tin_claims oc
+             WHERE r.id = $1 AND r.account_id = $2 AND {}",
+            files_for()
+        )
+    } else {
+        format!(
+            "UPDATE tin_claims r SET gives_owner_to = NULL WHERE r.id = $1 AND r.account_id = $2 AND r.{}",
+            gate::LIVE_SQL
+        )
+    };
+    let said = sqlx::query(&sql).bind(row).bind(bearer.account.id).execute(&state.db).await?;
+    if said.rows_affected() == 0 {
+        return Err(ApiError::not_found());
+    }
+    Ok(no_store_json(json!({ "gives_owner": on })))
 }
 
 /// `GET /api/filings/to-hand-over`: the returns this account filed for owners
@@ -72,17 +161,19 @@ pub async fn list(
     filings::check(&state, &bearer)?;
     let (since, _) = parse_since(&query)?;
     let reader = bearer.account.id;
-    let everybody = match (state.config.filing_record, state.config.returns_online) {
-        (FilingRecord::Off, _) | (_, ReturnsOnline::Off) => {
-            return Ok(no_store_json(filings::page(Vec::new(), since, reader, "")));
-        }
-        (_, online) => online == ReturnsOnline::On,
-    };
+    if state.config.filing_record == FilingRecord::Off
+        || state.config.returns_online == ReturnsOnline::Off
+        || !offered(&state.db, &state.config, reader).await?
+    {
+        return Ok(no_store_json(filings::page(Vec::new(), since, reader, "")));
+    }
+    let online = state.config.returns_online == ReturnsOnline::On;
+    let everybody = online && state.config.hand_over == HandOver::On;
     // An owner without room is left out, as one who keeps none is: the two
     // look the same to the account that filed.
     let filings: Vec<Filing> = sqlx::query_as(&format!(
         "SELECT {} FROM {from} AND f.state IN ('filed', 'confirmed') AND f.handed_over_at IS NULL
-           AND (($2 AND {covered}) OR (NOT $2 AND oa.test_account AND oa.fixed_code_hash IS NULL)) AND coalesce(oa.returns_online, $3)
+           AND oa.fixed_code_hash IS NULL AND ($2 OR oa.test_account) AND (NOT $7 OR {covered}) AND coalesce(oa.returns_online, $3)
            AND ($4::timestamptz IS NULL OR (f.changed_at, f.id) > ($4, $5))
            AND oc.id NOT IN (
                SELECT o.id FROM (SELECT DISTINCT oc.id, oc.account_id, oc.tin_root, oc.branch_code
@@ -101,6 +192,7 @@ pub async fn list(
     .bind(since.map(|(at, _)| at))
     .bind(since.map(|(_, id)| id))
     .bind(PAGE + 1)
+    .bind(online)
     .fetch_all(&state.db)
     .await?;
     Ok(no_store_json(filings::page(filings, since, reader, "")))
@@ -142,15 +234,16 @@ struct Sent {
     xml_sha256: Option<Vec<u8>>,
 }
 
-/// The filing `id` of the account `filer`, while it may hand it over.
-async fn filed(db: impl sqlx::PgExecutor<'_>, filer: Uuid, id: Uuid) -> Result<Filed, ApiError> {
+/// The filing `id` of the account `filer`, while it may hand it over. Its own row is held
+/// too, so that a no waits for a hand-over under way and none follows it.
+async fn filed(db: impl PgExecutor<'_>, filer: Uuid, id: Uuid) -> Result<Filed, ApiError> {
     sqlx::query_as(&format!(
         "SELECT oc.account_id AS owner, oc.id AS owner_claim_id, r.id AS own_claim_id, g.id AS grant_id,
                 oc.tin_root, oc.branch_code, f.form_family, f.period AS period_key,
                 f.state IN ('filed', 'confirmed') AS arrived, f.handed_over_at IS NOT NULL AS marked,
                 EXISTS (SELECT 1 FROM saved_returns o WHERE o.account_id = oc.account_id AND o.id = f.id) AS stored,
                 f.ticket_jti, s.id AS submission_id, s.form_type, s.period, s.filename, s.xml_sha256
-         FROM {} AND f.id = $2 FOR UPDATE OF f",
+         FROM {} AND f.id = $2 FOR UPDATE OF f FOR SHARE OF r",
         for_an_owner()
     ))
     .bind(filer)
@@ -173,7 +266,7 @@ pub async fn give(
     let filer = bearer.account.id;
     let limit = &state.profile_limits.return_saves;
     limit.check(filer, OffsetDateTime::now_utc()).map_err(ApiError::rate_limited)?;
-    if state.config.filing_record == FilingRecord::Off {
+    if state.config.filing_record == FilingRecord::Off || !offered(&state.db, &state.config, filer).await? {
         return Err(ApiError::not_found());
     }
     let body = returns::body_of(body)?;
@@ -211,7 +304,8 @@ pub async fn give(
     let tin = (filed.tin_root.as_str(), filed.branch_code.as_str());
     // One answer whatever the reason: how full the owner is stays the owner's.
     // Room is for the largest return, whatever this one's size, as in [`list`].
-    if !returns::kept(&mut *tx, &state.config, owner).await?
+    if !offered(&mut *tx, &state.config, owner).await?
+        || !returns::kept(&mut *tx, &state.config, owner).await?
         || !returns::turned_on(&mut *tx, &state.config, owner).await?
         || returns::full(&mut *tx, owner, tin, id, returns::MAX_BYTES).await?.is_some()
     {

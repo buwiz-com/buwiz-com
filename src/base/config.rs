@@ -135,6 +135,9 @@ pub struct Config {
     /// Whom the daily mail about changes on a managed share goes to
     /// (`CHANGES_MAIL`): `off` the default, `test` or `on`.
     pub changes_mail: ChangesMail,
+    /// Whether a return filed for the owner of a TIN may go to the owner, once who
+    /// filed it agreed (`HAND_OVER`): `off` the default, `test` or `on`.
+    pub hand_over: HandOver,
 }
 
 /// `RETURNS_ONLINE`: whole returns kept online ([`crate::filing::returns`]).
@@ -177,6 +180,18 @@ pub enum YearFacts {
     #[default]
     Off,
     /// Accounts with the test label alone, but for practice accounts.
+    Test,
+    /// Every account but a practice one.
+    On,
+}
+
+/// `HAND_OVER`: returns filed for the owner of a TIN go to the owner whole
+/// ([`crate::filing::hand_over`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HandOver {
+    #[default]
+    Off,
+    /// Between accounts with the test label alone, but for practice accounts.
     Test,
     /// Every account but a practice one.
     On,
@@ -305,6 +320,7 @@ impl std::fmt::Debug for Config {
             .field("year_facts", &self.year_facts)
             .field("claim_person", &self.claim_person)
             .field("changes_mail", &self.changes_mail)
+            .field("hand_over", &self.hand_over)
             .finish()
     }
 }
@@ -419,6 +435,7 @@ impl Config {
             year_facts: year_facts(optional("YEAR_FACTS").as_deref())?,
             claim_person: on_or_off("CLAIM_PERSON", optional("CLAIM_PERSON").as_deref())?,
             changes_mail: changes_mail(optional("CHANGES_MAIL").as_deref())?,
+            hand_over: hand_over(optional("HAND_OVER").as_deref())?,
         })
     }
 
@@ -913,6 +930,16 @@ pub fn year_facts(raw: Option<&str>) -> anyhow::Result<YearFacts> {
     })
 }
 
+/// `HAND_OVER`: `off` (default), `test` or `on`.
+pub fn hand_over(raw: Option<&str>) -> anyhow::Result<HandOver> {
+    Ok(match raw.unwrap_or("off") {
+        "off" => HandOver::Off,
+        "test" => HandOver::Test,
+        "on" => HandOver::On,
+        other => bail!("HAND_OVER must be off, test or on, not `{other}`"),
+    })
+}
+
 /// `CHANGES_MAIL`: `off` (default), `test` or `on`.
 pub fn changes_mail(raw: Option<&str>) -> anyhow::Result<ChangesMail> {
     Ok(match raw.unwrap_or("off") {
@@ -1001,6 +1028,7 @@ mod tests {
             year_facts: YearFacts::Off,
             claim_person: false,
             changes_mail: ChangesMail::Off,
+            hand_over: HandOver::Off,
         };
         let printed = format!("{config:?}");
         assert!(!printed.contains("SECRET-"), "a secret printed: {printed}");
@@ -1288,6 +1316,10 @@ mod tests {
 
     #[test]
     fn the_daily_mail_is_off_until_set() {
+        assert_eq!(hand_over(None).unwrap(), HandOver::Off);
+        assert_eq!(hand_over(Some("test")).unwrap(), HandOver::Test);
+        assert_eq!(hand_over(Some("on")).unwrap(), HandOver::On);
+        assert!(hand_over(Some("yes")).is_err());
         assert_eq!(changes_mail(None).unwrap(), ChangesMail::Off);
         assert_eq!(changes_mail(Some("test")).unwrap(), ChangesMail::Test);
         assert_eq!(changes_mail(Some("on")).unwrap(), ChangesMail::On);

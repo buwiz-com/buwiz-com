@@ -10,15 +10,14 @@ details with your account, sharing a TIN, and sending papers to verify a TIN. Th
 page that shows the BIR's letters sent there (section 4), are in the app from version 1.0.3. The name in parts, the
 suffix and the gender (section 1) come with a version after 1.0.5. Keeping whole returns online (section 1) is in the
 app from version 1.0.5, and only for a person who turns it on; a return filed for a TIN that another account shares
-goes online when that TIN's owner turned it on. Sharing by form, the name an account gives itself, suggestions for a tax profile, certificates of registration and the clients of a firm (section 1) come with a version after 1.0.5, and only for an account that
+goes online when that TIN's owner turned it on and the person who files agreed to give it. Sharing by form, the name an account gives itself, suggestions for a tax profile, certificates of registration and the clients of a firm (section 1) come with a version after 1.0.5, and only for an account that
 we turned them on for.
 
 ## In short
 
 - Your taxpayer profiles and returns are stored on your own device. If you turn on keeping returns online, your
   returns are also stored on our server, encrypted, so that your other devices have them. A return you file for a TIN
-  that another account shares with you is also stored, whole, in that owner's account, if the owner keeps returns
-  online. The registration details of a profile on your Buwiz account also sync to that account by themselves, so they
+  that another account shares with you is also stored, whole, in that owner's account, if you agreed to that in the app and the owner keeps returns online. The registration details of a profile on your Buwiz account also sync to that account by themselves, so they
   come back on your other devices. Our server encrypts these details (such as the address, phone, email, birth date
   and gender) before it stores them; the TIN, the registered name and the trade name are in a list that is not
   encrypted in this way.
@@ -147,8 +146,7 @@ same way on each of your devices. The tax facts are encrypted like the synced de
 **Returns kept online.** Where we turned this on, the app can keep your returns on your account from version 1.0.5, drafts and filed ones, so
 that each of your devices has the same ones and a lost device does not lose them. It does so only after you turn it on,
 and only for a TIN that is verified on your account or shared with it, or a client of your firm. There are two exceptions, both only if the owner
-of a TIN that another account shares with you turned it on: a return you file for that TIN is also given to that owner,
-and so is each draft you prepare for it where the TIN is shared by form (the parts on sharing, below). The app then
+of a TIN that another account shares with you turned it on: a return you file for that TIN is also given to that owner once you agreed to it, and so is each draft you prepare for it where the TIN is shared by form (the parts on sharing, below). The app then
 sends each return when you save it: everything you entered in it, such as names, TINs, addresses and tax amounts
 (section 3 says what a return can hold), and for a filed return the file that was sent, when it was sent and confirmed,
 and whether you marked it Paid. It does not send a payment receipt's place on your device or anything that could send
@@ -183,10 +181,8 @@ users cannot send each other messages.
   `r***@example.com` (its first letter and its domain); the owner's list of invitations shows the hint, not the
   address itself.
 - While a share is live, the owner sees the receiving account's email address.
-- Each account's sign-in, devices, verification papers, locks and returns remain separate. When an account files a
-  return for a TIN shared with it and the owner keeps returns online, the app also gives the owner that whole return:
-  everything the filing account entered in it, and the file that was sent. That includes returns it filed before the
-  owner turned this on, while the share lasts. It does not depend on whether the filing account keeps its own returns
+- Each account's sign-in, devices, verification papers, locks and returns remain separate. When an account files a return for a TIN shared with it, its person agreed to give the owner those returns, and the owner keeps returns online, the app also gives the owner that whole return:
+  everything the filing account entered in it, and the file that was sent. That includes returns it filed before both turned this on, while the share lasts. The person can take the yes back in the app, for the returns not given yet. It does not depend on whether the filing account keeps its own returns
   online. An account that you allow to file for your TIN can tell whether you keep returns online, but not how many or
   which ones, unless you share by form with it (below). The return is stored in the owner's account and is the owner's
   from then on, also after the share has ended. The filing record of the TIN (section 3) is common to both while the
@@ -255,7 +251,7 @@ account. This is what we hold of one:
   account if it keeps returns online.
 - When the taxpayer later makes the TIN active on an account of their own, we show them the firm's registered name
   and email address, since when it has them as a client, and which forms it filed and how many. They decide what the
-  firm may do from then on. The firm is told that the TIN is active with its owner and whether it may go on, and for which forms; it is not told when the owner says that it was never theirs. The owner sees the filing record of what the firm filed for the TIN. Once the owner has answered, and keeps returns online, the owner also gets those returns whole, but not from a firm that the owner says was never theirs.
+  firm may do from then on. The firm is told that the TIN is active with its owner and whether it may go on, and for which forms; it is not told when the owner says that it was never theirs. The owner sees the filing record of what the firm filed for the TIN. Once the owner has answered, and keeps returns online, and if the firm agreed to it, the owner also gets those returns whole, but not from a firm that the owner says was never theirs.
 - A client without an account can ask us to see, correct or delete what a firm gave us: write to support@buwiz.com.
 
 Sharing can be ended by the owner or the receiving account. The other account can then no longer read the synced

@@ -2658,6 +2658,21 @@ again on a database at 60.
 service, run the down file as for [migration 33](#migration-33-mail-boxes) (the version must
 then be 59) and put the previous binaries back.
 
+## Migration 61 (who agreed that an owner gets the returns)
+
+The release that gives a filed return to the owner of a TIN only after the filing person's
+yes runs migration 61 when it starts: an empty column on `tin_claims`. The release before
+does not start again on a database at 61.
+
+**Switching it on.** `HAND_OVER` is off until set (`/buwiz/HAND_OVER`, then a restart), and
+does nothing without `RETURNS_ONLINE` and `FILING_RECORD`. The privacy policy, the stores'
+answers and an app that asks the person come first.
+
+**Rolling back.** The release before asks nobody: set `RETURNS_ONLINE` to `off` first, or it
+gives every return that waits. The down file refuses while somebody agreed. Else stop the
+service, run the down file as for [migration 33](#migration-33-mail-boxes) (the version must then be 60)
+and put the previous binaries back.
+
 ## Cloudflare rules for sign-in
 
 Set in the Cloudflare dashboard on the buwiz.com zone, not by this

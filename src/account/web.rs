@@ -409,7 +409,7 @@ pub fn router(state: AppState, pages: topcoat::router::Router) -> Router {
         .route("/staff/users/{account_id}/ban", post(ban_user))
         .route("/staff/users/{account_id}/unban", post(unban_user))
         .route("/staff/users/{account_id}/firm", post(decide_firm))
-        .route("/staff/users/{account_id}/firm/clients/{letter_id}", post(lift_firm_client))
+        .route("/staff/users/{account_id}/firm/clients/{letter_id}", post(look_at_firm_client))
         .route("/staff/users/{account_id}/test", post(mark_test))
         .route("/staff/users/{account_id}/test-tin", post(add_test_tin))
         .route("/staff/users/{account_id}/fixed-code", post(set_fixed_code))
@@ -2735,20 +2735,12 @@ async fn decide_firm(
     staff_outcome(&back_to, outcome)
 }
 
-#[derive(Deserialize)]
-struct LiftForm {
-    #[serde(default)]
-    reason: String,
-    #[serde(default)]
-    tab: String,
-}
-
-/// Staff let a firm send again for a client that said it is not theirs.
-async fn lift_firm_client(
+/// Staff looked at a client that said a firm is not theirs (`decision`: lift or keep).
+async fn look_at_firm_client(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path((account_id, letter)): Path<(Uuid, Uuid)>,
-    Form(form): Form<LiftForm>,
+    Form(form): Form<FirmForm>,
 ) -> Response {
     if let Err(refused) = same_origin(&state, &headers) {
         return refused;
@@ -2758,7 +2750,12 @@ async fn lift_firm_client(
         Ok(staff) => staff,
         Err(response) => return response,
     };
-    let outcome = firms::lift_client(&state.db, &state.config, &staff, account_id, letter, &form.reason).await;
+    let lift = match &*form.decision {
+        "lift" => true,
+        "keep" => false,
+        _ => return (StatusCode::BAD_REQUEST, "decision must be lift or keep").into_response(),
+    };
+    let outcome = firms::look_at_client(&state.db, &state.config, &staff, account_id, letter, lift, &form.reason).await;
     staff_outcome(&back_to, outcome)
 }
 

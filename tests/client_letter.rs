@@ -137,6 +137,34 @@ async fn the_letter_waits_until_the_client_is_open(db: PgPool) {
     assert_eq!(world.letters(JUANA).await.len(), 1);
 }
 
+/// Where the one firm's mail does not go, another one's does; an address that never
+/// takes a mail is deleted after the last try.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_failed_letter_holds_no_other_firm_up(db: PgPool) {
+    let world = World::new(db).await;
+    let (_, ben) = world.firm("ben@example.test", "000444202", "BEN AND CO").await;
+    let (_, eva) = world.firm("eva@example.test", "000444203", "EVA AND CO").await;
+    world.add(&ben, ROOT, JUANA).await;
+    world.site.state.mailer.fail_notices(true);
+    assert!(world.letters(JUANA).await.is_empty());
+    world.site.state.mailer.fail_notices(false);
+    world.add(&eva, ROOT, JUANA).await;
+    let letters = world.letters(JUANA).await;
+    assert!(letters.len() == 1 && letters[0].starts_with("EVA AND CO "), "{letters:?}");
+    sqlx::query("UPDATE managed_tins SET letter_try_at = now()").execute(&world.db).await.unwrap();
+    assert_eq!(world.letters(JUANA).await.len(), 1);
+    let kept = "SELECT count(*) FROM managed_tins WHERE email_ciphertext IS NOT NULL";
+    assert_eq!(world.count(kept).await, 0);
+
+    world.add(&ben, "000444301", JUANA).await;
+    world.site.state.mailer.fail_notices(true);
+    for left in [1, 1, 1, 1, 1, 1, 1, 0] {
+        assert_eq!(world.letters(JUANA).await.len(), 1);
+        assert_eq!(world.count(kept).await, left);
+        sqlx::query("UPDATE managed_tins SET letter_try_at = now()").execute(&world.db).await.unwrap();
+    }
+}
+
 /// The link opens a page and changes nothing. Its button holds this one client, also
 /// once the firm adds it anew, until staff lift it.
 #[sqlx::test(migrations = "./migrations")]
@@ -152,7 +180,7 @@ async fn a_client_says_that_the_firm_is_not_theirs(db: PgPool) {
     assert_eq!(page.headers()["referrer-policy"], "strict-origin");
     assert_eq!(page.headers()["x-robots-tag"], "noindex");
     let page = text(page).await;
-    assert!(page.contains("BEN AND CO files BIR returns in Buwiz for the TIN ending in 300."), "{page}");
+    assert!(page.contains("BEN AND CO added the TIN ending in 300 as its client in Buwiz"), "{page}");
     assert!(!page.contains(ROOT) && !page.contains("Juana Santos"));
     assert_eq!(world.state(&ben, &row).await, "ok");
 
@@ -178,7 +206,7 @@ async fn a_client_says_that_the_firm_is_not_theirs(db: PgPool) {
 
     // Stopped and added again, the client is still held.
     world.call(&ben, "DELETE", &format!("/api/clients/{row}"), None).await;
-    assert!(text(world.site.get(&link, "").await).await.contains("This link no longer works"));
+    assert!(!text(world.site.get("/staff", &world.staff).await).await.contains("Firms to look at"));
     let row = world.add(&ben, ROOT, JUANA).await;
     assert_eq!(world.state(&ben, &row).await, "reported");
 
@@ -191,13 +219,34 @@ async fn a_client_says_that_the_firm_is_not_theirs(db: PgPool) {
         .await
         .unwrap();
     let path = format!("/staff/users/{account}/firm/clients/{letter}");
-    let lifted = world.site.post(&path, &world.staff, "reason=They+called&tab=tins").await;
+    let kept = world.site.post(&path, &world.staff, "decision=keep&reason=They+called&tab=tins").await;
+    assert_eq!(location(&kept), format!("{user}&notice=client_kept"));
+    assert_eq!(world.state(&ben, &row).await, "reported");
+    assert!(!text(world.site.get("/staff", &world.staff).await).await.contains("Firms to look at"));
+    let lifted = world.site.post(&path, &world.staff, "decision=lift&reason=They+called&tab=tins").await;
     assert_eq!(location(&lifted), format!("{user}&notice=client_lifted"));
     assert_eq!(world.state(&ben, &row).await, "ok");
-    assert!(!text(world.site.get("/staff", &world.staff).await).await.contains("Firms to look at"));
+    let page = text(world.site.get(&user, &world.staff).await).await;
+    assert!(page.contains("Buwiz held the sending for the client ***-***-300-00000"), "{page}");
+    assert!(text(world.site.get(&link, "").await).await.contains("can send returns for your TIN again"));
     // The link was used once and holds nothing a second time.
     world.site.post("/not-my-accountant", "", &format!("token={token}")).await;
     assert_eq!(world.state(&ben, &row).await, "ok");
+}
+
+/// The link works also while the firm does not have the client: no second mail would
+/// go once it adds it anew.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_client_says_so_while_the_firm_stopped(db: PgPool) {
+    let world = World::new(db).await;
+    let (_, ben) = world.firm("ben@example.test", "000444202", "BEN AND CO").await;
+    let row = world.add(&ben, ROOT, JUANA).await;
+    let link = link(&world.letters(JUANA).await[0]);
+    world.call(&ben, "DELETE", &format!("/api/clients/{row}"), None).await;
+    let form = format!("token={}", link.rsplit('/').next().unwrap());
+    world.site.post("/not-my-accountant", "", &form).await;
+    let row = world.add(&ben, ROOT, JUANA).await;
+    assert_eq!(world.state(&ben, &row).await, "reported");
 }
 
 #[sqlx::test(migrations = "./migrations")]

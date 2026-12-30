@@ -4438,8 +4438,8 @@ async fn migration_58_up_and_down(db: PgPool) {
     exec(
         &db,
         "WITH ben AS (INSERT INTO accounts (email) VALUES ('ben@example.test') RETURNING id)
-         INSERT INTO client_letters (account_id, tin_root, branch_code, address_hash, token_hash)
-         SELECT id, '000444300', '00000', '\\x01', '\\x02' FROM ben",
+         INSERT INTO client_letters (account_id, tin_root, branch_code, firm, address_hash, token_hash)
+         SELECT id, '000444300', '00000', 'BEN AND CO', '\\x01', '\\x02' FROM ben",
     )
     .await;
 

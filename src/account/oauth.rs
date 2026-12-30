@@ -710,15 +710,22 @@ impl FromRequestParts<AppState> for SigningOut {
 /// nothing by pressing a button. The test label alone does not set it: a
 /// test account's sends work as usual.
 pub async fn me(State(state): State<AppState>, bearer: Bearer) -> Result<Json<Value>, ApiError> {
-    let practice: bool = sqlx::query_scalar(&format!(
-        "SELECT {} FROM accounts a WHERE a.id = $1",
+    let (practice, firm_name): (bool, Option<String>) = sqlx::query_as(&format!(
+        "SELECT {}, a.firm_name FROM accounts a WHERE a.id = $1",
         crate::account::roles::fixed_code_sql("a", "$2")
     ))
     .bind(bearer.account.id)
     .bind(&state.config.admin_emails)
     .fetch_one(&state.db)
     .await?;
-    Ok(Json(json!({ "user_id": bearer.account.id, "email": bearer.account.email, "practice": practice })))
+    let mut me = json!({ "user_id": bearer.account.id, "email": bearer.account.email, "practice": practice });
+    // An agent's consent names the id and the email alone.
+    if let Some(name) = firm_name
+        && bearer.require_app().is_ok()
+    {
+        me["firm_name"] = json!(name);
+    }
+    Ok(Json(me))
 }
 
 /// `POST /api/auth/logout`: ends this app's sign-in.

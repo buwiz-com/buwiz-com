@@ -801,13 +801,17 @@ async fn request_json(db: &PgPool, request_id: Uuid, owner_side: bool) -> sqlx::
     }
     add_asked(&mut request, asked, allowed);
     if owner_side {
-        let email: Option<String> = sqlx::query_scalar(
-            "SELECT a.email FROM accounts a JOIN tin_claims c ON c.account_id = a.id WHERE c.id = $1",
+        let asker: Option<(String, Option<String>)> = sqlx::query_as(
+            "SELECT a.email, a.firm_name FROM accounts a JOIN tin_claims c ON c.account_id = a.id WHERE c.id = $1",
         )
         .bind(claim_id)
         .fetch_optional(db)
         .await?;
+        let (email, name) = asker.unzip();
         request["requester_email"] = json!(email);
+        if let Some(name) = name.flatten() {
+            request["requester_name"] = json!(name);
+        }
     }
     Ok(Some(request))
 }
@@ -819,9 +823,9 @@ pub async fn list_requests(State(state): State<AppState>, bearer: Bearer) -> Res
     bearer.require_app()?;
     let mut tx = state.db.begin().await?;
     expire_requests(&mut tx).await?;
-    type Row = (Uuid, Uuid, OffsetDateTime, String, String, String, Option<Value>, bool, Option<Value>);
+    type Row = (Uuid, Uuid, OffsetDateTime, String, Option<String>, String, String, Option<Value>, bool, Option<Value>);
     let rows: Vec<Row> = sqlx::query_as(&format!(
-        "SELECT r.id, r.claim_id, r.asked_at, a.email, c.tin_root, c.branch_code, r.asked, {MORE_SQL}, f.years
+        "SELECT r.id, r.claim_id, r.asked_at, a.email, a.firm_name, c.tin_root, c.branch_code, r.asked, {MORE_SQL}, f.years
          FROM claim_access_requests r
          JOIN tin_claims oc ON oc.id = r.owner_claim_id AND oc.account_id = $1
          JOIN tin_claims c ON c.id = r.claim_id
@@ -836,7 +840,7 @@ pub async fn list_requests(State(state): State<AppState>, bearer: Bearer) -> Res
     tx.commit().await?;
     let requests: Vec<Value> = rows
         .into_iter()
-        .map(|(id, claim_id, asked_at, email, root, branch, mut asked, more, years)| {
+        .map(|(id, claim_id, asked_at, email, name, root, branch, mut asked, more, years)| {
             let tin = Tin::parse_any(&root, &branch).expect("stored TINs have the shape of one");
             let mut request = json!({
                 "id": id,
@@ -847,6 +851,9 @@ pub async fn list_requests(State(state): State<AppState>, bearer: Bearer) -> Res
                 "asked_at": unix(asked_at),
                 "answered_at": Value::Null,
             });
+            if let Some(name) = name {
+                request["requester_name"] = json!(name);
+            }
             if let Some(asked) = &mut asked {
                 request["more"] = json!(more);
                 if let Some(years) = years {
@@ -1097,12 +1104,13 @@ async fn grant_json(state: &AppState, owner: Uuid, grant_id: Uuid, mail_on: bool
         created_at: OffsetDateTime,
         grantee_claim_id: Uuid,
         email: String,
+        firm_name: Option<String>,
         tin_root: String,
         branch_code: String,
         can_read_mail: bool,
     }
     let grant: Option<Grant> = sqlx::query_as(
-        "SELECT g.id, g.role, g.created_at, g.grantee_claim_id, a.email, gc.tin_root, gc.branch_code,
+        "SELECT g.id, g.role, g.created_at, g.grantee_claim_id, a.email, a.firm_name, gc.tin_root, gc.branch_code,
                 g.mail_since IS NOT NULL AS can_read_mail
          FROM claim_grants g
          JOIN tin_claims gc ON gc.id = g.grantee_claim_id
@@ -1124,6 +1132,9 @@ async fn grant_json(state: &AppState, owner: Uuid, grant_id: Uuid, mail_on: bool
             "grantee_tax_profile_id": grant.grantee_claim_id,
             "tin_masked": tin.masked(),
         });
+        if let Some(name) = grant.firm_name {
+            json["grantee_name"] = json!(name);
+        }
         if mail_on && !tin.is_test() {
             json["can_read_mail"] = json!(grant.can_read_mail);
         }
@@ -2137,6 +2148,7 @@ pub struct WebRequest {
     pub claim_id: Uuid,
     pub owner_claim_id: Uuid,
     pub requester_email: String,
+    pub requester_name: Option<String>,
     pub tin_root: String,
     pub branch_code: String,
     pub registered_name: String,
@@ -2148,7 +2160,7 @@ pub struct WebRequest {
 /// The open asks to this account's approved rows, oldest first.
 pub async fn web_requests(db: &PgPool, account_id: Uuid) -> sqlx::Result<Vec<WebRequest>> {
     sqlx::query_as(
-        "SELECT r.id, r.claim_id, r.owner_claim_id, a.email AS requester_email,
+        "SELECT r.id, r.claim_id, r.owner_claim_id, a.email AS requester_email, a.firm_name AS requester_name,
                 oc.tin_root, oc.branch_code, oc.registered_name, r.asked_at, r.asked
          FROM claim_access_requests r
          JOIN tin_claims oc ON oc.id = r.owner_claim_id AND oc.account_id = $1
@@ -2170,6 +2182,7 @@ pub struct WebGrant {
     pub owner_claim_id: Uuid,
     pub role: String,
     pub grantee_email: String,
+    pub grantee_name: Option<String>,
     pub tin_root: String,
     pub branch_code: String,
     pub registered_name: String,
@@ -2182,7 +2195,7 @@ pub struct WebGrant {
 /// The live grants of this account's rows, oldest first.
 pub async fn web_grants(db: &PgPool, account_id: Uuid) -> sqlx::Result<Vec<WebGrant>> {
     sqlx::query_as(&format!(
-        "SELECT g.id, g.owner_claim_id, g.role, a.email AS grantee_email,
+        "SELECT g.id, g.owner_claim_id, g.role, a.email AS grantee_email, a.firm_name AS grantee_name,
                 oc.tin_root, oc.branch_code, oc.registered_name, g.created_at,
                 g.mail_since IS NOT NULL AS can_read_mail, g.access
          FROM claim_grants g

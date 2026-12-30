@@ -433,6 +433,7 @@ struct FromFirm {
     draft: Draft,
     profile_id: Uuid,
     email: Option<String>,
+    firm_name: Option<String>,
     /// The live share that lets the form be prepared.
     grant_id: Option<Uuid>,
 }
@@ -441,6 +442,9 @@ impl FromFirm {
     fn add_to(&self, mut answer: Value) -> Value {
         if !self.draft.removed {
             answer["by"] = json!({ "grant_id": self.grant_id, "email": self.email });
+            if let Some(name) = &self.firm_name {
+                answer["by"]["name"] = json!(name);
+            }
             answer["ended"] = json!(self.grant_id.is_none());
         }
         answer
@@ -452,7 +456,7 @@ fn from_firms_sql(content: &str) -> String {
     format!(
         "SELECT d.id, d.firm_id, d.tin_root, d.branch_code, d.form_type, d.period, d.form_family, d.version,
                 d.size_bytes, {content}, d.removed_at IS NOT NULL AS removed, d.owner_removed, d.changed_at,
-                oc.id AS profile_id, fa.email, live.grant_id
+                oc.id AS profile_id, fa.email, fa.firm_name, live.grant_id
          FROM firm_drafts d
          JOIN tin_claims oc ON oc.account_id = d.account_id AND oc.tin_root = d.tin_root
                            AND oc.branch_code = d.branch_code AND oc.status = 'approved'
@@ -481,7 +485,7 @@ pub async fn list(
     let sql = from_firms_sql("NULL::bytea AS nonce, NULL::bytea AS ciphertext");
     let sight: String = sqlx::query_scalar(&format!(
         "SELECT left(md5(coalesce(string_agg(DISTINCT s.stands, ' ' ORDER BY s.stands), '')), 12)
-         FROM (SELECT concat_ws(' ', y.profile_id, y.firm_id, y.form_family, y.grant_id) AS stands FROM ({sql}) y) s"
+         FROM (SELECT concat_ws(' ', y.profile_id, y.firm_id, md5(coalesce(y.firm_name, '')), y.form_family, y.grant_id) AS stands FROM ({sql}) y) s"
     ))
     .bind(bearer.account.id)
     .fetch_one(&state.db)

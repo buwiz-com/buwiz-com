@@ -123,6 +123,7 @@ async fn the_owner_reads_what_the_firm_prepares(db: PgPool) {
     assert_eq!((status, &saved["draft"]["version"]), (200, &json!(1)), "{saved}");
     assert_eq!(saved["draft"]["tax_profile_id"], json!(people.ben_row), "the firm's own row");
 
+    run(&db, "UPDATE accounts SET firm_name = 'Cruz & Reyes' WHERE id = $1", people.ben).await;
     let page = people.listed(&site).await;
     let listed = &page["returns"][0];
     assert_eq!(
@@ -130,7 +131,7 @@ async fn the_owner_reads_what_the_firm_prepares(db: PgPool) {
         (
             &json!(id),
             &json!(people.ana_claim),
-            &json!({ "grant_id": people.grant, "email": "ben@example.test" }),
+            &json!({ "grant_id": people.grant, "email": "ben@example.test", "name": "Cruz & Reyes" }),
             &json!(false)
         ),
         "{page}"
@@ -242,6 +243,12 @@ async fn a_draft_stays_with_the_owner_when_the_share_ends(db: PgPool) {
     };
     let next = after(&people.listed(&site).await);
     assert_eq!(call(&site, &people.ana_token, "GET", &next, None).await.1["returns"], json!([]));
+
+    // Another name of the firm is news too.
+    run(&db, "UPDATE accounts SET firm_name = 'Cruz & Reyes' WHERE id = $1", people.ben).await;
+    let page = call(&site, &people.ana_token, "GET", &next, None).await.1;
+    assert_eq!(page["returns"][0]["by"]["name"], "Cruz & Reyes", "{page}");
+    let next = after(&page);
 
     // To view alone: the firm reads it no more, and the owner is told.
     run(&db, "UPDATE grant_forms SET level = 'view' WHERE grant_id = $1", people.grant).await;

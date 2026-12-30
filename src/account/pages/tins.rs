@@ -1275,6 +1275,11 @@ pub mod claim_id {
 const FORMS_ARE_VIEWED: &str =
     "They can also see your returns of these forms that you keep online, drafts too, and what was filed.";
 
+/// The name another account gave itself, which nobody checked.
+fn calls_itself(name: &str) -> String {
+    format!("Calls itself \"{name}\". Buwiz has not checked this name.")
+}
+
 /// One ask to file on My TINs: the asker's email, the TIN, when it was
 /// asked, and the three answers (docs/relay-protocol.md section 10).
 #[component]
@@ -1302,6 +1307,9 @@ async fn share_request_row(request: sharing::WebRequest) -> Result<impl View> {
             <span class="device-icon">icon(name: "person_add")</span>
             <span class="device-text">
                 <strong>(request.requester_email.clone())</strong>
+                if let Some(name) = request.requester_name.clone() {
+                    <span>(calls_itself(&name))</span>
+                }
                 <span>(asks) (tin.masked()) " · " (request.registered_name.clone())</span>
                 if let Some(what) = what {
                     <span>(what)</span>
@@ -1366,6 +1374,9 @@ async fn share_grant_row(grant: sharing::WebGrant, mail_on: bool) -> Result<impl
             <span class="device-icon">icon(name: "group")</span>
             <span class="device-text">
                 <strong>(grant.grantee_email.clone())</strong>
+                if let Some(name) = grant.grantee_name.clone() {
+                    <span>(calls_itself(&name))</span>
+                }
                 <span>(role_label) " · " (tin.masked()) " · " (grant.registered_name.clone())</span>
                 <span>(format!("since {}", short_date(grant.created_at)))</span>
                 if !one_word {

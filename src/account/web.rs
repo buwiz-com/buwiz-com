@@ -23,6 +23,7 @@ use crate::account::assets;
 use crate::account::claims::{
     self, By, ClaimKind, DecideError, Decision, DocumentKind, NewClaim, Papers, Resend, SubmitError, Upload,
 };
+use crate::account::client_letter;
 use crate::account::deletion::{self, DeleteError};
 use crate::account::firm_questions;
 use crate::account::firms;
@@ -215,6 +216,7 @@ pub fn router(state: AppState, pages: topcoat::router::Router) -> Router {
         // — the one phone-page post carrying the token, no cookie — binds
         // the one phone. The other posts admit the binder cookie, never
         // the token.
+        .route(client_letter::PAGE, post(client_letter::tell))
         .route("/handoff/bind", post(handoff::bind_link))
         .route("/handoff/documents", post(handoff::post_documents).layer(DefaultBodyLimit::max(CLAIM_BODY_LIMIT)))
         .route("/handoff/done", post(handoff::post_done))
@@ -407,6 +409,7 @@ pub fn router(state: AppState, pages: topcoat::router::Router) -> Router {
         .route("/staff/users/{account_id}/ban", post(ban_user))
         .route("/staff/users/{account_id}/unban", post(unban_user))
         .route("/staff/users/{account_id}/firm", post(decide_firm))
+        .route("/staff/users/{account_id}/firm/clients/{letter_id}", post(look_at_firm_client))
         .route("/staff/users/{account_id}/test", post(mark_test))
         .route("/staff/users/{account_id}/test-tin", post(add_test_tin))
         .route("/staff/users/{account_id}/fixed-code", post(set_fixed_code))
@@ -447,7 +450,9 @@ pub fn router(state: AppState, pages: topcoat::router::Router) -> Router {
         // never travel in a referrer, and a form post must still name its
         // origin, which `same_origin` asks for.
         .layer(axum::middleware::from_fn(|request: axum::extract::Request, next: axum::middleware::Next| async move {
-            let handoff = request.uri().path().starts_with("/handoff");
+            // The link in the mail to a firm's client is such an address too.
+            let handoff =
+                request.uri().path().starts_with("/handoff") || request.uri().path().starts_with(client_letter::PAGE);
             // The token and account answers outside /api carry the same:
             // /oauth/token and /auth/device/poll return tokens, /me and
             // /mcp read the account. Exact or with a trailing slash, never
@@ -481,7 +486,11 @@ pub fn router(state: AppState, pages: topcoat::router::Router) -> Router {
         // address reads `/handoff/…` here.
         .layer(TraceLayer::new_for_http().make_span_with(|request: &axum::extract::Request| {
             let path = request.uri().path();
-            let path = if path.starts_with("/handoff/") { "/handoff/…" } else { path };
+            let path = match path {
+                _ if path.starts_with("/handoff/") => "/handoff/…",
+                _ if path.starts_with(client_letter::PAGE) => client_letter::PAGE,
+                _ => path,
+            };
             tracing::debug_span!("request", method = %request.method(), path = %path)
         }))
         .with_state(state)
@@ -2723,6 +2732,30 @@ async fn decide_firm(
     };
     let outcome = firms::decide(&state.db, &state.config, &staff, account_id, decision, &form.reason).await;
     crate::account::client_notes::soon(&state);
+    staff_outcome(&back_to, outcome)
+}
+
+/// Staff looked at a client that said a firm is not theirs (`decision`: lift or keep).
+async fn look_at_firm_client(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((account_id, letter)): Path<(Uuid, Uuid)>,
+    Form(form): Form<FirmForm>,
+) -> Response {
+    if let Err(refused) = same_origin(&state, &headers) {
+        return refused;
+    }
+    let back_to = user_page(account_id, &form.tab);
+    let staff = match require_staff(&state, &headers, &back_to, Power::ManageFirms).await {
+        Ok(staff) => staff,
+        Err(response) => return response,
+    };
+    let lift = match &*form.decision {
+        "lift" => true,
+        "keep" => false,
+        _ => return (StatusCode::BAD_REQUEST, "decision must be lift or keep").into_response(),
+    };
+    let outcome = firms::look_at_client(&state.db, &state.config, &staff, account_id, letter, lift, &form.reason).await;
     staff_outcome(&back_to, outcome)
 }
 

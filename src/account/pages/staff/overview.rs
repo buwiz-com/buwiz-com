@@ -122,6 +122,9 @@ fn activity_words(line: &Activity) -> (&'static str, String, String) {
         (_, "firm_refused") => ("pause", "kept at its first clients", email),
         (_, "firm_frozen") => ("ban", "stopped the sending for clients of", email),
         (_, "firm_lifted") => ("play", "let send for its clients again", email),
+        (_, "client_reported") => ("ban", "held the sending for a client of", email),
+        (_, "client_kept") => ("pause", "kept stopped the sending for a client of", email),
+        (_, "client_lifted") => ("play", "let send again for a client", email),
         (_, other) => ("file", "changed", format!("{email} ({})", other.replace('_', " "))),
     };
     (sym, verb.to_owned(), what)
@@ -166,6 +169,7 @@ pub async fn overview_page(cx: &Cx) -> Result<impl View> {
         })
         .collect();
     let waiting_firms = firms::waiting(db).await?;
+    let reported_firms = firms::reported(db).await?;
     let oldest = numbers.oldest_waiting.map(short_span);
     Ok(view! {
         <main id="main" class="sx-main" tabindex="-1">
@@ -249,10 +253,19 @@ pub async fn overview_page(cx: &Cx) -> Result<impl View> {
                             }
                             <a class="sx-btn" href="/staff/queue?status=waiting">(ic("arrow-right")) "Open the queue"</a>
                         </section>
-                        if !waiting_firms.is_empty() {
+                        if !waiting_firms.is_empty() || !reported_firms.is_empty() {
                             <section class="sx-card sx-sec" aria-labelledby="sx-firms">
                                 <h2 id="sx-firms">"Firms to look at"</h2>
                                 <div class="sx-lis">
+                                    for firm in reported_firms {
+                                        <a class="sx-li" href=(format!("/staff/users/{}?tab=tins", firm.account_id))>
+                                            (ic("ban"))
+                                            <span class="x">
+                                                <b>(firm.email.clone())</b>
+                                                <span>(format!("{} client{} say{} it is not theirs", firm.clients, if firm.clients == 1 { "" } else { "s" }, if firm.clients == 1 { "s" } else { "" }))</span>
+                                            </span>
+                                        </a>
+                                    }
                                     for firm in waiting_firms {
                                         <a class="sx-li" href=(format!("/staff/users/{}?tab=tins", firm.account_id))>
                                             (ic("users"))
@@ -357,6 +370,9 @@ mod tests {
             "firm_refused",
             "firm_frozen",
             "firm_lifted",
+            "client_reported",
+            "client_kept",
+            "client_lifted",
         ];
         let lines =
             claim.iter().map(|action| ("claim", *action)).chain(account.iter().map(|action| ("account", *action)));

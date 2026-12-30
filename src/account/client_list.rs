@@ -435,7 +435,7 @@ struct NewLine<'a> {
 }
 
 /// What a client's sealed email is bound to.
-fn email_context(managed_id: Uuid) -> Vec<u8> {
+pub(super) fn email_context(managed_id: Uuid) -> Vec<u8> {
     format!("client-email/{managed_id}").into_bytes()
 }
 

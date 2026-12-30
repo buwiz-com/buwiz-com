@@ -152,6 +152,11 @@ An owner who says in the app that a firm is not theirs stops it at once
 own, without whose TIN it was, and staff get a mail, since its other clients
 wait too.
 
+A client who says so by the link in the one mail it got holds the sending for
+that client alone. Staff get a mail, the Overview lists the firm, and its TINs tab
+names the client by the TIN's last digits, with **Lift for this client** and **Keep it
+stopped**, which takes the firm off the Overview's list.
+
 ### Bans and test accounts
 
 A **ban** (Admin, with a reason) ends the account's website sessions and
@@ -386,6 +391,10 @@ signed in to the account hears `401 invalid_token` on its calls and
   the TIN and its registered name), its records of the returns it sent, the
   drafts the person kept for an owner (`firm_drafts`, without who made them), and
   the confirmations of returns the person sent for a TIN shared with them.
+- What a firm typed of a client (the name and TIN on its own row) goes with the firm's
+  account, with the keyed hash of the address the client was mailed at
+  (`client_letters`). The firm's word for each client (`managed_words`) stays, without
+  the firm's address.
 - A code mailed to a confirmation-copy address, until the hourly upkeep
   deletes it 30 days after it was made.
 - BIR uptime tries (`bir_tries`), 90 days, and the 50 newest pairs of daily

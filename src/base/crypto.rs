@@ -12,6 +12,12 @@ use sha2::{Digest, Sha256};
 pub fn new_token(prefix: &str) -> String {
     let mut bytes = [0u8; 32];
     rand::rng().fill_bytes(&mut bytes);
+    token_of(prefix, &bytes)
+}
+
+/// The token of these bytes, which are as secret as it is: [`new_token`] with bytes
+/// that can be made again.
+pub fn token_of(prefix: &str, bytes: &[u8; 32]) -> String {
     format!("{prefix}{}", URL_SAFE_NO_PAD.encode(bytes))
 }
 

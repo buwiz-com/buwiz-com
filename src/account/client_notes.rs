@@ -17,6 +17,7 @@ use sqlx::PgPool;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
+use crate::account::client_letter;
 use crate::account::clients::{self, ANSWER_DUE, OWNER, PAPER, ROW};
 use crate::account::firm_questions::asking_sql;
 use crate::account::firms;
@@ -48,6 +49,9 @@ pub async fn round(state: &AppState) {
     }
     if let Err(error) = mail(state).await {
         tracing::error!(%error, "notes about clients could not be mailed");
+    }
+    if let Err(error) = client_letter::round(state).await {
+        tracing::error!(error = ?error, "clients of firms could not be mailed");
     }
 }
 

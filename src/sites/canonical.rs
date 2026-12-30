@@ -15,6 +15,7 @@ use axum::response::{IntoResponse, Redirect, Response};
 use http::{HeaderValue, Method, StatusCode, Uri, header};
 use serde_json::json;
 
+use crate::account::client_letter;
 use crate::base::state::AppState;
 use crate::sites::bot_site;
 
@@ -109,13 +110,13 @@ pub async fn split_site(State(state): State<AppState>, request: Request, next: N
     moved(target, request.uri())
 }
 
-/// A 301 to the same path and query on `origin`. A phone link's address
-/// holds its token, so its answer is not to be stored.
+/// A 301 to the same path and query on `origin`. The address of a phone link and of
+/// a mail to a firm's client holds its token, so its answer is not to be stored.
 fn moved(origin: &str, uri: &Uri) -> Response {
     let path_and_query = uri.path_and_query().map_or("/", |pq| pq.as_str());
     let location = HeaderValue::from_str(&format!("{origin}{path_and_query}")).expect("an origin and a request path");
     let mut response = (StatusCode::MOVED_PERMANENTLY, [(header::LOCATION, location)]).into_response();
-    if uri.path().starts_with("/handoff") {
+    if uri.path().starts_with("/handoff") || uri.path().starts_with(client_letter::PAGE) {
         response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     }
     response
@@ -129,6 +130,7 @@ fn is_account_page(path: &str) -> bool {
     let under = |page: &str| path.strip_prefix(page).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
     ["/account", "/admin", "/delete", "/device", "/handoff", "/login", "/mail", "/signup", "/staff", "/tins"]
         .into_iter()
+        .chain([client_letter::PAGE])
         .any(under)
         || ["/handoff-done", "/oauth/authorize"].contains(&path)
 }

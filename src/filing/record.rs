@@ -300,7 +300,8 @@ impl SentTwice {
 /// last of them in the past 30 days; the newest first. Nobody else hears of it before
 /// the TIN has an owner: a warning would tell one firm about the other. An amended
 /// return and a form filed for each payment or sale are right to come again; the record of
-/// a TIN that its account removed is shown to nobody until it adds the TIN again. Where nobody
+/// a TIN that the account it belongs to took away itself is shown to nobody until it adds
+/// the TIN again; what staff decide about the TIN hides nothing. Where nobody
 /// said whether a return is amended, its line says so. No index
 /// serves the first step; it runs over the record once.
 pub async fn sent_twice(db: &PgPool) -> sqlx::Result<Vec<SentTwice>> {
@@ -312,8 +313,11 @@ pub async fn sent_twice(db: &PgPool) -> sqlx::Result<Vec<SentTwice>> {
                     coalesce(f.instead || ' ' || f.instead_year, f.form_family || ' ' || f.period) AS once,
                     coalesce(f.filed_at, f.created_at) AS at
              FROM filed_returns f JOIN tin_claims fo ON fo.id = f.owner_claim_id
-             WHERE EXISTS (SELECT 1 FROM tin_claims c WHERE c.account_id = fo.account_id AND c.tin_root = fo.tin_root
-                             AND c.branch_code = fo.branch_code AND c.{live}) AND f.amended IS DISTINCT FROM true AND f.form_family <> ALL($1)
+             JOIN tin_claims oc ON oc.id = {FILING_ROW}
+             WHERE (oc.status NOT IN ('removed', 'withdrawn')
+                    OR EXISTS (SELECT 1 FROM tin_claims c WHERE c.account_id = oc.account_id
+                                 AND c.tin_root = oc.tin_root AND c.branch_code = oc.branch_code AND c.{live}))
+               AND f.amended IS DISTINCT FROM true AND f.form_family <> ALL($1)
                AND ({STATE_NOW}) IN ('filed', 'confirmed', 'maybe')),
          by_account AS (
              SELECT tin_root, branch_code, once, filer_account_id, min(what) AS what, max(at) AS at,

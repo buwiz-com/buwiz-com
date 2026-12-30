@@ -271,9 +271,13 @@ async fn a_return_sent_twice_is_listed_for_staff(db: PgPool) {
 
     // The record of a removed TIN is shown to nobody.
     let set = async |status: &str| {
-        let sql = "UPDATE tin_claims SET status = $2 WHERE account_id = $1 AND tin_root = '000445000'";
+        let sql = "UPDATE tin_claims SET status = $2, decided_at = now(),
+                       verified_by = CASE WHEN $2 = 'removed' THEN 'staff' END
+                   WHERE account_id = $1 AND tin_root = '000445000'";
         sqlx::query(sql).bind(carla.account).bind(status).execute(&db).await.unwrap();
     };
+    set("rejected").await;
+    assert!(ben.overview().await.contains(TITLE));
     set("removed").await;
     assert!(!ben.overview().await.contains(TITLE));
     // Added again, the TIN is a new row of the account and the record counts again.

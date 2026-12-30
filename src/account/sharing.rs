@@ -28,6 +28,7 @@ use uuid::Uuid;
 
 use crate::account::access::{self, Access, Wish};
 use crate::account::accounts::normalize_email;
+use crate::account::clients;
 use crate::account::oauth::Bearer;
 use crate::account::profile_details;
 use crate::account::profile_forms::{self, Listed};
@@ -1041,6 +1042,9 @@ async fn settle(tx: &mut sqlx::PgConnection, ask: &Asked, allowed: Option<&Acces
             grant_id = Some(make_grant(tx, ask.owner_claim_id, ask.claim_id, allowed).await?);
         }
     }
+    if allowed.is_none() {
+        clients::end(&mut *tx, ask.claim_id, clients::Ended::Ended).await?;
+    }
     let kept = allowed.filter(|allowed| !allowed.is_legacy() && matches!(settled, Settled::Done));
     sqlx::query(
         "UPDATE claim_access_requests SET state = $2, answered_at = now(), grant_id = $3, allowed = $4 WHERE id = $1",
@@ -1089,6 +1093,10 @@ async fn make_grant(
     .fetch_one(&mut *tx)
     .await?;
     access::store(tx, grant_id, access).await?;
+    // A share takes the place of the firm's client on the row, also once it
+    // is revoked.
+    let ended_as = if *access == Access::Managed { clients::Ended::Managed } else { clients::Ended::Forms };
+    clients::end(&mut *tx, grantee_claim_id, ended_as).await?;
     Ok(grant_id)
 }
 

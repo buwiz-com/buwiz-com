@@ -1567,6 +1567,7 @@ async fn submit_claim(
     // with the papers.
     let person = match (kind, form.person.check()) {
         (ClaimKind::Business, _) => None,
+        (ClaimKind::Personal, _) if !state.config.claim_person => None,
         (ClaimKind::Personal, Ok(person)) => Some(person),
         (ClaimKind::Personal, Err(_)) if papers_later => None,
         (ClaimKind::Personal, Err(_)) => return back(Notice::PersonMissing),
@@ -1616,7 +1617,8 @@ async fn resend_claim(
         person: form.person,
         uploads: form.uploads,
     };
-    match claims::resend(&state.db, &state.documents, &state.config.document_key, account.id, claim_id, fix).await {
+    let (key, claim_person) = (&state.config.document_key, state.config.claim_person);
+    match claims::resend(&state.db, &state.documents, key, account.id, claim_id, fix, claim_person).await {
         Ok(()) => {
             ocr::queue_claim(&state, claim_id).await;
             see_other(link("/tins", Some(Notice::ClaimResent), &[]))
@@ -1656,8 +1658,8 @@ async fn send_papers(
         person: form.person,
         uploads: form.uploads,
     };
-    let key = &state.config.document_key;
-    match claims::send_papers(&state.db, &state.documents, key, account.id, claim_id, papers).await {
+    let (key, claim_person) = (&state.config.document_key, state.config.claim_person);
+    match claims::send_papers(&state.db, &state.documents, key, account.id, claim_id, papers, claim_person).await {
         Ok(()) => {
             ocr::queue_claim(&state, claim_id).await;
             see_other(link("/tins", Some(Notice::ClaimSubmitted), &[]))
@@ -2590,7 +2592,8 @@ struct BirCheck {
     result: String,
 }
 
-/// Support or an Admin says what a check of the claim with the BIR found.
+/// Support or an Admin says what a check of the claim with the BIR found, by
+/// `CLAIM_PERSON`.
 async fn bir_check(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -2605,6 +2608,9 @@ async fn bir_check(
         Ok(staff) => staff,
         Err(response) => return response,
     };
+    if !state.config.claim_person {
+        return StatusCode::NOT_FOUND.into_response();
+    }
     let matched = match form.result.as_str() {
         "match" => true,
         "differs" => false,

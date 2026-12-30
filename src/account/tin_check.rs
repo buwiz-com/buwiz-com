@@ -56,6 +56,9 @@ pub async fn waiting(
     if banned {
         return Err(ApiError::forbidden("account_banned", BANNED_MESSAGE));
     }
+    if !state.config.claim_person {
+        return Err(ApiError::forbidden("tin_check_off", "The TIN check helper is not in use yet."));
+    }
     let mut tx = state.db.begin().await?;
     if !roles::may(&mut tx, &state.config, bearer.account.id, Power::Review).await? {
         return Err(ApiError::forbidden("not_staff", "Only Buwiz staff who review TINs can read these."));

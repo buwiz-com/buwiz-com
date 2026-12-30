@@ -365,3 +365,118 @@ async fn a_claim_without_details_says_so_and_support_leave_their_own(db: PgPool)
     assert_eq!(location(&response), format!("{page}?notice=own_claim"));
     assert_eq!(bir_lines(&site.db, support_id).await, []);
 }
+
+/// Without `CLAIM_PERSON` nobody is asked, what is sent all the same is not kept, and
+/// staff record no check with the BIR: nothing holds the release before off.
+#[sqlx::test(migrations = "./migrations")]
+async fn off_no_detail_is_asked_or_kept(db: PgPool) {
+    let site = Site::with_config(db.clone(), |config| config.claim_person = false);
+    let (owner, cookie) = site.person("ana@example.test").await;
+    let (staff_id, staff) = site.person(STAFF).await;
+    let token = app_token(&db, owner).await;
+    assert!(!text(site.get("/tins/new", &cookie).await).await.contains("name=\"birth_date\""));
+
+    // The app reads whether to ask.
+    let list = "/api/tax-profiles?include=all";
+    assert_eq!(api(&site, Method::GET, list, &token, json!({})).await.1.get("takes_person"), None);
+    let on = Site::new(db.clone());
+    assert_eq!(api(&on, Method::GET, list, &token, json!({})).await.1["takes_person"], true);
+
+    // Added on the site, with and without the details.
+    let details = || PERSON.iter().map(|&(name, value)| (name, Text(value))).collect::<Vec<_>>();
+    assert_eq!(location(&site.upload_as_is("/tins/claims", &cookie, &PERSONAL).await), "/tins?notice=claim_submitted");
+    let claim = site.newest_claim(owner).await;
+    let mut other = with(&PERSONAL, details());
+    other[1] = ("tin", Text("123456780"));
+    assert_eq!(location(&site.upload_as_is("/tins/claims", &cookie, &other).await), "/tins?notice=claim_submitted");
+
+    // Saved without papers, by the app with its person, and verified on the site.
+    let add = json!({"kind": "personal", "tin": "123456781", "registered_name": "SANTOS, ANA MARIE", "person": ana()});
+    let (status, answer) = api(&site, Method::POST, "/api/tax-profiles", &token, add).await;
+    assert_eq!(status, 201, "{answer}");
+    let later: Uuid = answer["profile"]["id"].as_str().unwrap().parse().unwrap();
+    assert!(!text(site.get(&format!("/tins/claims/{later}/verify"), &cookie).await).await.contains("birth_date"));
+    let papers = with(&PERSONAL[2..], details());
+    let sent = site.upload_as_is(&format!("/tins/claims/{later}/papers"), &cookie, &papers).await;
+    assert_eq!(location(&sent), "/tins?notice=claim_submitted");
+
+    // Staff cannot ask for them, and the BIR check and its helper wait.
+    let page = text(site.get(&format!("/staff/claims/{claim}"), &staff).await).await;
+    assert!(!page.contains("Check with the BIR") && !page.contains("person_details_missing"));
+    let check = site.post(&format!("/staff/claims/{claim}/bir-check"), &staff, "result=match").await;
+    assert_eq!(check.status(), 404);
+    let decide = format!("/staff/claims/{claim}/decision");
+    site.post(&decide, &staff, "decision=fix&reasons=person_details_missing").await;
+    assert_eq!(site.claim_status(claim).await, "pending");
+    let helper = app_token(&db, staff_id).await;
+    sqlx::query("UPDATE oauth_grants SET scope = 'tin_check' WHERE account_id = $1")
+        .bind(staff_id)
+        .execute(&db)
+        .await
+        .unwrap();
+    let waiting = api(&site, Method::GET, "/api/staff/claims/waiting", &helper, json!({})).await;
+    assert_eq!((waiting.0, &waiting.1["error"]["code"]), (403, &json!("tin_check_off")), "{}", waiting.1);
+
+    // Sent back for something else, the details that come along are left out too.
+    site.post(&decide, &staff, "decision=fix&reasons=name_mismatch").await;
+    assert!(!text(site.get(&format!("/tins/claims/{claim}/fix"), &cookie).await).await.contains("birth_date"));
+    let send = format!("/api/tax-profiles/{claim}/send-for-review");
+    let fixed = json!({ "registered_name": "SANTOS, ANA", "person": ana() });
+    assert_eq!(api(&site, Method::POST, &send, &token, fixed).await.0, 200);
+    assert_eq!(kept(&db).await, 0);
+    let lines: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM claim_audit WHERE action IN ('tin_check_read', 'bir_matched', 'bir_differs')",
+    )
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert_eq!(lines, 0);
+}
+
+/// Who was asked for them while it was on can still send them once it is off.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_claim_asked_for_them_takes_them_with_the_switch_off(db: PgPool) {
+    let on = Site::new(db.clone());
+    let off = Site::with_config(db.clone(), |config| config.claim_person = false);
+    let (owner, cookie) = on.person("ana@example.test").await;
+    let (_, staff) = on.person(STAFF).await;
+    off.upload_as_is("/tins/claims", &cookie, &PERSONAL).await;
+    let claim = on.newest_claim(owner).await;
+    on.post(&format!("/staff/claims/{claim}/decision"), &staff, "decision=fix&reasons=person_details_missing").await;
+    let fix = format!("/tins/claims/{claim}/fix");
+    assert!(text(off.get(&fix, &cookie).await).await.contains("name=\"birth_date\""));
+    let details = PERSON.iter().map(|&(name, value)| (name, Text(value))).collect();
+    let parts = with(&[("registered_name", Text("SANTOS, ANA MARIE"))], details);
+    let sent = off.upload_as_is(&format!("/tins/claims/{claim}/resend"), &cookie, &parts).await;
+    assert_eq!(location(&sent), "/tins?notice=claim_resent");
+    assert_eq!(kept(&db).await, 1);
+
+    // A TIN saved with them while it was on takes them with its papers too.
+    let token = app_token(&db, owner).await;
+    let add = json!({"kind": "personal", "tin": "123456781", "registered_name": "SANTOS, ANA MARIE", "person": ana()});
+    let (_, answer) = api(&on, Method::POST, "/api/tax-profiles", &token, add).await;
+    let later: Uuid = answer["profile"]["id"].as_str().unwrap().parse().unwrap();
+    assert!(
+        text(off.get(&format!("/tins/claims/{later}/verify"), &cookie).await).await.contains("value=\"1990-01-15\"")
+    );
+    let papers = with(&PERSONAL[2..], person_but("last_name", Some("Santos-Cruz")));
+    let sent = off.upload_as_is(&format!("/tins/claims/{later}/papers"), &cookie, &papers).await;
+    assert_eq!(location(&sent), "/tins?notice=claim_submitted");
+    assert_eq!(person(&off, &token, later).await["last_name"], "Santos-Cruz");
+
+    // A check staff recorded stays on the page.
+    on.post(&format!("/staff/claims/{claim}/bir-check"), &staff, "result=differs&note=Other+name").await;
+    let page = text(off.get(&format!("/staff/claims/{claim}"), &staff).await).await;
+    assert!(page.contains("Does not match at the BIR"), "{page}");
+
+    // Staff read them without a check to record, and the person can correct them.
+    let page = text(off.get(&format!("/staff/claims/{claim}"), &staff).await).await;
+    assert!(page.contains("Reyes") && !page.contains("/bir-check"));
+    off.post(&format!("/staff/claims/{claim}/decision"), &staff, "decision=fix&reasons=name_mismatch").await;
+    assert!(text(off.get(&fix, &cookie).await).await.contains("value=\"1990-01-15\""));
+    let mut right = ana();
+    right["birth_date"] = json!("1990-01-16");
+    let send = format!("/api/tax-profiles/{claim}/send-for-review");
+    assert_eq!(api(&off, Method::POST, &send, &token, json!({ "person": right })).await.0, 200);
+    assert_eq!(person(&off, &token, claim).await["birth_date"], "1990-01-16");
+}

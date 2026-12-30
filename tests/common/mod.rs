@@ -537,6 +537,8 @@ fn test_config(downloads_url: &str, admin_emails: Vec<String>) -> Config {
         sharing_forms: if on_test { SharingForms::Test } else { SharingForms::Off },
         managed_tins: if on_test { ManagedTins::Test } else { ManagedTins::Off },
         year_facts: if on_test { YearFacts::Test } else { YearFacts::Off },
+        // Its own tests say what is asked while it is off.
+        claim_person: true,
         changes_mail: if on_test { ChangesMail::Test } else { ChangesMail::Off },
     }
 }

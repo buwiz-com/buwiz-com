@@ -101,7 +101,7 @@ async fn golden_account(site: &Site) -> Uuid {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn include_all_answers_the_golden_example(db: PgPool) {
-    let site = Site::new(db);
+    let site = Site::with_config(db, |config| config.claim_person = false);
     let juan = golden_account(&site).await;
     let app = app_token(&site.db, juan).await;
     let expected = golden();
@@ -302,7 +302,7 @@ fn retry_after(response: &axum::response::Response) -> i64 {
 /// the same account reads on.
 #[sqlx::test(migrations = "./migrations")]
 async fn the_list_is_limited_per_sign_in(db: PgPool) {
-    let site = Site::new(db);
+    let site = Site::with_config(db, |config| config.claim_person = false);
     let juan = golden_account(&site).await;
     let first = app_token(&site.db, juan).await;
     let modes = ["/api/tax-profiles", "/api/tax-profiles?include=pending", "/api/tax-profiles?include=all"];

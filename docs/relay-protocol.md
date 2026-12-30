@@ -181,6 +181,12 @@ except that a paused TIN is left out; a test TIN that can send is listed,
 with `"test_only": true`. `tests/fixtures/tax_profiles_all.json`
 is the golden example; [accounts.md](accounts.md#licence-gate) has more.
 
+Beside `profiles` the `app` scope also reads `"takes_person": true` while the server
+keeps the details of a personal TIN's person ([section 8.1](#81-read-one-row)),
+`CLAIM_PERSON`. An app asks for them only then; without the field it asks
+for nothing and sends no `person`. A row that has a `person`, or was sent back for
+`person_details_missing`, takes them whatever this says.
+
 Each `include=all` row also has `next`, what the app does with it, from
 the same rule as `status`:
 
@@ -1129,6 +1135,7 @@ Gatekeeper (`buwiz-cloud`):
 | `FILING_RECORD` | What a return that is on record already does to a ticket ([section 5.2](#52-ticket)): `off` (default), `warn` or `refuse`. Another value stops the start |
 | `FILING_RECORD_FIRMS` | `on`: an account a whole TIN is shared with is told of the owner's and others' filings too. `off` (default): only of its own. A share by form tells of its forms in either |
 | `YEAR_FACTS` | Whose app keeps the tax facts of each year on the account ([section 9](#the-facts-of-a-year)): `off` (default), nobody's but where sharing by form is on; `test`, accounts with the test label but for practice accounts; `on`, everybody's but theirs. Another value stops the start |
+| `CLAIM_PERSON` | `on`: a personal TIN's claim takes the details of its person ([section 8.1](#81-read-one-row)), and staff check claims with the BIR. `off` (default): the site does not ask for them, a `person` an app sends is checked and not kept, and `verification.person` stays null; a claim that has them, or was sent back for them, from while it was on still takes them. Another value stops the start |
 | `CHANGES_MAIL` | Which owners get the daily mail about changes on a managed share ([section 10](#10-sharing-a-tin-ask-to-file-invites-and-grants)): `off` (default), nobody; `test`, accounts with the test label but for practice accounts; `on`, everybody but them; in each only where `SHARING_FORMS` is on for the account. Another value stops the start |
 | `RETURNS_ONLINE` | Whose returns are kept online ([section 5.6](#56-returns-kept-online)): `off` (default), nobody's; `test`, accounts with the test label but for practice accounts; `on`, everybody's. Another value stops the start |
 | `RETURNS_ONLINE_START` | `on`: an account keeps returns online until its person stops it. `off` (default): only once its person turned it on |

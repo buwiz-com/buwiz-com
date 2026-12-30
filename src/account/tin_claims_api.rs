@@ -428,9 +428,8 @@ pub async fn send_for_review(
         },
         None => claims::SubmitNames::default(),
     };
-    claims::submit_stored(&state.db, &state.config.document_key, bearer.account.id, claim_id, names)
-        .await
-        .map_err(refusal)?;
+    let (key, claim_person) = (&state.config.document_key, state.config.claim_person);
+    claims::submit_stored(&state.db, key, bearer.account.id, claim_id, names, claim_person).await.map_err(refusal)?;
     ocr::queue_claim(&state, claim_id).await;
     let mail_visible = crate::filing::tin_mail::address_visible(&state, &bearer).await?;
     let Some(profile) = claims::api_profile(&state, bearer.account.id, claim_id, true, mail_visible).await? else {

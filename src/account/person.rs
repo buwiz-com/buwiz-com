@@ -159,6 +159,14 @@ pub async fn of_claim(db: impl PgExecutor<'_>, key: &[u8; 32], claim_id: Uuid) -
     Ok(Some(serde_json::from_slice(&crypto::open(key, &context(claim_id), &nonce, &ciphertext)?)?))
 }
 
+/// Whether details are kept for `claim_id`.
+pub async fn is_kept(db: impl PgExecutor<'_>, claim_id: Uuid) -> sqlx::Result<bool> {
+    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM claim_people WHERE claim_id = $1)")
+        .bind(claim_id)
+        .fetch_one(db)
+        .await
+}
+
 /// Drops the details of `claim_id`, as its papers are dropped.
 pub async fn purge(db: impl PgExecutor<'_>, claim_id: Uuid) -> sqlx::Result<()> {
     sqlx::query("DELETE FROM claim_people WHERE claim_id = $1").bind(claim_id).execute(db).await?;

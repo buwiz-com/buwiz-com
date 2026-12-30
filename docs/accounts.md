@@ -497,6 +497,10 @@ Jr., Sr., I, II, III), gender (male or female) and date of birth
 (`src/account/person.rs`). The person types them; they are never made from
 the registered name, nor it from them. A business TIN has none.
 
+All of this section, "Checking with the BIR" and the TIN check helper wait for
+`CLAIM_PERSON=on` ([deploy.md](deploy.md#migration-34-the-person-behind-a-claim)).
+While it is off nothing is asked for or kept, and the helper reads `403 tin_check_off`.
+
 - **On the site** they are needed on Add a TIN and on the verify page. With
   "Skip for now" they are kept when whole and otherwise asked for with the
   papers. The fix page shows what the claim has; empty boxes leave a claim

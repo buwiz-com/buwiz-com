@@ -63,6 +63,43 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --locked --no-fail-fast
 
+  # The change from the release before to this one, and back, with both releases'
+  # programs on one database (tests/release/change.py). RELEASE_BEFORE is the commit
+  # that this one follows; set it, and BEFORE in the script, to the new one after a release.
+  release-change:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: buwiz_cloud
+          POSTGRES_PASSWORD: buwiz_cloud
+          POSTGRES_DB: buwiz_cloud
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 5s --health-retries 10
+    env:
+      DATABASE_URL: postgres://buwiz_cloud:buwiz_cloud@localhost:5432/buwiz_cloud
+      RELEASE_BEFORE: f5108c9da127d35f5d0a53a371c7d9a7b4168b45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_BEFORE }}
+          path: before
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.99"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            .
+            before
+      - run: cargo build --locked --bin buwiz-cloud --bin buwiz-sender
+      - run: cargo build --locked --bin buwiz-cloud --bin buwiz-sender
+        working-directory: before
+      - run: python3 tests/release/change.py before/target/debug target/debug
+
   # The OCR build and its tests (tests/ocr.rs): oar-ocr (vendor/oar-ocr,
   # patched to zip 9), ONNX Runtime and the PaddleOCR models.
   ocr:

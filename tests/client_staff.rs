@@ -276,8 +276,11 @@ async fn a_return_sent_twice_is_listed_for_staff(db: PgPool) {
     };
     set("removed").await;
     assert!(!ben.overview().await.contains(TITLE));
-    set("unverified").await;
-    assert!(ben.overview().await.contains(TITLE));
+    // Added again, the TIN is a new row of the account and the record counts again.
+    add_claim(&db, carla.account, "000445000", "unverified").await;
+    sqlx::query("UPDATE filed_returns SET amended = NULL WHERE form_family = '1701A'").execute(&db).await.unwrap();
+    let overview = ben.overview().await;
+    assert!(overview.contains(TITLE) && overview.contains("1701A 2026 (maybe amended)"), "{overview}");
 
     sqlx::query("UPDATE filed_returns SET filed_at = now() - interval '31 days'").execute(&db).await.unwrap();
     assert!(!ben.overview().await.contains(TITLE));

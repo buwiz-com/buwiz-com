@@ -161,7 +161,7 @@ stopped**, which takes the firm off the Overview's list.
 one TIN, form and period in the last 30 days, one of them for its client: the TIN's last
 digits, the form, the period and each account. Two yearly income tax forms of one year
 count as the same return. A form filed for each payment or sale is never listed, nor is an
-amended return. The firms are not told of each other; once the TIN has an owner, the
+amended return; a return of which nobody said it reads "(maybe amended)". The firms are not told of each other; once the TIN has an owner, the
 owner and who may see the form read it in the filing record.
 
 ### Bans and test accounts

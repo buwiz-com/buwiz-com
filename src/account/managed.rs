@@ -17,6 +17,7 @@ use crate::account::access;
 use crate::account::oauth::Bearer;
 use crate::account::profile_details::OwnerDetails;
 use crate::account::profile_forms;
+use crate::account::rules;
 use crate::account::sharing::{OwnRow, own_row};
 use crate::account::year_facts::{self, YearFacts};
 use crate::base::crypto;
@@ -85,6 +86,7 @@ async fn share(tx: &mut PgConnection, firm: Uuid, profile_id: Uuid, lock: &str) 
 /// offered this, since the owner's app must be able to tell what changed.
 async fn offered(state: &AppState, firm: Uuid, profile_id: Uuid) -> Result<Share, ApiError> {
     access::check_offered(state, firm).await?;
+    rules::check(&state.db, firm).await?;
     let share = share(&mut *state.db.acquire().await?, firm, profile_id, "").await?;
     access::check_offered(state, share.owner_id).await?;
     Ok(share)

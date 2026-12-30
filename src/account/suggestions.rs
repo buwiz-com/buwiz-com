@@ -19,6 +19,7 @@ use crate::account::cor::{self, Certificates};
 use crate::account::oauth::Bearer;
 use crate::account::profile_details::{OwnerDetails, bad_field, check_suggested};
 use crate::account::profile_forms::{self, ProfileForms};
+use crate::account::rules;
 use crate::account::sharing::own_row;
 use crate::account::year_facts::{self, YearFacts};
 use crate::base::crypto;
@@ -334,6 +335,7 @@ pub async fn post(
     bearer.require_app()?;
     state.profile_limits.writes.check(bearer.grant_id, OffsetDateTime::now_utc()).map_err(ApiError::rate_limited)?;
     access::check_offered(&state, bearer.account.id).await?;
+    rules::check(&state.db, bearer.account.id).await?;
     let post: Post = serde_json::from_slice(&body).map_err(|_| bad_post())?;
     let note = note(post.note)?;
     if note.is_some() {

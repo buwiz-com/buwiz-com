@@ -247,10 +247,12 @@ pub async fn end(db: impl PgExecutor<'_>, claim_id: Uuid, ended_as: Ended) -> sq
         Ended::Forms => "forms",
         Ended::Ended => "ended",
         Ended::NotHired => "not_hired",
+        Ended::ByFirm => "by_firm",
     };
     sqlx::query(&format!(
         "UPDATE managed_tins SET ended_at = now(), ended_as = $2, email_nonce = NULL, email_ciphertext = NULL,
-             ended_by = (SELECT o.account_id FROM tin_claims c JOIN tin_claims o ON {OWNER} WHERE c.id = $1)
+             ended_by = CASE WHEN $2 <> 'by_firm'
+                             THEN (SELECT o.account_id FROM tin_claims c JOIN tin_claims o ON {OWNER} WHERE c.id = $1) END
          WHERE claim_id = $1 AND ended_at IS NULL"
     ))
     .bind(claim_id)
@@ -260,7 +262,7 @@ pub async fn end(db: impl PgExecutor<'_>, claim_id: Uuid, ended_as: Ended) -> sq
     Ok(())
 }
 
-/// What the owner decided about a firm.
+/// How a line ended.
 #[derive(Clone, Copy, Debug)]
 pub enum Ended {
     Managed,
@@ -269,6 +271,8 @@ pub enum Ended {
     Ended,
     /// The firm is not theirs.
     NotHired,
+    /// The firm blocked the owner.
+    ByFirm,
 }
 
 /// The live lines of these rows.

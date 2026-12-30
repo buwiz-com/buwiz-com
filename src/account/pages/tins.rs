@@ -33,6 +33,8 @@ pub async fn tins_page(cx: &Cx) -> Result<impl View> {
             firms.push((claim.id, claim.tin(), question, forms));
         }
     }
+    let rules = (!firms.is_empty() || !share_requests.is_empty())
+        && crate::account::rules::offered(state(cx), account.id).await?;
     let clients: std::collections::HashMap<Uuid, &'static str> = clients::live_of(&state(cx).db, &rows, switch)
         .await?
         .into_iter()
@@ -128,6 +130,9 @@ pub async fn tins_page(cx: &Cx) -> Result<impl View> {
                                 firm_row(claim_id: claim_id, tin: tin, question: question, forms: forms, choosing: choosing)
                             }
                         </ul>
+                        if rules {
+                            rules_line()
+                        }
                     </section>
                 }
                 if !share_requests.is_empty() {
@@ -140,6 +145,9 @@ pub async fn tins_page(cx: &Cx) -> Result<impl View> {
                                 share_request_row(request: request)
                             }
                         </ul>
+                        if rules {
+                            rules_line()
+                        }
                     </section>
                 }
                 if !suggested.is_empty() {

@@ -23,6 +23,7 @@ use crate::account::assets;
 use crate::account::claims::{
     self, By, ClaimKind, DecideError, Decision, DocumentKind, NewClaim, Papers, Resend, SubmitError, Upload,
 };
+use crate::account::blocks;
 use crate::account::client_letter;
 use crate::account::deletion::{self, DeleteError};
 use crate::account::firm_questions::{self, Answer, Answered};
@@ -37,6 +38,7 @@ use crate::account::pin_reset;
 use crate::account::profile_details;
 use crate::account::profile_forms;
 use crate::account::roles::{self, Power, Role, Staff};
+use crate::account::rules;
 use crate::account::sharing;
 use crate::account::suggestions::Verdict;
 use crate::account::tin::Tin;
@@ -233,6 +235,9 @@ pub fn router(state: AppState, pages: topcoat::router::Router) -> Router {
         // Sharing a TIN (docs/relay-protocol.md, section 10): asks to
         // file, grants and invites, all app scope only.
         .route("/api/tax-profiles/{id}/access-request", post(sharing::ask).delete(sharing::take_back))
+        .route("/api/rules", get(rules::read).put(rules::put))
+        .route("/api/blocks", get(blocks::list).post(blocks::add))
+        .route("/api/blocks/{id}", delete(blocks::remove))
         .route("/api/access-requests", get(sharing::list_requests))
         .route("/api/access-requests/{request_id}/answer", post(sharing::answer))
         .route("/api/tax-profiles/{id}/firm-questions", get(firm_questions::list))
@@ -2158,6 +2163,11 @@ async fn answer_request_web(
     if let Err(refused) = sharing::practice_check(&state.db, account.id).await {
         return refused.into_response();
     }
+    if form.answer != "decline"
+        && let Err(error) = accept_rules(&state, account.id).await
+    {
+        return internal(error);
+    }
     let notice = match sharing::answer_web(&state.db, account.id, claim_id, request_id, &form.answer).await {
         Ok(sharing::WebAnswer::Done) => {
             crate::account::client_notes::soon(&state);
@@ -2194,6 +2204,11 @@ async fn answer_firm_web(
         Err(ApiError::Internal(error)) => return internal(error),
         Err(_) => return see_other(link("/tins", Some(Notice::FirmNothing), &[])),
     };
+    if matches!(answer, Answer::Manage | Answer::Forms(_))
+        && let Err(error) = accept_rules(&state, account.id).await
+    {
+        return internal(error);
+    }
     let notice = match firm_questions::answer(&state, &account, claim_id, question, &answer, None).await {
         Ok(Answered::Done(_)) if answer == Answer::NotHired => Notice::FirmNotHired,
         Ok(Answered::Done(_)) => Notice::FirmAnswered,
@@ -2204,6 +2219,15 @@ async fn answer_firm_web(
         Err(_) => Notice::ShareGone,
     };
     see_other(link("/tins", Some(notice), &[]))
+}
+
+/// Allowing on My TINs is the yes to the rules, which the page says beside it where they
+/// are for the account.
+async fn accept_rules(state: &AppState, account_id: Uuid) -> anyhow::Result<()> {
+    if rules::offered(state, account_id).await? {
+        rules::accept(&state.db, account_id).await?;
+    }
+    Ok(())
 }
 
 #[derive(Deserialize)]

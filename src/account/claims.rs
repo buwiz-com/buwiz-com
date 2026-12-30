@@ -3227,6 +3227,9 @@ async fn sharing_of(
             // fix or wait state, so the list and the send never disagree.
             if grant.owner_status == "approved" {
                 sharing.shared = json!({ "role": grant.role, "since": grant.created_at.unix_timestamp() });
+                if by_form {
+                    sharing.shared["grant_id"] = json!(grant.id);
+                }
                 if let Some(access) = accesses.remove(&grant.id).filter(|access| by_form || !access.is_legacy()) {
                     sharing.shared["access"] = access.json();
                     if by_form && state.cor.is_some() && access.shows_cor() {

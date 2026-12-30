@@ -25,6 +25,7 @@ use crate::account::clients;
 use crate::account::managed;
 use crate::account::oauth::Bearer;
 use crate::account::profile_forms::check_year;
+use crate::account::rules;
 use crate::account::sharing::{OwnRow, own_row};
 use crate::account::suggestions;
 use crate::base::crypto;
@@ -657,6 +658,7 @@ pub async fn suggest(
     let row = own_row(&state.db, owner_id, owner).await?;
     let (year, pages) = read_upload(multipart).await?;
     let digest: Vec<u8> = pages.iter().flat_map(|page| crypto::sha256(&page.bytes)).collect();
+    rules::check(&state.db, bearer.account.id).await?;
     let digest = crypto::sha256(&digest);
     let new_id = Uuid::new_v4();
     let sealed = match known(&state.db, owner, &digest).await? {

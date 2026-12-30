@@ -28,6 +28,7 @@ use uuid::Uuid;
 
 use crate::account::access::{self, Access, Wish};
 use crate::account::accounts::normalize_email;
+use crate::account::blocks;
 use crate::account::client_notes;
 use crate::account::clients;
 use crate::account::firms;
@@ -35,6 +36,7 @@ use crate::account::oauth::Bearer;
 use crate::account::profile_details;
 use crate::account::profile_forms::{self, Listed};
 use crate::account::roles;
+use crate::account::rules;
 use crate::account::tin::{self, Tin};
 use crate::base::error::ApiError;
 use crate::base::state::AppState;
@@ -496,6 +498,7 @@ pub async fn ask(
     let mut wanted = wish.access("nothing_asked")?;
     if wanted.is_some() {
         access::check_offered(&state, bearer.account.id).await?;
+        rules::check(&state.db, bearer.account.id).await?;
     }
     let row = own_row(&state.db, bearer.account.id, claim_id).await?;
     if !gate::is_live(&row.status) {
@@ -594,6 +597,10 @@ pub async fn ask(
     // are locked first, so asks made at once count one after another.
     sqlx::query("SELECT id FROM tin_claims WHERE id = $1 FOR UPDATE").bind(owner_claim_id).fetch_one(&mut *tx).await?;
     sqlx::query("SELECT id FROM accounts WHERE id = $1 FOR UPDATE").bind(bearer.account.id).fetch_one(&mut *tx).await?;
+    // Read under the lock that a block takes too. The answer is that of a full row.
+    if blocks::blocked(&mut *tx, owner_account_id, bearer.account.id).await? {
+        return Err(owner_queue_refusal());
+    }
     let mine: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM claim_access_requests r JOIN tin_claims c ON c.id = r.claim_id
          WHERE c.account_id = $1 AND r.state = 'open'",
@@ -912,6 +919,7 @@ pub async fn answer(
     }
     if body.answer == "allow" {
         access::check_offered(&state, bearer.account.id).await?;
+        rules::check(&state.db, bearer.account.id).await?;
     }
 
     let mut tx = state.db.begin().await?;
@@ -1323,7 +1331,10 @@ pub async fn change_access(
 ) -> Result<Response, ApiError> {
     bearer.require_app()?;
     let may_give = match practice_check(&state.db, bearer.account.id).await {
-        Ok(()) => access::check_offered(&state, bearer.account.id).await,
+        Ok(()) => match access::check_offered(&state, bearer.account.id).await {
+            Ok(()) => rules::check(&state.db, bearer.account.id).await,
+            refused => refused,
+        },
         refused => refused,
     };
     let body: AccessBody = serde_json::from_slice(&body)
@@ -1618,6 +1629,7 @@ pub async fn create_invite(
     let offer = match (&offered, body.role) {
         (Some(offered), None) => {
             access::check_offered(&state, bearer.account.id).await?;
+            rules::check(&state.db, bearer.account.id).await?;
             offered.clone()
         }
         (Some(_), Some(_)) => return Err(ApiError::bad_request("bad_request", "Send role, or the forms, not both.")),
@@ -1635,6 +1647,7 @@ pub async fn create_invite(
     let hash = hash_email(&key, &email);
     let hint = email_hint(&email);
 
+    blocks::check_not_blocked_by(&state.db, bearer.account.id, &email).await?;
     let mut tx = state.db.begin().await?;
     expire_invites(&mut tx).await?;
     // An open invite for the same address answers as itself (the owner
@@ -1861,9 +1874,11 @@ pub async fn my_invites(State(state): State<AppState>, bearer: Bearer) -> Result
          JOIN accounts a ON a.id = c.account_id
          WHERE i.email_hash = $1 AND i.state = 'open' AND c.status = 'approved'
            AND NOT EXISTS (SELECT 1 FROM accounts oa WHERE oa.id = c.account_id AND oa.banned_at IS NOT NULL)
+           AND NOT EXISTS (SELECT 1 FROM account_blocks b WHERE b.account_id = $2 AND b.blocked_id = c.account_id)
          ORDER BY i.created_at",
     )
     .bind(&hash)
+    .bind(bearer.account.id)
     .fetch_all(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -1908,10 +1923,12 @@ async fn invite_for(
                 i.offered
          FROM claim_invites i JOIN tin_claims c ON c.id = i.owner_claim_id
          WHERE i.id = $1 AND i.email_hash = $2 AND i.state = 'open'
+           AND NOT EXISTS (SELECT 1 FROM account_blocks b WHERE b.account_id = $3 AND b.blocked_id = c.account_id)
          FOR UPDATE OF i",
     )
     .bind(invite_id)
     .bind(&hash)
+    .bind(account.id)
     .fetch_optional(db)
     .await?;
     Ok(row.filter(|(_, _, _, _, _, _, _, owner_account, _)| *owner_account != account.id))

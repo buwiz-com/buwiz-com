@@ -26,6 +26,7 @@ use crate::account::clients::{self, ANSWER_DUE, Ended, OWNER, ROW};
 use crate::account::firms;
 use crate::account::oauth::Bearer;
 use crate::account::profile_forms::{self, Listed};
+use crate::account::rules;
 use crate::account::sharing::{self, Audit};
 use crate::base::config::ManagedTins;
 use crate::base::error::ApiError;
@@ -364,6 +365,10 @@ pub async fn answer_app(
         .map_err(|_| ApiError::bad_request("bad_request", "Send a JSON object with answer."))?;
     let year_facts = body.wish.year_facts;
     let said = body.read()?;
+    if matches!(said, Answer::Manage | Answer::Forms(_)) {
+        access::check_offered(&state, bearer.account.id).await?;
+        rules::check(&state.db, bearer.account.id).await?;
+    }
     match answer(&state, &bearer.account, claim_id, question, &said, year_facts).await? {
         Answered::Done(None) => Ok(Json(json!({ "grant": null })).into_response()),
         Answered::Done(Some(grant_id)) => {

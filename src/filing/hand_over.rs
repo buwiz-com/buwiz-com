@@ -29,6 +29,7 @@ use uuid::Uuid;
 use crate::account::clients::FILING_ROW;
 use crate::account::covers;
 use crate::account::oauth::Bearer;
+use crate::account::rules;
 use crate::account::sharing::{self, Audit};
 use crate::base::config::{Config, FilingRecord, HandOver, ReturnsOnline};
 use crate::base::crypto;
@@ -131,6 +132,9 @@ pub async fn agree(
             "hand_over_off",
             "Returns are not given to the owner of a TIN for this account.",
         ));
+    }
+    if on {
+        rules::check(&state.db, bearer.account.id).await?;
     }
     let sql = if on {
         format!(

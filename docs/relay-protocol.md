@@ -127,6 +127,7 @@ that passes by itself is a `5xx`, `425` or `429`.
 | `tin_paused` | Active, but sending is paused | Sending is paused for this TIN. Write to support@buwiz.com. |
 | `tin_not_active` | Anything else | this TIN is not active on your account |
 | `tin_view_only` | The TIN is shared with this account for viewing only: the owner has not allowed filing ([section 10](#10-sharing-a-tin-ask-to-file-invites-and-grants)) | You can view this TIN, but the owner did not allow filing for it. |
+| `tin_view_only` with `"reason": "form_not_shared"` | The TIN is shared form by form, and the owner has not allowed this form to be filed. The body has `"form"` beside it, the code without the version. Checked at the ticket, when it is spent, and when the relay opens | The owner of this TIN has not allowed you to file this form. |
 | `tin_share_ended` | The grant that let this account send ended (revoked, left, or either row ended) and none is live; a TIN never shared reads `tin_not_active` as before | Sharing of this TIN with your account has ended. |
 | `account_banned` | The account is banned (every bearer call but `POST /api/auth/logout`; the token refresh still works) | This Buwiz account is banned: it can't send returns. Write to support@buwiz.com. |
 | `v1_retired` | Only on a public deployment: `410` on `POST /api/submissions` itself, `(v1_retired)` on a relay `failed` — a leftover v1 row can never be sent there; the upkeep writes the same failure | This server no longer takes returns sent the old way. Send it again from Buwiz Forms, which seals it first |
@@ -1083,6 +1084,7 @@ Gatekeeper (`buwiz-cloud`):
 | `RETURNS_ONLINE` | Whose returns are kept online ([section 5.6](#56-returns-kept-online)): `off` (default), nobody's; `test`, accounts with the test label but for practice accounts; `on`, everybody's. Another value stops the start |
 | `RETURNS_ONLINE_START` | `on`: an account keeps returns online until its person stops it. `off` (default): only once its person turned it on |
 | `FIRM_VIEW` | `on`: an owner can let an account of a share view returns kept online ([section 5.6](#56-returns-kept-online)). `off` (default): it is not offered, no choice but `none` is taken, and nothing is read. Another value stops the start |
+| `SHARING_FORMS` | Who is told what a share allows form by form ([section 10](#10-sharing-a-tin-ask-to-file-invites-and-grants)): `off` (default), `test` (accounts with the test label) or `on`; never a practice account. What a share allows holds in every setting. Another value stops the start |
 | `TIN_TEST_SENDER` | The one address whose mail to a test TIN is kept, as a test letter (design D53, [section 11.2](#112-the-answers)): one plain address, never one at `bir.gov.ph`; another value stops the start. Unset, a test TIN takes no mail. The mail server has the same value |
 
 Sender (`buwiz-sender`):
@@ -1717,6 +1719,29 @@ seconds and `can_read_mail` only while the owner has Mail. The grantee
 stops using a share with `DELETE /api/tax-profiles/{id}/grant` on **its
 own** row. Every change writes the grant audit.
 
+**What a share allows.** `access` says it: on each grant of the owner's list,
+and in `shared` on the other account's row. It is there with `SHARING_FORMS`
+on for the account that reads ([section 7](#7-server-settings)), and always on
+a share that is not `legacy`.
+
+```json
+{ "kind": "forms", "profile": true,
+  "forms": [ {"form": "1701Q", "level": "file"}, {"form": "2550Q", "level": "view"} ] }
+```
+
+| `kind` | What it allows |
+|---|---|
+| `legacy` | The whole TIN at `role`, and the tax profile, as every share starts |
+| `forms` | The forms listed, each at its `level`: `view`, `prepare` or `file`, each with the ones before. The tax profile only with `"profile": true` |
+| `managed` | Every form at `file`, one that comes later too, and the tax profile |
+
+`forms` is there for the kind `forms` alone, sorted, no form twice. A form is
+its code without the version; tickets and returns name it with the version,
+and the server compares without it. An app reads a kind or a level it does not
+know as nothing allowed. `role` stays beside it, `file` while one form is at
+`file`. Changing the role of a share that is not `legacy` is `409
+share_has_forms`: one word cannot say what it allows.
+
 ```
 GET /api/tax-profiles/{id}/owner-details
 ```
@@ -1733,7 +1758,8 @@ past the limit it answers `429 rate_limited`. An owner who never
 saved details answers `200` with empty details (`version` 0, `updated_at`
 null), exactly as `GET …/details` does on the owner's own row: `404`
 already means there is no live grant, and the app must tell an ended share
-apart from details not filled in yet. A stored row that cannot be read is
+apart from details not filled in yet. A share by form without the tax
+profile is `403 profile_not_shared`, and the row has no `owner_details`. A stored row that cannot be read is
 `500 internal`; none of it is shown.
 
 ### Sending through a grant

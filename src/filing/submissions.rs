@@ -28,6 +28,7 @@ use sqlx::PgPool;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
+use crate::account::access;
 use crate::account::oauth::{BANNED_MESSAGE, Bearer};
 use crate::account::tin::Tin;
 use crate::base::config::Config;
@@ -213,6 +214,7 @@ pub async fn create(
     }
     gate::account_sends(&state.db, bearer.account.id).await?;
     let claim_id = gate::own(&state.db, bearer.account.id, &name.tin).await?.sendable()?;
+    access::check_form(&state.db, claim_id, &name.form_type).await?;
     let id = Uuid::new_v4();
     let (nonce, ciphertext) = crypto::seal(&state.config.document_key, &xml_context(id), xml)?;
     // The return and its grant audit write in one transaction: neither
@@ -431,6 +433,8 @@ pub async fn create_v2(State(state): State<AppState>, signed: Signed<NewSubmissi
     // as `tin_share_ended`, and the refusal rolls the spend back, so the
     // ticket is not used up by a send that never happens.
     gate::of_claim_tx(&mut tx, bearer.account.id, spent.claim_id).await?.sendable()?;
+    // The grant's row is locked by now, and a change of its forms locks it too.
+    access::check_form(&mut *tx, spent.claim_id, &spent.form_type).await?;
     let id = Uuid::new_v4();
     let filename = claims.filename();
     sqlx::query(
@@ -538,7 +542,7 @@ pub enum RelayStart {
 /// owner's approved, unpaused row (D31). The grantee's row keeps its own
 /// claim id, so the join `c.account_id = s.account_id` still holds.
 fn grant_sendable_sql() -> String {
-    format!("({} OR {})", gate::SENDABLE_SQL, crate::account::sharing::GRANT_SENDABLE_SQL)
+    format!("({} OR {})", gate::SENDABLE_SQL, crate::account::sharing::grant_sendable_sql())
 }
 
 /// Locks a submission for one send, or says why it cannot go now. Runs once
@@ -591,8 +595,8 @@ pub async fn claim_for_relay(
     // waiting: one `sending` on another connection keeps its own outcome. On
     // a public deployment a leftover v1 row is failed the same way, so the
     // app takes it back to a draft instead of polling forever.
-    let waiting: Option<(Uuid, bool, bool, bool)> = sqlx::query_as(&format!(
-        "SELECT s.claim_id, a.banned_at IS NOT NULL, {},
+    let waiting: Option<(Uuid, String, bool, bool, bool)> = sqlx::query_as(&format!(
+        "SELECT s.claim_id, s.form_type, a.banned_at IS NOT NULL, {},
                 (s.envelope IS NULL AND s.ticket_jti IS NULL AND s.status IN ('ready', 'failed'))
          FROM submissions s JOIN accounts a ON a.id = s.account_id
          WHERE s.id = $1 AND s.account_id = $2",
@@ -602,7 +606,7 @@ pub async fn claim_for_relay(
     .bind(account_id)
     .fetch_optional(db)
     .await?;
-    if let Some((claim_id, banned, practice, v1_leftover)) = waiting {
+    if let Some((claim_id, form_type, banned, practice, v1_leftover)) = waiting {
         let refusal = if deployment == Deployment::Public && v1_leftover {
             Some(("v1_retired", format!("{V1_RETIRED_MESSAGE} (v1_retired)")))
         } else if banned {
@@ -611,7 +615,14 @@ pub async fn claim_for_relay(
             Some((gate::PRACTICE_CODE, format!("{} ({})", gate::PRACTICE_MESSAGE, gate::PRACTICE_CODE)))
         } else {
             let standing = gate::of_claim(db, account_id, claim_id).await?;
-            (!standing.can_send()).then(|| (standing.code(), standing.failure()))
+            if !standing.can_send() {
+                Some((standing.code(), standing.failure()))
+            } else if !access::may_file(db, claim_id, &form_type).await? {
+                let code = access::FORM_NOT_SHARED_CODE;
+                Some((code, format!("{} ({code})", access::FORM_NOT_SHARED_MESSAGE)))
+            } else {
+                None
+            }
         };
         if let Some((code, error)) = refusal {
             let failed = sqlx::query(

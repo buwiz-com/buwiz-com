@@ -41,6 +41,7 @@ use sqlx::PgPool;
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
+use crate::account::access;
 use crate::account::accounts::Account;
 use crate::account::notice::Notice;
 use crate::account::oauth::Bearer;
@@ -2906,7 +2907,7 @@ async fn all_profiles(
         _ => (2, None),
     });
     let sharing = if full {
-        sharing_of(state, &listed.iter().map(|(_, row)| row.id).collect::<Vec<_>>()).await?
+        sharing_of(state, account_id, &listed.iter().map(|(_, row)| row.id).collect::<Vec<_>>()).await?
     } else {
         std::collections::HashMap::new()
     };
@@ -2973,7 +2974,11 @@ struct Sharing {
 /// The sharing of every row `id` of this account, for `include=all`.
 /// App scope only (D5, D33): callers of the plain and pending lists never
 /// reach this.
-async fn sharing_of(state: &AppState, ids: &[Uuid]) -> sqlx::Result<std::collections::HashMap<Uuid, Sharing>> {
+async fn sharing_of(
+    state: &AppState,
+    account_id: Uuid,
+    ids: &[Uuid],
+) -> sqlx::Result<std::collections::HashMap<Uuid, Sharing>> {
     let db = &state.db;
     use std::collections::HashMap;
     let mut map = HashMap::new();
@@ -3007,6 +3012,7 @@ async fn sharing_of(state: &AppState, ids: &[Uuid]) -> sqlx::Result<std::collect
     // a grant that outlived it, so the list and the gate agree.
     #[derive(sqlx::FromRow)]
     struct Shared {
+        id: Uuid,
         grantee_claim_id: Uuid,
         role: String,
         created_at: OffsetDateTime,
@@ -3016,7 +3022,7 @@ async fn sharing_of(state: &AppState, ids: &[Uuid]) -> sqlx::Result<std::collect
         returns_forms: Vec<String>,
     }
     let grants: Vec<Shared> = sqlx::query_as(&format!(
-        "SELECT g.grantee_claim_id, g.role, g.created_at, oc.status AS owner_status,
+        "SELECT g.id, g.grantee_claim_id, g.role, g.created_at, oc.status AS owner_status,
                 oc.paused_at IS NOT NULL AS owner_paused, g.returns_view, g.returns_forms
          FROM claim_grants g
          JOIN tin_claims oc ON oc.id = g.owner_claim_id
@@ -3030,6 +3036,8 @@ async fn sharing_of(state: &AppState, ids: &[Uuid]) -> sqlx::Result<std::collect
     .bind(ids)
     .fetch_all(db)
     .await?;
+    let mut accesses = access::of_grants(db, &grants.iter().map(|grant| grant.id).collect::<Vec<_>>()).await?;
+    let by_form = access::offered(state, account_id).await?;
     for id in ids {
         let mut sharing = Sharing {
             owned_elsewhere: owned.contains(id),
@@ -3056,6 +3064,9 @@ async fn sharing_of(state: &AppState, ids: &[Uuid]) -> sqlx::Result<std::collect
             // fix or wait state, so the list and the send never disagree.
             if grant.owner_status == "approved" {
                 sharing.shared = json!({ "role": grant.role, "since": grant.created_at.unix_timestamp() });
+                if let Some(access) = accesses.remove(&grant.id).filter(|access| by_form || !access.is_legacy()) {
+                    sharing.shared["access"] = access.json();
+                }
                 if state.config.firm_view && grant.returns_view != "none" {
                     sharing.shared["returns"] = json!({ "view": grant.returns_view, "forms": grant.returns_forms });
                 }
@@ -3094,7 +3105,7 @@ async fn listed_profile(
     };
     let standing = gate::classify(row.id, &row.status, row.paused, &row.fix_reasons);
     let json = if full {
-        let sharing = sharing_of(state, &[row.id]).await?;
+        let sharing = sharing_of(state, account_id, &[row.id]).await?;
         let mut base = match sharing.get(&row.id).and_then(|sharing| sharing.standing.as_ref()) {
             Some(overridden) => listed_json(overridden, &row, full, origin),
             None => listed_json(&standing, &row, full, origin),

@@ -3718,3 +3718,69 @@ async fn migration_39_up_and_down(db: PgPool) {
     MIGRATOR.run(&db).await.unwrap();
     assert_eq!(versions(&db).await, embedded());
 }
+
+/// Migration 40 (what a share allows, form by form): every share there is
+/// stays the whole TIN at its role. The down file refuses while one is by
+/// form or managed; without that it restores migration 39's schema exactly.
+#[sqlx::test(migrations = false)]
+async fn migration_40_up_and_down(db: PgPool) {
+    let release_before = || Migrator {
+        migrations: Cow::Owned(MIGRATOR.iter().filter(|migration| migration.version <= 39).cloned().collect()),
+        ..Migrator::DEFAULT
+    };
+    let down = include_str!("../migrations/0040_grant_forms.down.sql");
+    release_before().run(&db).await.unwrap();
+    let schema_before = schema(&db).await;
+    let mut rows = Vec::new();
+    for (email, status) in
+        [("ana@example.test", "'approved', now(), 'staff'"), ("ben@example.test", "'unverified', NULL, NULL")]
+    {
+        let account = id(&db, &format!("INSERT INTO accounts (email) VALUES ('{email}') RETURNING id")).await;
+        rows.push(
+            id(
+                &db,
+                &format!(
+                    "INSERT INTO tin_claims (account_id, kind, tin_root, branch_code, registered_name, status, decided_at,
+                         verified_by)
+                     VALUES ('{account}', 'individual', '000777001', '00000', 'ANA SAMPLE', {status}) RETURNING id"
+                ),
+            )
+            .await,
+        );
+    }
+    let grant = id(
+        &db,
+        &format!(
+            "INSERT INTO claim_grants (owner_claim_id, grantee_claim_id, role) VALUES ('{}', '{}', 'view') RETURNING id",
+            rows[0], rows[1]
+        ),
+    )
+    .await;
+    MIGRATOR.run(&db).await.unwrap();
+    MIGRATOR.undo(&db, 40).await.unwrap();
+    assert_eq!(versions(&db).await, embedded_through(40));
+    let kept: (String, bool, String) =
+        sqlx::query_as("SELECT access, profile, role FROM claim_grants").fetch_one(&db).await.unwrap();
+    assert_eq!(kept, ("legacy".to_owned(), true, "view".to_owned()));
+    fails_with(&db, "UPDATE claim_grants SET profile = false", "claim_grants_access_check").await;
+    fails_with(&db, "UPDATE claim_grants SET access = 'managed'", "claim_grants_managed_check").await;
+    exec(&db, "UPDATE claim_grants SET access = 'forms', profile = false").await;
+    exec(&db, &format!("INSERT INTO grant_forms (grant_id, form_family, level) VALUES ('{grant}', '1701Q', 'view')"))
+        .await;
+    let mut tx = db.begin().await.unwrap();
+    let refused = sqlx::raw_sql(down).execute(&mut *tx).await.unwrap_err();
+    assert!(refused.to_string().contains("refusing to roll back"), "{refused}");
+    tx.rollback().await.unwrap();
+    exec(&db, "DELETE FROM claim_grants").await;
+    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM grant_forms").fetch_one(&db).await.unwrap();
+    assert_eq!(left, 0, "the forms go with the share");
+
+    let mut tx = db.begin().await.unwrap();
+    sqlx::raw_sql(down).execute(&mut *tx).await.unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(versions(&db).await, embedded_through(39));
+    assert_eq!(schema(&db).await, schema_before, "the schema before 40 is restored exactly");
+    release_before().run(&db).await.unwrap();
+    MIGRATOR.run(&db).await.unwrap();
+    assert_eq!(versions(&db).await, embedded());
+}

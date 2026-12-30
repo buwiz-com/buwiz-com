@@ -518,6 +518,7 @@ fn test_config(downloads_url: &str, admin_emails: Vec<String>) -> Config {
         returns_online: Default::default(),
         returns_online_start: false,
         firm_view: false,
+        sharing_forms: Default::default(),
     }
 }
 

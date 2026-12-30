@@ -1222,8 +1222,8 @@ pub async fn change_returns(
         practice_check(&state.db, bearer.account.id).await?;
         // Not given while there is nothing to view: the person would think
         // that it works.
-        if !returns::kept_for(&state, bearer.account.id).await? {
-            return Err(ApiError::forbidden("returns_off", "Returns are not kept online for this account."));
+        if !returns::may_show(&state, bearer.account.id).await? {
+            return Err(ApiError::forbidden("returns_off", "Returns can't be shown to another account now."));
         }
     }
     match set_returns_view(&state, bearer.account.id, claim_id, grant_id, &body.view, &body.forms).await? {

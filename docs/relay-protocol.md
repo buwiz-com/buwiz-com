@@ -973,8 +973,10 @@ returns on follows later, while the share lives, also when the owner removed
 the TIN and added it again since. It has the limit of the filings; handing
 over counts as a save.
 
-**What another account of a share may view.** Nothing, until the owner
-chooses, whatever the role:
+**What another account of a share may view.** Nothing with `FIRM_VIEW` off
+([section 7](#7-server-settings)): neither the other account's row nor a grant where nothing was chosen has
+`returns`, a choice other than `none` is `403 returns_off`, and the calls
+below answer `404`. With it on, nothing until the owner chooses, whatever the role:
 
 ```json
 PUT /api/tax-profiles/{id}/grants/{grant_id}/returns
@@ -1080,6 +1082,7 @@ Gatekeeper (`buwiz-cloud`):
 | `FILING_RECORD_FIRMS` | `on`: an account a TIN is shared with is told of the owner's and others' filings too. `off` (default): only of its own |
 | `RETURNS_ONLINE` | Whose returns are kept online ([section 5.6](#56-returns-kept-online)): `off` (default), nobody's; `test`, accounts with the test label but for practice accounts; `on`, everybody's. Another value stops the start |
 | `RETURNS_ONLINE_START` | `on`: an account keeps returns online until its person stops it. `off` (default): only once its person turned it on |
+| `FIRM_VIEW` | `on`: an owner can let an account of a share view returns kept online ([section 5.6](#56-returns-kept-online)). `off` (default): it is not offered, no choice but `none` is taken, and nothing is read. Another value stops the start |
 | `TIN_TEST_SENDER` | The one address whose mail to a test TIN is kept, as a test letter (design D53, [section 11.2](#112-the-answers)): one plain address, never one at `bir.gov.ph`; another value stops the start. Unset, a test TIN takes no mail. The mail server has the same value |
 
 Sender (`buwiz-sender`):

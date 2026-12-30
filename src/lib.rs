@@ -133,6 +133,9 @@ pub async fn run() -> anyhow::Result<()> {
                 if let Err(error) = filing::returns::upkeep(&state.db).await {
                     tracing::error!(error = ?error, "returns kept online upkeep failed");
                 }
+                if let Err(error) = account::covers::upkeep(&state.db, &state.config).await {
+                    tracing::error!(error = ?error, "covers upkeep failed");
+                }
                 if let Err(error) = filing::firm_drafts::upkeep(&state.db).await {
                     tracing::error!(error = ?error, "drafts of shares upkeep failed");
                 }

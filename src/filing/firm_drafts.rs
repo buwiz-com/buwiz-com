@@ -25,6 +25,7 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::account::access;
+use crate::account::covers;
 use crate::account::oauth::Bearer;
 use crate::base::config::{Config, ReturnsOnline};
 use crate::base::crypto;
@@ -71,12 +72,13 @@ pub async fn takers(
     let of_tin = "k.tin_root = oc.tin_root AND k.branch_code = oc.branch_code";
     let taking: Vec<Uuid> = sqlx::query_scalar(&format!(
         "SELECT oc.id FROM tin_claims oc JOIN accounts oa ON oa.id = oc.account_id AND oa.banned_at IS NULL
-         WHERE oc.id = ANY($1) AND ($2 OR (oa.test_account AND oa.fixed_code_hash IS NULL))
+         WHERE oc.id = ANY($1) AND (($2 AND {covered}) OR (NOT $2 AND oa.test_account AND oa.fixed_code_hash IS NULL))
            AND coalesce(oa.returns_online, $3)
            AND (SELECT count(*) FILTER (WHERE k.removed_at IS NULL AND {of_tin}) < {PER_TIN}
                        AND count(*) FILTER (WHERE NOT k.owner_removed AND {of_tin}) < {ROWS_PER_TIN}
                        AND coalesce(sum(k.size_bytes), 0) + $5 <= {MAX_ACCOUNT_BYTES}
-                FROM firm_drafts k WHERE k.account_id = oc.account_id AND k.id <> $4)"
+                FROM firm_drafts k WHERE k.account_id = oc.account_id AND k.id <> $4)",
+        covered = covers::covered_sql(config, "oa.id")
     ))
     .bind(owner_claims)
     .bind(everybody)
@@ -474,7 +476,7 @@ pub async fn list(
     Query(query): Query<Since>,
     bearer: Bearer,
 ) -> Result<Response, ApiError> {
-    returns::check_read(&state, &bearer).await?;
+    returns::check_own_read(&state, &bearer).await?;
     let (place, seen) = parse_since(&query)?;
     let sql = from_firms_sql("NULL::bytea AS nonce, NULL::bytea AS ciphertext");
     let sight: String = sqlx::query_scalar(&format!(
@@ -504,7 +506,7 @@ pub async fn list(
 
 /// `GET /api/returns/from-firms/{draft_id}`: one of them with its content.
 pub async fn show(State(state): State<AppState>, Path(id): Path<Uuid>, bearer: Bearer) -> Result<Response, ApiError> {
-    returns::check_read(&state, &bearer).await?;
+    returns::check_own_read(&state, &bearer).await?;
     let owner = bearer.account.id;
     let found: Option<FromFirm> = sqlx::query_as(&format!("{} AND d.id = $2", from_firms_sql("d.nonce, d.ciphertext")))
         .bind(owner)

@@ -18,6 +18,7 @@ pub async fn tins_page(cx: &Cx) -> Result<impl View> {
     let mail_on = crate::filing::mail_box::is_on(&state(cx).db, &state(cx).config, account.id).await?;
     let with_a_box = mail::rows_with_a_box(cx).await?;
     let devices = devices::for_account(&state(cx).db, account.id).await?;
+    let returns_kept = crate::filing::returns::stored(&state(cx).db, account.id).await?;
     // Apps signed in that have not added this device yet: the same list
     // `GET /api/devices` gives as `pending`.
     let pending = devices::pending_for_account(&state(cx).db, account.id).await?;
@@ -109,6 +110,19 @@ pub async fn tins_page(cx: &Cx) -> Result<impl View> {
                                 share_grant_row(grant: grant, mail_on: mail_on)
                             }
                         </ul>
+                    </section>
+                }
+                if returns_kept > 0 {
+                    <section class="devices" aria-labelledby="returns-h">
+                        <h2 id="returns-h">"Returns on your account"</h2>
+                        <p class="page-lead">(format!("{returns_kept} kept, with the drafts that others prepared for you. They stay until you delete them; open them in the Buwiz app. Those of a TIN that is no longer on your account can't be opened, and are deleted 30 days after it left."))</p>
+                        confirm_form(
+                            label: "Delete them",
+                            action: "/returns/delete".to_owned(),
+                            question: "Delete the returns on your account?".to_owned(),
+                            detail: "All of them, with the drafts that others prepared for you. The copies on your devices stay, and no new ones are kept here until you turn it on again in the app.".to_owned(),
+                            confirm: "Delete them"
+                        )
                     </section>
                 }
                 <section class="devices" aria-labelledby="devices-h">

@@ -22,6 +22,7 @@ use serde_json::{Value, json};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
+use crate::account::covers;
 use crate::account::oauth::Bearer;
 use crate::account::sharing::{self, Audit};
 use crate::base::config::{FilingRecord, ReturnsOnline};
@@ -73,7 +74,7 @@ pub async fn list(
     // look the same to the account that filed.
     let filings: Vec<Filing> = sqlx::query_as(&format!(
         "SELECT {} FROM {from} AND f.state IN ('filed', 'confirmed') AND f.handed_over_at IS NULL
-           AND ($2 OR (oa.test_account AND oa.fixed_code_hash IS NULL)) AND coalesce(oa.returns_online, $3)
+           AND (($2 AND {covered}) OR (NOT $2 AND oa.test_account AND oa.fixed_code_hash IS NULL)) AND coalesce(oa.returns_online, $3)
            AND ($4::timestamptz IS NULL OR (f.changed_at, f.id) > ($4, $5))
            AND oc.id NOT IN (
                SELECT o.id FROM (SELECT DISTINCT oc.id, oc.account_id, oc.tin_root, oc.branch_code
@@ -83,7 +84,8 @@ pub async fn list(
          ORDER BY f.changed_at, f.id LIMIT $6",
         filings::columns(),
         returns::no_room_sql(),
-        from = for_an_owner()
+        from = for_an_owner(),
+        covered = covers::covered_sql(&state.config, "oa.id")
     ))
     .bind(reader)
     .bind(everybody)
@@ -200,7 +202,7 @@ pub async fn give(
     let tin = (filed.tin_root.as_str(), filed.branch_code.as_str());
     // One answer whatever the reason: how full the owner is stays the owner's.
     // Room is for the largest return, whatever this one's size, as in [`list`].
-    if !returns::kept_for(&state, owner).await?
+    if !returns::kept(&mut *tx, &state.config, owner).await?
         || !returns::turned_on(&mut *tx, &state.config, owner).await?
         || returns::full(&mut *tx, owner, tin, id, returns::MAX_BYTES).await?.is_some()
     {

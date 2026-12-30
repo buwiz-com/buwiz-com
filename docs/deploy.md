@@ -2363,6 +2363,26 @@ stop the service, run the down file as for
 [migration 33](#migration-33-mail-boxes) (the version must then be 43) and
 put the previous binaries back.
 
+## Migration 45 (since when an account is covered)
+
+The release that records since when an account's returns are kept online runs
+migration 45 when it starts: the table `covers`, empty. Once `RETURNS_ONLINE` is
+`on`, the upkeep records a start for each account, at the first start of the
+server and then every hour. `COVERS_END` is off until set, and while it is off
+no cover ends. The release before keeps working beside it, and does not start
+again on a database at 45.
+
+**Rolling back.** The down file refuses, changing nothing, once a cover has an
+end. Read-only, the count:
+```sql
+SELECT count(*) FROM covers WHERE ends_at IS NOT NULL;   -- 0
+```
+The recorded starts are lost with the table: keep a copy of it first. If the
+count is not 0, keep this release and bring the fix in a new one. If it is 0,
+stop the service, run the down file as for
+[migration 33](#migration-33-mail-boxes) (the version must then be 44) and
+put the previous binaries back.
+
 ## Cloudflare rules for sign-in
 
 Set in the Cloudflare dashboard on the buwiz.com zone, not by this

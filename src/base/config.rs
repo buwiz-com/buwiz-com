@@ -116,6 +116,9 @@ pub struct Config {
     /// Whether an account whose person has not chosen keeps its returns
     /// online (`RETURNS_ONLINE_START`: `on`, or unset for no).
     pub returns_online_start: bool,
+    /// Whether the end of an account's cover counts (`COVERS_END`: `on`, or
+    /// unset for no). Off, returns are kept online for every account.
+    pub covers_end: bool,
     /// Who is offered sharing by form (`SHARING_FORMS`): `off` the default,
     /// `test` or `on`.
     pub sharing_forms: SharingForms,
@@ -248,6 +251,7 @@ impl std::fmt::Debug for Config {
             .field("filing_record_firms", &self.filing_record_firms)
             .field("returns_online", &self.returns_online)
             .field("returns_online_start", &self.returns_online_start)
+            .field("covers_end", &self.covers_end)
             .field("sharing_forms", &self.sharing_forms)
             .finish()
     }
@@ -356,6 +360,7 @@ impl Config {
             filing_record_firms: on_or_off("FILING_RECORD_FIRMS", optional("FILING_RECORD_FIRMS").as_deref())?,
             returns_online: returns_online(optional("RETURNS_ONLINE").as_deref())?,
             returns_online_start: on_or_off("RETURNS_ONLINE_START", optional("RETURNS_ONLINE_START").as_deref())?,
+            covers_end: on_or_off("COVERS_END", optional("COVERS_END").as_deref())?,
             sharing_forms: sharing_forms(optional("SHARING_FORMS").as_deref())?,
         })
     }
@@ -875,6 +880,7 @@ mod tests {
             filing_record_firms: true,
             returns_online: ReturnsOnline::On,
             returns_online_start: false,
+            covers_end: false,
             sharing_forms: SharingForms::Off,
         };
         let printed = format!("{config:?}");

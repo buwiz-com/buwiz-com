@@ -7,6 +7,7 @@ mod common;
 
 use axum::body::Body;
 use axum::http::Request;
+use buwiz_cloud::account::covers;
 use buwiz_cloud::base::config::ReturnsOnline;
 use buwiz_cloud::filing::returns;
 use serde_json::{Value, json};
@@ -821,4 +822,128 @@ async fn a_view_ends_with_whatever_it_stands_on(db: PgPool) {
         run(undoing, id).await;
         answers(&site, &firm, 200, undoing).await;
     }
+}
+
+/// Returns are on for everybody and the end of a cover counts, or not.
+fn site_where_covers(db: &PgPool, end: bool) -> Site {
+    Site::with_config(db.clone(), |config| {
+        config.returns_online = ReturnsOnline::On;
+        config.covers_end = end;
+    })
+}
+
+async fn end_the_cover(db: &PgPool, account: Uuid) {
+    sqlx::query(
+        "INSERT INTO covers (account_id, why, started_at, ends_at)
+         VALUES ($1, 'start', now() - interval '2 days', now() - interval '1 day')",
+    )
+    .bind(account)
+    .execute(db)
+    .await
+    .unwrap();
+}
+
+/// A cover begins once for every account: on the day returns online began, or
+/// at the sign-up of a later one.
+#[sqlx::test(migrations = "./migrations")]
+async fn every_account_is_covered_from_its_start(db: PgPool) {
+    let (off, on) = (site(&db, ReturnsOnline::Off), site_where_covers(&db, true));
+    let (ana, _) = on.person("ana@example.test").await;
+    sqlx::query("UPDATE accounts SET created_at = now() - interval '300 days'").execute(&db).await.unwrap();
+    let starts = async || -> Vec<(Uuid, bool)> {
+        sqlx::query_as("SELECT account_id, started_at > now() - interval '1 day' AND ends_at IS NULL FROM covers ORDER BY created_at")
+            .fetch_all(&db)
+            .await
+            .unwrap()
+    };
+    covers::upkeep(&db, &off.state.config).await.unwrap();
+    assert_eq!(starts().await, []);
+    covers::upkeep(&db, &on.state.config).await.unwrap();
+    assert_eq!(starts().await, [(ana, true)], "the day it began, not the sign-up long before");
+    sqlx::query("UPDATE covers SET started_at = now() - interval '9 days'").execute(&db).await.unwrap();
+
+    let (ben, _) = on.person("ben@example.test").await;
+    assert!(covers::covered(&db, &on.state.config, ben).await.unwrap(), "before it is recorded too");
+    sqlx::query("UPDATE accounts SET created_at = now() - interval '5 days' WHERE id = $1")
+        .bind(ben)
+        .execute(&db)
+        .await
+        .unwrap();
+    covers::upkeep(&db, &on.state.config).await.unwrap();
+    covers::upkeep(&db, &on.state.config).await.unwrap();
+    let as_signed_up: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT v.account_id FROM covers v JOIN accounts a ON a.id = v.account_id AND a.created_at = v.started_at",
+    )
+    .fetch_all(&db)
+    .await
+    .unwrap();
+    assert_eq!((as_signed_up, starts().await.len()), (vec![ben], 2));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn what_is_stored_stays_the_persons_when_a_cover_ended(db: PgPool) {
+    let (open, ended) = (site_where_covers(&db, false), site_where_covers(&db, true));
+    let (ana, claim, token) = ana(&open).await;
+    let id = Uuid::new_v4();
+    end_the_cover(&db, ana).await;
+    // Off, the end of a cover does not count for anybody.
+    assert_eq!(save(&open, &token, id, &a_return(claim, 0)).await.0, 200);
+    let (_, page) = call(&open, &token, "GET", "/api/returns", None).await;
+    assert!(page["on"] == true && page.get("can_start").is_none(), "{page}");
+
+    let (status, page) = call(&ended, &token, "GET", "/api/returns", None).await;
+    assert_eq!((status, &page["on"], &page["can_start"]), (200, &json!(false), &json!(false)), "{page}");
+    assert_eq!(page["returns"][0]["id"], json!(id));
+    let path = format!("/api/returns/{id}");
+    assert_eq!(call(&ended, &token, "GET", &path, None).await.1["return"]["content"], a_return(claim, 0)["content"]);
+    let on = json!({ "on": true });
+    for (method, path, body) in [("PUT", path.as_str(), a_return(claim, 1)), ("PUT", "/api/returns", on)] {
+        let (status, answer) = call(&ended, &token, method, path, Some(&body)).await;
+        assert_eq!((status, &answer["error"]["code"]), (403, &json!("returns_off")), "{answer}");
+    }
+    // What the person chose holds again with a new cover.
+    sqlx::query("UPDATE covers SET ends_at = NULL").execute(&db).await.unwrap();
+    assert_eq!(call(&ended, &token, "GET", "/api/returns", None).await.1["on"], true);
+    sqlx::query("UPDATE covers SET ends_at = now()").execute(&db).await.unwrap();
+
+    assert_eq!(call(&ended, &token, "PUT", "/api/returns", Some(&json!({ "on": false }))).await.0, 200);
+    assert_eq!(call(&ended, &token, "DELETE", &format!("{path}?version=1"), None).await.0, 200);
+    let (status, answer) = call(&ended, &token, "GET", "/api/returns", None).await;
+    assert_eq!((status, &answer["error"]["code"]), (403, &json!("returns_off")), "a mark is nothing stored: {answer}");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn my_tins_deletes_what_is_kept(db: PgPool) {
+    let site = site(&db, ReturnsOnline::On);
+    let (ana, cookie) = site.person("ana@example.test").await;
+    turn_on(&db, ana).await;
+    let claim = add_claim(&db, ana, ROOT, "approved").await;
+    let token = app_token(&db, ana).await;
+    let page = async || text(site.get("/tins", &cookie).await).await;
+    assert!(!page().await.contains("Returns on your account"));
+    assert_eq!(save(&site, &token, Uuid::new_v4(), &a_return(claim, 0)).await.0, 200);
+    let shown = page().await;
+    assert!(shown.contains("Returns on your account") && shown.contains("action=\"/returns/delete\""), "{shown}");
+
+    // Nobody else's.
+    let (_, other) = site.person("ben@example.test").await;
+    assert_eq!(location(&site.post("/returns/delete", &other, "").await), "/tins?notice=returns_deleted");
+    assert!(page().await.contains("Returns on your account"));
+    // While another change of the account holds its turn, the page says so.
+    let mut other = db.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 37))")
+        .bind(ana.to_string())
+        .execute(&mut *other)
+        .await
+        .unwrap();
+    assert_eq!(location(&site.post("/returns/delete", &cookie, "").await), "/tins?notice=returns_busy");
+    other.rollback().await.unwrap();
+    assert_eq!(location(&site.post("/returns/delete", &cookie, "").await), "/tins?notice=returns_deleted");
+    assert!(!page().await.contains("Returns on your account"));
+    let (_, list) = call(&site, &token, "GET", "/api/returns", None).await;
+    assert_eq!(
+        (&list["on"], &list["returns"][0]["stopped"]),
+        (&json!(false), &json!(true)),
+        "the devices keep theirs: {list}"
+    );
 }

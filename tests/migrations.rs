@@ -3955,3 +3955,39 @@ async fn migration_44_up_and_down(db: PgPool) {
     MIGRATOR.run(&db).await.unwrap();
     assert_eq!(versions(&db).await, embedded());
 }
+
+/// Migration 45 (since when an account is covered): the down file refuses once
+/// a cover has an end; else it restores migration 44's schema exactly.
+#[sqlx::test(migrations = false)]
+async fn migration_45_up_and_down(db: PgPool) {
+    let release_before = || Migrator {
+        migrations: Cow::Owned(MIGRATOR.iter().filter(|migration| migration.version <= 44).cloned().collect()),
+        ..Migrator::DEFAULT
+    };
+    let down = include_str!("../migrations/0045_covers.down.sql");
+    release_before().run(&db).await.unwrap();
+    let schema_before = schema(&db).await;
+    MIGRATOR.run(&db).await.unwrap();
+    MIGRATOR.undo(&db, 45).await.unwrap();
+    assert_eq!(versions(&db).await, embedded_through(45));
+    exec(
+        &db,
+        "WITH ana AS (INSERT INTO accounts (email) VALUES ('ana@example.test') RETURNING id)
+         INSERT INTO covers (account_id, why, started_at, ends_at) SELECT id, 'start', now(), now() + interval '1 day' FROM ana",
+    )
+    .await;
+    let mut tx = db.begin().await.unwrap();
+    let refused = sqlx::raw_sql(down).execute(&mut *tx).await.unwrap_err();
+    assert!(refused.to_string().contains("refusing to roll back"), "{refused}");
+    tx.rollback().await.unwrap();
+    exec(&db, "UPDATE covers SET ends_at = NULL").await;
+
+    let mut tx = db.begin().await.unwrap();
+    sqlx::raw_sql(down).execute(&mut *tx).await.unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(versions(&db).await, embedded_through(44));
+    assert_eq!(schema(&db).await, schema_before, "the schema before 45 is restored exactly");
+    release_before().run(&db).await.unwrap();
+    MIGRATOR.run(&db).await.unwrap();
+    assert_eq!(versions(&db).await, embedded());
+}

@@ -843,6 +843,17 @@ on the mark's version. Both work at any time, without a limit. With `RETURNS_ONL
 not chosen yet counts as turned on: `"on"` is then `true` from the start, and
 who stopped stays stopped.
 
+**Its cover.** Where `RETURNS_ONLINE` is `on`, an account is covered from its
+sign-up, or from the day it was turned on for one that was there before. No
+cover ends unless `COVERS_END` is `on`. For an account whose cover ended, while
+returns with content are stored: `GET /api/returns` answers `200` with `"on":
+false` and `"can_start": false`, each return can be read, and the drafts others
+keep for it too; deleting works, and so does `{"on":false}`; a save and
+`{"on":true}` answer `403 returns_off`. With nothing stored, marks aside, the
+list answers `403 returns_off` too. `can_start` left out means true: with false
+the app does not ask the person and does not offer to turn it on. What the
+person chose is kept, and holds again with a new cover.
+
 ```json
 PUT /api/returns/{id}
 
@@ -1108,6 +1119,7 @@ Gatekeeper (`buwiz-cloud`):
 | `FILING_RECORD_FIRMS` | `on`: an account a whole TIN is shared with is told of the owner's and others' filings too. `off` (default): only of its own. A share by form tells of its forms in either |
 | `RETURNS_ONLINE` | Whose returns are kept online ([section 5.6](#56-returns-kept-online)): `off` (default), nobody's; `test`, accounts with the test label but for practice accounts; `on`, everybody's. Another value stops the start |
 | `RETURNS_ONLINE_START` | `on`: an account keeps returns online until its person stops it. `off` (default): only once its person turned it on |
+| `COVERS_END` | `on`: an account whose cover ended keeps no new returns online ([section 5.6](#56-returns-kept-online)). `off` (default): no cover ends |
 | `SHARING_FORMS` | Who may ask, answer, invite and share form by form, and is told what a share allows ([section 10](#10-sharing-a-tin-ask-to-file-invites-and-grants)): `off` (default), `test` (accounts with the test label) or `on`; never a practice account. What a share allows holds in every setting. Another value stops the start |
 | `TIN_TEST_SENDER` | The one address whose mail to a test TIN is kept, as a test letter (design D53, [section 11.2](#112-the-answers)): one plain address, never one at `bir.gov.ph`; another value stops the start. Unset, a test TIN takes no mail. The mail server has the same value |
 

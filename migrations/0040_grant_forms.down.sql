@@ -17,7 +17,7 @@ END
 $$;
 
 DROP TABLE grant_forms;
-ALTER TABLE claim_grants DROP CONSTRAINT claim_grants_managed_check, DROP CONSTRAINT claim_grants_access_check;
+ALTER TABLE claim_grants DROP CONSTRAINT claim_grants_managed_check, DROP CONSTRAINT claim_grants_profile_check;
 ALTER TABLE claim_grants DROP COLUMN profile, DROP COLUMN access;
 
 DELETE FROM _sqlx_migrations WHERE version = 40;

@@ -3762,7 +3762,7 @@ async fn migration_40_up_and_down(db: PgPool) {
     let kept: (String, bool, String) =
         sqlx::query_as("SELECT access, profile, role FROM claim_grants").fetch_one(&db).await.unwrap();
     assert_eq!(kept, ("legacy".to_owned(), true, "view".to_owned()));
-    fails_with(&db, "UPDATE claim_grants SET profile = false", "claim_grants_access_check").await;
+    fails_with(&db, "UPDATE claim_grants SET profile = false", "claim_grants_profile_check").await;
     fails_with(&db, "UPDATE claim_grants SET access = 'managed'", "claim_grants_managed_check").await;
     exec(&db, "UPDATE claim_grants SET access = 'forms', profile = false").await;
     exec(&db, &format!("INSERT INTO grant_forms (grant_id, form_family, level) VALUES ('{grant}', '1701Q', 'view')"))

@@ -106,6 +106,8 @@ pub async fn may_file(db: impl PgExecutor<'_>, claim_id: Uuid, form_type: &str) 
     sqlx::query_scalar(&format!(
         "SELECT EXISTS (SELECT 1 FROM tin_claims c WHERE c.id = $1 AND c.status = 'approved')
              OR EXISTS (SELECT 1 FROM claim_grants g
+                        JOIN tin_claims oc ON oc.id = g.owner_claim_id AND oc.status = 'approved' AND oc.paused_at IS NULL
+                        JOIN accounts oa ON oa.id = oc.account_id AND oa.banned_at IS NULL
                         WHERE g.grantee_claim_id = $1 AND g.role = 'file' AND g.revoked_at IS NULL AND g.left_at IS NULL
                           AND {})",
         may_file_sql("$2")

@@ -7,7 +7,7 @@ mod common;
 
 use axum::body::Body;
 use axum::http::{Request, header};
-use buwiz_cloud::base::config::SharingForms;
+use buwiz_cloud::base::config::{FilingRecord, SharingForms};
 use buwiz_cloud::filing::submissions::{self, Deployment, RelayStart};
 use buwiz_cloud::relay::Control;
 use serde_json::{Value, json};
@@ -37,6 +37,7 @@ async fn call(site: &Site, token: &str, method: &str, path: &str, body: Option<V
 }
 
 struct Shared {
+    owner: Uuid,
     owner_token: String,
     owner_row: Uuid,
     firm: Uuid,
@@ -60,7 +61,7 @@ async fn shared(site: &Site) -> Shared {
     .await
     .unwrap();
     let (owner_token, firm_token) = (app_token(&site.db, ana).await, app_token(&site.db, firm).await);
-    Shared { owner_token, owner_row, firm, firm_token, firm_row, grant }
+    Shared { owner: ana, owner_token, owner_row, firm, firm_token, firm_row, grant }
 }
 
 /// The share allows these forms from now on, and nothing else.
@@ -230,4 +231,74 @@ async fn the_setting_decides_who_is_told(db: PgPool) {
     assert_eq!(read(&off, &people).await.0["kind"], "forms");
     let device = TestDevice::new(&db, people.firm).await;
     assert_not_allowed(&post(&off, &device, "/api/tickets", &ticket("2550Qv2024", "122026Q1")).await, "2550Q");
+}
+
+/// Only what the owner of today allows counts: a share of the owner before,
+/// whose row ended, opens no form.
+#[sqlx::test(migrations = "./migrations")]
+async fn the_share_of_an_owner_before_allows_nothing(db: PgPool) {
+    let site = site(&db, SharingForms::On);
+    let people = shared(&site).await;
+    sqlx::query("UPDATE tin_claims SET status = 'removed', removed_at = now() WHERE id = $1")
+        .bind(people.owner_row)
+        .execute(&db)
+        .await
+        .unwrap();
+    let (cara, _) = site.person("cara@example.test").await;
+    let row = add_claim(&db, cara, ROOT, "approved").await;
+    let grant: Uuid = sqlx::query_scalar(
+        "INSERT INTO claim_grants (owner_claim_id, grantee_claim_id, role) VALUES ($1, $2, 'file') RETURNING id",
+    )
+    .bind(row)
+    .bind(people.firm_row)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    allow(&db, grant, &[("1701Q", "file")]).await;
+    let device = TestDevice::new(&db, people.firm).await;
+    assert_eq!(post(&site, &device, "/api/tickets", &ticket("1701Qv2018", "2026Q1")).await.0, 201);
+    assert_not_allowed(&post(&site, &device, "/api/tickets", &ticket("2550Qv2024", "122026Q1")).await, "2550Q");
+}
+
+/// A ticket for a form taken away since no longer holds the return back for
+/// the owner.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_ticket_for_a_form_taken_away_holds_nothing(db: PgPool) {
+    let site = Site::with_config(db.clone(), |config| {
+        config.sharing_forms = SharingForms::On;
+        config.filing_record = FilingRecord::Warn;
+    });
+    let people = shared(&site).await;
+    allow(&db, people.grant, &[("1701Q", "file"), ("2550Q", "file")]).await;
+    let firms = TestDevice::new(&db, people.firm).await;
+    let owners = TestDevice::new(&db, people.owner).await;
+    let warned = async || {
+        let (status, given) = post(&site, &owners, "/api/tickets", &ticket("1701Qv2018", "2026Q1")).await;
+        assert_eq!(status, 201, "{given}");
+        sqlx::query("DELETE FROM filed_returns WHERE filer_account_id = $1")
+            .bind(people.owner)
+            .execute(&db)
+            .await
+            .unwrap();
+        given["warning"]["code"].clone()
+    };
+    assert_eq!(post(&site, &firms, "/api/tickets", &ticket("1701Qv2018", "2026Q1")).await.0, 201);
+    allow(&db, people.grant, &[("2550Q", "file")]).await;
+    assert_eq!(warned().await, Value::Null);
+    allow(&db, people.grant, &[("1701Q", "file")]).await;
+    assert_ne!(warned().await, Value::Null, "one that may still be sent does");
+}
+
+/// My TINs says that the share is by form, and offers no word that would
+/// change it.
+#[sqlx::test(migrations = "./migrations")]
+async fn my_tins_offers_no_role_for_a_share_by_form(db: PgPool) {
+    let site = site(&db, SharingForms::On);
+    let people = shared(&site).await;
+    let cookie = site.person_session(people.owner).await;
+    let page = async || text(site.get("/tins", &cookie).await).await;
+    assert!(page().await.contains("Change to view only"));
+    allow(&db, people.grant, &[("1701Q", "file")]).await;
+    let by_form = page().await;
+    assert!(by_form.contains("the forms you chose, see them in the app") && !by_form.contains("Change to view only"));
 }

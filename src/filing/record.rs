@@ -20,6 +20,7 @@ use uuid::Uuid;
 
 use http::StatusCode;
 
+use crate::account::access;
 use crate::account::sharing;
 use crate::account::tin::{self, Tin};
 use crate::base::config::{Config, FilingRecord};
@@ -221,9 +222,11 @@ async fn known(
                     AND (f.filer_account_id = $1 OR EXISTS (
                           SELECT 1 FROM claim_grants g JOIN tin_claims gc ON gc.id = g.grantee_claim_id
                           WHERE g.owner_claim_id = f.owner_claim_id AND gc.account_id = f.filer_account_id
-                            AND gc.{live} AND g.role = 'file' AND g.revoked_at IS NULL AND g.left_at IS NULL))))
+                            AND gc.{live} AND g.role = 'file' AND g.revoked_at IS NULL AND g.left_at IS NULL
+                            AND {may_file}))))
          ORDER BY f.created_at DESC",
-        live = gate::LIVE_SQL
+        live = gate::LIVE_SQL,
+        may_file = access::may_file_sql("f.form_family")
     ))
     .bind(owner)
     .bind(asked.tin.root())

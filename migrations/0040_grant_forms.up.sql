@@ -14,7 +14,7 @@ SET LOCAL lock_timeout = '10s';
 ALTER TABLE claim_grants
     ADD COLUMN access text NOT NULL DEFAULT 'legacy' CHECK (access IN ('legacy', 'forms', 'managed')),
     ADD COLUMN profile boolean NOT NULL DEFAULT true,
-    ADD CONSTRAINT claim_grants_access_check CHECK (access = 'forms' OR profile),
+    ADD CONSTRAINT claim_grants_profile_check CHECK (access = 'forms' OR profile),
     ADD CONSTRAINT claim_grants_managed_check CHECK (access <> 'managed' OR role = 'file');
 
 CREATE TABLE grant_forms (

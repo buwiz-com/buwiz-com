@@ -448,6 +448,7 @@ async fn shown_to(state: &AppState, reader: Uuid, profile_id: Uuid) -> Result<(U
          JOIN tin_claims oc ON oc.id = g.owner_claim_id AND oc.status = 'approved'
          JOIN accounts oa ON oa.id = oc.account_id AND oa.banned_at IS NULL
          WHERE g.grantee_claim_id = $2 AND g.revoked_at IS NULL AND g.left_at IS NULL AND g.returns_view <> 'none'
+           AND g.access = 'legacy'
          ORDER BY g.created_at DESC LIMIT 1",
         live = gate::LIVE_SQL
     ))

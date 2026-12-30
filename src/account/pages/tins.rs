@@ -1302,7 +1302,14 @@ async fn share_grant_row(grant: sharing::WebGrant, mail_on: bool, can_show: bool
     let revoke = format!("/tins/claims/{}/grants/{}/revoke", grant.owner_claim_id, grant.id);
     let other = if grant.role == "file" { "view" } else { "file" };
     let other_label = if grant.role == "file" { "Change to view only" } else { "Change to filing" };
-    let role_label = if grant.role == "file" { "view and file" } else { "view only" };
+    let role_label = match (grant.access.as_str(), grant.role.as_str()) {
+        ("managed", _) => "every form and the tax profile",
+        ("forms", _) => "the forms you chose, see them in the app",
+        (_, "file") => "view and file",
+        _ => "view only",
+    };
+    // One word cannot change what a share by form allows.
+    let one_word = grant.access == "legacy";
     let mail = format!("/tins/claims/{}/grants/{}/mail", grant.owner_claim_id, grant.id);
     let mail_line_id = format!("mail-line-{}", grant.id);
     let (checked, read, mail_line) = if grant.can_read_mail {
@@ -1344,10 +1351,12 @@ async fn share_grant_row(grant: sharing::WebGrant, mail_on: bool, can_show: bool
                         <button class="btn btn-ghost device-remove" type="submit">"Stop showing returns"</button>
                     </form>
                 }
-                <form method="post" action=(role)>
-                    <input type="hidden" name="role" value=(other) />
-                    <button class="btn btn-ghost device-remove" type="submit">(other_label)</button>
-                </form>
+                if one_word {
+                    <form method="post" action=(role)>
+                        <input type="hidden" name="role" value=(other) />
+                        <button class="btn btn-ghost device-remove" type="submit">(other_label)</button>
+                    </form>
+                }
                 <form method="post" action=(revoke)>
                     <button class="btn btn-ghost device-remove" type="submit">"Revoke"</button>
                 </form>

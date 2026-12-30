@@ -2111,6 +2111,8 @@ pub struct WebGrant {
     pub can_read_mail: bool,
     pub returns_view: String,
     pub returns_forms: Vec<String>,
+    /// 'legacy', 'forms' or 'managed'.
+    pub access: String,
 }
 
 /// The live grants of this account's rows, oldest first.
@@ -2118,7 +2120,7 @@ pub async fn web_grants(db: &PgPool, account_id: Uuid) -> sqlx::Result<Vec<WebGr
     sqlx::query_as(&format!(
         "SELECT g.id, g.owner_claim_id, g.role, a.email AS grantee_email,
                 oc.tin_root, oc.branch_code, oc.registered_name, g.created_at,
-                g.mail_since IS NOT NULL AS can_read_mail, g.returns_view, g.returns_forms
+                g.mail_since IS NOT NULL AS can_read_mail, g.returns_view, g.returns_forms, g.access
          FROM claim_grants g
          JOIN tin_claims oc ON oc.id = g.owner_claim_id AND oc.account_id = $1
          JOIN tin_claims gc ON gc.id = g.grantee_claim_id

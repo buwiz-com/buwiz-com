@@ -3742,7 +3742,7 @@ async fn migration_40_up_and_down(db: PgPool) {
                 &format!(
                     "INSERT INTO tin_claims (account_id, kind, tin_root, branch_code, registered_name, status, decided_at,
                          verified_by)
-                     VALUES ('{account}', 'individual', '000777001', '00000', 'ANA SAMPLE', {status}) RETURNING id"
+                     VALUES ('{account}', 'personal', '000777001', '00000', 'ANA SAMPLE', {status}) RETURNING id"
                 ),
             )
             .await,

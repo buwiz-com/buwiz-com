@@ -240,6 +240,10 @@ async fn the_returns_come_after_the_answer(db: PgPool) {
         assert!(world.list(firm, TO_GIVE).await.is_empty(), "{email}: before the answer");
         assert_eq!(world.give(firm, *filing).await, 404);
         world.answer(email, answer.clone()).await;
+        // The question reads the same after every answer.
+        let (_, rows) = world.call(firm, "GET", "/api/tax-profiles?include=all", None).await;
+        let row = rows["profiles"].as_array().unwrap().iter().find(|row| row["id"] == json!(firm.row)).unwrap();
+        assert_eq!(row["gives_owner"], true, "{email}: {row}");
         assert_eq!(world.list(firm, TO_GIVE).await.len(), usize::from(*comes), "{email}");
         assert_eq!(world.give(firm, *filing).await, if *comes { 200 } else { 404 }, "{email}");
         assert!(world.list(firm, TO_GIVE).await.is_empty(), "{email}: once");

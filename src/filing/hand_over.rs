@@ -78,8 +78,9 @@ pub async fn offered(db: impl PgExecutor<'_>, config: &Config, account_id: Uuid)
 }
 
 /// That the account of the row `r` files, or filed, for the owner of the row `oc`: by a
-/// live share for filing, or for a client whose owner answered since, unless that the
-/// firm is not theirs. As in [`for_an_owner`].
+/// live share for filing, or for a client whose owner answered since. An owner's answer
+/// that the firm is not theirs reads as the others, since a firm is not told of it; what
+/// is given goes by [`for_an_owner`] alone.
 fn files_for() -> String {
     format!(
         "oc.tin_root = r.tin_root AND oc.branch_code = r.branch_code AND oc.status = 'approved'
@@ -88,7 +89,7 @@ fn files_for() -> String {
                         AND g.role = 'file' AND g.revoked_at IS NULL AND g.left_at IS NULL)
               OR EXISTS (SELECT 1 FROM managed_tins m JOIN tin_claims mr ON mr.id = m.claim_id
                          WHERE mr.account_id = r.account_id AND mr.tin_root = r.tin_root AND mr.branch_code = r.branch_code
-                           AND m.ended_as IN ('managed', 'forms', 'ended') AND m.ended_by = oc.account_id))",
+                           AND m.ended_as IN ('managed', 'forms', 'ended', 'not_hired') AND m.ended_by = oc.account_id))",
         gate::LIVE_SQL
     )
 }

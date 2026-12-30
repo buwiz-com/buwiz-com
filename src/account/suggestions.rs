@@ -362,6 +362,9 @@ pub async fn post(
     if names_fact && post.facts_version.ok_or_else(bad_post)? != profile.facts.version {
         return Err(moved_on());
     }
+    if names_fact {
+        profile.facts.check_written()?;
+    }
     if asked.iter().any(|(about, _)| matches!(about, About::Form(..))) {
         let version = post.forms_version.ok_or_else(bad_post)?;
         // Without a list nothing is known of the owner's forms, and one made

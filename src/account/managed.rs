@@ -314,6 +314,7 @@ pub async fn put_facts(
     if facts.version != version {
         return Err(facts.conflict());
     }
+    facts.check_written()?;
     let changes: Vec<Change> = facts
         .changes(&years)
         .into_iter()

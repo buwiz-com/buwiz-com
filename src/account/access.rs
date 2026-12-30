@@ -413,7 +413,18 @@ pub async fn store(tx: &mut PgConnection, grant_id: Uuid, access: &Access) -> sq
 /// profile. An app that did not ask changes nothing.
 pub async fn store_facts(tx: &mut PgConnection, grant_id: Uuid, said: Option<bool>) -> sqlx::Result<()> {
     if let Some(yes) = said {
-        sqlx::query("UPDATE claim_grants SET year_facts = $2 AND profile AND access <> 'legacy' WHERE id = $1")
+        // A word that changes something is on the record of the share.
+        sqlx::query(
+            "WITH changed AS (
+                 UPDATE claim_grants SET year_facts = NOT year_facts
+                 WHERE id = $1 AND year_facts <> ($2 AND profile AND access <> 'legacy')
+                 RETURNING id, owner_claim_id, grantee_claim_id, year_facts)
+             INSERT INTO grant_audit (action, owner_account_id, grantee_account_id, owner_claim_id, grantee_claim_id,
+                                      grant_id, detail)
+             SELECT 'role_changed', oc.account_id, gc.account_id, oc.id, gc.id, g.id,
+                    CASE WHEN g.year_facts THEN 'tax facts on' ELSE 'tax facts off' END
+             FROM changed g JOIN tin_claims oc ON oc.id = g.owner_claim_id JOIN tin_claims gc ON gc.id = g.grantee_claim_id",
+        )
             .bind(grant_id)
             .bind(yes)
             .execute(&mut *tx)

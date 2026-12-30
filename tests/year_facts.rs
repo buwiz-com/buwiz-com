@@ -360,6 +360,19 @@ async fn a_share_keeps_facts_only_by_the_owners_yes(db: PgPool) {
     assert_eq!((code(&late), &late.1["current"]["years"]), ((409, "version_conflict"), &json!([])));
     // It is told that they went with the yes, and were not taken out one by one.
     assert_eq!(late.1["current"]["stopped"], true);
+    // The firm waits until the owner's app wrote its own again.
+    let early = Some(json!({ "version": 3, "years": [{ "year": 2026, "facts": { "eopt_tier": "large" } }] }));
+    assert_eq!(
+        code(&call(&site, &people.ben, "PUT", &at(row, "owner-year-facts"), early).await),
+        (409, "facts_waiting")
+    );
+    let said: Vec<String> = sqlx::query_scalar(
+        "SELECT detail FROM grant_audit WHERE action = 'role_changed' AND detail LIKE 'tax facts%' ORDER BY created_at",
+    )
+    .fetch_all(&db)
+    .await
+    .unwrap();
+    assert_eq!(said, ["tax facts on", "tax facts off", "tax facts on"]);
     let again = Some(json!({ "version": 3, "years": [{ "year": 2026, "facts": { "eopt_tier": "micro" } }] }));
     let written = call(&site, &people.ana, "PUT", &own, again).await.1;
     assert_eq!((&written["version"], written.get("stopped")), (&json!(4), None));

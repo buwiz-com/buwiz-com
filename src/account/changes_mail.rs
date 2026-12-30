@@ -53,7 +53,8 @@ struct Line {
 
 /// Mails each owner with changes it was not mailed of, once a day. The day is taken
 /// before the mail, so two rounds at once send none twice; the changes are marked after
-/// it, so those of a mail that failed or broke off go into the next day's.
+/// it, so those of a mail that failed or broke off go into the next day's. Owners whose
+/// mail did not go come last, so they hold nobody else up.
 pub async fn round(state: &AppState, now: OffsetDateTime) -> sqlx::Result<()> {
     let tests_only = match (state.config.changes_mail, state.config.sharing_forms) {
         (ChangesMail::Off, _) | (_, SharingForms::Off) => return Ok(()),
@@ -74,10 +75,10 @@ pub async fn round(state: &AppState, now: OffsetDateTime) -> sqlx::Result<()> {
                       AND (a.test_account OR NOT $2)
                  LEFT JOIN change_mails m ON m.account_id = p.account_id
                  WHERE (m.day IS NULL OR m.day < $1) AND {WAITS}
-                 GROUP BY p.account_id, m.day ORDER BY m.day NULLS FIRST, min(p.seq) LIMIT 1),
+                 GROUP BY p.account_id, m.day, m.tries ORDER BY coalesce(m.tries, 0), m.day NULLS FIRST, min(p.seq) LIMIT 1),
              taken AS (
                  INSERT INTO change_mails AS m (account_id, day) SELECT account_id, $1 FROM due
-                 ON CONFLICT (account_id) DO UPDATE SET day = excluded.day WHERE m.day < excluded.day
+                 ON CONFLICT (account_id) DO UPDATE SET day = excluded.day, tries = m.tries + 1 WHERE m.day < excluded.day
                  RETURNING m.account_id)
              SELECT t.account_id, a.email AS to FROM taken t JOIN accounts a ON a.id = t.account_id"
         ))
@@ -93,8 +94,11 @@ pub async fn round(state: &AppState, now: OffsetDateTime) -> sqlx::Result<()> {
         let (subject, text) = words(&lines, &state.config.account_origin);
         match state.mailer.send_notice_once(&due.to, subject, &text).await {
             Ok(true) => failures = 0,
-            // It may have gone: not mailed a second time.
-            Ok(false) => failures += 1,
+            // It may have gone: a second mail the next day is better than none.
+            Ok(false) => {
+                failures += 1;
+                continue;
+            }
             Err(error) => {
                 failures += 1;
                 tracing::error!(account = %due.account_id, error = ?error, "changes on a managed share could not be mailed");
@@ -104,6 +108,10 @@ pub async fn round(state: &AppState, now: OffsetDateTime) -> sqlx::Result<()> {
         let mailed: Vec<Uuid> = lines.into_iter().flat_map(|line| line.changes).collect();
         sqlx::query("UPDATE profile_changes SET mailed_at = now() WHERE id = ANY($1)")
             .bind(&mailed)
+            .execute(&state.db)
+            .await?;
+        sqlx::query("UPDATE change_mails SET tries = 0 WHERE account_id = $1")
+            .bind(due.account_id)
             .execute(&state.db)
             .await?;
     }

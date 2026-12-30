@@ -8,5 +8,7 @@ ALTER TABLE profile_changes ADD COLUMN mailed_at timestamptz;
 CREATE TABLE change_mails (
     account_id uuid PRIMARY KEY REFERENCES accounts (id) ON DELETE CASCADE,
     -- The day an owner's mail was last begun, in Manila: one a day.
-    day        date NOT NULL
+    day        date NOT NULL,
+    -- The mails begun since the last one that went: those owners come last.
+    tries      integer NOT NULL DEFAULT 1
 );

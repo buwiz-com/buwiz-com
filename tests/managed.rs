@@ -315,8 +315,10 @@ async fn the_owner_is_mailed_once_a_day(db: PgPool) {
     run(&db, "UPDATE change_mails SET day = '2027-01-09' WHERE $1::uuid IS NOT NULL", people.grant).await;
     changes_mail::round(&site.state, datetime!(2027-01-09 09:00 +8)).await.unwrap();
     assert_eq!(mails().len(), 2);
+    let tries = async || sqlx::query_scalar::<_, i32>("SELECT tries FROM change_mails").fetch_one(&db).await.unwrap();
+    run(&db, "UPDATE change_mails SET tries = 3 WHERE $1::uuid IS NOT NULL", people.grant).await;
     changes_mail::round(&site.state, datetime!(2027-01-10 08:00 +8)).await.unwrap();
-    assert_eq!(mails().len(), 3);
+    assert_eq!((mails().len(), tries().await), (3, 0));
 }
 
 /// Off it mails nobody, on test the label alone, and never a banned or a practice account.

@@ -539,6 +539,7 @@ fn test_config(downloads_url: &str, admin_emails: Vec<String>) -> Config {
         year_facts: if on_test { YearFacts::Test } else { YearFacts::Off },
         // Its own tests say what is asked while it is off.
         claim_person: true,
+        sharing_words: true,
         hand_over: if on_test { HandOver::Test } else { HandOver::Off },
         changes_mail: if on_test { ChangesMail::Test } else { ChangesMail::Off },
     }

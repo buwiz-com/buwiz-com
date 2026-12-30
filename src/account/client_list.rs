@@ -45,8 +45,8 @@ const MAX_REF: usize = 64;
 /// What a firm declares for each client, by version. A text once given is never
 /// changed: a new one is added at the end.
 const WORDS: &[&str] =
-    &["I confirm that this taxpayer authorized my firm to prepare and file its returns with the BIR \
-    through Buwiz, and that what I give about it here is true."];
+    &["I hold this client's written consent for my firm to prepare and file its returns with the BIR \
+    through Buwiz and to give what I add about it here, and what I give is true."];
 
 /// The version that is asked for now, and its text.
 fn word() -> (usize, &'static str) {
@@ -388,7 +388,10 @@ pub async fn add(State(state): State<AppState>, bearer: Bearer, body: Bytes) -> 
             });
         }
         _ => {
-            return Err(ApiError::bad_request("no_word", "Confirm that these taxpayers authorized your firm."));
+            return Err(ApiError::bad_request(
+                "no_word",
+                "Confirm that you hold the written consent of these clients.",
+            ));
         }
     }
     let account = &bearer.account;

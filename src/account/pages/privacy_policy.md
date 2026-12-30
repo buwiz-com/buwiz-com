@@ -141,7 +141,7 @@ returns stay on the device.
 **Tax facts synced to your account.** Where we turned this on, the app also keeps on your account, for each taxable year of a tax profile, the BIR forms it files and its tax facts: the kind of taxpayer, the income tax choice, the size and the start of the
 business, the line of business, whether it withholds for the government, and its tax codes (ATC). It sends them
 when you set or change one, and reads them back as it does the profile details, so that a return is computed in the
-same way on each of your devices. The tax facts are encrypted like the synced details; the list of forms is not. Both are deleted with the synced details. Another account sees them only where you share the tax profile by form, or share the TIN fully managed (below).
+same way on each of your devices. It does so only after you turned on returns kept online (below), or where sharing by form is on. The tax facts are encrypted like the synced details; the list of forms is not. Both are deleted with the synced details. Another account sees them only where you share the tax profile by form, or share the TIN fully managed (below).
 
 **Returns kept online.** Where we turned this on, the app can keep your returns on your account from version 1.0.5, drafts and filed ones, so
 that each of your devices has the same ones and a lost device does not lose them. It does so only after you turn it on,
@@ -207,15 +207,14 @@ profile holds. A share made before stays a view or a file share, as described ab
 - **File** also lets it send returns of that form for the TIN.
 - **The tax profile** is a permission of its own. With it the other account sees the synced details (but not the
   gender), the BIR forms and the tax facts of each taxable year and the certificates of registration, and it can
-  suggest corrections and send a certificate. The owner sees each suggestion with the value of now, who made it and the
-  note they wrote, and nothing changes until the owner approves it. An answered suggestion is deleted after 90 days,
+  suggest corrections and send a certificate. The owner sees each suggestion with the value of now, who made it and, where we turned notes on, the note they wrote, and nothing changes until the owner approves it. An answered suggestion is deleted after 90 days,
   and a certificate that waits for an answer after 30 days.
 - **Fully managed** is one permission for all of it: every form, now and later, up to filing, and changes to the tax
   profile and its certificates without asking each time. The owner is shown each change with the value before it. We
   keep that note, encrypted, for 90 days after the owner has read it, and for a year at most. Where we turned this on,
   we also mail the owner, at most once a day, how many changes wait to be read and which account made them, not what
   changed.
-- An account can give itself a name, such as the name of a firm. The owners it asks or shares a TIN with see it beside
+- Where we turned this on, an account can give itself a name, such as the name of a firm. The owners it asks or shares a TIN with see it beside
   its email address. We do not check that name.
 - When the share ends, the other account can no longer read any of this on our server. Its open suggestions are
   deleted. The drafts it kept in the owner's account, and what the owner approved or it changed on a managed share,
@@ -236,8 +235,7 @@ taxpayer as its client, and file for that TIN while it is not active on any othe
 account. This is what we hold of one:
 
 - The firm gives us the TIN and its branch, the name, whether it is a person or a company, the certificate of
-  registration or, for a person without one, the TIN ID, and an email address if it chooses to. For each client it
-  confirms that the taxpayer authorized it. We keep that confirmation with the TIN, the time and the firm's account,
+  registration or, for a person without one, the TIN ID, and an email address if it chooses to. For each client it confirms that it holds the taxpayer's written consent. We keep that confirmation with the TIN, the time and the firm's account,
   without an end date.
 - Our server encrypts the certificate or the TIN ID before it is stored. It stays while the firm has the client, and
   for 30 days after that.
@@ -624,7 +622,7 @@ If a stored document cannot be deleted at that moment, our server tries again ev
 - the returns you sent for such a TIN that were given to its owner (section 1), which are the owner's;
 - the drafts you kept in the account of such a TIN's owner, and what you changed in that owner's tax profile or the
   owner approved there, without your email address;
-- if you have a firm: that you confirmed a client's authorization, with the TIN, the time and your account's id, and
+- if you have a firm: that you confirmed a client's written consent, with the TIN, the time and your account's id, and
   the filing record and the returns of a client whose TIN is active with its owner, which are the owner's;
 - if our staff deleted the account of a firm whose sending they had stopped: for 12 months a scrambled code of its email
   address with the date, so that a new account from that address sends nothing for clients or for TINs shared with it

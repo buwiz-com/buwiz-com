@@ -135,6 +135,9 @@ pub struct Config {
     /// Whom the daily mail about changes on a managed share goes to
     /// (`CHANGES_MAIL`): `off` the default, `test` or `on`.
     pub changes_mail: ChangesMail,
+    /// Whether a suggestion may carry a note and an account may name itself for owners
+    /// (`SHARING_WORDS`): off by default. Taking a name away always works.
+    pub sharing_words: bool,
     /// Whether a return filed for the owner of a TIN may go to the owner, once who
     /// filed it agreed (`HAND_OVER`): `off` the default, `test` or `on`.
     pub hand_over: HandOver,
@@ -320,6 +323,7 @@ impl std::fmt::Debug for Config {
             .field("year_facts", &self.year_facts)
             .field("claim_person", &self.claim_person)
             .field("changes_mail", &self.changes_mail)
+            .field("sharing_words", &self.sharing_words)
             .field("hand_over", &self.hand_over)
             .finish()
     }
@@ -435,6 +439,7 @@ impl Config {
             year_facts: year_facts(optional("YEAR_FACTS").as_deref())?,
             claim_person: on_or_off("CLAIM_PERSON", optional("CLAIM_PERSON").as_deref())?,
             changes_mail: changes_mail(optional("CHANGES_MAIL").as_deref())?,
+            sharing_words: on_or_off("SHARING_WORDS", optional("SHARING_WORDS").as_deref())?,
             hand_over: hand_over(optional("HAND_OVER").as_deref())?,
         })
     }
@@ -1028,6 +1033,7 @@ mod tests {
             year_facts: YearFacts::Off,
             claim_person: false,
             changes_mail: ChangesMail::Off,
+            sharing_words: false,
             hand_over: HandOver::Off,
         };
         let printed = format!("{config:?}");

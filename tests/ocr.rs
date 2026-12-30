@@ -155,6 +155,7 @@ fn config() -> Config {
         year_facts: Default::default(),
         claim_person: true,
         changes_mail: Default::default(),
+        sharing_words: true,
         hand_over: Default::default(),
         trust_list: None,
         downloads_url: "http://127.0.0.1:9".into(),

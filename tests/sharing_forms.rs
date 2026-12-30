@@ -829,3 +829,34 @@ async fn a_firms_name_is_offered_where_sharing_by_form_is(db: PgPool) {
     let (status, answer) = call(&site, &shared.firm_token, "PUT", "/api/account/firm-name", name).await;
     assert_eq!((status, &answer["error"]["code"]), (403, &json!("sharing_forms_off")));
 }
+
+/// Without `SHARING_WORDS` an owner reads the email address alone: no name of the
+/// account's own, no note, and the app is told so.
+#[sqlx::test(migrations = "./migrations")]
+async fn words_of_ones_own_have_a_switch(db: PgPool) {
+    let site = site(&db, SharingForms::On);
+    let shared = shared(&site).await;
+    let quiet = Site::with_config(db.clone(), |config| {
+        config.sharing_forms = SharingForms::On;
+        config.sharing_words = false;
+    });
+    for (site, told) in [(&site, json!(true)), (&quiet, Value::Null)] {
+        let (_, list) = call(site, &shared.firm_token, "GET", "/api/tax-profiles?include=all", None).await;
+        assert_eq!(
+            (&list["profiles"][0]["sharing"], &list["profiles"][0]["sharing_words"]),
+            (&json!(2), &told),
+            "{list}"
+        );
+    }
+    let named = async |name: Value| {
+        call(&quiet, &shared.firm_token, "PUT", "/api/account/firm-name", Some(json!({ "name": name }))).await
+    };
+    let (status, answer) = named(json!("Cruz & Reyes")).await;
+    assert_eq!((status, &answer["error"]["code"]), (403, &json!("words_off")));
+    assert_eq!(named(Value::Null).await.0, 200, "taking it away always works");
+    let path = format!("/api/tax-profiles/{}/suggestions", shared.firm_row);
+    let items = json!([{ "field": "rdo_code", "value": "044" }]);
+    let body = json!({ "details_version": 0, "note": "As printed", "items": items });
+    let (status, answer) = call(&quiet, &shared.firm_token, "POST", &path, Some(body)).await;
+    assert_eq!((status, &answer["error"]["code"]), (403, &json!("words_off")));
+}

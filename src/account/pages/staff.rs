@@ -8,6 +8,7 @@
 
 use super::*;
 use crate::account::claims::fix_reasons_for;
+use crate::account::client_letter::{self, Reported};
 use crate::account::firms;
 use crate::account::person::{self, Person};
 use crate::account::roles::Role;
@@ -1890,6 +1891,7 @@ pub mod account_id {
         let audit = queries::audit(db, account_id).await?;
         let account_audit = queries::account_audit(db, account_id).await?;
         let firm = firms::of(db, account_id).await?;
+        let reported = client_letter::reported(db, account_id).await?;
         let may_firm = viewer.can(Power::ManageFirms) && !own_page;
         let role = user_role(config, &user);
         // A test TIN proves no identity.
@@ -2197,7 +2199,7 @@ pub mod account_id {
                                     </div>
                                 }
                                 if let Some(firm) = firm {
-                                    firm_card(account_id: account_id, firm: firm, may: may_firm)
+                                    firm_card(account_id: account_id, firm: firm, reported: reported, may: may_firm)
                                 }
                                 <section class="sx-sub">
                                     <div class="sx-subh">
@@ -2404,7 +2406,7 @@ async fn test_tin_form(account_id: Uuid) -> Result<impl View> {
 /// One file in a user's identity documents, linking to its claim's review.
 /// The clients of a firm in numbers, and what staff decide about it.
 #[component]
-async fn firm_card(account_id: Uuid, firm: firms::Firm, may: bool) -> Result<impl View> {
+async fn firm_card(account_id: Uuid, firm: firms::Firm, reported: Vec<Reported>, may: bool) -> Result<impl View> {
     let action = format!("/staff/users/{account_id}/firm");
     let mut acts: Vec<(&'static str, &'static str, &'static str, &'static str)> = Vec::new();
     if firm.opened_at.is_none() {
@@ -2465,6 +2467,26 @@ async fn firm_card(account_id: Uuid, firm: firms::Firm, may: bool) -> Result<imp
                     </div>
                 }
             </div>
+            for client in reported {
+                <div class="sx-facts">
+                    <div class="sx-fact">
+                        <span class="k">"Says the firm is not theirs"</span>
+                        <span class="v">(format!("{}, {}", client.tin(), date(client.reported_at)))</span>
+                        <span></span>
+                    </div>
+                </div>
+                if may {
+                    <div class="sx-uacts">
+                        act(id: format!("act-client-{}", client.id), label: "Lift for this client", small: true, question: format!("Let this firm send for {} again?", client.tin()), detail: "Do it once you know that the client authorized the firm.".to_owned(),
+                            <form class="sx-form" method="post" action=(format!("{action}/clients/{}", client.id))>
+                                tab_field(tab: "tins")
+                                reason_field()
+                                act_buttons(label: "Lift for this client", danger: false)
+                            </form>
+                        )
+                    </div>
+                }
+            }
             if may {
                 <div class="sx-uacts">
                     for (decision, label, question, detail) in acts {
@@ -2800,8 +2822,8 @@ fn account_audit_icon(action: &str) -> &'static str {
         "created" => "person_add",
         "pin_reset_verified" => "key",
         "firm_opened" => "check_circle",
-        "firm_refused" | "firm_frozen" => "pause_circle",
-        "firm_lifted" => "play_circle",
+        "firm_refused" | "firm_frozen" | "client_reported" => "pause_circle",
+        "firm_lifted" | "client_lifted" => "play_circle",
         _ => "draft",
     }
 }
@@ -2833,6 +2855,12 @@ fn account_audit_text(line: &AccountAuditRow) -> String {
         "firm_frozen" if line.source == "app" => "is stopped from sending for clients by Buwiz".to_owned(),
         "firm_frozen" => "stopped the firm's sending for clients".to_owned(),
         "firm_lifted" => "let the firm send for its clients again".to_owned(),
+        "client_reported" => {
+            format!("held the sending for the client {}", line.new_value.as_deref().unwrap_or_default())
+        }
+        "client_lifted" => {
+            format!("let the firm send again for the client {}", line.new_value.as_deref().unwrap_or_default())
+        }
         // The device's name and id, or the practice sign-in's, are the reason.
         "pin_reset_verified" => "verified a PIN reset code in the BIR app".to_owned(),
         other => other.replace('_', " "),

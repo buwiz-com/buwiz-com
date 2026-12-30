@@ -4,7 +4,8 @@
 //!
 //! A line sends while all of this holds, asked anew each time: the switch
 //! (`MANAGED_TINS`) is on for the account, the firm is not frozen, its own
-//! business TIN is active, the client is open, its certificate of registration is
+//! business TIN is active, the client did not say that the firm is not theirs, it is
+//! open, its certificate of registration is
 //! there or not due yet, and the TIN has no owner, or one that still has time
 //! to answer.
 
@@ -13,6 +14,7 @@ use sqlx::PgExecutor;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
+use crate::account::client_letter::REPORTED;
 use crate::base::config::ManagedTins;
 use crate::filing::gate::{self, Standing};
 
@@ -36,7 +38,7 @@ pub async fn offered(db: impl PgExecutor<'_>, account_id: Uuid, switch: ManagedT
 
 /// Where a live line `m` of the row `c` of the account `a` stands, by the name
 /// the apps read.
-fn state_sql(switch: ManagedTins) -> String {
+pub(super) fn state_sql(switch: ManagedTins) -> String {
     format!(
         "CASE
             WHEN NOT {offered} THEN 'off'
@@ -45,6 +47,7 @@ fn state_sql(switch: ManagedTins) -> String {
             WHEN NOT EXISTS (SELECT 1 FROM tin_claims fc WHERE fc.id = m.firm_claim_id AND fc.account_id = c.account_id
                                AND fc.kind = 'business' AND fc.status = 'approved' AND fc.paused_at IS NULL)
                 THEN 'firm_not_active'
+            WHEN {REPORTED} THEN 'reported'
             WHEN m.opened_at IS NULL THEN 'waits_for_look'
             WHEN m.cor_due_at <= now() AND NOT {PAPER} THEN 'cor_late'
             ELSE coalesce((
@@ -92,6 +95,8 @@ pub enum Hold {
     Off,
     Frozen,
     FirmNotActive,
+    /// The client said that the firm is not theirs.
+    Reported,
     WaitsForLook,
     CorLate,
     TinPaused,
@@ -105,6 +110,7 @@ impl Hold {
             Self::Off => "off",
             Self::Frozen => "frozen",
             Self::FirmNotActive => "firm_not_active",
+            Self::Reported => "reported",
             Self::WaitsForLook => "waits_for_look",
             Self::CorLate => "cor_late",
             Self::TinPaused => "tin_paused",
@@ -117,6 +123,7 @@ impl Hold {
             Self::Off,
             Self::Frozen,
             Self::FirmNotActive,
+            Self::Reported,
             Self::WaitsForLook,
             Self::CorLate,
             Self::TinPaused,
@@ -130,6 +137,7 @@ impl Hold {
         match self {
             Self::Off => "Filing for clients is not available now. Write to support@buwiz.com.",
             Self::Frozen => "Sending for your clients is paused. Write to support@buwiz.com.",
+            Self::Reported => "Sending for this client is paused until Buwiz looked at it. Write to support@buwiz.com.",
             Self::FirmNotActive => "Your own business TIN must be active to send for this client.",
             Self::WaitsForLook => "Buwiz looks at your firm once before you can send for more clients. This one waits.",
             Self::CorLate => "This client's certificate of registration is late. Add it to send again.",

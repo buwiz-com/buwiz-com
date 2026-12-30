@@ -4420,3 +4420,41 @@ async fn migration_57_up_and_down(db: PgPool) {
     MIGRATOR.run(&db).await.unwrap();
     assert_eq!(versions(&db).await, embedded());
 }
+
+/// Migration 58 (the mail to a firm's client): the down file refuses once a client
+/// was mailed, and restores the schema exactly.
+#[sqlx::test(migrations = false)]
+async fn migration_58_up_and_down(db: PgPool) {
+    let release_before = || Migrator {
+        migrations: Cow::Owned(MIGRATOR.iter().filter(|migration| migration.version <= 57).cloned().collect()),
+        ..Migrator::DEFAULT
+    };
+    let down = include_str!("../migrations/0058_client_letters.down.sql");
+    release_before().run(&db).await.unwrap();
+    let schema_before = schema(&db).await;
+    MIGRATOR.run(&db).await.unwrap();
+    MIGRATOR.undo(&db, 58).await.unwrap();
+    assert_eq!(versions(&db).await, embedded_through(58));
+    exec(
+        &db,
+        "WITH ben AS (INSERT INTO accounts (email) VALUES ('ben@example.test') RETURNING id)
+         INSERT INTO client_letters (account_id, tin_root, branch_code, address_hash, token_hash)
+         SELECT id, '000444300', '00000', '\\x01', '\\x02' FROM ben",
+    )
+    .await;
+
+    let mut tx = db.begin().await.unwrap();
+    let refused = sqlx::raw_sql(down).execute(&mut *tx).await.unwrap_err();
+    assert!(refused.to_string().contains("refusing to roll back"), "{refused}");
+    tx.rollback().await.unwrap();
+    exec(&db, "DELETE FROM client_letters").await;
+
+    let mut tx = db.begin().await.unwrap();
+    sqlx::raw_sql(down).execute(&mut *tx).await.unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(versions(&db).await, embedded_through(57));
+    assert_eq!(schema(&db).await, schema_before, "the schema before 58 is restored exactly");
+    release_before().run(&db).await.unwrap();
+    MIGRATOR.run(&db).await.unwrap();
+    assert_eq!(versions(&db).await, embedded());
+}

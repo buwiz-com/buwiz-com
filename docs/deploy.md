@@ -2599,6 +2599,24 @@ stop the service, run the down file as for
 [migration 33](#migration-33-mail-boxes) (the version must then be 56) and
 put the previous binaries back.
 
+## Migration 58 (the mail to a firm's client)
+
+The release that mails a client whom a firm added runs migration 58 when it starts:
+the table `client_letters`, empty, three columns on `managed_tins` and two more
+actions in `account_audit`. The release before does not start again on a database at 58.
+Before `MANAGED_TINS` is on for anybody, the privacy policy must name this mail and
+that the address is deleted after it.
+
+**Rolling back.** The down file refuses, changing nothing, once a client was mailed.
+Read-only, the count:
+```sql
+SELECT count(*) FROM client_letters;   -- 0
+```
+If it is not 0, keep this release and bring the fix in a new one. If it is 0,
+stop the service, run the down file as for
+[migration 33](#migration-33-mail-boxes) (the version must then be 57) and
+put the previous binaries back.
+
 ## Cloudflare rules for sign-in
 
 Set in the Cloudflare dashboard on the buwiz.com zone, not by this

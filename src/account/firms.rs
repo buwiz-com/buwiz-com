@@ -11,6 +11,7 @@ use crate::account::accounts::Account;
 use crate::account::admin::{Line, Source, audit, lock_account, required_reason};
 use crate::account::app_sign_in::mail_staff;
 use crate::account::claims::DecideError;
+use crate::account::client_letter;
 use crate::account::clients;
 use crate::account::notice::Notice;
 use crate::account::roles::{self, Power, Staff};
@@ -66,7 +67,8 @@ pub async fn of(db: &PgPool, account_id: Uuid) -> sqlx::Result<Option<Firm>> {
              FROM managed_tins m JOIN tin_claims c ON c.id = m.claim_id WHERE c.account_id = a.id) m ON true
          WHERE a.id = $1
          GROUP BY a.id, f.account_id
-         HAVING count(m.id) > 0 OR f.account_id IS NOT NULL",
+         HAVING count(m.id) > 0 OR f.account_id IS NOT NULL
+             OR EXISTS (SELECT 1 FROM client_letters l WHERE l.account_id = a.id AND l.reported_at IS NOT NULL)",
         clients::PAPER,
         clients::ROW
     ))
@@ -96,6 +98,45 @@ pub async fn waiting(db: &PgPool) -> sqlx::Result<Vec<Waiting>> {
     ))
     .fetch_all(db)
     .await
+}
+
+/// The firms with clients that said it is not theirs, the longest first.
+pub async fn reported(db: &PgPool) -> sqlx::Result<Vec<Waiting>> {
+    sqlx::query_as(
+        "SELECT a.id AS account_id, a.email, count(*) AS clients
+         FROM client_letters l JOIN accounts a ON a.id = l.account_id
+         WHERE l.reported_at IS NOT NULL AND l.lifted_at IS NULL AND a.banned_at IS NULL
+         GROUP BY a.id ORDER BY min(l.reported_at), a.id LIMIT 20",
+    )
+    .fetch_all(db)
+    .await
+}
+
+/// Staff let a firm send again for a client that said it is not theirs, with a
+/// reason; never about their own account.
+pub async fn lift_client(
+    db: &PgPool,
+    config: &Config,
+    actor: &Staff,
+    account_id: Uuid,
+    letter: Uuid,
+    reason: &str,
+) -> Result<Notice, DecideError> {
+    let reason = required_reason(reason)?;
+    if account_id == actor.account.id {
+        return Err(DecideError::Refused(Notice::OwnAccount));
+    }
+    let mut tx = db.begin().await?;
+    roles::lock(&mut tx).await?;
+    if !roles::may(&mut tx, config, actor.account.id, Power::ManageFirms).await? {
+        return Err(DecideError::Refused(Notice::AdminOnly));
+    }
+    lock_account(&mut tx, account_id).await?;
+    if client_letter::lift(&mut tx, &actor.account, account_id, letter, &reason).await? {
+        tx.commit().await?;
+        tracing::info!(account = %account_id, actor = %actor.account.id, %letter, "a client's word was lifted");
+    }
+    Ok(Notice::ClientLifted)
 }
 
 /// What staff decide about a firm.

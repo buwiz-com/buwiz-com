@@ -34,6 +34,7 @@ mod download;
 mod handoff;
 mod home;
 mod mail;
+mod not_my_accountant;
 mod privacy;
 mod staff;
 mod support;
@@ -62,6 +63,7 @@ pub fn router(state: AppState) -> Router {
         .page(handoff::handoff_link_page)
         .page(handoff::handoff_page)
         .page(handoff::handoff_done_page)
+        .page(not_my_accountant::not_my_accountant_page)
         .page(delete::delete_page)
         .page(authorize_page)
         .page(tins::tins_page)

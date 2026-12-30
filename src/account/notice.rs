@@ -135,6 +135,7 @@ notices! {
     FirmRefused = "firm_refused" => info "Kept as it is. Its first clients go on, the others wait.",
     FirmFrozen = "firm_frozen" => info "Stopped. This firm sends for its own TINs only until you lift it.",
     FirmLifted = "firm_lifted" => info "Lifted. This firm can send for its clients again.",
+    ClientLifted = "client_lifted" => info "Lifted. This firm can send for that client again.",
     TestMarked = "test_marked" => info "Marked as a test account.",
     ReturnsDeleted = "returns_deleted" => info "Deleted. No returns are kept on your account now.",
     ReturnsBusy = "returns_busy" => error "Nothing was deleted: your account is saving returns now. Try again in a minute.",

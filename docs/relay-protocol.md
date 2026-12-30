@@ -2111,6 +2111,7 @@ this holds, asked anew at the ticket, at the spend and at the relay:
   paused;
 - Buwiz has not paused sending for the firm's clients (this holds for a TIN shared
   with the firm too: `403 tin_paused` with the `reason` `frozen`);
+- the client did not say that the firm is not theirs, or Buwiz lifted that;
 - the client is open: the firm's first ones are at once, the rest after Buwiz
   looked at the firm;
 - the client's certificate of registration is kept, or not due yet;
@@ -2126,7 +2127,7 @@ send is refused with the codes every app knows and a top-level `reason`:
 | HTTP | `code` | `reason` |
 |---|---|---|
 | 403 | `tin_pending` | `waits_for_look` |
-| 403 | `tin_paused` | `firm_not_active`, `frozen`, `cor_late`, `tin_paused` (the owner's row is paused), `answer_late` or `off` |
+| 403 | `tin_paused` | `firm_not_active`, `frozen`, `reported` (the client said that the firm is not theirs), `cor_late`, `tin_paused` (the owner's row is paused), `answer_late` or `off` |
 | 403 | `tin_share_ended` | none: the owner ended it, or said the firm is not theirs |
 
 The row in `include=all` has `managed`, only while the line lives and no share
@@ -2220,6 +2221,15 @@ nothing, so a call whose answer was lost can be sent again whole.
 `word` is the firm's declaration for each of these clients, kept with the
 version of its text, the account and the time. `GET /api/clients/word` answers
 `{"version", "text"}`: the app shows the text and sends its version.
+
+**The mail to the client.** A client added with an `email` gets one mail, within the
+hour after it is open: the firm's name as Buwiz checked it, the firm's address
+and the TIN's last three digits, and that nothing is needed. An address gets it
+once for a TIN, whichever firm adds it, and Buwiz deletes the address once it is
+mailed. Its links are to claim the TIN, which gives no right of its own, and to a page
+where the reader can say that the firm is not theirs. Opening a link changes
+nothing; that page's button holds the sending for this one client
+(`state` `reported`), also when the firm adds it anew, until Buwiz looked at it.
 
 `DELETE /api/clients/{tax_profile_id}` stops working for a client: `204`, or
 `404` where the row has none. The row stays not verified, with what was filed;

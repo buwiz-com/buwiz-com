@@ -1132,7 +1132,7 @@ Gatekeeper (`buwiz-cloud`):
 | `RETURNS_ONLINE_START` | `on`: an account keeps returns online until its person stops it. `off` (default): only once its person turned it on |
 | `COVERS_END` | `on`: an account whose cover ended keeps no new returns online ([section 5.6](#56-returns-kept-online)). `off` (default): no cover ends |
 | `SHARING_FORMS` | Who may ask, answer, invite and share form by form, and is told what a share allows ([section 10](#10-sharing-a-tin-ask-to-file-invites-and-grants)): `off` (default), `test` (accounts with the test label) or `on`; never a practice account. What a share allows holds in every setting. Another value stops the start |
-| `MANAGED_TINS` | Who may file for clients whose TIN no account has proven ([section 10](#clients-of-a-firm)): `off` (default), `test` (accounts with the test label) or `on`; never a practice account. Off also stops the sends for the clients there are. Another value stops the start |
+| `MANAGED_TINS` | Who may file for clients whose TIN no account has proven ([section 10](#clients-of-a-firm)): `off` (default), `test` (accounts with the test label) or `on`; never a practice account. The server does not start with it on for more accounts than `SHARING_FORMS`, by which an owner answers. Off also stops the sends for the clients there are. Another value stops the start |
 | `TIN_TEST_SENDER` | The one address whose mail to a test TIN is kept, as a test letter (design D53, [section 11.2](#112-the-answers)): one plain address, never one at `bir.gov.ph`; another value stops the start. Unset, a test TIN takes no mail. The mail server has the same value |
 
 Sender (`buwiz-sender`):
@@ -2224,6 +2224,32 @@ version of its text, the account and the time. `GET /api/clients/word` answers
 `DELETE /api/clients/{tax_profile_id}` stops working for a client: `204`, or
 `404` where the row has none. The row stays not verified, with what was filed;
 `DELETE /api/tax-profiles/{id}` takes away one nothing was sent for.
+
+**The firm's news.** `GET /api/clients/news?since=` lists what happened to the
+firm's clients, oldest first, 100 a page:
+
+```json
+{ "news": [ { "id": "…", "at": 1790000000, "tax_profile_id": "…", "name": "Juana Santos",
+              "what": "claimed", "until": 1792592000 } ],
+  "next": "…", "more": false }
+```
+
+| `what` | |
+|---|---|
+| `claimed` | The TIN is active on its owner's account; the firm files until `until` and the owner decides |
+| `answer_late` | The owner did not decide in time; sending waits |
+| `allowed_all`, `allowed_forms` | The owner shares everything, or chosen forms |
+| `ended` | The firm files for the TIN no more |
+| `cor_late` | The client's paper is not there; sending waits |
+| `frozen`, `lifted` | Buwiz stopped the sending for all clients, or lifted that; `tax_profile_id` and `name` are null |
+
+An app passes over any other `what`. `until` is null but for `claimed`. Read on with `next`
+as in [the filings](#55-the-filing-record); an entry can come twice, so keep them
+by `id`. Each is kept for 120 days, and is there within the hour, an answer and a decision of
+Buwiz at once. The firm is mailed the same, once each, and a week before a paper
+or an answer is due; the owner is mailed that a firm waits for an answer, and
+again a week before it is due. A mail names the TIN by its last digits. What
+the client's row says holds, whatever the news said.
 
 **A client's paper.** Its certificate of registration or, for a person without
 one, the TIN ID. It is due 30 days after the client was added; until then the

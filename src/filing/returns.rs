@@ -379,7 +379,7 @@ pub struct Since {
 }
 
 /// Where the reader was, and what decided which returns it could see then.
-pub(super) fn parse_since(query: &Since) -> Result<(Option<cursor::Cursor>, &str), ApiError> {
+pub(crate) fn parse_since(query: &Since) -> Result<(Option<cursor::Cursor>, &str), ApiError> {
     let Some(raw) = &query.since else { return Ok((None, "")) };
     let (place, seen) = cursor::decode_with(raw)
         .ok_or(ApiError::bad_request("bad_request", "This page marker is not one Buwiz gave."))?;

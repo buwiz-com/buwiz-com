@@ -580,6 +580,21 @@ impl Mailer {
         self.send(Outgoing::notice(to, subject, text)).await
     }
 
+    /// [`Mailer::send_notice`] for a notice that is mailed once: false when the mail
+    /// service's answer was unclear, so that it may have gone and is not sent again.
+    pub(super) async fn send_notice_once(&self, to: &str, subject: &str, text: &str) -> anyhow::Result<bool> {
+        if self.outbox.is_some() || matches!(self.config, MailConfig::Log) {
+            return self.send_notice(to, subject, text).await.map(|()| true);
+        }
+        match self.hand_over(&Outgoing::notice(to, subject, text)).await {
+            Err(NotSent { error, unclear: true }) => {
+                tracing::warn!(error = ?error, "a notice may have been mailed; it is not tried again");
+                Ok(false)
+            }
+            sent => sent.map(|()| true).map_err(|not_sent| not_sent.error),
+        }
+    }
+
     /// Tells an account that a new sign-in on `device` (fixed words, as
     /// [`crate::account::app_sign_in::Platform::device`] gives them)
     /// replaced the sign-in that device had, which was still live. Plain

@@ -10,6 +10,7 @@ pub mod app_sign_in;
 pub mod assets;
 pub mod claims;
 pub mod client_list;
+pub mod client_notes;
 pub mod clients;
 pub mod cor;
 pub mod covers;

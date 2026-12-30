@@ -113,7 +113,7 @@ SETTINGS = settings()
 def start(folder, name):
     log = open(work / f"{name}.log", "ab")
     running[name] = subprocess.Popen(
-        [str(pathlib.Path(folder) / name)], env=SETTINGS[name], cwd=work, stdout=log, stderr=log
+        [str(folder / name)], env=SETTINGS[name], cwd=work, stdout=log, stderr=log
     )
 
 
@@ -364,7 +364,7 @@ def main(old, new):
 
 if __name__ == "__main__":
     try:
-        main(*sys.argv[1:])
+        main(*(pathlib.Path(folder).resolve() for folder in sys.argv[1:]))
     except BaseException:
         for log in sorted(work.glob("*.log")):
             lines = re.sub(r"\x1b\[\d*m", "", log.read_text()).splitlines()

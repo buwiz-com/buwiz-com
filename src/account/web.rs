@@ -211,6 +211,7 @@ pub fn router(state: AppState, pages: topcoat::router::Router) -> Router {
             "/api/tax-profiles/{id}/details",
             signed(&state, get(profile_details::get_details).put(profile_details::put_details)),
         )
+        .route("/api/tax-profiles/{id}/forms", get(profile_forms::get_forms).put(profile_forms::put_forms))
         // Sharing a TIN (docs/relay-protocol.md, section 10): asks to
         // file, grants and invites, all app scope only.
         .route("/api/tax-profiles/{id}/access-request", post(sharing::ask).delete(sharing::take_back))

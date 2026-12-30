@@ -23,6 +23,7 @@ use crate::account::claims::{MAX_NAME_BYTES, check_names};
 use crate::account::notice::Notice;
 use crate::account::oauth::Bearer;
 use crate::account::person::{GENDERS, SUFFIXES, is_choice};
+use crate::account::profile_forms::{self, ProfileForms};
 use crate::base::crypto;
 use crate::base::error::ApiError;
 use crate::base::state::AppState;
@@ -156,7 +157,8 @@ fn answer(registered_name: &str, trade_name: &str, details: &Details) -> Respons
 /// shape of `GET /api/tax-profiles/{id}/details`. No stored row is an empty
 /// answer (`version` 0, `updated_at` null), never a 404; a row that cannot
 /// be decrypted is an internal error rather than a partial answer. Sharing
-/// uses this for the owner's row, `without` the fields that stay the owner's.
+/// uses this for the owner's row, `without` the fields that stay the owner's
+/// and with the forms of the owner's list.
 pub(crate) async fn details_response(
     db: impl sqlx::PgExecutor<'_>,
     key: &[u8; 32],
@@ -165,10 +167,15 @@ pub(crate) async fn details_response(
     branch_code: &str,
     (registered_name, trade_name): (&str, &str),
     without: &[&str],
+    owner_forms: Option<&ProfileForms>,
 ) -> Result<Response, ApiError> {
     let mut details = read_details(db, key, account_id, tin_root, branch_code).await?;
     details.fields.retain(|key, _| !without.contains(&key.as_str()));
-    Ok(([(CACHE_CONTROL, "no-store")], Json(answer_json(registered_name, trade_name, &details))).into_response())
+    let mut answer = answer_json(registered_name, trade_name, &details);
+    if let Some(forms) = owner_forms {
+        answer["owner_forms"] = forms.json();
+    }
+    Ok(([(CACHE_CONTROL, "no-store")], Json(answer)).into_response())
 }
 
 fn with_fields(
@@ -255,6 +262,7 @@ pub async fn get_details(
         &row.branch_code,
         (&row.registered_name, row.trade_name.as_deref().unwrap_or("")),
         &[],
+        None,
     )
     .await
 }
@@ -845,6 +853,9 @@ async fn add_owner_details(db: &PgPool, key: &[u8; 32], profiles: &mut [ProfileL
         details.fields.retain(|key, _| !OWNERS_ALONE.contains(&key.as_str()));
         profile.json["owner_details"] =
             answer_json(&owner.registered_name, owner.trade_name.as_deref().unwrap_or(""), &details);
+        if let Some(forms) = profile_forms::read(db, owner.account_id, &owner.tin_root, &owner.branch_code).await? {
+            profile.json["owner_details"]["owner_forms"] = forms.json();
+        }
     }
     Ok(())
 }

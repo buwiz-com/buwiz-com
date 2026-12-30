@@ -14,6 +14,7 @@ use serde_json::{Map, Value, json};
 use sqlx::{PgConnection, PgExecutor};
 use uuid::Uuid;
 
+use crate::account::profile_forms::Listed;
 use crate::base::config::SharingForms;
 use crate::base::error::ApiError;
 use crate::base::state::AppState;
@@ -182,6 +183,34 @@ impl Access {
         }
     }
 
+    /// Without the forms that are not in the owner's profile, or None when
+    /// nothing is left. A profile whose app sent no list says nothing.
+    fn of_listed(mut self, listed: Option<&Listed>) -> Option<Self> {
+        if let (Self::Forms { forms, .. }, Some(listed)) = (&mut self, listed) {
+            forms.retain(|form, _| listed.has(form));
+        }
+        match &self {
+            Self::Forms { forms, profile: false } if forms.is_empty() => None,
+            _ => Some(self),
+        }
+    }
+
+    /// `Ok`, or the `400` for a form that is not in the owner's profile. One
+    /// that the share `has` already may stay.
+    pub fn check_listed(&self, has: Option<&Self>, listed: Option<&Listed>) -> Result<(), ApiError> {
+        let (Self::Forms { forms, .. }, Some(listed)) = (self, listed) else { return Ok(()) };
+        let shared = |form: &str| matches!(has, Some(Self::Forms { forms, .. }) if forms.contains_key(form));
+        match forms.keys().find(|form| !listed.has(form) && !shared(form)) {
+            None => Ok(()),
+            Some(form) => Err(ApiError::WithFields {
+                status: StatusCode::BAD_REQUEST,
+                code: "form_not_in_profile",
+                message: "This form is not in the tax profile. Add it there first.".to_owned(),
+                fields: Map::from_iter([("form".to_owned(), json!(form))]),
+            }),
+        }
+    }
+
     /// The same forms, to view alone.
     fn viewing(&self) -> Self {
         match self {
@@ -248,17 +277,22 @@ impl Wish {
 /// know forms): what is allowed now, or None for a decline.
 ///
 /// `view` and `file` are the words of apps that do not know forms: `file`
-/// allows what was asked, `view` the same forms to view alone. One word never
-/// makes a share managed.
-pub fn answered(answer: &str, wish: Wish, asked: Option<&Access>) -> Result<Option<Access>, ApiError> {
+/// allows what was asked, `view` the same forms to view alone, both without the
+/// forms that are not in the owner's profile (`listed`). One word never makes a
+/// share managed.
+pub fn answered(
+    answer: &str,
+    wish: Wish,
+    asked: Option<&Access>,
+    listed: Option<&Listed>,
+) -> Result<Option<Access>, ApiError> {
+    let in_app = || ApiError::bad_request("bad_request", "Answer this request in the newest Buwiz Forms.");
     Ok(Some(match (answer, asked) {
         ("decline", _) => return Ok(None),
         ("view" | "file", None) => Access::Legacy { role: answer.to_owned() },
-        ("view", Some(asked)) => asked.viewing(),
-        ("file", Some(Access::Managed)) => {
-            return Err(ApiError::bad_request("bad_request", "Answer this request in the newest Buwiz Forms."));
-        }
-        ("file", Some(asked)) => asked.clone(),
+        ("view", Some(asked)) => asked.viewing().of_listed(listed).ok_or_else(in_app)?,
+        ("file", Some(Access::Managed)) => return Err(in_app()),
+        ("file", Some(asked)) => asked.clone().of_listed(listed).ok_or_else(in_app)?,
         ("allow", asked) => {
             let allowed = wish
                 .access("nothing_allowed")?
@@ -270,6 +304,7 @@ pub fn answered(answer: &str, wish: Wish, asked: Option<&Access>) -> Result<Opti
             if above {
                 return Err(ApiError::bad_request("above_what_was_asked", "That is more than was asked for."));
             }
+            allowed.check_listed(None, listed)?;
             allowed
         }
         _ => return Err(ApiError::bad_request("bad_request", "answer is decline, allow, view or file.")),

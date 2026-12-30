@@ -393,7 +393,7 @@ pub(crate) async fn practice_check(db: &PgPool, account_id: Uuid) -> Result<(), 
 }
 
 /// The caller's own row `id`, or the `404` every foreign id answers (D9).
-async fn own_row(db: &PgPool, account_id: Uuid, claim_id: Uuid) -> Result<OwnRow, ApiError> {
+pub(crate) async fn own_row(db: &PgPool, account_id: Uuid, claim_id: Uuid) -> Result<OwnRow, ApiError> {
     let row: Option<OwnRow> = sqlx::query_as(
         "SELECT id, tin_root, branch_code, kind, registered_name, trade_name, status, paused_at IS NOT NULL AS paused
          FROM tin_claims WHERE id = $1 AND account_id = $2",
@@ -424,7 +424,7 @@ impl OwnRow {
 }
 
 /// `400 test_tin` for a test TIN: sharing is not for one (D8).
-fn test_tin_check(row: &OwnRow) -> Result<(), ApiError> {
+pub(crate) fn test_tin_check(row: &OwnRow) -> Result<(), ApiError> {
     if row.tin().is_test() {
         return Err(ApiError::bad_request("test_tin", "Test TINs are not shared."));
     }
@@ -776,14 +776,15 @@ const MORE_SQL: &str = "EXISTS (SELECT 1 FROM claim_grants g WHERE g.owner_claim
 /// One request as the API shows it. `owner_side` adds the asker's email,
 /// which only the owner ever sees (D28).
 async fn request_json(db: &PgPool, request_id: Uuid, owner_side: bool) -> sqlx::Result<Option<Value>> {
-    type Row = (Uuid, Uuid, String, OffsetDateTime, Option<OffsetDateTime>, Option<Value>, Option<Value>);
+    type Row = (Uuid, Uuid, String, OffsetDateTime, Option<OffsetDateTime>, Option<Value>, Option<Value>, Uuid);
     let row: Option<Row> = sqlx::query_as(
-        "SELECT id, claim_id, state, asked_at, answered_at, asked, allowed FROM claim_access_requests WHERE id = $1",
+        "SELECT id, claim_id, state, asked_at, answered_at, asked, allowed, owner_claim_id
+         FROM claim_access_requests WHERE id = $1",
     )
     .bind(request_id)
     .fetch_optional(db)
     .await?;
-    let Some((id, claim_id, state, asked_at, answered_at, asked, allowed)) = row else {
+    let Some((id, claim_id, state, asked_at, answered_at, mut asked, allowed, owner_claim_id)) = row else {
         return Ok(None);
     };
     let mut request = json!({
@@ -793,6 +794,9 @@ async fn request_json(db: &PgPool, request_id: Uuid, owner_side: bool) -> sqlx::
         "asked_at": unix(asked_at),
         "answered_at": unix_opt(answered_at),
     });
+    if owner_side && let (Some(asked), Some(listed)) = (&mut asked, profile_forms::listed(db, owner_claim_id).await?) {
+        listed.mark(asked);
+    }
     add_asked(&mut request, asked, allowed);
     if owner_side {
         let email: Option<String> = sqlx::query_scalar(
@@ -813,13 +817,15 @@ pub async fn list_requests(State(state): State<AppState>, bearer: Bearer) -> Res
     bearer.require_app()?;
     let mut tx = state.db.begin().await?;
     expire_requests(&mut tx).await?;
-    type Row = (Uuid, Uuid, OffsetDateTime, String, String, String, Option<Value>, bool);
+    type Row = (Uuid, Uuid, OffsetDateTime, String, String, String, Option<Value>, bool, Option<Value>);
     let rows: Vec<Row> = sqlx::query_as(&format!(
-        "SELECT r.id, r.claim_id, r.asked_at, a.email, c.tin_root, c.branch_code, r.asked, {MORE_SQL}
+        "SELECT r.id, r.claim_id, r.asked_at, a.email, c.tin_root, c.branch_code, r.asked, {MORE_SQL}, f.years
          FROM claim_access_requests r
          JOIN tin_claims oc ON oc.id = r.owner_claim_id AND oc.account_id = $1
          JOIN tin_claims c ON c.id = r.claim_id
          JOIN accounts a ON a.id = c.account_id
+         LEFT JOIN claim_forms f ON f.account_id = oc.account_id AND f.tin_root = oc.tin_root
+              AND f.branch_code = oc.branch_code
          WHERE r.state = 'open' ORDER BY r.asked_at"
     ))
     .bind(bearer.account.id)
@@ -828,7 +834,7 @@ pub async fn list_requests(State(state): State<AppState>, bearer: Bearer) -> Res
     tx.commit().await?;
     let requests: Vec<Value> = rows
         .into_iter()
-        .map(|(id, claim_id, asked_at, email, root, branch, asked, more)| {
+        .map(|(id, claim_id, asked_at, email, root, branch, mut asked, more, years)| {
             let tin = Tin::parse_any(&root, &branch).expect("stored TINs have the shape of one");
             let mut request = json!({
                 "id": id,
@@ -839,8 +845,11 @@ pub async fn list_requests(State(state): State<AppState>, bearer: Bearer) -> Res
                 "asked_at": unix(asked_at),
                 "answered_at": Value::Null,
             });
-            if asked.is_some() {
+            if let Some(asked) = &mut asked {
                 request["more"] = json!(more);
+                if let Some(years) = years {
+                    Listed::of(&years).mark(asked);
+                }
             }
             add_asked(&mut request, asked, None);
             request
@@ -916,7 +925,8 @@ pub async fn answer(
     }
 
     let asked = Access::stored(asked.as_ref())?;
-    let allowed = access::answered(&body.answer, body.wish, asked.as_ref())?;
+    let listed = profile_forms::listed(&mut *tx, owner_claim_id).await?;
+    let allowed = access::answered(&body.answer, body.wish, asked.as_ref(), listed.as_ref())?;
     let ask = Asked { request_id, claim_id, owner_claim_id, owner_account_id };
     match settle(&mut tx, &ask, allowed.as_ref()).await? {
         Settled::Done => {}
@@ -1276,6 +1286,7 @@ pub async fn change_access(
     .await?;
     let grantee_account_id = found.ok_or_else(ApiError::not_found)?;
     let has = access::of_grants(&mut *tx, &[grant_id]).await?.remove(&grant_id);
+    allowed.check_listed(has.as_ref(), profile_forms::listed(&mut *tx, claim_id).await?.as_ref())?;
     if has.as_ref() != Some(&allowed) {
         access::store(&mut tx, grant_id, &allowed).await?;
         audit(
@@ -1710,6 +1721,7 @@ pub async fn create_invite(
         return Err(ApiError::not_found());
     }
     test_tin_check(&row)?;
+    offer.check_listed(None, profile_forms::listed(&state.db, claim_id).await?.as_ref())?;
 
     let key = invite_key(&state.config.document_key);
     let hash = hash_email(&key, &email);
@@ -2234,6 +2246,7 @@ pub async fn owner_details(
     else {
         return Err(ApiError::not_found());
     };
+    let forms = profile_forms::read(&state.db, owner.account_id, &owner.tin_root, &owner.branch_code).await?;
     profile_details::details_response(
         &state.db,
         &state.config.document_key,
@@ -2242,6 +2255,7 @@ pub async fn owner_details(
         &owner.branch_code,
         (&owner.registered_name, owner.trade_name.as_deref().unwrap_or("")),
         profile_details::OWNERS_ALONE,
+        forms.as_ref(),
     )
     .await
 }
@@ -2374,7 +2388,8 @@ pub async fn answer_web(
         return Ok(WebAnswer::Gone);
     }
     let asked = Access::stored(asked.as_ref())?;
-    let Ok(allowed) = access::answered(answer, Wish::default(), asked.as_ref()) else {
+    let listed = profile_forms::listed(&mut *tx, claim_id).await?;
+    let Ok(allowed) = access::answered(answer, Wish::default(), asked.as_ref(), listed.as_ref()) else {
         return Ok(WebAnswer::InApp);
     };
     let ask = Asked { request_id, claim_id: asker_claim_id, owner_claim_id: claim_id, owner_account_id: account_id };

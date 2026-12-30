@@ -150,7 +150,15 @@ async fn the_firm_is_told_the_answer(db: PgPool) {
     let world = World::new(db).await;
     world.approve().await;
     world.answer(json!({ "answer": "not_hired" })).await;
-    let mails = world.mailed(BEN).await;
+    // The answer started a round of its own, which may still have one of them in hand.
+    let mut mails = world.mailed(BEN).await;
+    for _ in 0..200 {
+        if mails.len() > 1 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        mails = world.mailed(BEN).await;
+    }
     assert!(mails.contains(&"Your firm no longer files for a client".to_owned()), "{mails:?}");
     assert!(mails.contains(&"Sending for clients and shared TINs is paused".to_owned()), "{mails:?}");
     let told = world.site.state.mailer.notices();

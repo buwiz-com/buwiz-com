@@ -19,7 +19,7 @@ use sqlx::{PgExecutor, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-use crate::account::access::{Access, Level, Wish};
+use crate::account::access::{self, Access, Level, Wish};
 use crate::account::accounts::Account;
 use crate::account::clients::{self, ANSWER_DUE, Ended, OWNER, ROW};
 use crate::account::firms;
@@ -127,8 +127,32 @@ pub async fn answer(
     question: Uuid,
     answer: &Answer,
 ) -> Result<Answered, ApiError> {
+    if matches!(answer, Answer::Manage | Answer::Forms(_)) {
+        access::check_offered(state, owner.id).await?;
+    }
     let mut tx = state.db.begin().await?;
-    // The owner's row first, then the line, as every share that is made.
+    // The order of everybody who takes these locks: the firm's account, as staff
+    // who decide about it, its open ask, as the answer to that, then the owner's
+    // row and the line, as every share that is made.
+    if *answer == Answer::NotHired {
+        sqlx::query(
+            "SELECT 1 FROM accounts a JOIN tin_claims c ON c.account_id = a.id JOIN managed_tins m ON m.claim_id = c.id
+             WHERE m.id = $1 FOR UPDATE OF a",
+        )
+        .bind(question)
+        .execute(&mut *tx)
+        .await?;
+    }
+    sqlx::query(
+        "SELECT 1 FROM claim_access_requests r JOIN managed_tins m ON m.claim_id = r.claim_id
+         JOIN tin_claims o ON o.id = r.owner_claim_id AND o.account_id = $3
+         WHERE m.id = $1 AND o.id = $2 AND r.state = 'open' FOR UPDATE OF r",
+    )
+    .bind(question)
+    .bind(owner_claim_id)
+    .bind(owner.id)
+    .execute(&mut *tx)
+    .await?;
     let row: Option<Uuid> = sqlx::query_scalar(
         "SELECT id FROM tin_claims WHERE id = $1 AND account_id = $2 AND status = 'approved' FOR UPDATE",
     )
@@ -198,16 +222,19 @@ pub async fn answer(
         Answer::End => "ended".to_owned(),
         Answer::NotHired => "not_hired".to_owned(),
     };
-    let line = Audit {
+    let line = || Audit {
         owner_account_id: Some(owner.id),
         grantee_account_id: Some(firm),
         owner_claim_id: Some(owner_claim_id),
         grantee_claim_id: Some(claim_id),
         grant_id,
-        detail,
+        detail: detail.clone(),
         ..Audit::default()
     };
-    sharing::audit(&mut *tx, "answered", line).await?;
+    sharing::audit(&mut *tx, "answered", line()).await?;
+    // What the firm asked for meanwhile is answered with it.
+    sharing::answer_ask(&mut tx, access.map_or("declined", Access::role), access.map(Access::json).as_ref(), line())
+        .await?;
     let frozen = *answer == Answer::NotHired && firms::freeze_reported(&mut tx, firm).await?;
     tx.commit().await?;
     tracing::info!(%question, account = %owner.id, "a firm's question answered");

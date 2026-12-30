@@ -1943,6 +1943,32 @@ pub async fn decline_invite(
 /// account's own live row for the TIN and branch, or makes one (not
 /// verified, with the owner's kind and registered name, D27), then makes
 /// the grant with the invite's role. `201 {"grant": …}`; `409
+/// Ends the open ask between the rows `line` names, which something else
+/// answered: `state` is `declined` or the role that was given, `allowed` what
+/// was given by form.
+pub(super) async fn answer_ask(
+    tx: &mut sqlx::PgConnection,
+    state: &str,
+    allowed: Option<&Value>,
+    line: Audit,
+) -> sqlx::Result<()> {
+    let answered: Option<Uuid> = sqlx::query_scalar(
+        "UPDATE claim_access_requests SET state = $2, answered_at = now(), grant_id = $3, allowed = $5
+         WHERE claim_id = $1 AND owner_claim_id = $4 AND state = 'open' RETURNING id",
+    )
+    .bind(line.grantee_claim_id)
+    .bind(state)
+    .bind(line.grant_id)
+    .bind(line.owner_claim_id)
+    .bind(allowed)
+    .fetch_optional(&mut *tx)
+    .await?;
+    match answered {
+        Some(request_id) => audit(&mut *tx, "answered", Audit { request_id: Some(request_id), ..line }).await,
+        None => Ok(()),
+    }
+}
+
 /// share_exists` when a live grant already joins those rows.
 pub async fn accept_invite(
     State(state): State<AppState>,
@@ -2061,34 +2087,16 @@ pub async fn accept_invite(
     // An open ask on the row the grant joins is answered by it: the
     // access the ask wanted exists now. Audited `answered`, as the owner's
     // own answer would be (D34).
-    let answered_ask: Option<Uuid> = sqlx::query_scalar(
-        "UPDATE claim_access_requests SET state = $2, answered_at = now(), grant_id = $3, allowed = $5
-         WHERE claim_id = $1 AND owner_claim_id = $4 AND state = 'open' RETURNING id",
-    )
-    .bind(grantee_claim_id)
-    .bind(offer.role())
-    .bind(grant_id)
-    .bind(owner_claim_id)
-    .bind(&offered)
-    .fetch_optional(&mut *tx)
-    .await?;
-    if let Some(request_id) = answered_ask {
-        audit(
-            &mut *tx,
-            "answered",
-            Audit {
-                owner_account_id: Some(owner_account_id),
-                grantee_account_id: Some(bearer.account.id),
-                owner_claim_id: Some(owner_claim_id),
-                grantee_claim_id: Some(grantee_claim_id),
-                grant_id: Some(grant_id),
-                request_id: Some(request_id),
-                detail: offer.summary(),
-                ..Audit::default()
-            },
-        )
-        .await?;
-    }
+    let shared = Audit {
+        owner_account_id: Some(owner_account_id),
+        grantee_account_id: Some(bearer.account.id),
+        owner_claim_id: Some(owner_claim_id),
+        grantee_claim_id: Some(grantee_claim_id),
+        grant_id: Some(grant_id),
+        detail: offer.summary(),
+        ..Audit::default()
+    };
+    answer_ask(&mut tx, offer.role(), offered.as_ref(), shared).await?;
     audit(
         &mut *tx,
         "invite_accepted",

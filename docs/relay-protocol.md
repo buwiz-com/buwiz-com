@@ -2163,7 +2163,9 @@ from the filing record.
   its clients until a person looked at it.
 
 `200` with `{"grant": …}`, the share or null. The line ends and the share starts
-together. `409 already_answered` with `answer`, what was said before; `409
+together, and what the firm asked this owner for is answered with it. `403
+sharing_forms_off` for `manage` and `forms` where `SHARING_FORMS` is not on for the
+owner, whose row then has no `sharing`: the app offers the other two. `409 already_answered` with `answer`, what was said before; `409
 too_many_shares`; `404` for a question that is not there.
 
 **Adding clients.** All of these are for the BIR app (scope `app`), and the

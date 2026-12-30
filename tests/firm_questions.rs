@@ -35,9 +35,13 @@ struct World {
 
 impl World {
     async fn new(db: PgPool) -> Self {
+        Self::with(db, SharingForms::On).await
+    }
+
+    async fn with(db: PgPool, sharing: SharingForms) -> Self {
         let site = Site::with_config(db.clone(), |config| {
             config.managed_tins = ManagedTins::On;
-            config.sharing_forms = SharingForms::On;
+            config.sharing_forms = sharing;
         });
         let (ana, _) = site.person("ana@example.test").await;
         let row = add_claim(&db, ana, ROOT, "pending").await;
@@ -265,4 +269,44 @@ async fn one_is_ended_and_one_was_never_hired(db: PgPool) {
             .await
             .unwrap();
     assert_eq!(answers, ["ended", "not_hired"]);
+}
+
+/// What a firm asked for beside the question is answered with it, so nothing is
+/// left to allow later.
+#[sqlx::test(migrations = "./migrations")]
+async fn an_answer_settles_what_the_firm_asked_for(db: PgPool) {
+    let world = World::new(db).await;
+    let ben = world.firm("ben@example.test", FIRM_ROOT).await;
+    let eve = world.firm("eve@example.test", "000444203").await;
+    world.approve().await;
+    for firm in [&ben, &eve] {
+        let path = format!("/api/tax-profiles/{}/access-request", firm.client);
+        let (status, body) = world.call(&firm.token, "POST", &path, None).await;
+        assert_eq!(status, 201, "{body}");
+    }
+    let questions = world.questions().await;
+    let of = |email: &str| questions.iter().find(|question| question["email"] == email).unwrap();
+    assert_eq!(world.answer(of("ben@example.test"), json!({ "answer": "manage" })).await.0, 200);
+    assert_eq!(world.answer(of("eve@example.test"), json!({ "answer": "not_hired" })).await.0, 200);
+    let asks: Vec<(Uuid, String, bool)> =
+        sqlx::query_as("SELECT claim_id, state, grant_id IS NOT NULL FROM claim_access_requests ORDER BY state DESC")
+            .fetch_all(&world.db)
+            .await
+            .unwrap();
+    assert_eq!(asks, [(ben.client, "file".to_owned(), true), (eve.client, "declined".to_owned(), false)]);
+}
+
+/// An owner who is not offered sharing by form ends it, and shares nothing here.
+#[sqlx::test(migrations = "./migrations")]
+async fn without_sharing_by_form_the_owner_only_ends_it(db: PgPool) {
+    let world = World::with(db, SharingForms::Off).await;
+    world.firm("ben@example.test", FIRM_ROOT).await;
+    world.approve().await;
+    let question = &world.questions().await[0];
+    let forms = json!({ "answer": "forms", "forms": [{ "form": "1601C", "level": "file" }], "profile": false });
+    for share in [json!({ "answer": "manage" }), forms] {
+        let (status, body) = world.answer(question, share).await;
+        assert_eq!((status, &body["error"]["code"]), (403, &json!("sharing_forms_off")), "{body}");
+    }
+    assert_eq!(world.answer(question, json!({ "answer": "end" })).await.0, 200);
 }

@@ -3784,3 +3784,52 @@ async fn migration_40_up_and_down(db: PgPool) {
     MIGRATOR.run(&db).await.unwrap();
     assert_eq!(versions(&db).await, embedded());
 }
+
+/// Migration 41 (asks and invites by form): the ones there are name none. The
+/// down file refuses once one does; without that it restores migration 40's
+/// schema exactly.
+#[sqlx::test(migrations = false)]
+async fn migration_41_up_and_down(db: PgPool) {
+    let release_before = || Migrator {
+        migrations: Cow::Owned(MIGRATOR.iter().filter(|migration| migration.version <= 40).cloned().collect()),
+        ..Migrator::DEFAULT
+    };
+    let down = include_str!("../migrations/0041_asks_by_form.down.sql");
+    release_before().run(&db).await.unwrap();
+    let schema_before = schema(&db).await;
+    let ana = id(&db, "INSERT INTO accounts (email) VALUES ('ana@example.test') RETURNING id").await;
+    let claim = id(
+        &db,
+        &format!(
+            "INSERT INTO tin_claims (account_id, kind, tin_root, branch_code, registered_name, status, decided_at, verified_by)
+             VALUES ('{ana}', 'personal', '000777001', '00000', 'ANA SAMPLE', 'approved', now(), 'staff') RETURNING id"
+        ),
+    )
+    .await;
+    exec(
+        &db,
+        &format!(
+            "INSERT INTO claim_invites (owner_claim_id, email_hash, email_hint, role)
+             VALUES ('{claim}', '\\x01', 'b***@example.test', 'file')"
+        ),
+    )
+    .await;
+    MIGRATOR.run(&db).await.unwrap();
+    MIGRATOR.undo(&db, 41).await.unwrap();
+    assert_eq!(versions(&db).await, embedded_through(41));
+    exec(&db, r#"UPDATE claim_invites SET offered = '{"kind": "managed", "profile": true}'"#).await;
+    let mut tx = db.begin().await.unwrap();
+    let refused = sqlx::raw_sql(down).execute(&mut *tx).await.unwrap_err();
+    assert!(refused.to_string().contains("refusing to roll back"), "{refused}");
+    tx.rollback().await.unwrap();
+    exec(&db, "UPDATE claim_invites SET offered = NULL").await;
+
+    let mut tx = db.begin().await.unwrap();
+    sqlx::raw_sql(down).execute(&mut *tx).await.unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(versions(&db).await, embedded_through(40));
+    assert_eq!(schema(&db).await, schema_before, "the schema before 41 is restored exactly");
+    release_before().run(&db).await.unwrap();
+    MIGRATOR.run(&db).await.unwrap();
+    assert_eq!(versions(&db).await, embedded());
+}

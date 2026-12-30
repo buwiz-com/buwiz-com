@@ -220,6 +220,7 @@ pub fn router(state: AppState, pages: topcoat::router::Router) -> Router {
         .route("/api/tax-profiles/{id}/grants/{grant_id}", put(sharing::change_grant).delete(sharing::revoke_grant))
         .route("/api/tax-profiles/{id}/grants/{grant_id}/mail", put(sharing::change_mail))
         .route("/api/tax-profiles/{id}/grants/{grant_id}/returns", put(sharing::change_returns))
+        .route("/api/tax-profiles/{id}/grants/{grant_id}/access", put(sharing::change_access))
         .route("/api/tax-profiles/{id}/owner-returns", signed(&state, get(crate::filing::returns::list_shown)))
         .route(
             "/api/tax-profiles/{id}/owner-returns/{return_id}",
@@ -2037,6 +2038,7 @@ async fn answer_request_web(
         Ok(sharing::WebAnswer::Done) => Notice::ShareAnswered,
         Ok(sharing::WebAnswer::Gone) => Notice::ShareGone,
         Ok(sharing::WebAnswer::TooMany) => Notice::ShareTooMany,
+        Ok(sharing::WebAnswer::InApp) => Notice::ShareInApp,
         Err(error) => return internal(error),
     };
     see_other(link("/tins", Some(notice), &[]))

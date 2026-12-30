@@ -26,7 +26,7 @@ use sqlx::PgPool;
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
-use crate::account::access;
+use crate::account::access::{self, Access, Wish};
 use crate::account::accounts::normalize_email;
 use crate::account::oauth::Bearer;
 use crate::account::profile_details;
@@ -458,16 +458,29 @@ fn unix_opt(time: Option<OffsetDateTime>) -> Value {
 
 /// `POST /api/tax-profiles/{id}/access-request`: the caller asks to file
 /// for the TIN of its own live, not-approved row `id`, which another
-/// account holds approved. One open request per row; after a decline the
-/// row waits 7 days. `201 {"request": …}`.
+/// account holds approved: the forms its body names, or without one the whole
+/// TIN. While a share by form lives, it asks for more. One open request per
+/// row; after a decline the row waits 7 days, and with a live share what was
+/// refused does. `201 {"request": …}`.
 pub async fn ask(
     State(state): State<AppState>,
     bearer: Bearer,
     Path(claim_id): Path<Uuid>,
+    body: Bytes,
 ) -> Result<Response, ApiError> {
     bearer.require_app()?;
     state.request_limits.asks.check(bearer.grant_id, OffsetDateTime::now_utc()).map_err(ApiError::rate_limited)?;
     practice_check(&state.db, bearer.account.id).await?;
+    let wish: Wish = if body.is_empty() {
+        Wish::default()
+    } else {
+        serde_json::from_slice(&body)
+            .map_err(|_| ApiError::bad_request("bad_request", "Send a JSON object with forms, profile or managed."))?
+    };
+    let mut wanted = wish.access("nothing_asked")?;
+    if wanted.is_some() {
+        access::check_offered(&state, bearer.account.id).await?;
+    }
     let row = own_row(&state.db, bearer.account.id, claim_id).await?;
     if !gate::is_live(&row.status) {
         return Err(ApiError::not_found());
@@ -497,7 +510,8 @@ pub async fn ask(
         return Err(ApiError::not_found_msg("tin_not_owned_elsewhere", "No other account holds this TIN verified."));
     };
 
-    // A live grant already joining these rows: nothing to ask.
+    // A live grant already joining these rows: only more than it allows is
+    // left to ask, and of a share of the whole TIN only the managed one.
     let shared: Option<Uuid> = sqlx::query_scalar(
         "SELECT id FROM claim_grants WHERE owner_claim_id = $1 AND grantee_claim_id = $2
          AND revoked_at IS NULL AND left_at IS NULL",
@@ -506,8 +520,16 @@ pub async fn ask(
     .bind(claim_id)
     .fetch_optional(&mut *tx)
     .await?;
-    if shared.is_some() {
-        return Err(ApiError::conflict("share_exists", "This TIN is already shared with your account."));
+    if let Some(grant_id) = shared {
+        let has = access::of_grants(&mut *tx, &[grant_id]).await?.remove(&grant_id);
+        let more = match (&has, &wanted) {
+            (Some(has), Some(asked)) if !has.is_legacy() || *asked == Access::Managed => asked.beyond(has),
+            _ => return Err(ApiError::conflict("share_exists", "This TIN is already shared with your account.")),
+        };
+        if more.is_none() {
+            return Err(ApiError::conflict("already_allowed", "The owner already allows all of this."));
+        }
+        wanted = more;
     }
 
     // One open request per row; a decline asks again only after 7 days.
@@ -519,17 +541,33 @@ pub async fn ask(
     if open.is_some() {
         return Err(ApiError::conflict("request_already_open", "A request to file for this TIN is already open."));
     }
-    let declined_at: Option<OffsetDateTime> = sqlx::query_scalar(
-        "SELECT answered_at FROM claim_access_requests WHERE claim_id = $1 AND state = 'declined'
-         ORDER BY answered_at DESC LIMIT 1",
+    // While a share lives, what was refused waits, not the rest. An invite
+    // that was accepted answered the ask too, and refused nothing.
+    let answered: Vec<(String, Option<Value>, Option<Value>)> = sqlx::query_as(
+        "SELECT r.state, r.asked, r.allowed FROM claim_access_requests r
+         WHERE r.claim_id = $1 AND r.state IN ('declined', 'view', 'file') AND r.answered_at > $2
+           AND NOT EXISTS (SELECT 1 FROM claim_invites i
+                           WHERE i.grant_id = r.grant_id AND i.answered_at = r.answered_at)",
     )
     .bind(claim_id)
-    .fetch_optional(&mut *tx)
-    .await?
-    .flatten();
-    if let Some(answered) = declined_at
-        && answered + REASK_WAIT > OffsetDateTime::now_utc()
-    {
+    .bind(OffsetDateTime::now_utc() - REASK_WAIT)
+    .fetch_all(&mut *tx)
+    .await?;
+    let mut too_soon = false;
+    for (state, asked, allowed) in &answered {
+        let declined = state == "declined";
+        too_soon |= match (shared, &wanted, Access::stored(asked.as_ref())?) {
+            (Some(_), Some(wanted), Some(asked)) => {
+                let refused = match Access::stored(allowed.as_ref())? {
+                    Some(allowed) => asked.beyond(&allowed),
+                    None => Some(asked),
+                };
+                refused.is_some_and(|refused| refused.overlaps(wanted))
+            }
+            _ => declined,
+        };
+    }
+    if too_soon {
         return Err(ApiError::conflict(
             "request_too_soon",
             "This request was declined. You can ask again after 7 days.",
@@ -560,10 +598,11 @@ pub async fn ask(
     }
 
     let request_id: Uuid = match sqlx::query_scalar(
-        "INSERT INTO claim_access_requests (claim_id, owner_claim_id) VALUES ($1, $2) RETURNING id",
+        "INSERT INTO claim_access_requests (claim_id, owner_claim_id, asked) VALUES ($1, $2, $3) RETURNING id",
     )
     .bind(claim_id)
     .bind(owner_claim_id)
+    .bind(wanted.as_ref().map(Access::json))
     .fetch_one(&mut *tx)
     .await
     {
@@ -585,6 +624,7 @@ pub async fn ask(
             owner_claim_id: Some(owner_claim_id),
             grantee_claim_id: Some(claim_id),
             request_id: Some(request_id),
+            detail: wanted.as_ref().map(Access::summary).unwrap_or_default(),
             ..Audit::default()
         },
     )
@@ -722,15 +762,31 @@ async fn expire_invites(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>) -> sqlx:
     Ok(())
 }
 
+/// What an ask names and what was allowed of it, on the ask's own JSON. An ask
+/// of an app that does not know forms has neither.
+pub fn add_asked(request: &mut Value, asked: Option<Value>, allowed: Option<Value>) {
+    for (name, access) in [("asked", asked), ("allowed", allowed)] {
+        if let Some(access) = access {
+            request[name] = access;
+        }
+    }
+}
+
+/// Whether a live share joins the rows of an ask `r`: it asks for more.
+const MORE_SQL: &str = "EXISTS (SELECT 1 FROM claim_grants g WHERE g.owner_claim_id = r.owner_claim_id
+    AND g.grantee_claim_id = r.claim_id AND g.revoked_at IS NULL AND g.left_at IS NULL)";
+
 /// One request as the API shows it. `owner_side` adds the asker's email,
 /// which only the owner ever sees (D28).
 async fn request_json(db: &PgPool, request_id: Uuid, owner_side: bool) -> sqlx::Result<Option<Value>> {
-    let row: Option<(Uuid, Uuid, String, OffsetDateTime, Option<OffsetDateTime>)> =
-        sqlx::query_as("SELECT id, claim_id, state, asked_at, answered_at FROM claim_access_requests WHERE id = $1")
-            .bind(request_id)
-            .fetch_optional(db)
-            .await?;
-    let Some((id, claim_id, state, asked_at, answered_at)) = row else {
+    type Row = (Uuid, Uuid, String, OffsetDateTime, Option<OffsetDateTime>, Option<Value>, Option<Value>);
+    let row: Option<Row> = sqlx::query_as(
+        "SELECT id, claim_id, state, asked_at, answered_at, asked, allowed FROM claim_access_requests WHERE id = $1",
+    )
+    .bind(request_id)
+    .fetch_optional(db)
+    .await?;
+    let Some((id, claim_id, state, asked_at, answered_at, asked, allowed)) = row else {
         return Ok(None);
     };
     let mut request = json!({
@@ -740,6 +796,7 @@ async fn request_json(db: &PgPool, request_id: Uuid, owner_side: bool) -> sqlx::
         "asked_at": unix(asked_at),
         "answered_at": unix_opt(answered_at),
     });
+    add_asked(&mut request, asked, allowed);
     if owner_side {
         let email: Option<String> = sqlx::query_scalar(
             "SELECT a.email FROM accounts a JOIN tin_claims c ON c.account_id = a.id WHERE c.id = $1",
@@ -759,23 +816,24 @@ pub async fn list_requests(State(state): State<AppState>, bearer: Bearer) -> Res
     bearer.require_app()?;
     let mut tx = state.db.begin().await?;
     expire_requests(&mut tx).await?;
-    let rows: Vec<(Uuid, Uuid, OffsetDateTime, String, String, String)> = sqlx::query_as(
-        "SELECT r.id, r.claim_id, r.asked_at, a.email, c.tin_root, c.branch_code
+    type Row = (Uuid, Uuid, OffsetDateTime, String, String, String, Option<Value>, bool);
+    let rows: Vec<Row> = sqlx::query_as(&format!(
+        "SELECT r.id, r.claim_id, r.asked_at, a.email, c.tin_root, c.branch_code, r.asked, {MORE_SQL}
          FROM claim_access_requests r
          JOIN tin_claims oc ON oc.id = r.owner_claim_id AND oc.account_id = $1
          JOIN tin_claims c ON c.id = r.claim_id
          JOIN accounts a ON a.id = c.account_id
-         WHERE r.state = 'open' ORDER BY r.asked_at",
-    )
+         WHERE r.state = 'open' ORDER BY r.asked_at"
+    ))
     .bind(bearer.account.id)
     .fetch_all(&mut *tx)
     .await?;
     tx.commit().await?;
     let requests: Vec<Value> = rows
         .into_iter()
-        .map(|(id, claim_id, asked_at, email, root, branch)| {
+        .map(|(id, claim_id, asked_at, email, root, branch, asked, more)| {
             let tin = Tin::parse_any(&root, &branch).expect("stored TINs have the shape of one");
-            json!({
+            let mut request = json!({
                 "id": id,
                 "requester_email": email,
                 "tax_profile_id": claim_id,
@@ -783,7 +841,12 @@ pub async fn list_requests(State(state): State<AppState>, bearer: Bearer) -> Res
                 "state": "open",
                 "asked_at": unix(asked_at),
                 "answered_at": Value::Null,
-            })
+            });
+            if asked.is_some() {
+                request["more"] = json!(more);
+            }
+            add_asked(&mut request, asked, None);
+            request
         })
         .collect();
     Ok(Json(json!({ "requests": requests })).into_response())
@@ -792,11 +855,14 @@ pub async fn list_requests(State(state): State<AppState>, bearer: Bearer) -> Res
 #[derive(Deserialize)]
 pub struct AnswerBody {
     answer: String,
+    #[serde(flatten)]
+    wish: Wish,
 }
 
 /// `POST /api/access-requests/{request_id}/answer`: the owner answers
-/// `decline`, `view` or `file`. Allowing makes the grant joining the two
-/// rows (D30). `200 {"request": …}`; a second answer is `409
+/// `decline`, `allow` with what it allows, or as an app that does not know
+/// forms `view` or `file` ([`access::answered`]). Allowing makes the grant
+/// joining the two rows (D30), or adds to the one there. `200 {"request": …}`; a second answer is `409
 /// request_already_answered`; a request whose row ended is `404` (no
 /// grant is ever made on an ended row).
 pub async fn answer(
@@ -809,15 +875,18 @@ pub async fn answer(
     practice_check(&state.db, bearer.account.id).await?;
     let body: AnswerBody = serde_json::from_slice(&body)
         .map_err(|_| ApiError::bad_request("bad_request", "Send a JSON object with answer."))?;
-    if !["decline", "view", "file"].contains(&body.answer.as_str()) {
-        return Err(ApiError::bad_request("bad_request", "answer is decline, view or file."));
+    if !["decline", "allow", "view", "file"].contains(&body.answer.as_str()) {
+        return Err(ApiError::bad_request("bad_request", "answer is decline, allow, view or file."));
+    }
+    if body.answer == "allow" {
+        access::check_offered(&state, bearer.account.id).await?;
     }
 
     let mut tx = state.db.begin().await?;
     expire_requests(&mut tx).await?;
     // The request must be to one of the caller's own approved rows (D9).
-    let found: Option<(Uuid, Uuid, Uuid, String, Uuid)> = sqlx::query_as(
-        "SELECT r.id, r.claim_id, r.owner_claim_id, r.state, oc.account_id
+    let found: Option<(Uuid, Uuid, String, Uuid, Option<Value>)> = sqlx::query_as(
+        "SELECT r.claim_id, r.owner_claim_id, r.state, oc.account_id, r.asked
          FROM claim_access_requests r
          JOIN tin_claims oc ON oc.id = r.owner_claim_id AND oc.account_id = $1
          WHERE r.id = $2
@@ -827,7 +896,7 @@ pub async fn answer(
     .bind(request_id)
     .fetch_optional(&mut *tx)
     .await?;
-    let Some((_, claim_id, owner_claim_id, req_state, owner_account_id)) = found else {
+    let Some((claim_id, owner_claim_id, req_state, owner_account_id, asked)) = found else {
         return Err(ApiError::not_found());
     };
     if req_state == "expired" {
@@ -849,115 +918,158 @@ pub async fn answer(
         return Err(ApiError::not_found());
     }
 
-    // The verb `decline` stores the state `declined` (D28).
-    let new_state = if body.answer == "decline" { "declined" } else { body.answer.as_str() };
-    let mut grant_id: Option<Uuid> = None;
-    if new_state != "declined" {
-        // A live grant on the pair already (an accepted invite, say): the
-        // ask is answered by what exists — it never stays open behind a
-        // grant — and the owner reads why nothing new was made.
-        let existing: Option<(Uuid, String)> = sqlx::query_as(
-            "SELECT id, role FROM claim_grants
-             WHERE owner_claim_id = $1 AND grantee_claim_id = $2 AND revoked_at IS NULL AND left_at IS NULL",
-        )
-        .bind(owner_claim_id)
-        .bind(claim_id)
-        .fetch_optional(&mut *tx)
-        .await?;
-        if let Some((existing_id, existing_role)) = existing {
-            sqlx::query(
-                "UPDATE claim_access_requests SET state = $2, answered_at = now(), grant_id = $3 WHERE id = $1",
-            )
-            .bind(request_id)
-            .bind(&existing_role)
-            .bind(existing_id)
-            .execute(&mut *tx)
-            .await?;
-            let asker_account: Option<Uuid> = sqlx::query_scalar("SELECT account_id FROM tin_claims WHERE id = $1")
-                .bind(claim_id)
-                .fetch_optional(&mut *tx)
-                .await?;
-            audit(
-                &mut *tx,
-                "answered",
-                Audit {
-                    owner_account_id: Some(owner_account_id),
-                    grantee_account_id: asker_account,
-                    owner_claim_id: Some(owner_claim_id),
-                    grantee_claim_id: Some(claim_id),
-                    grant_id: Some(existing_id),
-                    request_id: Some(request_id),
-                    detail: "already_shared".to_owned(),
-                    ..Audit::default()
-                },
-            )
-            .await?;
+    let asked = Access::stored(asked.as_ref())?;
+    let allowed = access::answered(&body.answer, body.wish, asked.as_ref())?;
+    let ask = Asked { request_id, claim_id, owner_claim_id, owner_account_id, by_form: asked.is_some() };
+    match settle(&mut tx, &ask, allowed.as_ref()).await? {
+        Settled::Done => {}
+        Settled::SharedAlready => {
             tx.commit().await?;
             return Err(ApiError::conflict("share_exists", "These rows are already shared."));
         }
-        // Grants are capped at 20 live per owner row (D14). The row is
-        // locked first, so two answers at once cannot both pass the count.
-        sqlx::query("SELECT id FROM tin_claims WHERE id = $1 FOR UPDATE")
-            .bind(owner_claim_id)
-            .fetch_one(&mut *tx)
-            .await?;
-        let live_grants: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM claim_grants WHERE owner_claim_id = $1 AND revoked_at IS NULL AND left_at IS NULL",
-        )
-        .bind(owner_claim_id)
-        .fetch_one(&mut *tx)
-        .await?;
-        if live_grants >= MAX_LIVE_GRANTS_PER_ROW {
+        Settled::WholeTin => {
+            return Err(ApiError::conflict(
+                "share_exists",
+                "The whole TIN is shared already. Choose the forms on the share itself, or decline.",
+            ));
+        }
+        Settled::TooMany => {
             return Err(ApiError::conflict("too_many_shares", "This TIN is shared with too many accounts already."));
         }
-        grant_id = Some(
-            sqlx::query_scalar(
-                "INSERT INTO claim_grants (owner_claim_id, grantee_claim_id, role) VALUES ($1, $2, $3) RETURNING id",
+    }
+    tx.commit().await?;
+    tracing::info!(%request_id, answer = body.answer, account = %bearer.account.id, "request answered");
+    let request = request_json(&state.db, request_id, true).await?.ok_or_else(ApiError::not_found)?;
+    Ok(Json(json!({ "request": request })).into_response())
+}
+
+/// An open ask whose row the caller locked, and both of whose rows it found
+/// live.
+struct Asked {
+    request_id: Uuid,
+    claim_id: Uuid,
+    owner_claim_id: Uuid,
+    owner_account_id: Uuid,
+    /// It named forms, or everything.
+    by_form: bool,
+}
+
+/// How an answer ended.
+enum Settled {
+    Done,
+    /// The ask is answered by the share there was, which stays as it is.
+    SharedAlready,
+    /// An ask by form where the whole TIN is shared, and the answer is not
+    /// managed: one share cannot be both. Nothing is written, the ask stays
+    /// open.
+    WholeTin,
+    /// The owner row's 20 live grants are all taken: nothing is written.
+    TooMany,
+}
+
+/// The owner's answer, written: `allowed` is what the asker may do now, None
+/// a decline. The app and the website answer through this.
+async fn settle(tx: &mut sqlx::PgConnection, ask: &Asked, allowed: Option<&Access>) -> sqlx::Result<Settled> {
+    let mut grant_id: Option<Uuid> = None;
+    let mut state = allowed.map_or("declined", Access::role).to_owned();
+    let mut detail = allowed.map_or("declined".to_owned(), Access::summary);
+    let mut settled = Settled::Done;
+    if let Some(allowed) = allowed {
+        // A live grant on the pair already takes what was allowed on top of
+        // what it has. One that cannot (an accepted invite, say, for the
+        // whole TIN) answers the ask as it is: the ask never stays open
+        // behind a grant, and the owner reads why nothing new was made.
+        let existing: Option<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM claim_grants
+             WHERE owner_claim_id = $1 AND grantee_claim_id = $2 AND revoked_at IS NULL AND left_at IS NULL
+             FOR UPDATE",
+        )
+        .bind(ask.owner_claim_id)
+        .bind(ask.claim_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if let Some(existing) = existing {
+            grant_id = Some(existing);
+            let has = access::of_grants(&mut *tx, &[existing]).await?.remove(&existing);
+            match has {
+                Some(has) if !allowed.is_legacy() && (!has.is_legacy() || *allowed == Access::Managed) => {
+                    access::store(tx, existing, &has.merged(allowed)).await?;
+                }
+                _ if ask.by_form => return Ok(Settled::WholeTin),
+                has => {
+                    state = has.as_ref().map_or("view", Access::role).to_owned();
+                    detail = "already_shared".to_owned();
+                    settled = Settled::SharedAlready;
+                }
+            }
+        } else {
+            // Grants are capped at 20 live per owner row (D14). The row is
+            // locked first, so two answers at once cannot both pass the count.
+            sqlx::query("SELECT id FROM tin_claims WHERE id = $1 FOR UPDATE")
+                .bind(ask.owner_claim_id)
+                .fetch_one(&mut *tx)
+                .await?;
+            let live_grants: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM claim_grants WHERE owner_claim_id = $1 AND revoked_at IS NULL AND left_at IS NULL",
             )
-            .bind(owner_claim_id)
-            .bind(claim_id)
-            .bind(new_state)
+            .bind(ask.owner_claim_id)
             .fetch_one(&mut *tx)
-            .await?,
-        );
+            .await?;
+            if live_grants >= MAX_LIVE_GRANTS_PER_ROW {
+                return Ok(Settled::TooMany);
+            }
+            grant_id = Some(make_grant(tx, ask.owner_claim_id, ask.claim_id, allowed).await?);
+        }
     }
-    let answered = sqlx::query(
-        "UPDATE claim_access_requests SET state = $2, answered_at = now(), grant_id = $3 WHERE id = $1 AND state = 'open'",
+    let kept = allowed.filter(|allowed| !allowed.is_legacy() && matches!(settled, Settled::Done));
+    sqlx::query(
+        "UPDATE claim_access_requests SET state = $2, answered_at = now(), grant_id = $3, allowed = $4 WHERE id = $1",
     )
-    .bind(request_id)
-    .bind(new_state)
+    .bind(ask.request_id)
+    .bind(&state)
     .bind(grant_id)
+    .bind(kept.map(Access::json))
     .execute(&mut *tx)
-    .await?
-    .rows_affected();
-    if answered != 1 {
-        // A take-back or second answer landed despite the lock: nothing
-        // of this answer stays.
-        return Err(ApiError::conflict("request_already_answered", "This request is already answered."));
-    }
+    .await?;
     let asker_account: Option<Uuid> = sqlx::query_scalar("SELECT account_id FROM tin_claims WHERE id = $1")
-        .bind(claim_id)
+        .bind(ask.claim_id)
         .fetch_optional(&mut *tx)
         .await?;
     audit(
         &mut *tx,
         "answered",
         Audit {
-            owner_account_id: Some(owner_account_id),
+            owner_account_id: Some(ask.owner_account_id),
             grantee_account_id: asker_account,
-            owner_claim_id: Some(owner_claim_id),
-            grantee_claim_id: Some(claim_id),
+            owner_claim_id: Some(ask.owner_claim_id),
+            grantee_claim_id: Some(ask.claim_id),
             grant_id,
-            request_id: Some(request_id),
-            detail: new_state.to_owned(),
+            request_id: Some(ask.request_id),
+            detail,
             ..Audit::default()
         },
     )
     .await?;
-    tx.commit().await?;
-    tracing::info!(%request_id, answer = new_state, account = %bearer.account.id, "request answered");
-    let request = request_json(&state.db, request_id, true).await?.ok_or_else(ApiError::not_found)?;
-    Ok(Json(json!({ "request": request })).into_response())
+    Ok(settled)
+}
+
+/// A new share of the owner's row with the other account's.
+async fn make_grant(
+    tx: &mut sqlx::PgConnection,
+    owner_claim_id: Uuid,
+    grantee_claim_id: Uuid,
+    access: &Access,
+) -> sqlx::Result<Uuid> {
+    let grant_id = sqlx::query_scalar(
+        "INSERT INTO claim_grants (owner_claim_id, grantee_claim_id, role) VALUES ($1, $2, $3) RETURNING id",
+    )
+    .bind(owner_claim_id)
+    .bind(grantee_claim_id)
+    .bind(access.role())
+    .fetch_one(&mut *tx)
+    .await?;
+    access::store(tx, grant_id, access).await?;
+    Ok(grant_id)
 }
 
 // ---------------------------------------------------------------------
@@ -1126,6 +1238,76 @@ pub async fn change_grant(
         },
     )
     .await?;
+    tx.commit().await?;
+    let mail_on = mail_box::is_on(&state.db, &state.config, bearer.account.id).await?;
+    let may_show = returns::may_show(&state, bearer.account.id).await?;
+    let grant =
+        grant_json(&state, bearer.account.id, grant_id, mail_on, may_show).await?.ok_or_else(ApiError::not_found)?;
+    Ok(Json(json!({ "grant": grant })).into_response())
+}
+
+#[derive(Deserialize)]
+pub struct AccessBody {
+    kind: String,
+    #[serde(flatten)]
+    wish: Wish,
+}
+
+/// `PUT /api/tax-profiles/{id}/grants/{grant_id}/access`: the owner says what
+/// a live grant of its own row allows, all of it: the way to raise, lower or
+/// end one form, to and from managed, and from a share of the whole TIN to one
+/// by form. `200 {"grant": …}`.
+pub async fn change_access(
+    State(state): State<AppState>,
+    bearer: Bearer,
+    Path((claim_id, grant_id)): Path<(Uuid, Uuid)>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    bearer.require_app()?;
+    practice_check(&state.db, bearer.account.id).await?;
+    access::check_offered(&state, bearer.account.id).await?;
+    let body: AccessBody = serde_json::from_slice(&body)
+        .map_err(|_| ApiError::bad_request("bad_request", "Send a JSON object with kind, profile and forms."))?;
+    let allowed = match body.kind.as_str() {
+        "managed" => Access::Managed,
+        "forms" => match body.wish.access("nothing_allowed")? {
+            Some(allowed @ Access::Forms { .. }) => allowed,
+            _ => return Err(ApiError::bad_request("bad_request", "Send the forms this share allows.")),
+        },
+        _ => return Err(ApiError::bad_request("bad_request", "kind is forms or managed.")),
+    };
+    own_row(&state.db, bearer.account.id, claim_id).await?;
+    let mut tx = state.db.begin().await?;
+    let found: Option<Uuid> = sqlx::query_scalar(&format!(
+        "SELECT gc.account_id FROM claim_grants g
+         JOIN tin_claims oc ON oc.id = g.owner_claim_id AND oc.{live}
+         JOIN tin_claims gc ON gc.id = g.grantee_claim_id AND gc.{live}
+         WHERE g.id = $1 AND g.owner_claim_id = $2 AND g.revoked_at IS NULL AND g.left_at IS NULL
+         FOR UPDATE OF g",
+        live = gate::LIVE_SQL
+    ))
+    .bind(grant_id)
+    .bind(claim_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let grantee_account_id = found.ok_or_else(ApiError::not_found)?;
+    let has = access::of_grants(&mut *tx, &[grant_id]).await?.remove(&grant_id);
+    if has.as_ref() != Some(&allowed) {
+        access::store(&mut tx, grant_id, &allowed).await?;
+        audit(
+            &mut *tx,
+            "role_changed",
+            Audit {
+                owner_account_id: Some(bearer.account.id),
+                grantee_account_id: Some(grantee_account_id),
+                owner_claim_id: Some(claim_id),
+                grant_id: Some(grant_id),
+                detail: allowed.summary(),
+                ..Audit::default()
+            },
+        )
+        .await?;
+    }
     tx.commit().await?;
     let mail_on = mail_box::is_on(&state.db, &state.config, bearer.account.id).await?;
     let may_show = returns::may_show(&state, bearer.account.id).await?;
@@ -1472,11 +1654,44 @@ pub async fn leave_grant(
 #[derive(Deserialize)]
 pub struct InviteBody {
     email: String,
+    role: Option<String>,
+    #[serde(flatten)]
+    wish: Wish,
+}
+
+/// One invite as the owner's list and the answer to making it show it.
+#[derive(sqlx::FromRow)]
+struct Invite {
+    id: Uuid,
+    hint: String,
     role: String,
+    offered: Option<Value>,
+    state: String,
+    created_at: OffsetDateTime,
+    answered_at: Option<OffsetDateTime>,
+}
+
+impl Invite {
+    fn json(self) -> Value {
+        let mut json = json!({
+            "id": self.id,
+            "email_hint": self.hint,
+            "role": self.role,
+            "state": self.state,
+            "created_at": unix(self.created_at),
+            "expires_at": unix(self.created_at + INVITE_TTL),
+            "answered_at": unix_opt(self.answered_at),
+        });
+        if let Some(offered) = self.offered {
+            json["offered"] = offered;
+        }
+        json
+    }
 }
 
 /// `POST /api/tax-profiles/{id}/invites`: the owner invites an email
-/// address to view or file for the TIN of its own approved row `id`.
+/// address to the forms it names, or with `role` alone to view or file for
+/// the whole TIN, of its own approved row `id`.
 /// `201 {"invite": …}` in state `open`, the same whether or not the
 /// address has an account: making an invite never reads `accounts`, and
 /// the stored key is HMAC-SHA-256 of the normalised address, never the
@@ -1493,10 +1708,19 @@ pub async fn create_invite(
     state.request_limits.invites.check(bearer.grant_id, OffsetDateTime::now_utc()).map_err(ApiError::rate_limited)?;
     practice_check(&state.db, bearer.account.id).await?;
     let body: InviteBody = serde_json::from_slice(&body)
-        .map_err(|_| ApiError::bad_request("bad_request", "Send a JSON object with email and role."))?;
+        .map_err(|_| ApiError::bad_request("bad_request", "Send a JSON object with email and forms or role."))?;
     let email = normalize_email(&body.email)
         .map_err(|_| ApiError::bad_request("bad_request", "That is not an email address."))?;
-    let role = parse_role(&body.role)?;
+    let offered = body.wish.access("nothing_offered")?;
+    let offer = match (&offered, body.role) {
+        (Some(offered), None) => {
+            access::check_offered(&state, bearer.account.id).await?;
+            offered.clone()
+        }
+        (Some(_), Some(_)) => return Err(ApiError::bad_request("bad_request", "Send role, or the forms, not both.")),
+        (None, role) => Access::Legacy { role: parse_role(&role.unwrap_or_default())?.to_owned() },
+    };
+    let offered = offered.as_ref().map(Access::json);
     let row = own_row(&state.db, bearer.account.id, claim_id).await?;
     if row.status != "approved" {
         return Err(ApiError::not_found());
@@ -1510,23 +1734,38 @@ pub async fn create_invite(
     let mut tx = state.db.begin().await?;
     expire_invites(&mut tx).await?;
     // An open invite for the same address answers as itself (the owner
-    // learns nothing new: they typed the address).
-    let existing: Option<(Uuid, String, OffsetDateTime)> = sqlx::query_as(
-        "SELECT id, role, created_at FROM claim_invites WHERE owner_claim_id = $1 AND email_hash = $2 AND state = 'open'",
-    )
-    .bind(claim_id)
-    .bind(&hash)
-    .fetch_optional(&mut *tx)
-    .await?;
-    if let Some((id, existing_role, created_at)) = existing {
+    // learns nothing new: they typed the address), and offers from now on
+    // what this call says.
+    if let Some(mut invite) = open_invite(&mut *tx, claim_id, &hash).await? {
+        if (invite.role.as_str(), &invite.offered) != (offer.role(), &offered) {
+            let changed =
+                sqlx::query("UPDATE claim_invites SET role = $2, offered = $3 WHERE id = $1 AND state = 'open'")
+                    .bind(invite.id)
+                    .bind(offer.role())
+                    .bind(&offered)
+                    .execute(&mut *tx)
+                    .await?
+                    .rows_affected();
+            if changed != 1 {
+                return Err(ApiError::conflict("invite_answered", "This invitation was answered just now."));
+            }
+            offer.role().clone_into(&mut invite.role);
+            invite.offered = offered;
+            audit(
+                &mut *tx,
+                "invited",
+                Audit {
+                    owner_account_id: Some(bearer.account.id),
+                    owner_claim_id: Some(claim_id),
+                    invite_id: Some(invite.id),
+                    detail: offer.summary(),
+                    ..Audit::default()
+                },
+            )
+            .await?;
+        }
         tx.commit().await?;
-        return Ok((
-            StatusCode::CREATED,
-            Json(json!({ "invite": { "id": id, "email_hint": hint, "role": existing_role, "state": "open",
-                                     "created_at": unix(created_at), "expires_at": unix(created_at + INVITE_TTL),
-                                     "answered_at": Value::Null } })),
-        )
-            .into_response());
+        return Ok((StatusCode::CREATED, Json(json!({ "invite": invite.json() }))).into_response());
     }
     // The row and the account are locked before the caps count, so two
     // invites made at once cannot both pass.
@@ -1550,40 +1789,27 @@ pub async fn create_invite(
     if today >= MAX_INVITES_PER_OWNER_DAY {
         return Err(ApiError::rate_limited(Duration::days(1)));
     }
-    let inserted = sqlx::query_scalar(
-        "INSERT INTO claim_invites (owner_claim_id, email_hash, email_hint, role) VALUES ($1, $2, $3, $4) RETURNING id",
+    let inserted = sqlx::query_as(
+        "INSERT INTO claim_invites (owner_claim_id, email_hash, email_hint, role, offered)
+         VALUES ($1, $2, $3, $4, $5) RETURNING id, created_at",
     )
     .bind(claim_id)
     .bind(&hash)
     .bind(&hint)
-    .bind(role)
+    .bind(offer.role())
+    .bind(&offered)
     .fetch_one(&mut *tx)
     .await;
     // Two identical invites made at once both pass the existing check
     // before either locks; the one-open index admits one, and the other
     // answers the invite already made, as the repeat path does — never a
     // 500.
-    let invite_id: Uuid = match inserted {
-        Ok(id) => id,
+    let (invite_id, created_at): (Uuid, OffsetDateTime) = match inserted {
+        Ok(made) => made,
         Err(sqlx::Error::Database(error)) if error.is_unique_violation() => {
             tx.rollback().await?;
-            let mine: Option<(Uuid, String, OffsetDateTime)> = sqlx::query_as(
-                "SELECT id, role, created_at FROM claim_invites WHERE owner_claim_id = $1 AND email_hash = $2 AND state = 'open'",
-            )
-            .bind(claim_id)
-            .bind(&hash)
-            .fetch_optional(&state.db)
-            .await?;
-            let Some((id, existing_role, created_at)) = mine else {
-                return Err(ApiError::not_found());
-            };
-            return Ok((
-                StatusCode::CREATED,
-                Json(json!({ "invite": { "id": id, "email_hint": hint, "role": existing_role, "state": "open",
-                                         "created_at": unix(created_at), "expires_at": unix(created_at + INVITE_TTL),
-                                         "answered_at": Value::Null } })),
-            )
-                .into_response());
+            let invite = open_invite(&state.db, claim_id, &hash).await?.ok_or_else(ApiError::not_found)?;
+            return Ok((StatusCode::CREATED, Json(json!({ "invite": invite.json() }))).into_response());
         }
         Err(error) => return Err(error.into()),
     };
@@ -1594,24 +1820,39 @@ pub async fn create_invite(
             owner_account_id: Some(bearer.account.id),
             owner_claim_id: Some(claim_id),
             invite_id: Some(invite_id),
-            detail: role.to_owned(),
+            detail: offer.summary(),
             ..Audit::default()
         },
     )
     .await?;
     tx.commit().await?;
     tracing::info!(%invite_id, %claim_id, account = %bearer.account.id, "invite made");
-    let created: OffsetDateTime = sqlx::query_scalar("SELECT created_at FROM claim_invites WHERE id = $1")
-        .bind(invite_id)
-        .fetch_one(&state.db)
-        .await?;
-    Ok((
-        StatusCode::CREATED,
-        Json(json!({ "invite": { "id": invite_id, "email_hint": hint, "role": role, "state": "open",
-                                 "created_at": unix(created), "expires_at": unix(created + INVITE_TTL),
-                                 "answered_at": Value::Null } })),
+    let invite = Invite {
+        id: invite_id,
+        hint,
+        role: offer.role().to_owned(),
+        offered,
+        state: "open".to_owned(),
+        created_at,
+        answered_at: None,
+    };
+    Ok((StatusCode::CREATED, Json(json!({ "invite": invite.json() }))).into_response())
+}
+
+/// The open invite of an owner's row to an address.
+async fn open_invite(
+    db: impl sqlx::PgExecutor<'_>,
+    owner_claim_id: Uuid,
+    email_hash: &[u8],
+) -> sqlx::Result<Option<Invite>> {
+    sqlx::query_as(
+        "SELECT id, email_hint AS hint, role, offered, state, created_at, answered_at FROM claim_invites
+         WHERE owner_claim_id = $1 AND email_hash = $2 AND state = 'open'",
     )
-        .into_response())
+    .bind(owner_claim_id)
+    .bind(email_hash)
+    .fetch_optional(db)
+    .await
 }
 
 /// `GET /api/tax-profiles/{id}/invites`: the invites of the owner's own
@@ -1626,28 +1867,15 @@ pub async fn list_invites(
     own_row(&state.db, bearer.account.id, claim_id).await?;
     let mut tx = state.db.begin().await?;
     expire_invites(&mut tx).await?;
-    let rows: Vec<(Uuid, String, String, String, OffsetDateTime, Option<OffsetDateTime>)> = sqlx::query_as(
-        "SELECT id, email_hint, role, state, created_at, answered_at FROM claim_invites
+    let rows: Vec<Invite> = sqlx::query_as(
+        "SELECT id, email_hint AS hint, role, offered, state, created_at, answered_at FROM claim_invites
          WHERE owner_claim_id = $1 ORDER BY created_at DESC",
     )
     .bind(claim_id)
     .fetch_all(&mut *tx)
     .await?;
     tx.commit().await?;
-    let invites: Vec<Value> = rows
-        .into_iter()
-        .map(|(id, hint, role, state, created_at, answered_at)| {
-            json!({
-                "id": id,
-                "email_hint": hint,
-                "role": role,
-                "state": state,
-                "created_at": unix(created_at),
-                "expires_at": unix(created_at + INVITE_TTL),
-                "answered_at": unix_opt(answered_at),
-            })
-        })
-        .collect();
+    let invites: Vec<Value> = rows.into_iter().map(Invite::json).collect();
     Ok(Json(json!({ "invites": invites })).into_response())
 }
 
@@ -1691,9 +1919,9 @@ pub async fn revoke_invite(
 
 /// An open invite joined to its owner row and account, as `my_invites` and
 /// the accept/decline path read it.
-type InviteJoined = (Uuid, String, Uuid, String, String, String, String, Uuid);
+type InviteJoined = (Uuid, String, Uuid, String, String, String, String, Uuid, Option<Value>);
 /// `my_invites`'s listing shape: no owner_claim_id, but the owner account id.
-type InviteListed = (Uuid, String, OffsetDateTime, String, String, String, String, Uuid);
+type InviteListed = (Uuid, String, OffsetDateTime, String, String, String, String, Uuid, Option<Value>);
 
 /// `GET /api/invites`: the open invites to the caller's own proven
 /// address (`roles::has_signed_in`, D27), each with its TIN, registered
@@ -1709,7 +1937,7 @@ pub async fn my_invites(State(state): State<AppState>, bearer: Bearer) -> Result
     let mut tx = state.db.begin().await?;
     expire_invites(&mut tx).await?;
     let rows: Vec<InviteListed> = sqlx::query_as(
-        "SELECT i.id, i.role, i.created_at, c.tin_root, c.branch_code, c.registered_name, a.email, c.account_id
+        "SELECT i.id, i.role, i.created_at, c.tin_root, c.branch_code, c.registered_name, a.email, c.account_id, i.offered
          FROM claim_invites i
          JOIN tin_claims c ON c.id = i.owner_claim_id
          JOIN accounts a ON a.id = c.account_id
@@ -1723,10 +1951,10 @@ pub async fn my_invites(State(state): State<AppState>, bearer: Bearer) -> Result
     tx.commit().await?;
     let invites: Vec<Value> = rows
         .into_iter()
-        .filter(|(_, _, _, _, _, _, _, owner_account)| *owner_account != bearer.account.id)
-        .map(|(id, role, created_at, root, branch, registered_name, inviter_email, _)| {
+        .filter(|(_, _, _, _, _, _, _, owner_account, _)| *owner_account != bearer.account.id)
+        .map(|(id, role, created_at, root, branch, registered_name, inviter_email, _, offered)| {
             let tin = Tin::parse_any(&root, &branch).expect("stored TINs have the shape of one");
-            json!({
+            let mut invite = json!({
                 "id": id,
                 "tin_masked": tin.masked(),
                 "registered_name": registered_name,
@@ -1734,7 +1962,11 @@ pub async fn my_invites(State(state): State<AppState>, bearer: Bearer) -> Result
                 "inviter_email": inviter_email,
                 "created_at": unix(created_at),
                 "expires_at": unix(created_at + INVITE_TTL),
-            })
+            });
+            if let Some(offered) = offered {
+                invite["offered"] = offered;
+            }
+            invite
         })
         .collect();
     Ok(Json(json!({ "invites": invites })).into_response())
@@ -1754,7 +1986,8 @@ async fn invite_for(
     let key = invite_key(document_key);
     let hash = hash_email(&key, &account.email);
     let row: Option<InviteJoined> = sqlx::query_as(
-        "SELECT i.id, i.role, i.owner_claim_id, c.tin_root, c.branch_code, c.kind, c.registered_name, c.account_id
+        "SELECT i.id, i.role, i.owner_claim_id, c.tin_root, c.branch_code, c.kind, c.registered_name, c.account_id,
+                i.offered
          FROM claim_invites i JOIN tin_claims c ON c.id = i.owner_claim_id
          WHERE i.id = $1 AND i.email_hash = $2 AND i.state = 'open'
          FOR UPDATE OF i",
@@ -1763,7 +1996,7 @@ async fn invite_for(
     .bind(&hash)
     .fetch_optional(db)
     .await?;
-    Ok(row.filter(|(_, _, _, _, _, _, _, owner_account)| *owner_account != account.id))
+    Ok(row.filter(|(_, _, _, _, _, _, _, owner_account, _)| *owner_account != account.id))
 }
 
 /// `POST /api/invites/{invite_id}/decline`: the invitee declines.
@@ -1782,7 +2015,7 @@ pub async fn decline_invite(
     expire_invites(&mut tx).await?;
     // The invite is read under its lock inside this one transaction, so a
     // revoke or a second answer cannot slip between the read and the write.
-    let Some((_, _, owner_claim_id, _, _, _, _, _)) =
+    let Some((_, _, owner_claim_id, _, _, _, _, _, _)) =
         invite_for(&mut *tx, &state.config.document_key, &bearer.account, invite_id).await?
     else {
         return Err(ApiError::not_found());
@@ -1844,11 +2077,13 @@ pub async fn accept_invite(
     expire_invites(&mut tx).await?;
     // The invite is read under its lock inside this one transaction, so a
     // revoke or a second accept cannot slip between the read and the write.
-    let Some((_, role, owner_claim_id, tin_root, branch_code, kind, registered_name, owner_account_id)) =
+    let Some((_, role, owner_claim_id, tin_root, branch_code, kind, registered_name, owner_account_id, offered)) =
         invite_for(&mut *tx, &state.config.document_key, &bearer.account, invite_id).await?
     else {
         return Err(ApiError::not_found());
     };
+
+    let offer = Access::stored(offered.as_ref())?.unwrap_or(Access::Legacy { role });
 
     // The owner's row must still be approved and its account unbanned:
     // no grant on an ended row, and a banned owner's invite cannot be
@@ -1929,14 +2164,7 @@ pub async fn accept_invite(
     if live_grants >= MAX_LIVE_GRANTS_PER_ROW {
         return Err(ApiError::conflict("too_many_shares", "This TIN is shared with too many accounts already."));
     }
-    let grant_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO claim_grants (owner_claim_id, grantee_claim_id, role) VALUES ($1, $2, $3) RETURNING id",
-    )
-    .bind(owner_claim_id)
-    .bind(grantee_claim_id)
-    .bind(&role)
-    .fetch_one(&mut *tx)
-    .await?;
+    let grant_id = make_grant(&mut tx, owner_claim_id, grantee_claim_id, &offer).await?;
     let changed =
         sqlx::query("UPDATE claim_invites SET state = 'accepted', answered_at = now(), grant_id = $2 WHERE id = $1 AND state = 'open'")
             .bind(invite_id)
@@ -1953,13 +2181,14 @@ pub async fn accept_invite(
     // access the ask wanted exists now. Audited `answered`, as the owner's
     // own answer would be (D34).
     let answered_ask: Option<Uuid> = sqlx::query_scalar(
-        "UPDATE claim_access_requests SET state = $2, answered_at = now(), grant_id = $3
+        "UPDATE claim_access_requests SET state = $2, answered_at = now(), grant_id = $3, allowed = $5
          WHERE claim_id = $1 AND owner_claim_id = $4 AND state = 'open' RETURNING id",
     )
     .bind(grantee_claim_id)
-    .bind(&role)
+    .bind(offer.role())
     .bind(grant_id)
     .bind(owner_claim_id)
+    .bind(&offered)
     .fetch_optional(&mut *tx)
     .await?;
     if let Some(request_id) = answered_ask {
@@ -1973,7 +2202,7 @@ pub async fn accept_invite(
                 grantee_claim_id: Some(grantee_claim_id),
                 grant_id: Some(grant_id),
                 request_id: Some(request_id),
-                detail: role.clone(),
+                detail: offer.summary(),
                 ..Audit::default()
             },
         )
@@ -1989,18 +2218,18 @@ pub async fn accept_invite(
             grantee_claim_id: Some(grantee_claim_id),
             grant_id: Some(grant_id),
             invite_id: Some(invite_id),
-            detail: role.clone(),
+            detail: offer.summary(),
             ..Audit::default()
         },
     )
     .await?;
     tx.commit().await?;
     tracing::info!(%invite_id, %grant_id, account = %bearer.account.id, "invite accepted");
-    Ok((
-        StatusCode::CREATED,
-        Json(json!({ "grant": { "id": grant_id, "role": role, "tax_profile_id": grantee_claim_id } })),
-    )
-        .into_response())
+    let mut grant = json!({ "id": grant_id, "role": offer.role(), "tax_profile_id": grantee_claim_id });
+    if !offer.is_legacy() {
+        grant["access"] = offer.json();
+    }
+    Ok((StatusCode::CREATED, Json(json!({ "grant": grant }))).into_response())
 }
 
 // ---------------------------------------------------------------------
@@ -2077,13 +2306,15 @@ pub struct WebRequest {
     pub branch_code: String,
     pub registered_name: String,
     pub asked_at: OffsetDateTime,
+    /// What it asks for, None of an app that does not know forms.
+    pub asked: Option<Value>,
 }
 
 /// The open asks to this account's approved rows, oldest first.
 pub async fn web_requests(db: &PgPool, account_id: Uuid) -> sqlx::Result<Vec<WebRequest>> {
     sqlx::query_as(
         "SELECT r.id, r.claim_id, r.owner_claim_id, a.email AS requester_email,
-                oc.tin_root, oc.branch_code, oc.registered_name, r.asked_at
+                oc.tin_root, oc.branch_code, oc.registered_name, r.asked_at, r.asked
          FROM claim_access_requests r
          JOIN tin_claims oc ON oc.id = r.owner_claim_id AND oc.account_id = $1
          JOIN tin_claims c ON c.id = r.claim_id
@@ -2143,6 +2374,8 @@ pub enum WebAnswer {
     Gone,
     /// The owner row's 20 live grants are all taken.
     TooMany,
+    /// More than the page's words can say: the app answers it.
+    InApp,
 }
 
 /// The website's answer to an ask: the same operation as [`answer`].
@@ -2158,8 +2391,8 @@ pub async fn answer_web(
     // The request must be to this one row of the caller's (D9: a foreign
     // id reads exactly as a missing one). `FOR UPDATE OF r` locks the ask
     // row, so a second answer cannot slip between the read and the write.
-    let found: Option<(Uuid, String)> = sqlx::query_as(
-        "SELECT r.claim_id, r.state FROM claim_access_requests r
+    let found: Option<(Uuid, String, Option<Value>)> = sqlx::query_as(
+        "SELECT r.claim_id, r.state, r.asked FROM claim_access_requests r
          JOIN tin_claims oc ON oc.id = r.owner_claim_id AND oc.account_id = $1
          WHERE r.id = $2 AND r.owner_claim_id = $3
          FOR UPDATE OF r",
@@ -2169,7 +2402,7 @@ pub async fn answer_web(
     .bind(claim_id)
     .fetch_optional(&mut *tx)
     .await?;
-    let Some((asker_claim_id, req_state)) = found else {
+    let Some((asker_claim_id, req_state, asked)) = found else {
         return Ok(WebAnswer::Gone);
     };
     if req_state != "open" {
@@ -2186,102 +2419,18 @@ pub async fn answer_web(
     if !live {
         return Ok(WebAnswer::Gone);
     }
-    let answer = if answer == "decline" { "declined" } else { answer };
-    let mut grant_id: Option<Uuid> = None;
-    if answer != "declined" {
-        // A live grant on the pair already: as [`answer`] does, the ask is
-        // answered by what exists.
-        let existing: Option<(Uuid, String)> = sqlx::query_as(
-            "SELECT id, role FROM claim_grants
-             WHERE owner_claim_id = $1 AND grantee_claim_id = $2 AND revoked_at IS NULL AND left_at IS NULL",
-        )
-        .bind(claim_id)
-        .bind(asker_claim_id)
-        .fetch_optional(&mut *tx)
-        .await?;
-        if let Some((existing_id, existing_role)) = existing {
-            sqlx::query(
-                "UPDATE claim_access_requests SET state = $2, answered_at = now(), grant_id = $3 WHERE id = $1",
-            )
-            .bind(request_id)
-            .bind(&existing_role)
-            .bind(existing_id)
-            .execute(&mut *tx)
-            .await?;
-            let asker_account: Option<Uuid> = sqlx::query_scalar("SELECT account_id FROM tin_claims WHERE id = $1")
-                .bind(asker_claim_id)
-                .fetch_optional(&mut *tx)
-                .await?;
-            audit(
-                &mut *tx,
-                "answered",
-                Audit {
-                    owner_account_id: Some(account_id),
-                    grantee_account_id: asker_account,
-                    owner_claim_id: Some(claim_id),
-                    grantee_claim_id: Some(asker_claim_id),
-                    grant_id: Some(existing_id),
-                    request_id: Some(request_id),
-                    detail: "already_shared".to_owned(),
-                    ..Audit::default()
-                },
-            )
-            .await?;
-            tx.commit().await?;
-            return Ok(WebAnswer::Done);
-        }
-        sqlx::query("SELECT id FROM tin_claims WHERE id = $1 FOR UPDATE").bind(claim_id).fetch_one(&mut *tx).await?;
-        let live_grants: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM claim_grants WHERE owner_claim_id = $1 AND revoked_at IS NULL AND left_at IS NULL",
-        )
-        .bind(claim_id)
-        .fetch_one(&mut *tx)
-        .await?;
-        if live_grants >= MAX_LIVE_GRANTS_PER_ROW {
-            return Ok(WebAnswer::TooMany);
-        }
-        grant_id = Some(
-            sqlx::query_scalar(
-                "INSERT INTO claim_grants (owner_claim_id, grantee_claim_id, role) VALUES ($1, $2, $3) RETURNING id",
-            )
-            .bind(claim_id)
-            .bind(asker_claim_id)
-            .bind(answer)
-            .fetch_one(&mut *tx)
-            .await?,
-        );
+    let asked = Access::stored(asked.as_ref())?;
+    let Ok(allowed) = access::answered(answer, Wish::default(), asked.as_ref()) else {
+        return Ok(WebAnswer::InApp);
+    };
+    let by_form = asked.is_some();
+    let ask =
+        Asked { request_id, claim_id: asker_claim_id, owner_claim_id: claim_id, owner_account_id: account_id, by_form };
+    match settle(&mut tx, &ask, allowed.as_ref()).await? {
+        Settled::Done | Settled::SharedAlready => {}
+        Settled::WholeTin => return Ok(WebAnswer::InApp),
+        Settled::TooMany => return Ok(WebAnswer::TooMany),
     }
-    let answered = sqlx::query(
-        "UPDATE claim_access_requests SET state = $2, answered_at = now(), grant_id = $3 WHERE id = $1 AND state = 'open'",
-    )
-    .bind(request_id)
-    .bind(answer)
-    .bind(grant_id)
-    .execute(&mut *tx)
-    .await?
-    .rows_affected();
-    if answered != 1 {
-        return Ok(WebAnswer::Gone);
-    }
-    let asker_account: Option<Uuid> = sqlx::query_scalar("SELECT account_id FROM tin_claims WHERE id = $1")
-        .bind(asker_claim_id)
-        .fetch_optional(&mut *tx)
-        .await?;
-    audit(
-        &mut *tx,
-        "answered",
-        Audit {
-            owner_account_id: Some(account_id),
-            grantee_account_id: asker_account,
-            owner_claim_id: Some(claim_id),
-            grantee_claim_id: Some(asker_claim_id),
-            grant_id,
-            request_id: Some(request_id),
-            detail: answer.to_owned(),
-            ..Audit::default()
-        },
-    )
-    .await?;
     tx.commit().await?;
     Ok(WebAnswer::Done)
 }

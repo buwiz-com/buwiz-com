@@ -2209,7 +2209,7 @@ client.
 | 400 | `no_word` | The declaration is missing or not given |
 | 409 | `word_changed` | The text is a newer one; top-level `version` and `text` |
 | 400 | `bad_request` | Not the JSON above, or a `ref` that is empty, over 64 bytes or there twice |
-| 429 | `rate_limited` | Too many calls, or over 200 different TINs looked at in a day (Manila; 500 once Buwiz opened the firm for more), with `Retry-After` |
+| 429 | `rate_limited` | Too many calls, or over 40 different TINs looked at in a day (Manila; 500 once Buwiz opened the firm for more), with `Retry-After` |
 
 ## 11. BIR confirmations from the mail server (S4)
 

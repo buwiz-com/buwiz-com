@@ -974,9 +974,9 @@ the TIN and added it again since. It has the limit of the filings; handing
 over counts as a save.
 
 **What another account of a share may view.** Nothing with `FIRM_VIEW` off
-([section 7](#7-server-settings)): the grant has no `returns`, a choice other
-than `none` is `403 returns_off`, and the calls below answer `404`. With it
-on, nothing until the owner chooses, whatever the role:
+([section 7](#7-server-settings)): neither the other account's row nor a grant where nothing was chosen has
+`returns`, a choice other than `none` is `403 returns_off`, and the calls
+below answer `404`. With it on, nothing until the owner chooses, whatever the role:
 
 ```json
 PUT /api/tax-profiles/{id}/grants/{grant_id}/returns

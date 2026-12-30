@@ -508,6 +508,11 @@ async fn without_the_setting_no_firm_views_returns(db: PgPool) {
     assert_eq!(choose(&on, "all").await.0, 200);
     assert_eq!(call(&on, &firm, "GET", &list, None).await.0, 200);
     assert_eq!(call(&off, &firm, "GET", &list, None).await.0, 404, "given before, not read now");
+    let shown = async |site: &Site| {
+        call(site, &firm, "GET", "/api/tax-profiles?include=all", None).await.1["profiles"][0]["shared"]["returns"]
+            .clone()
+    };
+    assert_eq!((shown(&on).await["view"].clone(), shown(&off).await), (json!("all"), Value::Null));
     assert_eq!(choose(&off, "none").await.0, 200);
     assert_eq!(call(&on, &firm, "GET", &list, None).await.0, 404);
 }

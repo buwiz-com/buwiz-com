@@ -2186,7 +2186,8 @@ client is filed for, and after that sending waits until the paper is there.
 
 - `POST /api/clients/{tax_profile_id}/cor`, `multipart/form-data`: `paper`
   (`cor` or `tin_id`) and each page in order as a file named `page`, within the
-  limits of [a certificate](#certificates-of-registration). `201` with what the
+  limits of [a certificate](#certificates-of-registration); `400 cor_needed` for a
+  `tin_id` of a company. `201` with what the
   `GET` answers; it takes the place of the one before.
 - `GET /api/clients/{tax_profile_id}/cor`:
   `{"paper": {"id", "paper", "added_at", "pages": [{"page", "content_type", "size"}]}}`,

@@ -151,3 +151,26 @@ async fn it_goes_thirty_days_after_the_client(db: PgPool) {
     run(&db, "UPDATE managed_tins SET ended_at = now() - interval '31 days'").await;
     assert_eq!(kept().await, 0);
 }
+
+/// A company needs its certificate, and the paper of a TIN the firm proved is
+/// its own certificate from then on.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_tin_id_is_for_a_person_and_never_an_owners_certificate(db: PgPool) {
+    let site = site(&db, DocumentStore::Database);
+    let (token, client) = firm(&site).await;
+    assert_eq!(upload(&site, &token, &client, "tin_id", &[JPEG]).await.0, 201);
+    run(&db, "UPDATE managed_tins SET taxpayer = 'company', cor_due_at = now()").await;
+    assert_eq!(managed(&site, &token, &client).await["state"], "cor_late");
+    let (status, body) = upload(&site, &token, &client, "tin_id", &[JPEG]).await;
+    assert_eq!((status, &body["error"]["code"]), (400, &json!("cor_needed")));
+
+    run(&db, "UPDATE tin_claims SET status = 'approved', decided_at = now(), verified_by = 'staff'").await;
+    assert_eq!(upload(&site, &token, &client, "cor", &[PDF]).await.0, 404, "its own certificates are another page");
+    let path = format!("/api/tax-profiles/{client}/cor");
+    assert_eq!(call(&site, &token, "GET", &path, Value::Null).await.1["certificates"], json!([]));
+    let known: i64 = sqlx::query_scalar("SELECT count(*) FROM cor_certificates").fetch_one(&db).await.unwrap();
+    assert_eq!(known, 1);
+    cor::upkeep(&site.state).await.unwrap();
+    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM cor_certificates").fetch_one(&db).await.unwrap();
+    assert_eq!(left, 0);
+}

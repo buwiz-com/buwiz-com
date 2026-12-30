@@ -274,7 +274,7 @@ async fn read_pages(
 /// room for one more.
 async fn known(db: impl sqlx::PgExecutor<'_>, claim_id: Uuid, digest: &[u8]) -> Result<Option<Uuid>, ApiError> {
     let (known, count): (Option<Uuid>, i64) = sqlx::query_as(
-        "SELECT (SELECT id FROM cor_certificates WHERE claim_id = $1 AND digest = $2),
+        "SELECT (SELECT id FROM cor_certificates WHERE claim_id = $1 AND digest = $2 AND paper = 'cor'),
                 (SELECT count(*) FROM cor_certificates WHERE claim_id = $1 AND kept)",
     )
     .bind(claim_id)
@@ -422,6 +422,12 @@ async fn insert(
     digest: &[u8],
     pages: Vec<Sealed>,
 ) -> sqlx::Result<()> {
+    // The same pages that the firm sent as a TIN ID before it proved the TIN.
+    sqlx::query("DELETE FROM cor_certificates WHERE claim_id = $1 AND digest = $2 AND paper <> 'cor'")
+        .bind(claim_id)
+        .bind(digest)
+        .execute(&mut *tx)
+        .await?;
     sqlx::query("INSERT INTO cor_certificates (id, claim_id, digest, kept) VALUES ($1, $2, $3, $4)")
         .bind(certificate_id)
         .bind(claim_id)
@@ -775,7 +781,6 @@ pub async fn client_page(
 }
 
 /// `POST /api/clients/{id}/cor`: the client's paper, in place of the one before.
-/// From then on it is not due any more.
 pub async fn add_client(
     State(state): State<AppState>,
     Path(profile_id): Path<Uuid>,
@@ -799,16 +804,19 @@ pub async fn add_client(
     let name = Name { paper, year: OffsetDateTime::now_utc().year() };
     let sealed = put_pages(&state, store, &row, (new_id, name), pages).await?;
     let mut tx = state.db.begin().await?;
-    // Holds the line: uploads at once follow one another, and one that ended in
-    // the meantime takes no paper.
-    let line: Option<Uuid> = sqlx::query_scalar(
-        "UPDATE managed_tins SET cor_due_at = NULL WHERE claim_id = $1 AND ended_at IS NULL RETURNING id",
+    // Holds the row and its line: uploads at once follow one another, and a
+    // client that ended or that the firm proved in the meantime takes no paper.
+    let taxpayer: Option<String> = sqlx::query_scalar(
+        "SELECT m.taxpayer FROM managed_tins m JOIN tin_claims t ON t.id = m.claim_id
+         WHERE t.id = $1 AND m.ended_at IS NULL AND t.status IN ('unverified', 'pending', 'needs_fix')
+         FOR UPDATE",
     )
     .bind(row.id)
     .fetch_optional(&mut *tx)
     .await?;
-    if line.is_none() {
-        return Err(ApiError::not_found());
+    let taxpayer = taxpayer.ok_or_else(ApiError::not_found)?;
+    if kind == "tin_id" && taxpayer != "person" {
+        return Err(ApiError::bad_request("cor_needed", "A company needs its certificate of registration."));
     }
     sqlx::query("DELETE FROM cor_certificates WHERE claim_id = $1").bind(row.id).execute(&mut *tx).await?;
     insert(&mut tx, row.id, (new_id, true), &digest, sealed).await?;

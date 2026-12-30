@@ -16,7 +16,8 @@ CREATE TABLE managed_words (
     id            uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     managed_id    uuid NOT NULL,
     account_id    uuid NOT NULL,
-    account_email text NOT NULL,
+    -- Taken out when the account is deleted.
+    account_email text,
     tin_root      text NOT NULL,
     branch_code   text NOT NULL,
     version       integer NOT NULL,

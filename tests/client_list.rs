@@ -90,6 +90,9 @@ async fn each_row_has_its_own_answer(db: PgPool) {
     let mut bad_email = client("bad-email", "000444305");
     bad_email["email"] = json!("not an address");
     rows.push(bad_email);
+    let mut broken = client("broken", "000444306");
+    broken["name"] = json!("Juana\u{0}Santos");
+    rows.push(broken);
     let added = call(&site, &token, "POST", "/api/clients", list(rows.clone())).await;
     let expected = [
         "added",
@@ -102,9 +105,16 @@ async fn each_row_has_its_own_answer(db: PgPool) {
         "bad_tin",
         "bad_name",
         "bad_email",
+        "bad_name",
     ];
     assert_eq!(states(&added), expected);
     assert_eq!(added.1["rows"][3]["tax_profile_id"], json!(mine), "the row there was is the client's");
+    let name: String = sqlx::query_scalar("SELECT registered_name FROM tin_claims WHERE id = $1")
+        .bind(mine)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(name, "Juana Santos", "as typed now");
 
     // The answer was lost: the same rows again add nobody.
     let again = call(&site, &token, "POST", "/api/clients", list(rows)).await;
@@ -207,4 +217,49 @@ async fn a_firm_stops_working_for_a_client(db: PgPool) {
     // Taken on again: a new line and a new word.
     assert_eq!(states(&call(&site, &token, "POST", "/api/clients", list(vec![row])).await), ["added"]);
     assert_eq!(count(&db, "SELECT count(*) FROM managed_words").await, 2);
+    // The owner's share ends it too, and takes the email along.
+    let owned = add_claim(&db, ana, "000444300", "approved").await;
+    let ask = format!("/api/tax-profiles/{id}/access-request");
+    assert_eq!(call(&site, &token, "POST", &ask, None).await.0, 201);
+    let ask: Uuid = sqlx::query_scalar("SELECT id FROM claim_access_requests WHERE owner_claim_id = $1")
+        .bind(owned)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    let answer = Some(json!({ "answer": "decline" }));
+    assert_eq!(call(&site, &other, "POST", &format!("/api/access-requests/{ask}/answer"), answer).await.0, 200);
+    assert_eq!(count(&db, sealed).await, 0);
+}
+
+/// 200 rows, each as long as it may be, fit in one call.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_full_list_fits(db: PgPool) {
+    let site = site(&db);
+    let (_, token) = firm(&site).await;
+    let rows = (0..200)
+        .map(|n| {
+            json!({ "ref": format!("{n:064}"), "tin": format!("000446{n:03}"), "branch": "00000", "name": "ñ".repeat(100),
+                    "taxpayer": "company", "email": format!("{}@example.test", "a".repeat(240)) })
+        })
+        .collect();
+    let added = call(&site, &token, "POST", "/api/clients", list(rows)).await;
+    assert_eq!(states(&added).len(), 200);
+    assert_eq!(count(&db, "SELECT count(*) FROM managed_tins").await, 200);
+}
+
+/// The word stays when the firm's account goes, without its address.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_deleted_firm_leaves_its_word_without_an_address(db: PgPool) {
+    let site = site(&db);
+    let (_, token) = firm(&site).await;
+    let (_, cookie) = site.person("ben@example.test").await;
+    assert_eq!(
+        states(&call(&site, &token, "POST", "/api/clients", list(vec![client("a", "000444300")])).await),
+        ["added"]
+    );
+    site.post("/delete/code", &cookie, "").await;
+    let code = site.state.mailer.deletion_codes().pop().unwrap().1;
+    site.post("/delete/confirm", &cookie, &format!("code={code}")).await;
+    assert_eq!(count(&db, "SELECT count(*) FROM accounts").await, 0);
+    assert_eq!(count(&db, "SELECT count(*) FROM managed_words WHERE account_email IS NULL").await, 1);
 }

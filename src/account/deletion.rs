@@ -166,6 +166,11 @@ pub async fn delete(
             .execute(&mut *tx)
             .await?;
     }
+    // As a firm's word for its clients does.
+    sqlx::query("UPDATE managed_words SET account_email = NULL WHERE account_id = $1")
+        .bind(account_id)
+        .execute(&mut *tx)
+        .await?;
     // Recent signatures of its devices (kept minutes, by key).
     sqlx::query(
         "DELETE FROM request_nonces WHERE public_key IN (SELECT public_key FROM devices WHERE account_id = $1)",

@@ -219,7 +219,7 @@ pub async fn end(db: impl PgExecutor<'_>, claim_id: Uuid, ended_as: Ended) -> sq
         Ended::Forms => "forms",
         Ended::Ended => "ended",
     };
-    sqlx::query("UPDATE managed_tins SET ended_at = now(), ended_as = $2 WHERE claim_id = $1 AND ended_at IS NULL")
+    sqlx::query("UPDATE managed_tins SET ended_at = now(), ended_as = $2, email_nonce = NULL, email_ciphertext = NULL WHERE claim_id = $1 AND ended_at IS NULL")
         .bind(claim_id)
         .bind(ended_as)
         .execute(db)

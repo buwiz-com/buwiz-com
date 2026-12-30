@@ -50,6 +50,8 @@ use crate::sites::downloads::{self, Arch, File, Kind, Platform};
 use crate::sites::seo;
 use crate::uptime;
 
+/// 200 rows of clients, each as long as it may be.
+const CLIENTS_BODY_LIMIT: usize = 512 * 1024;
 /// Room for the largest claim: 40 MB of files, plus form overhead. Each
 /// file is also checked on its own (10 MB).
 const CLAIM_BODY_LIMIT: usize = 41 * 1024 * 1024;
@@ -270,8 +272,14 @@ pub fn router(state: AppState, pages: topcoat::router::Router) -> Router {
             get(sharing::owner_details).merge(signed(&state, put(crate::account::managed::put_details))),
         )
         .route("/api/tax-profiles/{id}/owner-forms", signed(&state, put(crate::account::managed::put_forms)))
-        .route("/api/clients", signed(&state, post(crate::account::client_list::add)))
-        .route("/api/clients/check", signed(&state, post(crate::account::client_list::check)))
+        .route(
+            "/api/clients",
+            signed(&state, post(crate::account::client_list::add)).layer(DefaultBodyLimit::max(CLIENTS_BODY_LIMIT)),
+        )
+        .route(
+            "/api/clients/check",
+            signed(&state, post(crate::account::client_list::check)).layer(DefaultBodyLimit::max(CLIENTS_BODY_LIMIT)),
+        )
         .route(
             "/api/clients/{id}/cor",
             signed(&state, get(crate::account::cor::read_client).post(crate::account::cor::add_client))

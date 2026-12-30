@@ -18,6 +18,7 @@ use crate::account::oauth::Bearer;
 use crate::account::profile_details::OwnerDetails;
 use crate::account::profile_forms;
 use crate::account::sharing::{OwnRow, own_row};
+use crate::account::year_facts::{self, YearFacts};
 use crate::base::crypto;
 use crate::base::error::ApiError;
 use crate::base::state::AppState;
@@ -28,7 +29,8 @@ use crate::filing::gate;
 const PAGE: i64 = 200;
 
 /// What one change is about: a detail, or a form of a year, the form empty for
-/// the year itself where it is listed without one.
+/// the year itself where it is listed without one. A fact of a year, or its
+/// certificate, is a field with the year.
 #[derive(Clone, PartialEq, Eq, sqlx::FromRow)]
 struct About {
     field: Option<String>,
@@ -149,6 +151,10 @@ async fn tell(
             let sealed = crypto::open(key, &context(earlier.id), &earlier.nonce, &earlier.ciphertext)?;
             values.was = serde_json::from_slice::<Values>(&sealed).map_err(anyhow::Error::from)?.was;
             replaced.push(earlier.id);
+            // Put back before the owner read it: nothing is left to tell.
+            if values.was == values.now {
+                continue;
+            }
         }
         let id = Uuid::new_v4();
         let values = serde_json::to_vec(&values).map_err(anyhow::Error::from)?;
@@ -281,6 +287,45 @@ pub async fn put_forms(
     Ok(no_store(profile_forms::answer(Some(&written))))
 }
 
+/// `PUT /api/tax-profiles/{id}/owner-year-facts`: the same for the facts of the
+/// years.
+pub async fn put_facts(
+    State(state): State<AppState>,
+    Path(profile_id): Path<Uuid>,
+    bearer: Bearer,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    bearer.require_app()?;
+    state.profile_limits.writes.check(bearer.grant_id, OffsetDateTime::now_utc()).map_err(ApiError::rate_limited)?;
+    let firm = bearer.account.id;
+    let share = offered(&state, firm, profile_id).await?;
+    let key = &state.config.document_key;
+    let mut tx = state.db.begin().await?;
+    let details = hold(&mut tx, key, (firm, profile_id), &share).await?;
+    let owner = details.key();
+    let (version, years) = year_facts::put_body(&body, owner.2)?;
+    let mut facts = YearFacts::read(&mut *tx, key, owner).await?;
+    if facts.version != version {
+        return Err(facts.conflict());
+    }
+    let changes: Vec<Change> = facts
+        .changes(&years)
+        .into_iter()
+        .map(|(year, fact, was, now)| Change {
+            about: About { field: Some(fact), form_family: None, year: Some(year) },
+            values: Values { was, now },
+        })
+        .collect();
+    if !changes.is_empty() {
+        if !facts.write(&mut *tx, key, owner, years).await? {
+            return Err(YearFacts::read(&mut *tx, key, owner).await?.conflict());
+        }
+        tell(&mut tx, key, (firm, share.grant_id), owner, changes).await?;
+        tx.commit().await?;
+    }
+    Ok(no_store(facts.json()))
+}
+
 /// The caller's own active TIN, whose changes it reads.
 async fn owned(state: &AppState, bearer: &Bearer, profile_id: Uuid) -> Result<OwnRow, ApiError> {
     let row = own_row(&state.db, bearer.account.id, profile_id).await?;
@@ -323,7 +368,8 @@ impl Told {
             answer["by"]["name"] = json!(name);
         }
         if let Some(field) = &self.field {
-            answer["field"] = json!(field);
+            let is_fact = self.year.is_some() && field != "cor";
+            answer[if is_fact { "fact" } else { "field" }] = json!(field);
         }
         if let Some(year) = self.year {
             answer["year"] = json!(year);

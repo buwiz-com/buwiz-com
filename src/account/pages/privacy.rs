@@ -130,7 +130,7 @@ pub async fn privacy_page(cx: &Cx) -> Result<impl View> {
                     </ul>
                     <p>
                         <strong>"Sharing by form."</strong>
-                        " Where we turned this on, the owner decides for each BIR form what another account may do. An account that asks names the forms it needs, what it wants to do with each, and whether it needs the tax profile; the owner can allow all of it, less of it, or nothing. We do not tell the account that asks which forms the owner's tax profile holds. A share made before stays a view or a file share, as described above, until the owner changes it."
+                        " Where we turned this on, the owner decides for each BIR form what another account may do. An account that asks names the forms it needs, what it wants to do with each, and whether it needs the tax profile; the owner can allow all of it, less of it, or nothing. We do not tell the account that asks which forms the owner's tax profile holds. A share made before stays a view or a file share, as described above, until the owner changes it. Where this is on, the app also keeps on your account, for each taxable year of a tax profile, the BIR forms it files and its tax facts: the kind of taxpayer, the income tax choice, the size and the start of the business, the line of business, whether it withholds for the government, and its tax codes (ATC). The tax facts are encrypted like the synced details; the list of forms is not. Both go with the synced details."
                     </p>
                     <ul>
                         <li>
@@ -147,7 +147,7 @@ pub async fn privacy_page(cx: &Cx) -> Result<impl View> {
                         </li>
                         <li>
                             <strong>"The tax profile"</strong>
-                            " is a permission of its own. With it the other account sees the synced details (but not the gender), the BIR forms of each taxable year and the certificates of registration, and it can suggest corrections and send a certificate. The owner sees each suggestion with the value of now, who made it and the note they wrote, and nothing changes until the owner approves it. An answered suggestion is deleted after 90 days, and a certificate that waits for an answer after 30 days."
+                            " is a permission of its own. With it the other account sees the synced details (but not the gender), the BIR forms and the tax facts of each taxable year and the certificates of registration, and it can suggest corrections and send a certificate. The owner sees each suggestion with the value of now, who made it and the note they wrote, and nothing changes until the owner approves it. An answered suggestion is deleted after 90 days, and a certificate that waits for an answer after 30 days."
                         </li>
                         <li>
                             <strong>"Fully managed"</strong>
@@ -432,7 +432,7 @@ pub async fn privacy_page(cx: &Cx) -> Result<impl View> {
                         <li>"confirmation-copy settings and queued copies, the BIR's letters that came to those TINs' Buwiz addresses, and your marks for the letters you opened;"</li>
                         <li>"the records of the returns you sent, with their tickets and receipts, and the filing record of your TINs;"</li>
                         <li>"the returns kept online;"</li>
-                        <li>"your certificates of registration, the BIR forms of your tax profiles, and the suggestions and changes made to them;"</li>
+                        <li>"your certificates of registration, the BIR forms and tax facts of your tax profiles, and the suggestions and changes made to them;"</li>
                         <li>"the drafts that other accounts kept in your account, and the name you gave your account;"</li>
                         <li>"the records of the codes we sent to the account's email address."</li>
                     </ul>

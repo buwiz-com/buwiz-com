@@ -97,11 +97,15 @@ fn suggested(row: &OwnRow, item: &Value) -> Line {
         None if item["field"] == "cor" => format!("A certificate of registration for {}", item["year"]),
         None => from_to(row, item, &item["now"], &item["value"]),
     };
+    let is_fact = item["fact"].is_string();
     let mut line = line(row, item, what);
     if item["state"] == "stale" {
         line.hint = Some("Your tax profile changed since. It can only be declined.".to_owned());
     } else if item["field"] == "cor" {
         line.hint = Some("Open the Buwiz app to see the paper and approve it.".to_owned());
+    } else if is_fact {
+        line.hint =
+            Some("Open the Buwiz app to approve it: a return you filed can have settled this already.".to_owned());
     } else {
         line.approves = true;
         if let Some(clears) = item["also_clears"].as_array() {
@@ -118,6 +122,7 @@ fn changed(row: &OwnRow, item: &Value) -> Line {
         Some(form) if item["now"] == true => format!("Added {form} to the forms of {year}"),
         Some(form) => format!("Removed {form} from the forms of {year}"),
         None if item["field"] == "cor" => format!("Another certificate of registration for {year}"),
+        None if item["fact"].is_string() => from_to(row, item, &item["was"], &item["now"]),
         None if !year.is_null() && item["now"] == true => format!("Listed {year} without a form"),
         None if !year.is_null() => format!("Took back that {year} has no form"),
         None => from_to(row, item, &item["was"], &item["now"]),
@@ -126,15 +131,19 @@ fn changed(row: &OwnRow, item: &Value) -> Line {
 }
 
 fn from_to(row: &OwnRow, item: &Value, was: &Value, now: &Value) -> String {
-    let field = item["field"].as_str().unwrap_or_default();
+    let fact = item["fact"].as_str();
+    let field = fact.or(item["field"].as_str()).unwrap_or_default();
     let of_branch = row.branch_code != HEAD_OFFICE && BRANCH_BLANK_FIELDS.contains(&field);
     let said = |value: &Value| said(value, of_branch);
-    let field = label(field);
+    let field = match fact {
+        Some(_) => format!("{} for {}", label(field), item["year"]),
+        None => label(field).to_owned(),
+    };
     match (said(was), said(now)) {
         (None, Some(now)) => format!("{field}: {now}"),
         (Some(was), Some(now)) => format!("{field}: from {was} to {now}"),
         (Some(was), None) => format!("{field}: cleared, it was {was}"),
-        (None, None) => field.to_owned(),
+        (None, None) => field,
     }
 }
 
@@ -144,10 +153,30 @@ fn from_to(row: &OwnRow, item: &Value, was: &Value, now: &Value) -> String {
 fn said(value: &Value, of_branch: bool) -> Option<String> {
     match value {
         Value::Bool(true) => Some("yes".to_owned()),
-        Value::String(text) if !text.is_empty() => Some(text.clone()),
+        Value::Bool(false) => Some("no".to_owned()),
+        Value::Array(list) => Some(list.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")),
+        Value::String(text) if !text.is_empty() => Some(choice(text).to_owned()),
         Value::String(_) if of_branch => Some("blank for this branch".to_owned()),
         Value::Null if of_branch => Some("the head office's".to_owned()),
         _ => None,
+    }
+}
+
+/// A choice of a fact in words; any other text as it is.
+fn choice(value: &str) -> &str {
+    match value {
+        "purely_compensation" => "employee only",
+        "self_employed" => "self-employed",
+        "mixed_income" => "mixed income",
+        "cooperative_exempt" => "cooperative, exempt",
+        "cooperative_taxable" => "cooperative, taxable",
+        "cooperative_mixed" => "cooperative, mixed",
+        "estate_or_trust" => "estate or trust",
+        "eight_percent" => "8% income tax",
+        "graduated" => "graduated rates",
+        "graduated_osd" => "graduated rates, standard deduction",
+        "graduated_itemized" => "graduated rates, itemized deductions",
+        other => other,
     }
 }
 
@@ -169,6 +198,12 @@ fn label(field: &str) -> &str {
         "last_name" => "Last name",
         "name_suffix" => "Suffix",
         "gender" => "Gender",
+        "tax_classification" => "Kind of taxpayer",
+        "income_tax_election" => "Income tax choice",
+        "eopt_tier" => "Size of the business",
+        "business_start_date" => "Start of the business",
+        "government_withholding" => "Withholds for the government",
+        "atc_codes" => "Tax codes (ATC)",
         other => other,
     }
 }

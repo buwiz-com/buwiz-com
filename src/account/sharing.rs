@@ -224,12 +224,16 @@ pub struct GrantRow {
     pub owner_banned: bool,
     /// Whether the owner shares the tax profile too.
     pub profile: bool,
+    /// Whether the owner chose what this share allows, and did not only give
+    /// the whole TIN before that could be chosen.
+    pub chosen: bool,
 }
 
 const GRANT_COLUMNS: &str = "g.id, g.role, g.owner_claim_id, g.grantee_claim_id, g.revoked_at, g.left_at,
      oc.status AS owner_status, oc.paused_at IS NOT NULL AS owner_paused,
      gc.status AS grantee_status, g.created_at,
-     (SELECT oa.banned_at IS NOT NULL FROM accounts oa WHERE oa.id = oc.account_id) AS owner_banned, g.profile";
+     (SELECT oa.banned_at IS NOT NULL FROM accounts oa WHERE oa.id = oc.account_id) AS owner_banned, g.profile,
+     g.access <> 'legacy' AS chosen";
 
 /// Whether this grant row still works on the rows it joins: not revoked,
 /// not left, and both rows live (an ended row ends the grant, D30).
@@ -2131,7 +2135,7 @@ pub async fn owner_details(
         &owner.tin_root,
         &owner.branch_code,
         (&owner.registered_name, owner.trade_name.as_deref().unwrap_or("")),
-        (profile_details::OWNERS_ALONE, forms.as_ref()),
+        (profile_details::OWNERS_ALONE, forms.as_ref(), grant.chosen),
     )
     .await
 }

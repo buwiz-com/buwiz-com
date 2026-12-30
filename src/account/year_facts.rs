@@ -1,0 +1,354 @@
+//! The tax facts of a tax profile, year by year (docs/relay-protocol.md,
+//! section 9): the kind of taxpayer, the income tax choice, the size and so on.
+//! Written by the owner's app, or by an account with a managed share; sealed as
+//! the profile's details are. A fact that is absent is not set.
+
+use std::collections::BTreeMap;
+
+use axum::Json;
+use axum::body::Bytes;
+use axum::extract::{Path, State};
+use axum::response::{IntoResponse, Response};
+use http::{StatusCode, header::CACHE_CONTROL};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+use sqlx::{PgExecutor, PgPool};
+use time::OffsetDateTime;
+use uuid::Uuid;
+
+use crate::account::oauth::Bearer;
+use crate::account::profile_details::{HEAD_OFFICE, bad_field, text, unknown_field, valid_date};
+use crate::account::profile_forms::{self, MAX_YEARS, check_year};
+use crate::base::crypto;
+use crate::base::error::ApiError;
+use crate::base::state::AppState;
+use crate::filing::gate;
+
+const CLASSIFICATIONS: [&str; 8] = [
+    "purely_compensation",
+    "self_employed",
+    "mixed_income",
+    "corporation",
+    "cooperative_exempt",
+    "cooperative_taxable",
+    "cooperative_mixed",
+    "estate_or_trust",
+];
+const ELECTIONS: [&str; 4] = ["eight_percent", "graduated", "graduated_osd", "graduated_itemized"];
+const TIERS: [&str; 4] = ["micro", "small", "medium", "large"];
+/// The facts of the taxpayer as a whole: set on the head office, for all its
+/// branches.
+const OF_HEAD_OFFICE: [&str; 3] = ["tax_classification", "income_tax_election", "eopt_tier"];
+const MAX_CODES: usize = 100;
+const BAD_PUT: &str = "Send a JSON object with version and years, each a year and its facts.";
+
+/// The account, TIN root and branch a profile is kept under.
+pub(crate) type Key<'a> = (Uuid, &'a str, &'a str);
+
+type Years = BTreeMap<i32, Map<String, Value>>;
+
+/// The facts of one profile; `version` 0 before the first write.
+#[derive(Default)]
+pub(crate) struct YearFacts {
+    pub(crate) version: i32,
+    updated_at: Option<OffsetDateTime>,
+    years: Years,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Year {
+    year: i32,
+    facts: Map<String, Value>,
+}
+
+fn context((account_id, tin_root, branch_code): Key) -> Vec<u8> {
+    format!("tax-profile-year-facts/{account_id}/{tin_root}/{branch_code}").into_bytes()
+}
+
+fn list(years: &Years) -> Vec<Year> {
+    years.iter().map(|(year, facts)| Year { year: *year, facts: facts.clone() }).collect()
+}
+
+impl YearFacts {
+    pub(crate) async fn read(db: impl PgExecutor<'_>, key: &[u8; 32], of: Key<'_>) -> Result<Self, ApiError> {
+        let row: Option<(i32, Vec<u8>, Vec<u8>, OffsetDateTime)> = sqlx::query_as(
+            "SELECT version, nonce, ciphertext, updated_at FROM claim_year_facts
+             WHERE account_id = $1 AND tin_root = $2 AND branch_code = $3",
+        )
+        .bind(of.0)
+        .bind(of.1)
+        .bind(of.2)
+        .fetch_optional(db)
+        .await?;
+        let Some((version, nonce, ciphertext, updated_at)) = row else { return Ok(Self::default()) };
+        let opened = crypto::open(key, &context(of), &nonce, &ciphertext)?;
+        let years: Vec<Year> = serde_json::from_slice(&opened).map_err(anyhow::Error::from)?;
+        let years = years.into_iter().map(|Year { year, facts }| (year, facts)).collect();
+        Ok(Self { version, updated_at: Some(updated_at), years })
+    }
+
+    /// Replaces them at the version they were read at; false where another
+    /// version is there.
+    pub(crate) async fn write(
+        &mut self,
+        db: impl PgExecutor<'_>,
+        key: &[u8; 32],
+        of: Key<'_>,
+        years: Years,
+    ) -> Result<bool, ApiError> {
+        let sealed = serde_json::to_vec(&list(&years)).map_err(anyhow::Error::from)?;
+        let (nonce, ciphertext) = crypto::seal(key, &context(of), &sealed)?;
+        let statement = if self.version == 0 {
+            "INSERT INTO claim_year_facts (account_id, tin_root, branch_code, version, nonce, ciphertext)
+             VALUES ($1, $2, $3, $4 + 1, $5, $6) ON CONFLICT DO NOTHING RETURNING version, updated_at"
+        } else {
+            "UPDATE claim_year_facts SET version = version + 1, nonce = $5, ciphertext = $6, updated_at = now()
+             WHERE account_id = $1 AND tin_root = $2 AND branch_code = $3 AND version = $4
+             RETURNING version, updated_at"
+        };
+        let written: Option<(i32, OffsetDateTime)> = sqlx::query_as(statement)
+            .bind(of.0)
+            .bind(of.1)
+            .bind(of.2)
+            .bind(self.version)
+            .bind(&nonce)
+            .bind(&ciphertext)
+            .fetch_optional(db)
+            .await?;
+        let Some((version, updated_at)) = written else { return Ok(false) };
+        *self = Self { version, updated_at: Some(updated_at), years };
+        Ok(true)
+    }
+
+    pub(crate) fn json(&self) -> Value {
+        json!({
+            "version": self.version,
+            "updated_at": self.updated_at.map(OffsetDateTime::unix_timestamp),
+            "years": list(&self.years),
+        })
+    }
+
+    /// A fact of a year, null where it is not set.
+    pub(crate) fn value(&self, year: i32, fact: &str) -> Value {
+        self.years.get(&year).and_then(|facts| facts.get(fact)).cloned().unwrap_or(Value::Null)
+    }
+
+    /// These years with one fact in place, a null one taken out.
+    pub(crate) fn with(&self, year: i32, fact: &str, value: &Value) -> Result<Years, ApiError> {
+        let mut years = self.years.clone();
+        let facts = years.entry(year).or_default();
+        facts.remove(fact);
+        if !value.is_null() {
+            facts.insert(fact.to_owned(), value.clone());
+        }
+        years.retain(|_, facts| !facts.is_empty());
+        at_most(years.len())?;
+        Ok(years)
+    }
+
+    /// What differs in `years`: the year, the fact, its value here and there.
+    pub(crate) fn changes(&self, years: &Years) -> Vec<(i32, String, Value, Value)> {
+        let there = Self { years: years.clone(), ..Self::default() };
+        let mut named: Vec<(i32, &String)> = Vec::new();
+        for (year, facts) in self.years.iter().chain(years) {
+            named.extend(facts.keys().map(|fact| (*year, fact)));
+        }
+        named.sort_unstable();
+        named.dedup();
+        named
+            .into_iter()
+            .map(|(year, fact)| (year, fact.clone(), self.value(year, fact), there.value(year, fact)))
+            .filter(|(_, _, was, now)| was != now)
+            .collect()
+    }
+
+    pub(crate) fn conflict(&self) -> ApiError {
+        ApiError::WithFields {
+            status: StatusCode::CONFLICT,
+            code: "version_conflict",
+            message: "The facts of the years changed on another device. Read them again before writing.".to_owned(),
+            fields: Map::from_iter([("current".to_owned(), self.json())]),
+        }
+    }
+}
+
+/// What a share that shows the tax profile reads of the owner's facts: those of
+/// this row, and on a branch the head office's that count for it too.
+pub(crate) async fn add_shared(
+    db: &PgPool,
+    key: &[u8; 32],
+    (account_id, tin_root, branch_code): Key<'_>,
+    details: &mut Value,
+) -> Result<(), ApiError> {
+    let own = YearFacts::read(db, key, (account_id, tin_root, branch_code)).await?;
+    details["owner_year_facts"] = own.json();
+    if branch_code != HEAD_OFFICE {
+        let mut whole = YearFacts::read(db, key, (account_id, tin_root, HEAD_OFFICE)).await?;
+        for facts in whole.years.values_mut() {
+            facts.retain(|fact, _| OF_HEAD_OFFICE.contains(&fact.as_str()));
+        }
+        whole.years.retain(|_, facts| !facts.is_empty());
+        details["head_office_facts"] = json!({ "years": list(&whole.years) });
+    }
+    Ok(())
+}
+
+fn at_most(years: usize) -> Result<(), ApiError> {
+    if years > MAX_YEARS {
+        return Err(bad_field("years", "A tax profile keeps the facts of at most 30 years."));
+    }
+    Ok(())
+}
+
+fn one_of(fact: &str, value: &Value, known: &[&str]) -> Result<Value, ApiError> {
+    match value.as_str() {
+        Some(named) if known.contains(&named) => Ok(value.clone()),
+        _ => Err(bad_field(fact, format!("It is one of {}.", known.join(", ")))),
+    }
+}
+
+/// A fact as it is stored, null for one that is not set.
+pub(crate) fn checked(fact: &str, value: &Value, branch_code: &str) -> Result<Value, ApiError> {
+    if OF_HEAD_OFFICE.contains(&fact) && branch_code != HEAD_OFFICE {
+        return Err(ApiError::bad_request(
+            "head_office_fact",
+            "This is set on the head office, and counts for its branches.",
+        ));
+    }
+    let known: &[&str] = match fact {
+        "tax_classification" => &CLASSIFICATIONS,
+        "income_tax_election" => &ELECTIONS,
+        "eopt_tier" => &TIERS,
+        "business_start_date" | "line_of_business" | "government_withholding" | "atc_codes" => &[],
+        _ => return Err(unknown_field(fact)),
+    };
+    if value.is_null() {
+        return Ok(Value::Null);
+    }
+    match fact {
+        "business_start_date" => match value.as_str() {
+            // One that starts later in the year can be known already.
+            Some(date) if valid_date(date, time::Date::MAX) => Ok(value.clone()),
+            _ => Err(bad_field(fact, "A date is written YYYY-MM-DD.")),
+        },
+        "line_of_business" => {
+            let raw = value.as_str().ok_or_else(|| bad_field(fact, "This must be text or null."))?;
+            Ok(json!(text(raw, fact, 200)?))
+        }
+        "government_withholding" if value.is_boolean() => Ok(value.clone()),
+        "government_withholding" => Err(bad_field(fact, "This must be true, false or null.")),
+        "atc_codes" => codes(value),
+        _ => one_of(fact, value, known),
+    }
+}
+
+/// The tax codes in order; an empty list is one that is not set.
+fn codes(value: &Value) -> Result<Value, ApiError> {
+    let is_code = |code: &str| {
+        (3..=8).contains(&code.len()) && code.bytes().all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit())
+    };
+    let named: Option<Vec<&str>> = value
+        .as_array()
+        .and_then(|codes| codes.iter().map(|code| code.as_str().filter(|code| is_code(code))).collect());
+    let Some(mut named) = named else {
+        return Err(bad_field("atc_codes", "Tax codes are a list, each code such as WI010."));
+    };
+    let sent = named.len();
+    named.sort_unstable();
+    named.dedup();
+    if named.len() < sent || sent > MAX_CODES {
+        return Err(bad_field("atc_codes", "Name each tax code once, at most 100."));
+    }
+    Ok(if named.is_empty() { Value::Null } else { json!(named) })
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Put {
+    version: i32,
+    years: Vec<Year>,
+}
+
+/// The version and the years of a write.
+pub(crate) fn put_body(body: &[u8], branch_code: &str) -> Result<(i32, Years), ApiError> {
+    let put: Put = serde_json::from_slice(body).map_err(|_| ApiError::bad_request("bad_request", BAD_PUT))?;
+    if put.version < 0 {
+        return Err(bad_field("version", "The version must be a whole number from 0 up."));
+    }
+    at_most(put.years.len())?;
+    let mut years = Years::new();
+    for Year { year, facts } in put.years {
+        check_year(year)?;
+        let mut kept = Map::new();
+        for (fact, value) in facts {
+            let value = checked(&fact, &value, branch_code)?;
+            if !value.is_null() {
+                kept.insert(fact, value);
+            }
+        }
+        if years.insert(year, kept).is_some() {
+            return Err(bad_field("year", "A year is named once."));
+        }
+    }
+    years.retain(|_, facts| !facts.is_empty());
+    Ok((put.version, years))
+}
+
+pub(crate) fn no_store(answer: Value) -> Response {
+    ([(CACHE_CONTROL, "no-store")], Json(answer)).into_response()
+}
+
+/// `GET /api/tax-profiles/{id}/year-facts`.
+pub async fn get_facts(
+    State(state): State<AppState>,
+    bearer: Bearer,
+    Path(claim_id): Path<Uuid>,
+) -> Result<Response, ApiError> {
+    bearer.require_app()?;
+    state.profile_limits.reads.check(bearer.grant_id, OffsetDateTime::now_utc()).map_err(ApiError::rate_limited)?;
+    let row = profile_forms::profile(&state, &bearer, claim_id).await?;
+    let of = (bearer.account.id, row.tin_root.as_str(), row.branch_code.as_str());
+    Ok(no_store(YearFacts::read(&state.db, &state.config.document_key, of).await?.json()))
+}
+
+/// `PUT /api/tax-profiles/{id}/year-facts`: replaces them all at the version
+/// the writer read.
+pub async fn put_facts(
+    State(state): State<AppState>,
+    bearer: Bearer,
+    Path(claim_id): Path<Uuid>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    bearer.require_app()?;
+    state.profile_limits.writes.check(bearer.grant_id, OffsetDateTime::now_utc()).map_err(ApiError::rate_limited)?;
+    let row = profile_forms::profile(&state, &bearer, claim_id).await?;
+    let (version, years) = put_body(&body, &row.branch_code)?;
+    let of = (bearer.account.id, row.tin_root.as_str(), row.branch_code.as_str());
+    let key = &state.config.document_key;
+    let mut facts = YearFacts::read(&state.db, key, of).await?;
+    if facts.version != version {
+        return Err(facts.conflict());
+    }
+    if !facts.write(&state.db, key, of, years).await? {
+        return Err(YearFacts::read(&state.db, key, of).await?.conflict());
+    }
+    Ok(no_store(facts.json()))
+}
+
+/// The hourly upkeep: they go once the account has no live row for its TIN root
+/// and branch, as the details do.
+pub async fn upkeep(db: &PgPool) -> anyhow::Result<u64> {
+    let done = sqlx::query(&format!(
+        "DELETE FROM claim_year_facts f
+         WHERE NOT EXISTS (
+             SELECT 1 FROM tin_claims c
+             WHERE c.account_id = f.account_id AND c.tin_root = f.tin_root AND c.branch_code = f.branch_code
+               AND c.{}
+         )",
+        gate::LIVE_SQL
+    ))
+    .execute(db)
+    .await?;
+    Ok(done.rows_affected())
+}

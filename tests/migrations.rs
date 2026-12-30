@@ -4146,3 +4146,40 @@ async fn migration_50_up_and_down(db: PgPool) {
     MIGRATOR.run(&db).await.unwrap();
     assert_eq!(versions(&db).await, embedded());
 }
+
+/// Migration 51 (the facts of a year): the down file refuses while one is kept
+/// or was changed; else it restores migration 50's schema exactly.
+#[sqlx::test(migrations = false)]
+async fn migration_51_up_and_down(db: PgPool) {
+    let release_before = || Migrator {
+        migrations: Cow::Owned(MIGRATOR.iter().filter(|migration| migration.version <= 50).cloned().collect()),
+        ..Migrator::DEFAULT
+    };
+    let down = include_str!("../migrations/0051_year_facts.down.sql");
+    release_before().run(&db).await.unwrap();
+    let schema_before = schema(&db).await;
+    MIGRATOR.run(&db).await.unwrap();
+    MIGRATOR.undo(&db, 51).await.unwrap();
+    assert_eq!(versions(&db).await, embedded_through(51));
+    exec(
+        &db,
+        "WITH ana AS (INSERT INTO accounts (email) VALUES ('ana@example.test') RETURNING id)
+         INSERT INTO profile_changes (account_id, tin_root, branch_code, field, year, nonce, ciphertext)
+         SELECT id, '000777001', '00000', 'eopt_tier', 2026, decode(repeat('00', 12), 'hex'), decode('00', 'hex') FROM ana",
+    )
+    .await;
+    let mut tx = db.begin().await.unwrap();
+    let refused = sqlx::raw_sql(down).execute(&mut *tx).await.unwrap_err();
+    assert!(refused.to_string().contains("refusing to roll back"), "{refused}");
+    tx.rollback().await.unwrap();
+    exec(&db, "DELETE FROM profile_changes").await;
+
+    let mut tx = db.begin().await.unwrap();
+    sqlx::raw_sql(down).execute(&mut *tx).await.unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(versions(&db).await, embedded_through(50));
+    assert_eq!(schema(&db).await, schema_before, "the schema before 51 is restored exactly");
+    release_before().run(&db).await.unwrap();
+    MIGRATOR.run(&db).await.unwrap();
+    assert_eq!(versions(&db).await, embedded());
+}

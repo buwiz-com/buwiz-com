@@ -24,6 +24,7 @@ use crate::account::notice::Notice;
 use crate::account::oauth::Bearer;
 use crate::account::person::{GENDERS, SUFFIXES, is_choice};
 use crate::account::profile_forms::{self, ProfileForms};
+use crate::account::year_facts;
 use crate::base::crypto;
 use crate::base::error::ApiError;
 use crate::base::state::AppState;
@@ -158,21 +159,25 @@ fn answer(registered_name: &str, trade_name: &str, details: &Details) -> Respons
 /// answer (`version` 0, `updated_at` null), never a 404; a row that cannot
 /// be decrypted is an internal error rather than a partial answer. Sharing
 /// uses this for the owner's row, `without` the fields that stay the owner's
-/// and with the forms of the owner's list.
+/// and with the forms of the owner's list, and the facts of its years where the
+/// share shows them.
 pub(crate) async fn details_response(
-    db: impl sqlx::PgExecutor<'_>,
+    db: &PgPool,
     key: &[u8; 32],
     account_id: Uuid,
     tin_root: &str,
     branch_code: &str,
     (registered_name, trade_name): (&str, &str),
-    (without, owner_forms): (&[&str], Option<&ProfileForms>),
+    (without, owner_forms, owner_facts): (&[&str], Option<&ProfileForms>, bool),
 ) -> Result<Response, ApiError> {
     let mut details = read_details(db, key, account_id, tin_root, branch_code).await?;
     details.fields.retain(|key, _| !without.contains(&key.as_str()));
     let mut answer = answer_json(registered_name, trade_name, &details);
     if let Some(forms) = owner_forms {
         answer["owner_forms"] = forms.json();
+    }
+    if owner_facts {
+        year_facts::add_shared(db, key, (account_id, tin_root, branch_code), &mut answer).await?;
     }
     Ok(([(CACHE_CONTROL, "no-store")], Json(answer)).into_response())
 }
@@ -191,7 +196,7 @@ fn with_fields(
     }
 }
 
-fn unknown_field(field: &str) -> ApiError {
+pub(crate) fn unknown_field(field: &str) -> ApiError {
     with_fields(
         StatusCode::BAD_REQUEST,
         "unknown_field",
@@ -260,7 +265,7 @@ pub async fn get_details(
         &row.tin_root,
         &row.branch_code,
         (&row.registered_name, row.trade_name.as_deref().unwrap_or("")),
-        (&[], None),
+        (&[], None, false),
     )
     .await
 }
@@ -282,7 +287,7 @@ fn parse_put_body(body: &[u8]) -> Result<(i64, Map<String, Value>), ApiError> {
     }
 }
 
-fn text(value: &str, field: &str, max: usize) -> Result<Option<String>, ApiError> {
+pub(crate) fn text(value: &str, field: &str, max: usize) -> Result<Option<String>, ApiError> {
     let trimmed = value.trim();
     if trimmed.is_empty() {
         return Ok(None);
@@ -360,6 +365,11 @@ fn leap(year: i64) -> bool {
 }
 
 pub(crate) fn valid_birth_date(raw: &str) -> bool {
+    valid_date(raw, OffsetDateTime::now_utc().date())
+}
+
+/// A date from 1900 to `latest`, written YYYY-MM-DD.
+pub(crate) fn valid_date(raw: &str, latest: time::Date) -> bool {
     let bytes = raw.as_bytes();
     if bytes.len() != 10
         || bytes[4] != b'-'
@@ -380,7 +390,6 @@ pub(crate) fn valid_birth_date(raw: &str) -> bool {
     if year < 1900 || day < 1 || day > days {
         return false;
     }
-    let today = OffsetDateTime::now_utc().date();
     let Some(date) = time::Date::from_calendar_date(
         year as i32,
         time::Month::try_from(month as u8).ok().unwrap_or(time::Month::January),
@@ -389,7 +398,7 @@ pub(crate) fn valid_birth_date(raw: &str) -> bool {
     .ok() else {
         return false;
     };
-    date <= today
+    date <= latest
 }
 
 #[derive(Debug)]
@@ -1024,10 +1033,12 @@ async fn add_owner_details(db: &PgPool, key: &[u8; 32], profiles: &mut [ProfileL
         nonce: Option<Vec<u8>>,
         ciphertext: Option<Vec<u8>>,
         updated_at: Option<OffsetDateTime>,
+        chosen: bool,
     }
     let owners: Vec<Owner> = sqlx::query_as(&format!(
         "SELECT DISTINCT ON (g.grantee_claim_id) g.grantee_claim_id, oc.account_id, oc.tin_root, oc.branch_code,
-                oc.registered_name, oc.trade_name, d.version, d.nonce, d.ciphertext, d.updated_at
+                oc.registered_name, oc.trade_name, d.version, d.nonce, d.ciphertext, d.updated_at,
+                g.access <> 'legacy' AS chosen
          FROM claim_grants g
          JOIN tin_claims oc ON oc.id = g.owner_claim_id
          JOIN tin_claims gc ON gc.id = g.grantee_claim_id
@@ -1062,6 +1073,12 @@ async fn add_owner_details(db: &PgPool, key: &[u8; 32], profiles: &mut [ProfileL
             answer_json(&owner.registered_name, owner.trade_name.as_deref().unwrap_or(""), &details);
         if let Some(forms) = profile_forms::read(db, owner.account_id, &owner.tin_root, &owner.branch_code).await? {
             profile.json["owner_details"]["owner_forms"] = forms.json();
+        }
+        if owner.chosen {
+            let of = (owner.account_id, owner.tin_root.as_str(), owner.branch_code.as_str());
+            if let Err(error) = year_facts::add_shared(db, key, of, &mut profile.json["owner_details"]).await {
+                tracing::warn!(profile_id = %profile.id, error = ?error, "an owner's facts left out of the list");
+            }
         }
     }
     Ok(())

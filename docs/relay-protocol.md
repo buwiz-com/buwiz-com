@@ -1619,6 +1619,35 @@ count to the limits of the details.
 | 404 | `not_found` | No live row with this id on this account |
 | 409 | `version_conflict` | The version is not the stored one; the answer has a top-level `current` |
 
+### The facts of a year
+
+```
+GET /api/tax-profiles/{id}/year-facts
+PUT /api/tax-profiles/{id}/year-facts   {"version": 1, "years": [ {"year": 2026, "facts": {"eopt_tier": "small"}} ]}
+```
+
+The tax facts of each year, for the same accounts, with the same rules, limits
+and refusals as the forms above. Both answer `{"version", "updated_at",
+"years"}`; the PUT replaces them all. A fact that is absent, `null` or empty is
+not set, and a year without one is left out. Sealed as the details are, and gone
+with them.
+
+| fact | value |
+|---|---|
+| `tax_classification` | `purely_compensation`, `self_employed`, `mixed_income`, `corporation`, `cooperative_exempt`, `cooperative_taxable`, `cooperative_mixed`, `estate_or_trust` |
+| `income_tax_election` | `eight_percent`, `graduated`, `graduated_osd`, `graduated_itemized` |
+| `eopt_tier` | `micro`, `small`, `medium`, `large` |
+| `business_start_date` | `YYYY-MM-DD`, from 1900 |
+| `line_of_business` | text, at most 200 bytes |
+| `government_withholding` | `true` or `false` |
+| `atc_codes` | tax codes such as `WI010`, at most 100, none twice; answered in order |
+
+The first three are set on the head office and count for its branches: `400
+head_office_fact` on a branch's row. `400 unknown_field` for another fact, `400
+bad_field` for a bad value, both with `field`. The server compares
+`line_of_business` with nothing: the app writes that of the newest year into the
+details too.
+
 ## 10. Sharing a TIN: Ask to file, invites and grants
 
 The owner of a verified TIN can let another Buwiz account view it or file
@@ -1892,7 +1921,10 @@ already means there is no live grant, and the app must tell an ended share
 apart from details not filled in yet. A share by form without the tax
 profile is `403 profile_not_shared`, and the row has no `owner_details`.
 `owner_forms` beside the details is the owner's list of forms, as `GET
-…/forms` answers it, absent while the owner's app sent none. A stored row that cannot be read is
+…/forms` answers it, absent while the owner's app sent none. On a share by form or
+a managed one, never on one from before, `owner_year_facts` is what `GET
+…/year-facts` answers the owner, and on a branch `head_office_facts` is
+`{"years"}` with the head office's facts that count for it. A stored row that cannot be read is
 `500 internal`; none of it is shown.
 
 ### Suggestions for the tax profile
@@ -1911,14 +1943,20 @@ POST /api/tax-profiles/{id}/suggestions
 
 - On the caller's own row. `201` with `{"suggestions":[{"id"}, …]}` in the order
   of the items; one bad item refuses them all. `details_version` is needed with a
-  field and `forms_version` with a form, as read in `owner-details`; `409
+  field, `forms_version` with a form and `facts_version` with a fact, as read in `owner-details`; `409
   version_conflict` for another. `note` is one line of at most 200 characters.
 - The fields and their rules are those of [section 9](#9-tax-profile-details),
   `null` or `""` clears one. `400 name_locked` for `registered_name` and
   `trade_name`, which are locked for the owner too, `400 unknown_field` for
   `gender`, `400 no_change` for what the profile says already. `409
   no_forms_list` for a form while the owner's app has sent no list.
-- A new one for the same field, or the same form and year, takes the place of
+- A fact of a year is `{"fact": "eopt_tier", "year": 2026, "value": "small"}`, by
+  the rules of [section 9](#9-tax-profile-details), `null` clears it. A first one can be
+  suggested at `facts_version` 0. It reads as `fact`, `year` and `value`, and
+  approving it answers `facts`. The owner's app looks first whether a filed return
+  fixes the fact, and then answers `{"answer":"decline","reason":"locked"}`; the other account reads
+  `reason`. My TINs only declines one.
+- A new one for the same field, or the same form or fact and year, takes the place of
   the share's open one. `409 too_many_suggestions` over 50 open ones.
 - `GET` reads `{"suggestions":[{"id","state","at","answered_at","now","note"}]}`,
   each with `field` and `value` or with `form`, `year` and `on`; `now` is what the
@@ -1954,14 +1992,17 @@ where `SHARING_FORMS` is on, and the owner is told of every change.
   A write that changes nothing makes no new version. `403 not_managed` on any
   other share, `404` without one, `403 sharing_forms_off` where the owner is not
   offered this.
+- `PUT …/owner-year-facts` is the same for the facts of the years. A fact that a
+  filed return fixes is put back by the owner's app.
 - `GET /api/tax-profiles/{id}/changes` on the owner's row: `{"changes":[{"id",
   "by":{"grant_id","email","name"},"at","was","now","read"}],"more"}`, the newest
-  first, each with `field`, or with `form` and `year` and true or false in `was`
+  first, each with `field`, with `fact` and `year`, or with `form` and `year` and true or false in `was`
   and `now`; `year` alone is a year that is listed without a form. At most 200;
   `?before=` the last `id` for the older ones. `grant_id` is null once that share
   is gone, `email` once that account is.
 - Changes of one account about the same thing that the owner has not read are one:
-  `was` from before the first, `now` from the last, under a new `id`.
+  `was` from before the first, `now` from the last, under a new `id`; none is
+  left once the value is back.
 - `POST …/changes/read` `{"until": id}`: that change and all before it are read;
   `204`. One goes 90 days after it was read, and after a year in any case.
 - The owner's row in the list of TINs has `"open_suggestions"` and

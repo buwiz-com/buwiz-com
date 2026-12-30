@@ -196,7 +196,11 @@ users cannot send each other messages.
 **Sharing by form.** Where we turned this on, the owner decides for each BIR form what another account may do. An
 account that asks names the forms it needs, what it wants to do with each, and whether it needs the tax profile; the
 owner can allow all of it, less of it, or nothing. We do not tell the account that asks which forms the owner's tax
-profile holds. A share made before stays a view or a file share, as described above, until the owner changes it.
+profile holds. A share made before stays a view or a file share, as described above, until the owner changes it. Where
+this is on, the app also keeps on your account, for each taxable year of a tax profile, the BIR forms it files and its
+tax facts: the kind of taxpayer, the income tax choice, the size and the start of the business, the line of business,
+whether it withholds for the government, and its tax codes (ATC). The tax facts are encrypted like the synced details;
+the list of forms is not. Both go with the synced details.
 
 - **View** lets the other account read the returns of that form that the owner keeps online, drafts included, and see
   the filing record of that form. It cannot change or delete the owner's returns.
@@ -207,10 +211,10 @@ profile holds. A share made before stays a view or a file share, as described ab
   it.
 - **File** also lets it send returns of that form for the TIN.
 - **The tax profile** is a permission of its own. With it the other account sees the synced details (but not the
-  gender), the BIR forms of each taxable year and the certificates of registration, and it can suggest corrections and
-  send a certificate. The owner sees each suggestion with the value of now, who made it and the note they wrote, and
-  nothing changes until the owner approves it. An answered suggestion is deleted after 90 days, and a certificate that
-  waits for an answer after 30 days.
+  gender), the BIR forms and the tax facts of each taxable year and the certificates of registration, and it can
+  suggest corrections and send a certificate. The owner sees each suggestion with the value of now, who made it and the
+  note they wrote, and nothing changes until the owner approves it. An answered suggestion is deleted after 90 days,
+  and a certificate that waits for an answer after 30 days.
 - **Fully managed** is one permission for all of it: every form, now and later, up to filing, and changes to the tax
   profile and its certificates without asking each time. The owner is shown each change with the value before it. We
   keep that note, encrypted, for 90 days after the owner has read it, and for a year at most.
@@ -569,7 +573,8 @@ The page `https://forms.buwiz.com/delete-account` explains the steps and needs n
   marks for the letters you opened;
 - the records of the returns you sent, with their tickets and receipts, and the filing record of your TINs;
 - the returns kept online;
-- your certificates of registration, the BIR forms of your tax profiles, and the suggestions and changes made to them;
+- your certificates of registration, the BIR forms and tax facts of your tax profiles, and the suggestions and changes
+  made to them;
 - the drafts that other accounts kept in your account, and the name you gave your account;
 - the records of the codes we sent to the account's email address.
 

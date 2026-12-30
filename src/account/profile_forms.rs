@@ -26,7 +26,7 @@ use crate::base::state::AppState;
 use crate::filing::gate;
 use crate::sender::identity::ReturnKey;
 
-const MAX_YEARS: usize = 30;
+pub(crate) const MAX_YEARS: usize = 30;
 const YEARS: std::ops::RangeInclusive<i32> = 1990..=2100;
 const BAD_PUT: &str = "Send a JSON object with version and years, each a year and its forms.";
 
@@ -104,7 +104,7 @@ pub async fn read(
 }
 
 /// The caller's own live row, of an account that is offered this.
-async fn profile(state: &AppState, bearer: &Bearer, claim_id: Uuid) -> Result<OwnRow, ApiError> {
+pub(crate) async fn profile(state: &AppState, bearer: &Bearer, claim_id: Uuid) -> Result<OwnRow, ApiError> {
     practice_check(&state.db, bearer.account.id).await?;
     access::check_offered(state, bearer.account.id).await?;
     let row = own_row(&state.db, bearer.account.id, claim_id).await?;

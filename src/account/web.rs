@@ -35,6 +35,7 @@ use crate::account::profile_details;
 use crate::account::profile_forms;
 use crate::account::roles::{self, Power, Role, Staff};
 use crate::account::sharing;
+use crate::account::suggestions::Verdict;
 use crate::account::tin::Tin;
 use crate::account::tin_claims_api;
 use crate::base::error::ApiError;
@@ -218,6 +219,10 @@ pub fn router(state: AppState, pages: topcoat::router::Router) -> Router {
             signed(&state, get(profile_details::get_details).put(profile_details::put_details)),
         )
         .route("/api/tax-profiles/{id}/forms", get(profile_forms::get_forms).put(profile_forms::put_forms))
+        .route(
+            "/api/tax-profiles/{id}/year-facts",
+            get(crate::account::year_facts::get_facts).put(crate::account::year_facts::put_facts),
+        )
         // Sharing a TIN (docs/relay-protocol.md, section 10): asks to
         // file, grants and invites, all app scope only.
         .route("/api/tax-profiles/{id}/access-request", post(sharing::ask).delete(sharing::take_back))
@@ -265,6 +270,7 @@ pub fn router(state: AppState, pages: topcoat::router::Router) -> Router {
             get(sharing::owner_details).merge(signed(&state, put(crate::account::managed::put_details))),
         )
         .route("/api/tax-profiles/{id}/owner-forms", signed(&state, put(crate::account::managed::put_forms)))
+        .route("/api/tax-profiles/{id}/owner-year-facts", signed(&state, put(crate::account::managed::put_facts)))
         .route(
             "/api/tax-profiles/{id}/cor",
             signed(&state, get(crate::account::cor::list).post(crate::account::cor::add))
@@ -2145,16 +2151,16 @@ async fn answer_suggestion_web(
         Ok(None) => return see_other(link("/login", Some(Notice::SignInFirst), &[("next", "/tins")])),
         Err(error) => return internal(error),
     };
-    let approve = match form.answer.as_str() {
-        "approve" => true,
-        "decline" => false,
+    let verdict = match form.answer.as_str() {
+        "approve" => Verdict::Approve,
+        "decline" => Verdict::Decline,
         _ => return see_other(link("/tins", Some(Notice::ShareGone), &[])),
     };
     let which = (claim_id, suggestion_id);
     let answered =
-        crate::account::suggestions::decide(&state, session.account.id, which, approve, session.session_id).await;
+        crate::account::suggestions::decide(&state, session.account.id, which, verdict, session.session_id).await;
     let notice = match answered {
-        Ok(_) if approve => Notice::SuggestionApproved,
+        Ok(_) if verdict == Verdict::Approve => Notice::SuggestionApproved,
         Ok(_) => Notice::SuggestionDeclined,
         Err(ApiError::WithFields { code: "suggestion_stale", .. }) => Notice::SuggestionStale,
         Err(

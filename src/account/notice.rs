@@ -132,6 +132,7 @@ notices! {
     BanLifted = "ban_lifted" => info "Ban lifted. The person can sign in again.",
     BanAdmin = "ban_admin" => error "Change this person's role first; an admin can't be banned.",
     TestMarked = "test_marked" => info "Marked as a test account.",
+    ReturnsDeleted = "returns_deleted" => info "Deleted. No returns are kept on your account now.",
     ShareAnswered = "share_answered" => info "Answer saved.",
     ShareRevoked = "share_revoked" => info "Access revoked. That account can no longer use this TIN.",
     ShareRoleChanged = "share_role_changed" => info "Access changed.",

@@ -24,6 +24,7 @@ use sqlx::PgPool;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
+use crate::account::covers;
 use crate::account::oauth::Bearer;
 use crate::base::config::{Config, ReturnsOnline};
 use crate::base::crypto;
@@ -136,7 +137,8 @@ pub(super) fn body_of(body: Result<Bytes, BytesRejection>) -> Result<Bytes, ApiE
     })
 }
 
-/// Whether returns are kept online for the account (`RETURNS_ONLINE`).
+/// Whether returns are kept online for the account: `RETURNS_ONLINE` and,
+/// where that is on, its cover.
 pub async fn kept_for(state: &AppState, account_id: Uuid) -> sqlx::Result<bool> {
     match state.config.returns_online {
         ReturnsOnline::Off => Ok(false),
@@ -147,7 +149,7 @@ pub async fn kept_for(state: &AppState, account_id: Uuid) -> sqlx::Result<bool> 
                 .fetch_one(&state.db)
                 .await
         }
-        ReturnsOnline::On => Ok(true),
+        ReturnsOnline::On => covers::covered(&state.db, &state.config, account_id).await,
     }
 }
 
@@ -164,6 +166,32 @@ async fn check(state: &AppState, bearer: &Bearer) -> Result<(), ApiError> {
 pub(super) async fn check_read(state: &AppState, bearer: &Bearer) -> Result<(), ApiError> {
     check(state, bearer).await?;
     state.profile_limits.returns.check(bearer.grant_id, OffsetDateTime::now_utc()).map_err(ApiError::rate_limited)
+}
+
+/// [`check_read`] for what is kept in the reader's own account. Where returns
+/// are on but the account's cover ended, what is stored can still be read,
+/// until the person deletes it. Whether the account is covered.
+pub(super) async fn check_own_read(state: &AppState, bearer: &Bearer) -> Result<bool, ApiError> {
+    let covered = kept_for(state, bearer.account.id).await?;
+    if covered || state.config.returns_online != ReturnsOnline::On || stored(&state.db, bearer.account.id).await? == 0 {
+        check_read(state, bearer).await?;
+        return Ok(covered);
+    }
+    bearer.require_app()?;
+    state.profile_limits.returns.check(bearer.grant_id, OffsetDateTime::now_utc()).map_err(ApiError::rate_limited)?;
+    Ok(false)
+}
+
+/// How many returns are kept in the account, the drafts of others too. The
+/// marks of deleted ones do not count.
+pub async fn stored(db: &PgPool, account_id: Uuid) -> sqlx::Result<i64> {
+    sqlx::query_scalar(
+        "SELECT (SELECT count(*) FROM saved_returns WHERE account_id = $1 AND deleted_at IS NULL)
+              + (SELECT count(*) FROM firm_drafts WHERE account_id = $1 AND removed_at IS NULL)",
+    )
+    .bind(account_id)
+    .fetch_one(db)
+    .await
 }
 
 async fn check_write(state: &AppState, bearer: &Bearer) -> Result<(), ApiError> {
@@ -384,7 +412,7 @@ pub async fn list(
     Query(query): Query<Since>,
     bearer: Bearer,
 ) -> Result<Response, ApiError> {
-    check_read(&state, &bearer).await?;
+    let covered = check_own_read(&state, &bearer).await?;
     let (place, seen) = parse_since(&query)?;
     let sight = sight(&state.db, bearer.account.id).await?;
     let since = place.filter(|_| seen == sight);
@@ -400,13 +428,16 @@ pub async fn list(
     .fetch_all(&state.db)
     .await?;
     let mut answer = page(saved, since, &sight);
-    answer["on"] = json!(turned_on(&state.db, &state.config, bearer.account.id).await?);
+    answer["on"] = json!(covered && turned_on(&state.db, &state.config, bearer.account.id).await?);
+    if !covered {
+        answer["can_start"] = json!(false);
+    }
     Ok(no_store_json(answer))
 }
 
 /// `GET /api/returns/{id}`: one return with its content.
 pub async fn show(State(state): State<AppState>, Path(id): Path<Uuid>, bearer: Bearer) -> Result<Response, ApiError> {
-    check_read(&state, &bearer).await?;
+    check_own_read(&state, &bearer).await?;
     let found = open(&state.db, &state.config, bearer.account.id, id).await?.ok_or_else(ApiError::not_found)?;
     Ok(no_store_json(json!({ "return": found })))
 }
@@ -894,25 +925,28 @@ pub async fn delete(
 /// returns back can do so at once.
 pub async fn delete_all(State(state): State<AppState>, bearer: Bearer) -> Result<Response, ApiError> {
     bearer.require_app()?;
-    let mut tx = turn(&state.db, bearer.account.id).await?;
-    sqlx::query("UPDATE accounts SET returns_online = false WHERE id = $1")
-        .bind(bearer.account.id)
-        .execute(&mut *tx)
-        .await?;
+    let deleted = drop_all(&state.db, bearer.account.id, bearer.grant_id).await?;
+    Ok(no_store_json(json!({ "deleted": deleted })))
+}
+
+/// [`delete_all`], here or on My TINs, by the sign-in `by`.
+pub async fn drop_all(db: &PgPool, account_id: Uuid, by: Uuid) -> Result<u64, ApiError> {
+    let mut tx = turn(db, account_id).await?;
+    sqlx::query("UPDATE accounts SET returns_online = false WHERE id = $1").bind(account_id).execute(&mut *tx).await?;
     let deleted = sqlx::query(
         "UPDATE saved_returns SET version = version + 1, size_bytes = 0, nonce = NULL, ciphertext = NULL,
              deleted_at = now(), stopped = true, written_by = $2, changed_at = clock_timestamp()
          WHERE account_id = $1 AND deleted_at IS NULL",
     )
-    .bind(bearer.account.id)
-    .bind(bearer.grant_id)
+    .bind(account_id)
+    .bind(by)
     .execute(&mut *tx)
     .await?
     .rows_affected();
-    firm_drafts::remove_all(&mut tx, bearer.account.id).await?;
+    firm_drafts::remove_all(&mut tx, account_id).await?;
     tx.commit().await?;
-    tracing::info!(account = %bearer.account.id, deleted, "the returns kept online were deleted");
-    Ok(no_store_json(json!({ "deleted": deleted })))
+    tracing::info!(account = %account_id, deleted, "the returns kept online were deleted");
+    Ok(deleted)
 }
 
 /// The hourly upkeep: marks go after 90 days, and the returns of a TIN 30

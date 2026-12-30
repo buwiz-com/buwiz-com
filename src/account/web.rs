@@ -341,6 +341,7 @@ pub fn router(state: AppState, pages: topcoat::router::Router) -> Router {
         .route("/admin", any(moved_to_staff))
         .route("/admin/{*rest}", any(moved_to_staff))
         .route("/devices/{device_id}/revoke", post(revoke_device))
+        .route("/returns/delete", post(delete_returns))
         // Sharing a TIN, the owner side on My TINs: answer an ask to file,
         // change a role, revoke an access (docs/relay-protocol.md section 10).
         .route("/tins/claims/{claim_id}/requests/{request_id}/answer", post(answer_request_web))
@@ -2021,6 +2022,23 @@ async fn revoke_device(State(state): State<AppState>, headers: HeaderMap, Path(d
         Ok(true) => see_other(link("/tins", Some(Notice::DeviceRevoked), &[])),
         Ok(false) => see_other(link("/tins", None, &[])),
         Err(error) => internal(error),
+    }
+}
+
+/// My TINs: the person deletes all returns kept on the account, as the app's
+/// `DELETE /api/returns` does. For who has no device left with the app.
+async fn delete_returns(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Err(refused) = same_origin(&state, &headers) {
+        return refused;
+    }
+    let account = match require_session(&state, &headers, "/tins").await {
+        Ok(account) => account,
+        Err(redirect) => return redirect,
+    };
+    // No app's sign-in did it.
+    match crate::filing::returns::drop_all(&state.db, account.id, Uuid::nil()).await {
+        Ok(_) => see_other(link("/tins", Some(Notice::ReturnsDeleted), &[])),
+        Err(error) => error.into_response(),
     }
 }
 

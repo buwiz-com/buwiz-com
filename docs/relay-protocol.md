@@ -2146,6 +2146,21 @@ Offered where `SHARING_FORMS` or `HAND_OVER` is on for the account, else `403 ru
   invitation is made and not shown. Who blocked asks and invites it again only after
   lifting the block (`409 you_blocked`).
 
+### Reporting an account
+
+`POST /api/reports` with one thing of the other account and its id, as in `POST /api/blocks`,
+`"why"` and, if the person wrote any, `"text"` (at most 1,000 characters): `201 {"report":
+{"id"}}`. The things are those of a block and `suggestion`, `change` (of
+`GET …/changes`), `certificate` (the owner's, read on a share) and `draft` (one kept for the
+caller), so that a certificate or a draft is reported as such. A block takes these too.
+
+`why`: `unknown` (does not know the account), `pretends` (to be somebody else), `no_consent`
+(works on their taxes without it), `false_data`, `abuse`, `spam`, `other`.
+
+At most 10 a day for an account, then `429`. `404` for an id that is gone or not the caller's,
+`403 rules_off` as above. The other account is not told. Staff read it on the site, with how
+many accounts blocked the account. It is kept for 12 months.
+
 ### Sending through a grant
 
 The gate (`own`, `of_claim`, every user of the sendable rule) is

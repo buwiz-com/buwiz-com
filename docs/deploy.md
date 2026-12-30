@@ -2696,6 +2696,17 @@ not start again on a database at 63.
 service, run the down file as for [migration 33](#migration-33-mail-boxes) (the version must
 then be 62) and put the previous binaries back.
 
+## Migration 64 (reports of accounts)
+
+The release in which people report an account runs migration 64 when it starts: a new, empty
+table. The release before does not start again on a database at 64. It comes with the first
+of `SHARING_FORMS` and `HAND_OVER`, as the blocks do. Staff are mailed when an account that
+has no report waiting gets one; the reports are on the Overview and on the account's page.
+
+**Rolling back.** The down file refuses while a report waits for staff. Else stop the service,
+run the down file as for [migration 33](#migration-33-mail-boxes) (the version must then be
+63) and put the previous binaries back.
+
 ## The rules page
 
 `forms.buwiz.com/rules` (`src/account/pages/rules.rs`) says what is not allowed between

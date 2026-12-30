@@ -4,6 +4,7 @@
 use super::ui::{ic, kind_icon, page_head, short_span, sx_notice};
 use super::*;
 use crate::account::firms;
+use crate::account::reports;
 use crate::account::staff::Activity;
 use crate::filing::record;
 use topcoat::view::ViewExt;
@@ -172,6 +173,7 @@ pub async fn overview_page(cx: &Cx) -> Result<impl View> {
         .collect();
     let waiting_firms = firms::waiting(db).await?;
     let reported_firms = firms::reported(db).await?;
+    let reported_accounts = reports::waiting(db).await?;
     let sent_twice = record::sent_twice(db).await?;
     let oldest = numbers.oldest_waiting.map(short_span);
     Ok(view! {
@@ -256,6 +258,22 @@ pub async fn overview_page(cx: &Cx) -> Result<impl View> {
                             }
                             <a class="sx-btn" href="/staff/queue?status=waiting">(ic("arrow-right")) "Open the queue"</a>
                         </section>
+                        if !reported_accounts.is_empty() {
+                            <section class="sx-card sx-sec" aria-labelledby="sx-reports">
+                                <h2 id="sx-reports">"Reported accounts"</h2>
+                                <div class="sx-lis">
+                                    for account in reported_accounts {
+                                        <a class="sx-li" href=(format!("/staff/users/{}?tab=account", account.account_id))>
+                                            (ic("warning"))
+                                            <span class="x">
+                                                <b>(account.email.clone())</b>
+                                                <span>(format!("{} report{} wait{}", account.reports, if account.reports == 1 { "" } else { "s" }, if account.reports == 1 { "s" } else { "" }))</span>
+                                            </span>
+                                        </a>
+                                    }
+                                </div>
+                            </section>
+                        }
                         if !waiting_firms.is_empty() || !reported_firms.is_empty() {
                             <section class="sx-card sx-sec" aria-labelledby="sx-firms">
                                 <h2 id="sx-firms">"Firms to look at"</h2>

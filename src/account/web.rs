@@ -37,6 +37,7 @@ use crate::account::person::Typed;
 use crate::account::pin_reset;
 use crate::account::profile_details;
 use crate::account::profile_forms;
+use crate::account::reports;
 use crate::account::roles::{self, Power, Role, Staff};
 use crate::account::rules;
 use crate::account::sharing;
@@ -238,6 +239,7 @@ pub fn router(state: AppState, pages: topcoat::router::Router) -> Router {
         .route("/api/rules", get(rules::read).put(rules::put))
         .route("/api/blocks", get(blocks::list).post(blocks::add))
         .route("/api/blocks/{id}", delete(blocks::remove))
+        .route("/api/reports", post(reports::add))
         .route("/api/access-requests", get(sharing::list_requests))
         .route("/api/access-requests/{request_id}/answer", post(sharing::answer))
         .route("/api/tax-profiles/{id}/firm-questions", get(firm_questions::list))
@@ -417,6 +419,7 @@ pub fn router(state: AppState, pages: topcoat::router::Router) -> Router {
         .route("/staff/users/{account_id}/firm", post(decide_firm))
         .route("/staff/users/{account_id}/firm/clients/{letter_id}", post(look_at_firm_client))
         .route("/staff/users/{account_id}/firm/delete", post(delete_stopped_firm))
+        .route("/staff/users/{account_id}/reports/{report_id}", post(report_looked_at))
         .route("/staff/users/{account_id}/test", post(mark_test))
         .route("/staff/users/{account_id}/test-tin", post(add_test_tin))
         .route("/staff/users/{account_id}/fixed-code", post(set_fixed_code))
@@ -2861,6 +2864,33 @@ async fn look_at_firm_client(
         _ => return (StatusCode::BAD_REQUEST, "decision must be lift or keep").into_response(),
     };
     let outcome = firms::look_at_client(&state.db, &state.config, &staff, account_id, letter, lift, &form.reason).await;
+    staff_outcome(&back_to, outcome)
+}
+
+#[derive(Deserialize)]
+struct ReportForm {
+    #[serde(default)]
+    reason: String,
+    #[serde(default)]
+    tab: String,
+}
+
+/// Staff looked at a report of an account, with a note.
+async fn report_looked_at(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((account_id, report)): Path<(Uuid, Uuid)>,
+    Form(form): Form<ReportForm>,
+) -> Response {
+    if let Err(refused) = same_origin(&state, &headers) {
+        return refused;
+    }
+    let back_to = user_page(account_id, &form.tab);
+    let staff = match require_staff(&state, &headers, &back_to, Power::ManageFirms).await {
+        Ok(staff) => staff,
+        Err(response) => return response,
+    };
+    let outcome = reports::done(&state.db, &state.config, &staff, (account_id, report), &form.reason).await;
     staff_outcome(&back_to, outcome)
 }
 

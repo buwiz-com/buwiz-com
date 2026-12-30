@@ -45,9 +45,9 @@ pub async fn rules_page(cx: &Cx) -> Result<impl View> {
 
                     <h2>"How to report an account"</h2>
                     <p>
-                        "Write to "
+                        "In the app, choose Report this account beside what it sent or shared, and say why. You can also write to "
                         <a href="mailto:support@buwiz.com">"support@buwiz.com"</a>
-                        " from the email address of your Buwiz account. Say:"
+                        " from the email address of your Buwiz account. Say then:"
                     </p>
                     <ul>
                         <li>"the email address or the name the other account shows you;"</li>

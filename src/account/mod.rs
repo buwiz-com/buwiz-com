@@ -35,6 +35,7 @@ pub mod pin_reset;
 pub mod profile_details;
 pub mod profile_forms;
 pub mod profile_news;
+pub mod reports;
 pub mod roles;
 pub mod rules;
 pub mod seed;

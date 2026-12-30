@@ -33,14 +33,17 @@ pub(crate) async fn check_offered(state: &AppState, account_id: Uuid) -> Result<
     Err(ApiError::forbidden("rules_off", "There is nothing to accept or to block for this account."))
 }
 
-/// The `403` of a call that gives something to another account, before the yes.
-pub(crate) async fn check(db: impl PgExecutor<'_>, account_id: Uuid) -> Result<(), ApiError> {
-    let accepted: bool = sqlx::query_scalar("SELECT coalesce(rules_version >= $2, false) FROM accounts WHERE id = $1")
+pub(crate) async fn accepted(db: impl PgExecutor<'_>, account_id: Uuid) -> sqlx::Result<bool> {
+    sqlx::query_scalar("SELECT coalesce(rules_version >= $2, false) FROM accounts WHERE id = $1")
         .bind(account_id)
         .bind(VERSION)
         .fetch_one(db)
-        .await?;
-    if accepted {
+        .await
+}
+
+/// The `403` of a call that gives something to another account, before the yes.
+pub(crate) async fn check(db: impl PgExecutor<'_>, account_id: Uuid) -> Result<(), ApiError> {
+    if accepted(db, account_id).await? {
         return Ok(());
     }
     Err(ApiError::forbidden("rules_not_accepted", "Read and accept the rules for sharing first."))

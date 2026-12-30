@@ -2138,13 +2138,19 @@ Offered where `SHARING_FORMS` or `HAND_OVER` is on for the account, else `403 ru
   `filing` and its id: blocks the other account of it, also when it ended. `201
   {"block": {"id", "email", "name", "created_at"}, "ended": {"requests", "invites",
   "shares"}}`, the same block when there was one. `email` and `name` are null for an account
-  that the caller knows by a filing alone. `404` for an id that is gone or not the
-  caller's. Shares end in both directions.
+  that the caller was not shown: one known by a filing alone, and the owner of a TIN that
+  the caller asked for. `ended` is null then too, and when the same account is later blocked
+  by something that names it, that is a second block with its own id. `404` for an id that is
+  gone or not the caller's. Shares end in both directions, and `gives-owner` between the two
+  is taken back.
 - `GET /api/blocks`: `{"blocks": […]}`. `DELETE /api/blocks/{id}`: `204`; what the block
   ended does not come back.
 - The blocked account is not told: its ask is answered as by a full queue (`429`), and its
-  invitation is made and not shown. Who blocked asks and invites it again only after
-  lifting the block (`409 you_blocked`).
+  invitation is made and not shown. Who blocked invites it again only after lifting the block
+  (`409 you_blocked`), and an ask for a TIN of an account that the caller blocked gets that
+  same `429`, which does not say whose the TIN is.
+- A firm that files for a TIN whose owner it blocked, or that blocked it, asks the owner
+  nothing when the TIN becomes active, and its sending for it waits as for a late answer.
 
 ### Sending through a grant
 

@@ -2163,10 +2163,12 @@ async fn answer_request_web(
     if let Err(refused) = sharing::practice_check(&state.db, account.id).await {
         return refused.into_response();
     }
-    if form.answer != "decline"
-        && let Err(error) = accept_rules(&state, account.id).await
-    {
-        return internal(error);
+    if form.answer != "decline" {
+        match accept_rules(&state, account.id, form.rules).await {
+            Ok(true) => {}
+            Ok(false) => return see_other(link("/tins", Some(Notice::RulesFirst), &[])),
+            Err(error) => return internal(error),
+        }
     }
     let notice = match sharing::answer_web(&state.db, account.id, claim_id, request_id, &form.answer).await {
         Ok(sharing::WebAnswer::Done) => {
@@ -2199,15 +2201,18 @@ async fn answer_firm_web(
     if let Err(refused) = sharing::practice_check(&state.db, account.id).await {
         return refused.into_response();
     }
+    let shown = fields.iter().find(|(name, _)| name == "rules").and_then(|(_, version)| version.parse().ok());
     let answer = match firm_questions::read_web(fields) {
         Ok(answer) => answer,
         Err(ApiError::Internal(error)) => return internal(error),
         Err(_) => return see_other(link("/tins", Some(Notice::FirmNothing), &[])),
     };
-    if matches!(answer, Answer::Manage | Answer::Forms(_))
-        && let Err(error) = accept_rules(&state, account.id).await
-    {
-        return internal(error);
+    if matches!(answer, Answer::Manage | Answer::Forms(_)) {
+        match accept_rules(&state, account.id, shown).await {
+            Ok(true) => {}
+            Ok(false) => return see_other(link("/tins", Some(Notice::RulesFirst), &[])),
+            Err(error) => return internal(error),
+        }
     }
     let notice = match firm_questions::answer(&state, &account, claim_id, question, &answer, None).await {
         Ok(Answered::Done(_)) if answer == Answer::NotHired => Notice::FirmNotHired,
@@ -2222,17 +2227,24 @@ async fn answer_firm_web(
 }
 
 /// Allowing on My TINs is the yes to the rules, which the page says beside it where they
-/// are for the account.
-async fn accept_rules(state: &AppState, account_id: Uuid) -> anyhow::Result<()> {
-    if rules::offered(state, account_id).await? {
-        rules::accept(&state.db, account_id).await?;
+/// are for the account. False where they are and the page did not name those of today
+/// (`shown`), unless they were accepted before.
+async fn accept_rules(state: &AppState, account_id: Uuid, shown: Option<i32>) -> anyhow::Result<bool> {
+    if !rules::offered(state, account_id).await? || rules::accepted(&state.db, account_id).await? {
+        return Ok(true);
     }
-    Ok(())
+    if shown != Some(rules::VERSION) {
+        return Ok(false);
+    }
+    rules::accept(&state.db, account_id).await?;
+    Ok(true)
 }
 
 #[derive(Deserialize)]
 pub struct AnswerRequestForm {
     answer: String,
+    /// The rules for sharing that the page named, by their version.
+    rules: Option<i32>,
 }
 
 /// My TINs: the owner answers a suggestion for the tax profile.

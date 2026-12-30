@@ -123,10 +123,17 @@ async fn allowing_on_my_tins_is_a_yes_to_the_rules(db: PgPool) {
     let request: Uuid = sqlx::query_scalar("SELECT id FROM claim_access_requests").fetch_one(&db).await.unwrap();
     let action = format!("/tins/claims/{}/requests/{request}/answer", people.ana_row);
     assert!(page.contains(&action), "{page}");
-    site.post(&action, &cookie, "answer=view").await;
-    let said: Vec<Uuid> =
-        sqlx::query_scalar("SELECT id FROM accounts WHERE rules_version = 1").fetch_all(&db).await.unwrap();
-    assert_eq!(said, [people.ana]);
+    assert!(page.contains(r#"name="rules" value="1""#), "{page}");
+    let said = async || -> Vec<Uuid> {
+        sqlx::query_scalar("SELECT id FROM accounts WHERE rules_version = 1").fetch_all(&db).await.unwrap()
+    };
+    // A page from before the rules, or with others, shows them first.
+    for form in ["answer=view", "answer=view&rules=0"] {
+        assert_eq!(location(&site.post(&action, &cookie, form).await), "/tins?notice=rules_first");
+    }
+    assert!(said().await.is_empty());
+    assert_eq!(location(&site.post(&action, &cookie, "answer=view&rules=1").await), "/tins?notice=share_answered");
+    assert_eq!(said().await, [people.ana]);
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -187,6 +194,43 @@ async fn a_block_ends_what_is_open_and_stops_new_asks(db: PgPool) {
     assert_eq!(state, "declined");
 }
 
+/// Who blocked the owner of a TIN asks for none of its TINs, and is not told whose one is.
+#[sqlx::test(migrations = "./migrations")]
+async fn who_blocks_an_owner_gets_nothing_more_of_it(db: PgPool) {
+    let site = site(&db, SharingForms::On);
+    let people = people(&site).await;
+    let grant = grant(&db, &people).await;
+    sqlx::query("UPDATE tin_claims SET gives_owner_to = $1 WHERE id = $2")
+        .bind(people.ana)
+        .bind(people.ben_row)
+        .execute(&db)
+        .await
+        .unwrap();
+    let block = Some(json!({ "grant": grant }));
+    let said = call(&site, &people.ben_token, "POST", "/api/blocks", block.clone()).await;
+    assert_eq!((said.0, &said.1["block"]["email"], &said.1["ended"]), (201, &Value::Null, &Value::Null));
+    assert_eq!(code(&call(&site, &people.ben_token, "POST", &ask_path(&people), forms()).await).0, 429);
+    let given: Option<Uuid> = sqlx::query_scalar("SELECT gives_owner_to FROM tin_claims WHERE id = $1")
+        .bind(people.ben_row)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(given, None);
+    // An invitation says whose the TIN is, and so does the share made with it.
+    sqlx::query(
+        "INSERT INTO claim_invites (owner_claim_id, email_hash, email_hint, role, state, answered_at, grant_id)
+         VALUES ($1, '\x00', 'b…', 'file', 'accepted', now(), $2)",
+    )
+    .bind(people.ana_row)
+    .bind(grant)
+    .execute(&db)
+    .await
+    .unwrap();
+    let named = call(&site, &people.ben_token, "POST", "/api/blocks", block).await.1;
+    assert_eq!(named["block"]["email"], "ana@example.test");
+    assert_ne!(named["block"]["id"], said.1["block"]["id"]);
+}
+
 /// Who filed a return is not named, not by the block either.
 #[sqlx::test(migrations = "./migrations")]
 async fn an_account_known_by_a_filing_is_blocked_without_its_address(db: PgPool) {
@@ -205,6 +249,7 @@ async fn an_account_known_by_a_filing_is_blocked_without_its_address(db: PgPool)
     assert_eq!(call(&site, &people.ben_token, "POST", "/api/blocks", body.clone()).await.0, 404, "ben's own");
     let said = call(&site, &people.ana_token, "POST", "/api/blocks", body).await;
     assert_eq!((said.0, &said.1["block"]["email"], &said.1["block"]["name"]), (201, &Value::Null, &Value::Null));
+    assert_eq!(said.1["ended"], Value::Null, "what it ended would say who it is");
     let path = format!("/api/tax-profiles/{}/invites", people.ana_row);
     let invite = Some(json!({ "email": "ben@example.test", "managed": true }));
     assert_eq!(call(&site, &people.ana_token, "POST", &path, invite).await.0, 201, "it does not say whose it is");

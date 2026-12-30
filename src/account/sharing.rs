@@ -595,12 +595,8 @@ pub async fn ask(
 
     // Caps: 20 open per asking account; 50 on the owner's row. The rows
     // are locked first, so asks made at once count one after another.
-    sqlx::query("SELECT id FROM tin_claims WHERE id = $1 FOR UPDATE").bind(owner_claim_id).fetch_one(&mut *tx).await?;
     sqlx::query("SELECT id FROM accounts WHERE id = $1 FOR UPDATE").bind(bearer.account.id).fetch_one(&mut *tx).await?;
-    // Read under the lock that a block takes too. The answer is that of a full row.
-    if blocks::blocked(&mut *tx, owner_account_id, bearer.account.id).await? {
-        return Err(owner_queue_refusal());
-    }
+    sqlx::query("SELECT id FROM tin_claims WHERE id = $1 FOR UPDATE").bind(owner_claim_id).fetch_one(&mut *tx).await?;
     let mine: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM claim_access_requests r JOIN tin_claims c ON c.id = r.claim_id
          WHERE c.account_id = $1 AND r.state = 'open'",
@@ -616,7 +612,12 @@ pub async fn ask(
             .bind(owner_claim_id)
             .fetch_one(&mut *tx)
             .await?;
-    if owners >= MAX_OPEN_REQUESTS_PER_OWNER_ROW {
+    // A block by either is read under the lock that it takes too, and answered as a full
+    // row: the asker is told neither that it is blocked nor whose TIN this is.
+    if owners >= MAX_OPEN_REQUESTS_PER_OWNER_ROW
+        || blocks::blocked(&mut *tx, owner_account_id, bearer.account.id).await?
+        || blocks::blocked(&mut *tx, bearer.account.id, owner_account_id).await?
+    {
         return Err(owner_queue_refusal());
     }
 
@@ -1647,8 +1648,10 @@ pub async fn create_invite(
     let hash = hash_email(&key, &email);
     let hint = email_hint(&email);
 
-    blocks::check_not_blocked_by(&state.db, bearer.account.id, &email).await?;
     let mut tx = state.db.begin().await?;
+    // Held first, as a block does, so that neither passes the other.
+    sqlx::query("SELECT id FROM accounts WHERE id = $1 FOR UPDATE").bind(bearer.account.id).fetch_one(&mut *tx).await?;
+    blocks::check_not_blocked_by(&mut *tx, bearer.account.id, &email).await?;
     expire_invites(&mut tx).await?;
     // An open invite for the same address answers as itself (the owner
     // learns nothing new: they typed the address), and offers from now on
@@ -1708,7 +1711,6 @@ pub async fn create_invite(
     // The row and the account are locked before the caps count, so two
     // invites made at once cannot both pass.
     sqlx::query("SELECT id FROM tin_claims WHERE id = $1 FOR UPDATE").bind(claim_id).fetch_one(&mut *tx).await?;
-    sqlx::query("SELECT id FROM accounts WHERE id = $1 FOR UPDATE").bind(bearer.account.id).fetch_one(&mut *tx).await?;
     let open: i64 =
         sqlx::query_scalar("SELECT count(*) FROM claim_invites WHERE owner_claim_id = $1 AND state = 'open'")
             .bind(claim_id)
@@ -2043,6 +2045,15 @@ pub async fn accept_invite(
         return Err(ApiError::not_found());
     }
     let mut tx = state.db.begin().await?;
+    // Both accounts before the invite, in the order in which a block takes them.
+    sqlx::query(
+        "SELECT 1 FROM accounts WHERE id = $1 OR id = (SELECT c.account_id FROM claim_invites i
+             JOIN tin_claims c ON c.id = i.owner_claim_id WHERE i.id = $2) ORDER BY id FOR UPDATE",
+    )
+    .bind(bearer.account.id)
+    .bind(invite_id)
+    .execute(&mut *tx)
+    .await?;
     expire_invites(&mut tx).await?;
     // The invite is read under its lock inside this one transaction, so a
     // revoke or a second accept cannot slip between the read and the write.

@@ -3029,6 +3029,8 @@ struct Sharing {
     standing: Option<gate::Standing>,
     /// Whether the account is offered sharing by form.
     by_form: bool,
+    /// Whether notes and a name of its own are taken from the account.
+    words: bool,
     /// Whether the account's app keeps the tax facts of each year here.
     year_facts: bool,
     /// On an owner's row: suggestions that wait and changes not read yet.
@@ -3085,6 +3087,9 @@ impl Sharing {
         }
         if self.by_form && real {
             profile["sharing"] = json!(2);
+            if self.words {
+                profile["sharing_words"] = json!(true);
+            }
             if row.status == "approved" {
                 profile["open_suggestions"] = json!(self.waiting.0);
                 profile["unread_changes"] = json!(self.waiting.1);
@@ -3192,6 +3197,7 @@ async fn sharing_of(
             shared: Value::Null,
             standing: None,
             by_form,
+            words: state.config.sharing_words,
             year_facts,
             waiting: (of(&open, *id), of(&unread, *id)),
             cor: state.cor.is_some(),

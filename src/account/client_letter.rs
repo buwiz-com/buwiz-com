@@ -191,7 +191,7 @@ async fn send(state: &AppState, client: &Client) -> anyhow::Result<Sent> {
     let origin = &state.config.account_origin;
     let text = format!(
         "{} ({}) added your TIN ending in {} as a client in Buwiz, to file BIR returns for it, and says that you \
-         authorized them.\n\n\
+         agreed to it in writing.\n\n\
          Nothing is needed from you.\n\n\
          If you want to see your returns and decide what the firm may do, claim your TIN:\n{origin}/tins/new\n\n\
          Not your accountant? Tell us, and we stop them:\n{origin}{PAGE}/{token}\n\n\

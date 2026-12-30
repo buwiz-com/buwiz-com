@@ -24,6 +24,7 @@ use sqlx::{PgExecutor, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
+use crate::account::access;
 use crate::account::covers;
 use crate::account::oauth::Bearer;
 use crate::base::config::{Config, ReturnsOnline};
@@ -931,13 +932,15 @@ pub async fn delete(
 /// returns back can do so at once.
 pub async fn delete_all(State(state): State<AppState>, bearer: Bearer) -> Result<Response, ApiError> {
     bearer.require_app()?;
-    let deleted = drop_all(&state.db, bearer.account.id, bearer.grant_id).await?;
+    let deleted = drop_all(&state, bearer.account.id, bearer.grant_id).await?;
     Ok(no_store_json(json!({ "deleted": deleted })))
 }
 
-/// [`delete_all`], here or on My TINs, by the sign-in `by`.
-pub async fn drop_all(db: &PgPool, account_id: Uuid, by: Uuid) -> Result<u64, ApiError> {
-    let mut tx = turn(db, account_id).await?;
+/// [`delete_all`], here or on My TINs, by the sign-in `by`. The forms and tax facts of the
+/// years came with the same yes, so they go too, unless sharing by form keeps them.
+pub async fn drop_all(state: &AppState, account_id: Uuid, by: Uuid) -> Result<u64, ApiError> {
+    let by_form = access::offered(state, account_id).await?;
+    let mut tx = turn(&state.db, account_id).await?;
     sqlx::query("UPDATE accounts SET returns_online = false WHERE id = $1").bind(account_id).execute(&mut *tx).await?;
     let deleted = sqlx::query(
         "UPDATE saved_returns SET version = version + 1, size_bytes = 0, nonce = NULL, ciphertext = NULL,
@@ -950,6 +953,13 @@ pub async fn drop_all(db: &PgPool, account_id: Uuid, by: Uuid) -> Result<u64, Ap
     .await?
     .rows_affected();
     firm_drafts::remove_all(&mut tx, account_id).await?;
+    if !by_form {
+        for of_years in
+            ["DELETE FROM claim_year_facts WHERE account_id = $1", "DELETE FROM claim_forms WHERE account_id = $1"]
+        {
+            sqlx::query(of_years).bind(account_id).execute(&mut *tx).await?;
+        }
+    }
     tx.commit().await?;
     tracing::info!(account = %account_id, deleted, "the returns kept online were deleted");
     Ok(deleted)

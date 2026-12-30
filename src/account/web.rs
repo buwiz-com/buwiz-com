@@ -2128,7 +2128,7 @@ async fn delete_returns(State(state): State<AppState>, headers: HeaderMap) -> Re
         Err(redirect) => return redirect,
     };
     // No app's sign-in did it.
-    match crate::filing::returns::drop_all(&state.db, account.id, Uuid::nil()).await {
+    match crate::filing::returns::drop_all(&state, account.id, Uuid::nil()).await {
         Ok(_) => see_other(link("/tins", Some(Notice::ReturnsDeleted), &[])),
         Err(crate::base::error::ApiError::Internal(error)) => internal(error),
         // Another change of the account held its turn.

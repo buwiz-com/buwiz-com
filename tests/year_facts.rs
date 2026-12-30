@@ -243,6 +243,13 @@ async fn the_owners_devices_keep_them_without_sharing(db: PgPool) {
     let people = people(&site).await;
     let path = at(people.head, "year-facts");
     let body = json!({ "version": 0, "years": [{ "year": 2026, "facts": { "eopt_tier": "micro" } }] });
+    // Only for who said yes to returns kept online.
+    let refused = call(&site, &people.ana, "PUT", &path, Some(body.clone())).await;
+    assert_eq!(code(&refused), (403, "year_facts_off"));
+    sqlx::query("UPDATE accounts SET returns_online = true WHERE email = 'ana@example.test'")
+        .execute(&db)
+        .await
+        .unwrap();
     let kept = call(&site, &people.ana, "PUT", &path, Some(body)).await;
     assert_eq!((kept.0, &kept.1["version"]), (200, &json!(1)), "{}", kept.1);
     let row = async |site: &Site| {
@@ -269,4 +276,19 @@ async fn the_owners_devices_keep_them_without_sharing(db: PgPool) {
     sqlx::query("UPDATE accounts SET test_account = true WHERE email = 'ana@example.test'").execute(&db).await.unwrap();
     assert_eq!(call(&test, &people.ana, "GET", &path, None).await.1, kept.1);
     assert_eq!(code(&call(&switched(YearFacts::Off), &people.ana, "GET", &path, None).await), (403, "year_facts_off"));
+
+    // They go with the returns when the person deletes what is kept online, but not where
+    // sharing by form keeps them.
+    let kept = async || -> i64 {
+        sqlx::query_scalar("SELECT (SELECT count(*) FROM claim_year_facts) + (SELECT count(*) FROM claim_forms)")
+            .fetch_one(&db)
+            .await
+            .unwrap()
+    };
+    assert_eq!(kept().await, 2);
+    let by_form = Site::with_config(db.clone(), |config| config.sharing_forms = SharingForms::On);
+    assert_eq!(call(&by_form, &people.ana, "DELETE", "/api/returns", None).await.0, 200);
+    assert_eq!(kept().await, 2);
+    assert_eq!(call(&site, &people.ana, "DELETE", "/api/returns", None).await.0, 200);
+    assert_eq!(kept().await, 0);
 }

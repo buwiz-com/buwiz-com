@@ -303,19 +303,23 @@ pub(crate) fn no_store(answer: Value) -> Response {
     ([(CACHE_CONTROL, "no-store")], Json(answer)).into_response()
 }
 
-/// Whether the account's app keeps them here: by `YEAR_FACTS`, or because sharing by
-/// form is offered to it. Never a practice account's.
+/// Whether the account's app keeps them here: by `YEAR_FACTS` once the person said yes
+/// to returns kept online, or because sharing by form is offered to it. Never a practice
+/// account's.
 pub(crate) async fn offered(state: &AppState, account_id: Uuid) -> sqlx::Result<bool> {
-    let tests_only = match (state.config.year_facts, state.config.sharing_forms) {
-        (Switch::On, _) | (_, SharingForms::On) => false,
-        (Switch::Test, _) | (_, SharingForms::Test) => true,
-        (Switch::Off, SharingForms::Off) => return Ok(false),
-    };
-    sqlx::query_scalar("SELECT fixed_code_hash IS NULL AND (test_account OR NOT $2) FROM accounts WHERE id = $1")
-        .bind(account_id)
-        .bind(tests_only)
-        .fetch_one(&state.db)
-        .await
+    let (own, forms) = (state.config.year_facts, state.config.sharing_forms);
+    sqlx::query_scalar(
+        "SELECT fixed_code_hash IS NULL
+            AND ((returns_online IS TRUE AND ($2 OR ($3 AND test_account))) OR $4 OR ($5 AND test_account))
+         FROM accounts WHERE id = $1",
+    )
+    .bind(account_id)
+    .bind(own == Switch::On)
+    .bind(own == Switch::Test)
+    .bind(forms == SharingForms::On)
+    .bind(forms == SharingForms::Test)
+    .fetch_one(&state.db)
+    .await
 }
 
 /// The caller's own live row, of an account that is offered this.

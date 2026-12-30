@@ -44,6 +44,14 @@ pub async fn check_offered(state: &AppState, account_id: Uuid) -> Result<(), Api
     Err(ApiError::forbidden("sharing_forms_off", "Sharing form by form is not available for this account."))
 }
 
+/// The `403` of words of a person's own for another account, while `SHARING_WORDS` is off.
+pub fn check_words(state: &AppState) -> Result<(), ApiError> {
+    if state.config.sharing_words {
+        return Ok(());
+    }
+    Err(ApiError::forbidden("words_off", "A name or a note of your own is not available."))
+}
+
 /// What a share lets be done with a form. Each includes the ones before.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Level {

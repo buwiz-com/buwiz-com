@@ -54,6 +54,7 @@ pub async fn put(State(state): State<AppState>, bearer: Bearer, body: Bytes) -> 
     // Taking it away always works.
     if asked.name.is_some() {
         access::check_offered(&state, bearer.account.id).await?;
+        access::check_words(&state)?;
     }
     let name = match asked.name.as_deref() {
         None => None,

@@ -1145,8 +1145,9 @@ Gatekeeper (`buwiz-cloud`):
 | `TIN_MAIL` | Who has Mail, the TIN's Buwiz address and copies (design D47, [section 14](#14-mail)): `off` (default), nobody; `test`, practice accounts have Mail with their test TIN's box, and nobody's TIN list has an address (`confirmation_email`) or a copy; `staff`, also accounts with a staff role, `ADMIN_EMAILS` included, with their address and copies; `on`, everybody. In all three a practice account has its test TIN's box alone, which names that TIN's address, and its TIN list has none. Another value stops the start. Receiving never depends on it |
 | `FILING_RECORD` | What a return that is on record already does to a ticket ([section 5.2](#52-ticket)): `off` (default), `warn` or `refuse`. Another value stops the start |
 | `FILING_RECORD_FIRMS` | `on`: an account a whole TIN is shared with is told of the owner's and others' filings too. `off` (default): only of its own. A share by form tells of its forms in either |
-| `YEAR_FACTS` | Whose app keeps the tax facts of each year on the account ([section 9](#the-facts-of-a-year)): `off` (default), nobody's but where sharing by form is on; `test`, accounts with the test label but for practice accounts; `on`, everybody's but theirs. Another value stops the start |
+| `YEAR_FACTS` | Whose app keeps the tax facts of each year on the account ([section 9](#the-facts-of-a-year)): `off` (default), nobody's but where sharing by form is on; `test`, accounts with the test label but for practice accounts; `on`, everybody's but theirs; in both only once the person said yes to returns kept online (`RETURNS_ONLINE_START` does not count), and deleted with them by `DELETE /api/returns` unless sharing by form is on. Another value stops the start |
 | `CLAIM_PERSON` | `on`: a personal TIN's claim takes the details of its person ([section 8.1](#81-read-one-row)), and staff check claims with the BIR. `off` (default): the site does not ask for them, a `person` an app sends is checked and not kept, and `verification.person` stays null; a claim that has them, or was sent back for them, from while it was on still takes them. Another value stops the start |
+| `SHARING_WORDS` | Whether a suggestion may carry a note and an account may name itself for owners ([section 10](#10-sharing-a-tin-ask-to-file-invites-and-grants)): `off` (default), none is taken and an owner reads the email address alone, or `on`. Those taken before it went off again stay as they are. Another value stops the start |
 | `HAND_OVER` | Whether returns filed for a TIN's owner are given to the owner whole, once who filed them agreed ([section 5.6](#56-returns-kept-online)): `off` (default), nobody's; `test`, between accounts with the test label but for practice accounts; `on`, everybody's but theirs. Another value stops the start |
 | `CHANGES_MAIL` | Which owners get the daily mail about changes on a managed share ([section 10](#10-sharing-a-tin-ask-to-file-invites-and-grants)): `off` (default), nobody; `test`, accounts with the test label but for practice accounts; `on`, everybody but them; in each only where `SHARING_FORMS` is on for the account. Another value stops the start |
 | `RETURNS_ONLINE` | Whose returns are kept online ([section 5.6](#56-returns-kept-online)): `off` (default), nobody's; `test`, accounts with the test label but for practice accounts; `on`, everybody's. Another value stops the start |
@@ -1903,7 +1904,8 @@ own** row. Every change writes the grant audit.
 **A name beside the email.** An account can name itself for the owners it asks
 or shares a TIN with, where it is offered sharing by form: `PUT
 /api/account/firm-name` `{"name": "…"}`, 2 to 80 letters, digits and simple marks
-without an address in it (`400 bad_name`), null to take it away, which always
+without an address in it (`400 bad_name`; `403 words_off` where the rows have no
+`"sharing_words": true`, and then the app offers neither a name nor a note), null to take it away, which always
 works; the answer is `{"firm_name"}`, and
 the app reads `firm_name` in `GET /me` where one is set. The owner reads it as
 `requester_name` on an ask, `grantee_name` on a grant and `name` in the `by` of
@@ -1983,7 +1985,8 @@ POST /api/tax-profiles/{id}/suggestions
 - On the caller's own row. `201` with `{"suggestions":[{"id"}, …]}` in the order
   of the items; one bad item refuses them all. `details_version` is needed with a
   field, `forms_version` with a form and `facts_version` with a fact, as read in `owner-details`; `409
-  version_conflict` for another. `note` is one line of at most 200 characters.
+  version_conflict` for another. `note` is one line of at most 200 characters, and
+  `403 words_off` without `"sharing_words": true`.
 - The fields and their rules are those of [section 9](#9-tax-profile-details),
   `null` or `""` clears one. `400 name_locked` for `registered_name` and
   `trade_name`, which are locked for the owner too, `400 unknown_field` for

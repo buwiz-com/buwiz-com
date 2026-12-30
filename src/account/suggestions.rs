@@ -336,6 +336,9 @@ pub async fn post(
     access::check_offered(&state, bearer.account.id).await?;
     let post: Post = serde_json::from_slice(&body).map_err(|_| bad_post())?;
     let note = note(post.note)?;
+    if note.is_some() {
+        access::check_words(&state)?;
+    }
     let key = &state.config.document_key;
 
     let mut tx = state.db.begin().await?;

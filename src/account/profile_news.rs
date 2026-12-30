@@ -4,11 +4,15 @@
 use serde_json::Value;
 use uuid::Uuid;
 
+use crate::account::profile_details::{BRANCH_BLANK_FIELDS, HEAD_OFFICE};
 use crate::account::sharing::OwnRow;
 use crate::account::tin::Tin;
 use crate::account::{access, managed, suggestions};
 use crate::base::error::ApiError;
 use crate::base::state::AppState;
+
+/// The changes on one page, whose form names each.
+const MAX_CHANGES: usize = 200;
 
 /// One suggestion that waits, or one change that is not read yet.
 #[derive(Clone)]
@@ -50,16 +54,24 @@ pub async fn of(state: &AppState, account_id: Uuid) -> Result<News, ApiError> {
     let ids: Vec<Uuid> = rows.iter().map(|row| row.id).collect();
     let open = suggestions::open_on(db, account_id, &ids).await?;
     let unread = managed::unread(db, account_id, &ids).await?;
+    // A TIN whose news can't be read is left out: the page has what ends an
+    // access, so it must always show.
     for row in &rows {
         if open.iter().any(|(id, _)| *id == row.id) {
-            let listed = suggestions::open_for_owner(&mut *db.acquire().await?, key, row.id).await?;
-            news.suggested.extend(listed.iter().map(|item| suggested(row, item)));
+            match suggestions::open_for_owner(&mut *db.acquire().await?, key, row.id).await {
+                Ok(listed) => news.suggested.extend(listed.iter().map(|item| suggested(row, item))),
+                Err(error) => tracing::error!(claim = %row.id, error = ?error, "suggestions left out of My TINs"),
+            }
         }
         if unread.iter().any(|(id, _)| *id == row.id) {
-            let (told, _) = managed::told(db, key, account_id, (&row.tin_root, &row.branch_code), None, true).await?;
-            news.changed.extend(told.iter().map(|item| changed(row, item)));
+            match managed::told(db, key, account_id, (&row.tin_root, &row.branch_code), None, true).await {
+                Ok((told, _)) => news.changed.extend(told.iter().map(|item| changed(row, item))),
+                Err(error) => tracing::error!(claim = %row.id, error = ?error, "changes left out of My TINs"),
+            }
         }
     }
+    // The others show once these are marked as read.
+    news.changed.truncate(MAX_CHANGES);
     Ok(news)
 }
 
@@ -83,7 +95,7 @@ fn suggested(row: &OwnRow, item: &Value) -> Line {
         Some(form) if item["on"] == true => format!("Add {form} to the forms of {}", item["year"]),
         Some(form) => format!("Remove {form} from the forms of {}", item["year"]),
         None if item["field"] == "cor" => format!("A certificate of registration for {}", item["year"]),
-        None => from_to(item, &item["now"], &item["value"]),
+        None => from_to(row, item, &item["now"], &item["value"]),
     };
     let mut line = line(row, item, what);
     if item["state"] == "stale" {
@@ -108,13 +120,16 @@ fn changed(row: &OwnRow, item: &Value) -> Line {
         None if item["field"] == "cor" => format!("Another certificate of registration for {year}"),
         None if !year.is_null() && item["now"] == true => format!("Listed {year} without a form"),
         None if !year.is_null() => format!("Took back that {year} has no form"),
-        None => from_to(item, &item["was"], &item["now"]),
+        None => from_to(row, item, &item["was"], &item["now"]),
     };
     line(row, item, what)
 }
 
-fn from_to(item: &Value, was: &Value, now: &Value) -> String {
-    let field = label(item["field"].as_str().unwrap_or_default());
+fn from_to(row: &OwnRow, item: &Value, was: &Value, now: &Value) -> String {
+    let field = item["field"].as_str().unwrap_or_default();
+    let of_branch = row.branch_code != HEAD_OFFICE && BRANCH_BLANK_FIELDS.contains(&field);
+    let said = |value: &Value| said(value, of_branch);
+    let field = label(field);
     match (said(was), said(now)) {
         (None, Some(now)) => format!("{field}: {now}"),
         (Some(was), Some(now)) => format!("{field}: from {was} to {now}"),
@@ -123,11 +138,15 @@ fn from_to(item: &Value, was: &Value, now: &Value) -> String {
     }
 }
 
-/// A value as a person reads it, none for an empty one.
-fn said(value: &Value) -> Option<String> {
+/// A value as a person reads it, none for an empty one. A branch says of some
+/// details that it has none, which is not the same as taking the head
+/// office's.
+fn said(value: &Value, of_branch: bool) -> Option<String> {
     match value {
         Value::Bool(true) => Some("yes".to_owned()),
         Value::String(text) if !text.is_empty() => Some(text.clone()),
+        Value::String(_) if of_branch => Some("blank for this branch".to_owned()),
+        Value::Null if of_branch => Some("the head office's".to_owned()),
         _ => None,
     }
 }
@@ -151,5 +170,31 @@ fn label(field: &str) -> &str {
         "name_suffix" => "Suffix",
         "gender" => "Gender",
         other => other,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn a_branch_says_blank_and_the_head_offices() {
+        let row = |branch: &str| OwnRow {
+            id: Uuid::nil(),
+            tin_root: "000555051".into(),
+            branch_code: branch.into(),
+            kind: "business".into(),
+            registered_name: "A".into(),
+            trade_name: None,
+            status: "approved".into(),
+            paused: false,
+        };
+        let item = json!({ "field": "rdo_code" });
+        let words = |branch: &str, was: Value, now: Value| from_to(&row(branch), &item, &was, &now);
+        assert_eq!(words("00001", Value::Null, json!("")), "RDO: from the head office's to blank for this branch");
+        assert_eq!(words("00001", json!("044"), Value::Null), "RDO: from 044 to the head office's");
+        assert_eq!(words("00000", json!("044"), Value::Null), "RDO: cleared, it was 044");
     }
 }

@@ -2157,6 +2157,11 @@ async fn answer_suggestion_web(
         Ok(_) if approve => Notice::SuggestionApproved,
         Ok(_) => Notice::SuggestionDeclined,
         Err(ApiError::WithFields { code: "suggestion_stale", .. }) => Notice::SuggestionStale,
+        Err(
+            ApiError::Client { code: "bad_field", .. }
+            | ApiError::Refused { code: "bad_field", .. }
+            | ApiError::WithFields { code: "bad_field", .. },
+        ) => Notice::SuggestionNeedsOther,
         Err(ApiError::Client { code: "not_found" | "already_answered", .. }) => Notice::ShareGone,
         Err(ApiError::Client { .. } | ApiError::Refused { .. } | ApiError::WithFields { .. }) => {
             Notice::SuggestionInApp

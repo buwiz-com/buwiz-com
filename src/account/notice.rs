@@ -144,6 +144,7 @@ notices! {
     SuggestionApproved = "suggestion_approved" => info "Approved. Your tax profile has it now.",
     SuggestionDeclined = "suggestion_declined" => info "Declined. Your tax profile stays as it is.",
     SuggestionStale = "suggestion_stale" => error "Your tax profile changed since this was suggested. It can only be declined.",
+    SuggestionNeedsOther = "suggestion_needs_other" => error "This doesn't fit your tax profile yet. Answer the other suggestions first, such as the taxpayer type.",
     SuggestionInApp = "suggestion_in_app" => error "This suggestion can't be approved here. Open it in the Buwiz app.",
     ChangesRead = "changes_read" => info "Marked as read.",
     ShareTooMany = "share_too_many" => error "This TIN is shared with too many accounts already.",

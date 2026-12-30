@@ -114,6 +114,16 @@ async fn an_owner_answers_suggestions_on_my_tins(db: PgPool) {
         "{details}"
     );
 
+    // One that needs another says so.
+    sqlx::query("DELETE FROM claim_details").execute(&db).await.unwrap();
+    let items = json!([
+        { "field": "taxpayer_type", "value": "individual" },
+        { "field": "first_name", "value": "Ana" },
+    ]);
+    let sent = call(&site, &people.ben, "POST", &path, json!({ "details_version": 0, "items": items })).await;
+    let name = sent["suggestions"][1]["id"].as_str().unwrap();
+    assert!(press(&site, &people.cookie, &answer(name), "answer=approve").await.contains("suggestion_needs_other"));
+
     // Not another person's to answer.
     let (_, stranger) = site.person("cara@example.test").await;
     assert!(press(&site, &stranger, &answer(ids[2]), "answer=approve").await.contains("share_gone"));

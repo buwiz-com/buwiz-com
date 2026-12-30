@@ -377,7 +377,7 @@ async fn off_no_detail_is_asked_or_kept(db: PgPool) {
     assert!(!text(site.get("/tins/new", &cookie).await).await.contains("name=\"birth_date\""));
 
     // Added on the site, with and without the details.
-    let details = || PERSON.iter().map(|(name, value)| (*name, Text(value))).collect::<Vec<_>>();
+    let details = || PERSON.iter().map(|&(name, value)| (name, Text(value))).collect::<Vec<_>>();
     assert_eq!(location(&site.upload_as_is("/tins/claims", &cookie, &PERSONAL).await), "/tins?notice=claim_submitted");
     let claim = site.newest_claim(owner).await;
     let mut other = with(&PERSONAL, details());
@@ -439,7 +439,7 @@ async fn a_claim_asked_for_them_takes_them_with_the_switch_off(db: PgPool) {
     on.post(&format!("/staff/claims/{claim}/decision"), &staff, "decision=fix&reasons=person_details_missing").await;
     let fix = format!("/tins/claims/{claim}/fix");
     assert!(text(off.get(&fix, &cookie).await).await.contains("name=\"birth_date\""));
-    let details = PERSON.iter().map(|(name, value)| (*name, Text(value))).collect();
+    let details = PERSON.iter().map(|&(name, value)| (name, Text(value))).collect();
     let parts = with(&[("registered_name", Text("SANTOS, ANA MARIE"))], details);
     let sent = off.upload_as_is(&format!("/tins/claims/{claim}/resend"), &cookie, &parts).await;
     assert_eq!(location(&sent), "/tins?notice=claim_resent");

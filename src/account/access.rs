@@ -62,7 +62,8 @@ impl Access {
 
 /// What each of these shares allows.
 pub async fn of_grants(db: &PgPool, grants: &[Uuid]) -> sqlx::Result<HashMap<Uuid, Access>> {
-    let rows: Vec<(Uuid, String, bool, Vec<String>, Vec<String>)> = sqlx::query_as(
+    type Row = (Uuid, String, bool, Vec<String>, Vec<String>);
+    let rows: Vec<Row> = sqlx::query_as(
         "SELECT g.id, g.access, g.profile,
                 coalesce(array_agg(f.form_family ORDER BY f.form_family) FILTER (WHERE f.level IS NOT NULL), '{}'),
                 coalesce(array_agg(f.level ORDER BY f.form_family) FILTER (WHERE f.level IS NOT NULL), '{}')

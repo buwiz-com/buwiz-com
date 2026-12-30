@@ -2155,8 +2155,7 @@ Offered where `SHARING_FORMS` or `HAND_OVER` is on for the account, else `403 ru
 ### Reporting an account
 
 `POST /api/reports` with one thing of the other account and its id, as in `POST /api/blocks`,
-`"why"` and, if the person wrote any, `"text"` (at most 1,000 characters): `201 {"report":
-{"id"}}`. The things are those of a block and `suggestion`, `change` (of
+and `"why"`: `201 {"report": {"id"}}`. It takes no words of the person. The things are those of a block and `suggestion`, `change` (of
 `GET …/changes`), `certificate` (the owner's, read on a share) and `draft` (one kept for the
 caller), so that a certificate or a draft is reported as such. A block takes these too.
 

@@ -11,15 +11,11 @@ CREATE TABLE account_reports (
                                               'suggestion', 'change', 'certificate', 'draft')),
     thing_id    uuid NOT NULL,
     why         text NOT NULL CHECK (why IN ('unknown', 'pretends', 'no_consent', 'false_data', 'abuse', 'spam', 'other')),
-    -- The person's own words, sealed.
-    nonce       bytea CHECK (length(nonce) = 12),
-    ciphertext  bytea,
     created_at  timestamptz NOT NULL DEFAULT now(),
     -- Staff looked, who, and what they noted.
     done_at     timestamptz,
     done_by     uuid REFERENCES accounts (id) ON DELETE SET NULL,
     done_note   text,
-    CHECK ((nonce IS NULL) = (ciphertext IS NULL)),
     CHECK ((done_at IS NULL) = (done_note IS NULL)),
     CHECK (account_id <> reported_id)
 );

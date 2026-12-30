@@ -1,5 +1,6 @@
 //! "Report this account": a person tells Buwiz's staff about another account, from
-//! something of it that the app shows. The other account is not told. Staff see it on
+//! something of it that the app shows and for one of a few reasons, without words of
+//! their own. The other account is not told. Staff see it on
 //! the Overview and on that account's page, with how many accounts blocked it.
 
 use std::collections::HashMap;
@@ -24,12 +25,10 @@ use crate::account::oauth::Bearer;
 use crate::account::roles::{self, Power, Staff};
 use crate::account::rules;
 use crate::base::config::Config;
-use crate::base::crypto;
 use crate::base::error::ApiError;
 use crate::base::state::AppState;
 
 const MAX_PER_DAY: i64 = 10;
-const MAX_CHARS: usize = 1_000;
 /// How long a report is kept, looked at or not.
 const KEPT: &str = "interval '12 months'";
 
@@ -61,14 +60,9 @@ fn words(list: &[(&str, &'static str)], code: &str) -> &'static str {
     list.iter().find(|(name, _)| *name == code).map_or("Something else", |(_, words)| words)
 }
 
-fn context(id: Uuid) -> Vec<u8> {
-    format!("account-report/{id}").into_bytes()
-}
-
 #[derive(Deserialize)]
 struct Asked {
     why: String,
-    text: Option<String>,
     /// The thing, as [`Of::one`] reads it.
     #[serde(flatten)]
     thing: HashMap<String, Uuid>,
@@ -81,23 +75,13 @@ pub async fn add(State(state): State<AppState>, bearer: Bearer, body: Bytes) -> 
     let account = &bearer.account;
     rules::check_offered(&state, account.id).await?;
     let bad = |message: &str| ApiError::bad_request("bad_request", message);
-    let asked: Asked =
-        serde_json::from_slice(&body).map_err(|_| bad("Send one thing with its id, why and, if any, text."))?;
+    let asked: Asked = serde_json::from_slice(&body).map_err(|_| bad("Send one thing with its id, and why."))?;
     let (kind, thing_id, of) = Of::one(asked.thing)?;
     if !WHY.iter().any(|(code, _)| *code == asked.why) {
         return Err(bad("why is not one of the reasons."));
     }
-    let text = asked.text.as_deref().map(str::trim).filter(|text| !text.is_empty());
-    if text.is_some_and(|text| text.chars().count() > MAX_CHARS || text.contains('\0')) {
-        return Err(ApiError::bad_request("text_too_long", "Use at most 1,000 characters."));
-    }
     let (reported, _) = of.other(&state, account).await?;
     let id = Uuid::new_v4();
-    let sealed = match text {
-        Some(text) => Some(crypto::seal(&state.config.document_key, &context(id), text.as_bytes())?),
-        None => None,
-    };
-    let (nonce, ciphertext) = sealed.unzip();
     let mut tx = state.db.begin().await?;
     // Both held, so that reports at once count one after another, for either.
     let held: Vec<(Uuid, String)> =
@@ -125,8 +109,8 @@ pub async fn add(State(state): State<AppState>, bearer: Bearer, body: Bytes) -> 
             .fetch_one(&mut *tx)
             .await?;
     sqlx::query(
-        "INSERT INTO account_reports (id, account_id, reported_id, kind, thing_id, why, nonce, ciphertext)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+        "INSERT INTO account_reports (id, account_id, reported_id, kind, thing_id, why)
+         VALUES ($1, $2, $3, $4, $5, $6)",
     )
     .bind(id)
     .bind(account.id)
@@ -134,8 +118,6 @@ pub async fn add(State(state): State<AppState>, bearer: Bearer, body: Bytes) -> 
     .bind(kind)
     .bind(thing_id)
     .bind(&asked.why)
-    .bind(nonce)
-    .bind(ciphertext)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -144,7 +126,7 @@ pub async fn add(State(state): State<AppState>, bearer: Bearer, body: Bytes) -> 
         let state = state.clone();
         tokio::spawn(async move {
             let text = format!(
-                "A person reported an account. What they wrote is on its page.\n\n{}/staff/users/{reported}?tab=account",
+                "A person reported an account. Why is on its page.\n\n{}/staff/users/{reported}?tab=account",
                 state.config.account_origin
             );
             mail_staff_but(&state, "An account was reported", &text, Some(&reported_email)).await;
@@ -160,7 +142,6 @@ pub struct Report {
     pub by: Option<(Uuid, String)>,
     pub about: &'static str,
     pub why: &'static str,
-    pub text: Option<String>,
     pub created_at: OffsetDateTime,
     /// Once staff looked: when, who, and what they found.
     pub done: Option<Done>,
@@ -188,24 +169,15 @@ struct Stored {
     email: Option<String>,
     kind: String,
     why: String,
-    nonce: Option<Vec<u8>>,
-    ciphertext: Option<Vec<u8>>,
     created_at: OffsetDateTime,
     done_at: Option<OffsetDateTime>,
     done_by: Option<String>,
     done_note: Option<String>,
 }
 
-impl Stored {
-    fn text(&self, key: &[u8; 32]) -> anyhow::Result<Option<String>> {
-        let (Some(nonce), Some(ciphertext)) = (&self.nonce, &self.ciphertext) else { return Ok(None) };
-        Ok(Some(String::from_utf8(crypto::open(key, &context(self.id), nonce, ciphertext)?)?))
-    }
-}
-
-pub async fn of(db: &PgPool, key: &[u8; 32], account_id: Uuid) -> sqlx::Result<Standing> {
+pub async fn of(db: &PgPool, account_id: Uuid) -> sqlx::Result<Standing> {
     let stored: Vec<Stored> = sqlx::query_as(
-        "SELECT r.id, r.account_id, a.email, r.kind, r.why, r.nonce, r.ciphertext, r.created_at,
+        "SELECT r.id, r.account_id, a.email, r.kind, r.why, r.created_at,
                 r.done_at, d.email AS done_by, r.done_note
          FROM account_reports r LEFT JOIN accounts a ON a.id = r.account_id LEFT JOIN accounts d ON d.id = r.done_by
          WHERE r.reported_id = $1 ORDER BY r.done_at DESC NULLS FIRST, r.created_at, r.id LIMIT 50",
@@ -213,22 +185,17 @@ pub async fn of(db: &PgPool, key: &[u8; 32], account_id: Uuid) -> sqlx::Result<S
     .bind(account_id)
     .fetch_all(db)
     .await?;
-    let mut reports = Vec::with_capacity(stored.len());
-    for report in stored {
-        let text = report.text(key).unwrap_or_else(|error| {
-            tracing::error!(report = %report.id, error = ?error, "a report's text could not be read");
-            Some("(This text could not be read.)".to_owned())
-        });
-        reports.push(Report {
+    let reports = stored
+        .into_iter()
+        .map(|report| Report {
             id: report.id,
             by: report.account_id.zip(report.email),
             about: words(&KINDS, &report.kind),
             why: words(&WHY, &report.why),
-            text,
             created_at: report.created_at,
             done: report.done_at.zip(report.done_note).map(|(at, note)| Done { at, by: report.done_by, note }),
-        });
-    }
+        })
+        .collect();
     let blocks = sqlx::query_scalar("SELECT count(DISTINCT account_id) FROM account_blocks WHERE blocked_id = $1")
         .bind(account_id)
         .fetch_one(db)

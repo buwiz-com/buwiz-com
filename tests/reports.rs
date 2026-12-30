@@ -72,12 +72,9 @@ impl World {
 async fn staff_see_a_report_and_take_it_off_the_list(db: PgPool) {
     let world = world(&db).await;
     assert!(!world.page().await.contains("Reported by others"));
-    let words = "He <b>says</b> he is my accountant.";
-    let body = json!({ "grant": world.grant, "why": "pretends", "text": words });
+    let body = json!({ "grant": world.grant, "why": "pretends" });
     let (status, made) = world.report(&world.ana_token, body).await;
     assert_eq!(status, 201, "{made}");
-    let sealed: Vec<u8> = sqlx::query_scalar("SELECT ciphertext FROM account_reports").fetch_one(&db).await.unwrap();
-    assert!(!String::from_utf8_lossy(&sealed).contains("accountant"));
     for _ in 0..200 {
         if world.mails() > 0 {
             break;
@@ -92,7 +89,6 @@ async fn staff_see_a_report_and_take_it_off_the_list(db: PgPool) {
     for part in ["Reported by others", "It pretends to be somebody else, about a share, by", "ana@example.test"] {
         assert!(page.contains(part), "{part}: {page}");
     }
-    assert!(page.contains("is my accountant.") && !page.contains("<b>says</b>"), "{page}");
 
     let ids: Vec<Uuid> =
         sqlx::query_scalar("SELECT id FROM account_reports ORDER BY created_at").fetch_all(&db).await.unwrap();
@@ -108,9 +104,7 @@ async fn staff_see_a_report_and_take_it_off_the_list(db: PgPool) {
     }
     let overview = text(world.site.get("/staff", &world.staff).await).await;
     assert!(overview.contains("1 report waits"), "{overview}");
-    // One that cannot be opened leaves the page readable, and a ban empties the list.
-    sqlx::query("UPDATE account_reports SET ciphertext = nonce WHERE id = $1").bind(ids[0]).execute(&db).await.unwrap();
-    assert!(world.page().await.contains("This text could not be read."));
+    // A ban empties the list.
     sqlx::query("UPDATE accounts SET banned_at = now(), banned_by = id, ban_reason = 'Looked' WHERE id = $1")
         .bind(world.ben)
         .execute(&db)
@@ -202,7 +196,7 @@ async fn a_report_names_something_of_the_other_account(db: PgPool) {
         json!({ "grant": world.grant, "draft": draft, "why": "other" }),
         json!({ "grant": world.grant }),
         json!({ "grant": world.grant, "why": "bored" }),
-        json!({ "grant": world.grant, "why": "other", "text": "x".repeat(1_001) }),
+        json!({ "grant": world.grant, "why": "other", "text": "He says so." }),
     ] {
         assert_eq!(about(&world.ana_token, body.clone()).await, 400, "{body}");
     }

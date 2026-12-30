@@ -1907,11 +1907,7 @@ pub mod account_id {
         let firm = firms::of(db, account_id).await?;
         let reported = client_letter::reported(db, account_id).await?;
         // Nobody reads there who reported them.
-        let standing = if own_page {
-            reports::Standing::default()
-        } else {
-            reports::of(db, &config.document_key, account_id).await?
-        };
+        let standing = if own_page { reports::Standing::default() } else { reports::of(db, account_id).await? };
         let may_firm = viewer.can(Power::ManageFirms) && !own_page;
         let role = user_role(config, &user);
         // A test TIN proves no identity.
@@ -2451,9 +2447,6 @@ async fn reports_card(account_id: Uuid, standing: reports::Standing, may: bool) 
                                     <a class="w" href=(format!("/staff/users/{account}"))>(email)</a>
                                 } else {
                                     "a deleted account"
-                                }
-                                if let Some(text) = report.text.clone() {
-                                    <span class="sx-text">" “" (text) "”"</span>
                                 }
                                 if let Some(done) = &report.done {
                                     <span class="sx-text">(format!(" Looked at by {} on {}: {}", done.by.as_deref().unwrap_or("a deleted account"), date(done.at), done.note))</span>

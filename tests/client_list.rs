@@ -251,8 +251,8 @@ async fn a_full_list_fits(db: PgPool) {
 #[sqlx::test(migrations = "./migrations")]
 async fn a_deleted_firm_leaves_its_word_without_an_address(db: PgPool) {
     let site = site(&db);
-    let (_, token) = firm(&site).await;
-    let (_, cookie) = site.person("ben@example.test").await;
+    let (ben, token) = firm(&site).await;
+    let cookie = site.person_session(ben).await;
     assert_eq!(
         states(&call(&site, &token, "POST", "/api/clients", list(vec![client("a", "000444300")])).await),
         ["added"]

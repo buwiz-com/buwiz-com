@@ -839,6 +839,12 @@ impl OwnerDetails {
             fields.extend(validated.blanks.into_iter().map(|key| (key, Value::String(String::new()))));
         }
         keep_person_fields(&mut fields, &self.details.fields, input);
+        if OWNERS_ALONE.iter().any(|field| self.details.fields.contains_key(*field) && !fields.contains_key(*field)) {
+            return Err(ApiError::conflict(
+                "owner_must_approve",
+                "This taxpayer type clears a detail that is the owner's alone. Suggest the change instead.",
+            ));
+        }
         Ok(fields)
     }
 
@@ -848,14 +854,16 @@ impl OwnerDetails {
         let (expected, input) = parse_put_body(body)?;
         let fields = self.replaced(&input)?;
         if expected != self.details.version {
-            return Err(with_fields(
-                StatusCode::CONFLICT,
-                "version_conflict",
-                VERSION_CONFLICT,
-                [("current", self.shared_json())],
-            ));
+            return Err(self.conflict(false));
         }
         Ok(fields)
+    }
+
+    /// The `409` of a write from another version; what stays the owner's alone
+    /// is in it only for the owner.
+    pub(crate) fn conflict(&self, owner_reads: bool) -> ApiError {
+        let current = if owner_reads { self.json() } else { self.shared_json() };
+        with_fields(StatusCode::CONFLICT, "version_conflict", VERSION_CONFLICT, [("current", current)])
     }
 
     /// The details that differ in `fields`: which, before and after.
@@ -886,14 +894,15 @@ impl OwnerDetails {
             .collect()
     }
 
-    /// Stores `fields` as the next version, by the sign-in `written_by`.
+    /// Stores `fields` as the next version, by the sign-in `written_by`; false
+    /// where another version is there.
     pub(crate) async fn write(
         &mut self,
         tx: &mut PgConnection,
         key: &[u8; 32],
         fields: Map<String, Value>,
         written_by: Uuid,
-    ) -> Result<(), ApiError> {
+    ) -> Result<bool, ApiError> {
         let written = write(tx, key, self.key(), self.details.version, fields, written_by).await?;
         self.details =
             written.ok_or_else(|| version_conflict(&self.registered_name, &self.trade_name, &self.details))?;

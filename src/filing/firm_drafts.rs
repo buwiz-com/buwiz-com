@@ -102,7 +102,7 @@ struct Owner {
 
 /// Holds both accounts until the transaction ends, before anything of theirs.
 /// An account's deletion takes them in that order too.
-pub(super) async fn hold_accounts(tx: &mut PgConnection, owner: Uuid, firm: Uuid) -> sqlx::Result<()> {
+pub(crate) async fn hold_accounts(tx: &mut PgConnection, owner: Uuid, firm: Uuid) -> sqlx::Result<()> {
     sqlx::query("SELECT 1 FROM accounts WHERE id IN ($1, $2) ORDER BY id FOR KEY SHARE")
         .bind(owner)
         .bind(firm)

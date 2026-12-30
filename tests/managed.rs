@@ -153,9 +153,72 @@ async fn the_owners_rules_hold_for_the_firm(db: PgPool) {
     assert_eq!(code(&put(1, json!({ "trade_name": "Other" })).await), (409, "name_locked"));
     assert_eq!(code(&put(1, json!({ "gender": "male" })).await), (400, "unknown_field"));
     assert_eq!(code(&put(1, json!({ "rdo_code": "999" })).await), (400, "bad_field"));
+    // Without the type "individual" the owner's gender would go.
+    for details in [json!({ "rdo_code": "045" }), json!({ "taxpayer_type": "corporation" })] {
+        assert_eq!(code(&put(1, details).await), (409, "owner_must_approve"));
+    }
     let forms = people.firm(&site, "PUT", "owner-forms", Some(json!({ "version": 3, "years": [] }))).await;
     assert_eq!(code(&forms), (409, "version_conflict"));
     assert_eq!(people.row(&site).await["unread_changes"], 0);
+}
+
+/// Changes of the same thing that wait are one, with the value from before
+/// them all; one that was read stays as it is.
+#[sqlx::test(migrations = "./migrations")]
+async fn what_waits_is_told_once(db: PgPool) {
+    let site = site(&db);
+    let people = people(&site).await;
+    let rdo = async |version: i64, code: &str| {
+        let details = json!({ "taxpayer_type": "individual", "first_name": "Ana", "rdo_code": code });
+        let body = Some(json!({ "version": version, "details": details }));
+        assert_eq!(people.firm(&site, "PUT", "owner-details", body).await.0, 200);
+        people.owner(&site, "GET", "changes", None).await.1["changes"].as_array().unwrap().clone()
+    };
+    rdo(1, "045").await;
+    let told = rdo(2, "046").await;
+    assert_eq!((told.len(), &told[0]["was"], &told[0]["now"]), (1, &json!("044"), &json!("046")));
+    let told = rdo(3, "044").await;
+    assert_eq!(
+        (told.len(), &told[0]["was"], &told[0]["now"]),
+        (1, &json!("044"), &json!("044")),
+        "put back is told too"
+    );
+    people.owner(&site, "POST", "changes/read", Some(json!({ "until": told[0]["id"] }))).await;
+    assert_eq!(rdo(4, "045").await.len(), 2);
+
+    // A year without a form says that it has none.
+    let put = async |version: i64, years: Value| {
+        people.firm(&site, "PUT", "owner-forms", Some(json!({ "version": version, "years": years }))).await.1
+    };
+    put(0, json!([{ "year": 2025, "forms": ["1701Q"] }])).await;
+    let years = json!([{ "year": 2025, "forms": ["1701Q"] }, { "year": 2026, "forms": [] }]);
+    let written = put(1, years.clone()).await;
+    assert_eq!((&written["version"], &written["years"]), (&json!(2), &years));
+    let told = people.owner(&site, "GET", "changes", None).await.1["changes"][0].clone();
+    assert!(told["year"] == 2026 && told["now"] == true && told.get("form").is_none(), "{told}");
+
+    // Who changed it stays named when the firm removes its own entry.
+    run(&db, "DELETE FROM tin_claims WHERE id = $1", people.ben_row).await;
+    let (_, told) = people.owner(&site, "GET", "changes", None).await;
+    let by = json!({ "grant_id": null, "email": "ben@example.test" });
+    assert!(told["changes"].as_array().unwrap().iter().all(|change| change["by"] == by), "{told}");
+}
+
+/// Nothing changes for an owner whose app cannot tell what changed.
+#[sqlx::test(migrations = "./migrations")]
+async fn the_owner_must_be_offered_it_too(db: PgPool) {
+    let site = site(&db);
+    let people = people(&site).await;
+    run(
+        &db,
+        "UPDATE accounts SET test_account = true WHERE id = (SELECT account_id FROM tin_claims WHERE id = $1)",
+        people.ben_row,
+    )
+    .await;
+    let test = Site::with_config(db.clone(), |config| config.sharing_forms = SharingForms::Test);
+    let body = json!({ "version": 1, "details": { "taxpayer_type": "individual", "rdo_code": "045" } });
+    let refused = people.firm(&test, "PUT", "owner-details", Some(body)).await;
+    assert_eq!(code(&refused), (403, "sharing_forms_off"));
 }
 
 #[sqlx::test(migrations = "./migrations")]

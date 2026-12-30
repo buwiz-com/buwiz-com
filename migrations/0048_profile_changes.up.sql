@@ -11,9 +11,11 @@ CREATE TABLE profile_changes (
     account_id  uuid NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
     tin_root    text NOT NULL CHECK (tin_root ~ '^[0-9]{9}$'),
     branch_code text NOT NULL CHECK (branch_code ~ '^[0-9]{5}$'),
-    -- The share by which it was changed, none once the other account is gone.
+    -- Who changed it, none once that account is gone, and by which share.
+    firm_id     uuid REFERENCES accounts (id) ON DELETE SET NULL,
     grant_id    uuid REFERENCES claim_grants (id) ON DELETE SET NULL,
     field       text,
+    -- Empty for a year that is listed without a form.
     form_family text,
     year        int,
     nonce       bytea NOT NULL CHECK (length(nonce) = 12),
@@ -25,3 +27,4 @@ CREATE TABLE profile_changes (
 );
 CREATE UNIQUE INDEX profile_changes_order ON profile_changes (account_id, tin_root, branch_code, seq);
 CREATE INDEX profile_changes_grant ON profile_changes (grant_id);
+CREATE INDEX profile_changes_firm ON profile_changes (firm_id);

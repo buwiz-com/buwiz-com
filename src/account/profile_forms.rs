@@ -178,10 +178,18 @@ pub fn put_body(body: &[u8]) -> Result<(i32, Value), ApiError> {
     Ok((body.version, checked(body.years)?))
 }
 
-/// The forms of a list, each with its year.
+/// The forms of a list, each with its year; a year without a form as itself
+/// with an empty one, since it says that there is none.
 pub fn picks(years: &Value) -> BTreeSet<(i32, String)> {
     let years: Vec<Year> = serde_json::from_value(years.clone()).unwrap_or_default();
-    years.into_iter().flat_map(|Year { year, forms }| forms.into_iter().map(move |form| (year, form))).collect()
+    let mut picks = BTreeSet::new();
+    for Year { year, mut forms } in years {
+        if forms.is_empty() {
+            forms.push(String::new());
+        }
+        picks.extend(forms.into_iter().map(|form| (year, form)));
+    }
+    picks
 }
 
 /// `PUT /api/tax-profiles/{id}/forms`: replaces the whole list at the version

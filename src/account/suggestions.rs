@@ -512,7 +512,9 @@ pub async fn answer(
             About::Detail(field) => {
                 if !done {
                     let fields = profile.details.with(&[(field, &content.value)])?;
-                    profile.details.write(&mut tx, key, fields, bearer.grant_id).await?;
+                    if !profile.details.write(&mut tx, key, fields, bearer.grant_id).await? {
+                        return Err(profile.details.conflict(true));
+                    }
                 }
                 answer["details"] = profile.details.json();
             }

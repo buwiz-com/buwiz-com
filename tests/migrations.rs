@@ -4470,6 +4470,7 @@ async fn migration_59_up_and_down(db: PgPool) {
     release_before().run(&db).await.unwrap();
     let schema_before = schema(&db).await;
     MIGRATOR.run(&db).await.unwrap();
+    MIGRATOR.undo(&db, 59).await.unwrap();
     exec(
         &db,
         "WITH ana AS (INSERT INTO accounts (email) VALUES ('ana@example.test') RETURNING id)

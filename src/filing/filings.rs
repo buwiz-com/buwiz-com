@@ -12,6 +12,7 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::account::access;
+use crate::account::clients::FILING_ROW;
 use crate::account::oauth::Bearer;
 use crate::base::config::{Config, FilingRecord};
 use crate::base::error::ApiError;
@@ -28,18 +29,21 @@ use crate::sender::identity::ReturnKey;
 pub(super) const PAGE: i64 = 100;
 
 /// The filings `$1` may read, as `f`, each with the reader's own row of the
-/// TIN as `r` and the owner's as `oc`: everything on record for a TIN active
-/// on the account; what the reader sent for a client of its own; through a
-/// live share, what the reader sent itself and what the share lets it view, which for a share of the whole TIN is everything
+/// TIN as `r`, the row it was written on as `fo` and the owner's as `oc`:
+/// everything on record for a TIN active on the account, what others sent for
+/// it as for a client too; what the reader sent for a client of its own; through
+/// a live share, what the reader sent itself and what the share lets it view,
+/// which for a share of the whole TIN is everything
 /// when `$2` (`FILING_RECORD_FIRMS`) is true. A share lives as the
 /// gate reads it: both rows are live and the owner is not banned.
 fn visible() -> String {
     format!(
         "filed_returns f
-         JOIN tin_claims oc ON oc.id = f.owner_claim_id
-         JOIN tin_claims r ON r.account_id = $1 AND r.tin_root = oc.tin_root AND r.branch_code = oc.branch_code
-         WHERE ((oc.account_id = $1 AND (r.status = 'approved' OR (r.{live} AND EXISTS (
-                      SELECT 1 FROM managed_tins m WHERE m.claim_id = r.id))))
+         JOIN tin_claims fo ON fo.id = f.owner_claim_id
+         JOIN tin_claims r ON r.account_id = $1 AND r.tin_root = fo.tin_root AND r.branch_code = fo.branch_code
+         JOIN tin_claims oc ON oc.id = {FILING_ROW}
+         WHERE ((oc.account_id = $1 AND r.status = 'approved')
+                OR (fo.account_id = $1 AND r.{live} AND EXISTS (SELECT 1 FROM managed_tins m WHERE m.claim_id = r.id))
                 OR (oc.account_id <> $1 AND r.{live} AND EXISTS (
                       SELECT 1 FROM claim_grants g JOIN tin_claims gc ON gc.id = g.owner_claim_id
                       JOIN accounts oa ON oa.id = gc.account_id AND oa.banned_at IS NULL
@@ -255,10 +259,11 @@ pub async fn not_arrived(
     }
     let mut tx = state.db.begin().await?;
     // One the server lost is written down as broken off first.
-    let ticket: Option<Uuid> = sqlx::query_scalar(
-        "SELECT f.ticket_jti FROM filed_returns f JOIN tin_claims oc ON oc.id = f.owner_claim_id
-         WHERE f.id = $1 AND $2 IN (oc.account_id, f.filer_account_id) AND f.state = 'sending'",
-    )
+    let ticket: Option<Uuid> = sqlx::query_scalar(&format!(
+        "SELECT f.ticket_jti FROM filed_returns f JOIN tin_claims fo ON fo.id = f.owner_claim_id
+         JOIN tin_claims oc ON oc.id = {FILING_ROW}
+         WHERE f.id = $1 AND $2 IN (oc.account_id, f.filer_account_id) AND f.state = 'sending'"
+    ))
     .bind(id)
     .bind(reader)
     .fetch_optional(&mut *tx)
@@ -267,11 +272,11 @@ pub async fn not_arrived(
     if ticket.is_some() {
         submissions::mark_stale_unknown(&mut *tx, ticket).await?;
     }
-    let changed = sqlx::query(
-        "UPDATE filed_returns f SET state = 'not_filed' FROM tin_claims oc
-         WHERE f.id = $1 AND oc.id = f.owner_claim_id AND $2 IN (oc.account_id, f.filer_account_id)
-           AND f.state = 'maybe'",
-    )
+    let changed = sqlx::query(&format!(
+        "UPDATE filed_returns f SET state = 'not_filed' FROM tin_claims fo, tin_claims oc
+         WHERE f.id = $1 AND fo.id = f.owner_claim_id AND oc.id = {FILING_ROW}
+           AND $2 IN (oc.account_id, f.filer_account_id) AND f.state = 'maybe'"
+    ))
     .bind(id)
     .bind(reader)
     .execute(&mut *tx)

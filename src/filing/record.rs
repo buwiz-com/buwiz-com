@@ -21,6 +21,7 @@ use uuid::Uuid;
 use http::StatusCode;
 
 use crate::account::access;
+use crate::account::clients::{FILING_ROW, OWNER, ROW};
 use crate::account::sharing;
 use crate::account::tin::{self, Tin};
 use crate::base::config::{Config, FilingRecord};
@@ -118,8 +119,10 @@ fn message(code: &str) -> &'static str {
     }
 }
 
-/// The owner's row of the TIN behind the asker's row, and its account: the
-/// asker's own, or the one a live share to file joins it to.
+/// The row the asker's filings are written on, and the account they belong to:
+/// the asker's own; the owner's, when a live share to file joins the two; or
+/// the asker's row and the owner's account, for a client whose owner has the TIN
+/// active and has not answered yet ([`FILING_ROW`]).
 async fn owner_of(tx: &mut sqlx::PgConnection, claim_id: Uuid) -> sqlx::Result<(Uuid, Uuid)> {
     let (account_id, status): (Uuid, String) =
         sqlx::query_as("SELECT account_id, status FROM tin_claims WHERE id = $1")
@@ -134,6 +137,16 @@ async fn owner_of(tx: &mut sqlx::PgConnection, claim_id: Uuid) -> sqlx::Result<(
             .fetch_one(&mut *tx)
             .await?;
         return Ok((grant.owner_claim_id, owner));
+    }
+    if status != "approved" {
+        let owner: Option<Uuid> = sqlx::query_scalar(&format!(
+            "SELECT o.account_id FROM managed_tins m JOIN tin_claims c ON c.id = m.claim_id AND {ROW}
+             JOIN tin_claims o ON {OWNER} WHERE m.claim_id = $1 AND m.ended_at IS NULL"
+        ))
+        .bind(claim_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        return Ok((claim_id, owner.unwrap_or(account_id)));
     }
     Ok((claim_id, account_id))
 }
@@ -197,7 +210,9 @@ pub(super) const STATE_NOW: &str = "CASE WHEN f.state = 'sending' AND EXISTS (
 
 /// The returns on record that are the asked one or replace it, and still
 /// count: a hold only while its ticket works and its sender and device may
-/// send, a failed send never, an amended return once it was sent. An account the TIN is
+/// send, a failed send never, an amended return once it was sent. A firm that
+/// files for the TIN as for a client is told as the owner is, once there is
+/// one. An account the TIN is
 /// shared with is shown what it sent itself and, where the share lets it view
 /// the asked form, also the other form that was filed in its place.
 async fn known(
@@ -211,11 +226,13 @@ async fn known(
     sqlx::query_as(&format!(
         "SELECT f.form_family, f.period, f.amended, {STATE_NOW} AS state, f.filer_account_id, f.device_id,
                 f.ticket_jti, f.filed_at
-         FROM filed_returns f JOIN tin_claims oc ON oc.id = f.owner_claim_id
-         WHERE oc.account_id = $1 AND oc.tin_root = $2 AND oc.branch_code = $3
+         FROM filed_returns f JOIN tin_claims fo ON fo.id = f.owner_claim_id
+         JOIN tin_claims oc ON oc.id = {FILING_ROW}
+         WHERE fo.tin_root = $2 AND fo.branch_code = $3 AND oc.account_id = $1
            AND ((f.form_family = $4 AND f.period = $5) OR (f.instead = $6 AND f.instead_year = $7))
            AND (f.amended IS DISTINCT FROM true OR f.state <> 'held')
-           AND ($9 = $1 OR f.filer_account_id = $9 OR EXISTS (
+           AND ($9 = $1 OR f.filer_account_id = $9
+                OR EXISTS (SELECT 1 FROM managed_tins m WHERE m.claim_id = $10 AND m.ended_at IS NULL) OR EXISTS (
                  SELECT 1 FROM claim_grants g
                  JOIN tin_claims gc ON gc.id = g.grantee_claim_id AND gc.account_id = $9 AND gc.{live}
                  JOIN tin_claims go ON go.id = g.owner_claim_id AND go.account_id = $1 AND go.tin_root = $2
@@ -224,9 +241,10 @@ async fn known(
            AND (f.state IN ('sending', 'filed', 'confirmed', 'maybe')
                 OR (f.state = 'held' AND f.held_until > now()
                     AND NOT EXISTS (SELECT 1 FROM devices d WHERE d.id = f.device_id AND d.revoked_at IS NOT NULL)
-                    AND (f.filer_account_id = $1 OR EXISTS (
+                    AND (f.filer_account_id = $1
+                         OR EXISTS (SELECT 1 FROM managed_tins m WHERE m.claim_id = fo.id AND m.ended_at IS NULL) OR EXISTS (
                           SELECT 1 FROM claim_grants g JOIN tin_claims gc ON gc.id = g.grantee_claim_id
-                          WHERE g.owner_claim_id = f.owner_claim_id AND gc.account_id = f.filer_account_id
+                          WHERE g.owner_claim_id = oc.id AND gc.account_id = f.filer_account_id
                             AND gc.{live} AND g.role = 'file' AND g.revoked_at IS NULL AND g.left_at IS NULL
                             AND {may_file}))))
          ORDER BY f.created_at DESC",
@@ -243,6 +261,7 @@ async fn known(
     .bind(instead_year)
     .bind(config.filing_record_firms)
     .bind(asked.account_id)
+    .bind(asked.claim_id)
     .fetch_all(&mut *tx)
     .await
 }

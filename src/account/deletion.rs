@@ -17,6 +17,7 @@ use uuid::Uuid;
 
 use crate::account::accounts::{self, CodeError, Purpose};
 use crate::account::admin::{self, Line, Source};
+use crate::account::clients::FILING_ROW;
 use crate::account::firms;
 use crate::account::notice::Notice;
 use crate::account::roles;
@@ -194,6 +195,14 @@ pub async fn delete(
     for claim_id in rows {
         crate::account::sharing::audit_grants_ended(&mut tx, claim_id).await?;
     }
+    // What it filed for a client stays on record for the owner of the TIN.
+    sqlx::query(&format!(
+        "UPDATE filed_returns f SET owner_claim_id = {FILING_ROW} FROM tin_claims fo
+         WHERE fo.id = f.owner_claim_id AND fo.account_id = $1 AND {FILING_ROW} <> fo.id"
+    ))
+    .bind(account_id)
+    .execute(&mut *tx)
+    .await?;
     sqlx::query("DELETE FROM accounts WHERE id = $1").bind(account_id).execute(&mut *tx).await?;
     let me = accounts::Account { id: account_id, email: String::new() };
     let line =

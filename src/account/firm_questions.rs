@@ -357,10 +357,12 @@ pub async fn answer_app(
     sharing::practice_check(&state.db, bearer.account.id).await?;
     let body: AnswerBody = serde_json::from_slice(&body)
         .map_err(|_| ApiError::bad_request("bad_request", "Send a JSON object with answer."))?;
+    let year_facts = body.wish.year_facts;
     let said = body.read()?;
     match answer(&state, &bearer.account, claim_id, question, &said).await? {
         Answered::Done(None) => Ok(Json(json!({ "grant": null })).into_response()),
         Answered::Done(Some(grant_id)) => {
+            access::store_facts(&mut *state.db.acquire().await?, grant_id, year_facts).await?;
             let grant = sharing::grant_of(&state, bearer.account.id, grant_id).await?;
             Ok(Json(json!({ "grant": grant })).into_response())
         }

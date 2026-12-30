@@ -7,7 +7,7 @@ mod common;
 use axum::body::Body;
 use axum::http::Request;
 use buwiz_cloud::account::year_facts;
-use buwiz_cloud::base::config::{SharingForms, YearFacts};
+use buwiz_cloud::base::config::{ReturnsOnline, SharingForms, YearFacts};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -52,6 +52,7 @@ async fn people(site: &Site) -> People {
         .execute(&site.db)
         .await
         .unwrap();
+    sqlx::query("UPDATE accounts SET returns_online = true, year_facts_online = true").execute(&site.db).await.unwrap();
     let (ben, _) = site.person("ben@example.test").await;
     let (ana, ben) = (app_token(&site.db, ana).await, app_token(&site.db, ben).await);
     People { ana, cookie, head, branch, ben }
@@ -74,8 +75,8 @@ async fn share(site: &Site, owner_row: Uuid, access: &str) -> Uuid {
     .await
     .unwrap();
     sqlx::query(
-        "INSERT INTO claim_grants (owner_claim_id, grantee_claim_id, role, access, profile)
-         VALUES ($1, $2, CASE $3 WHEN 'managed' THEN 'file' ELSE 'view' END, $3, true)",
+        "INSERT INTO claim_grants (owner_claim_id, grantee_claim_id, role, access, profile, year_facts)
+         VALUES ($1, $2, CASE $3 WHEN 'managed' THEN 'file' ELSE 'view' END, $3, true, $3 <> 'legacy')",
     )
     .bind(owner_row)
     .bind(row)
@@ -87,7 +88,10 @@ async fn share(site: &Site, owner_row: Uuid, access: &str) -> Uuid {
 }
 
 fn site(db: &PgPool) -> Site {
-    Site::with_config(db.clone(), |config| config.sharing_forms = SharingForms::On)
+    Site::with_config(db.clone(), |config| {
+        config.sharing_forms = SharingForms::On;
+        config.year_facts = YearFacts::On;
+    })
 }
 
 fn at(row: Uuid, what: &str) -> String {
@@ -191,7 +195,7 @@ async fn a_share_reads_and_suggests_a_fact(db: PgPool) {
     assert_eq!((&locked["state"], &locked["reason"]), (&json!("declined"), &json!("locked")));
 
     // A share from before shows none.
-    sqlx::query("UPDATE claim_grants SET access = 'legacy'").execute(&db).await.unwrap();
+    sqlx::query("UPDATE claim_grants SET access = 'legacy', year_facts = false").execute(&db).await.unwrap();
     let read = call(&site, &people.ben, "GET", &at(row, "owner-details"), None).await.1;
     assert!(read.get("owner_year_facts").is_none(), "{read}");
 }
@@ -277,18 +281,92 @@ async fn the_owners_devices_keep_them_without_sharing(db: PgPool) {
     assert_eq!(call(&test, &people.ana, "GET", &path, None).await.1, kept.1);
     assert_eq!(code(&call(&switched(YearFacts::Off), &people.ana, "GET", &path, None).await), (403, "year_facts_off"));
 
-    // They go with the returns when the person deletes what is kept online, but not where
-    // sharing by form keeps them.
-    let kept = async || -> i64 {
-        sqlx::query_scalar("SELECT (SELECT count(*) FROM claim_year_facts) + (SELECT count(*) FROM claim_forms)")
+    // They go with the returns when the person deletes what is kept online; the list of
+    // forms stays where sharing by form keeps it.
+    let kept = async || -> (i64, i64) {
+        sqlx::query_as("SELECT (SELECT count(*) FROM claim_year_facts), (SELECT count(*) FROM claim_forms)")
             .fetch_one(&db)
             .await
             .unwrap()
     };
-    assert_eq!(kept().await, 2);
+    assert_eq!(kept().await, (1, 1));
     let by_form = Site::with_config(db.clone(), |config| config.sharing_forms = SharingForms::On);
     assert_eq!(call(&by_form, &people.ana, "DELETE", "/api/returns", None).await.0, 200);
-    assert_eq!(kept().await, 2);
+    assert_eq!(kept().await, (0, 1));
     assert_eq!(call(&site, &people.ana, "DELETE", "/api/returns", None).await.0, 200);
-    assert_eq!(kept().await, 0);
+    assert_eq!(kept().await, (0, 0));
+}
+
+/// The owner's yes with a share keeps the facts of that TIN for as long as it lives, and
+/// the other account reads and writes none without it.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_share_keeps_facts_only_by_the_owners_yes(db: PgPool) {
+    let site = site(&db);
+    let people = people(&site).await;
+    let row = share(&site, people.head, "managed").await;
+    sqlx::query("UPDATE accounts SET returns_online = NULL, year_facts_online = false").execute(&db).await.unwrap();
+    sqlx::query("UPDATE claim_grants SET year_facts = false").execute(&db).await.unwrap();
+    let grant: Uuid = sqlx::query_scalar("SELECT id FROM claim_grants").fetch_one(&db).await.unwrap();
+    let own = at(people.head, "year-facts");
+    let body = || Some(json!({ "version": 0, "years": [{ "year": 2026, "facts": { "eopt_tier": "micro" } }] }));
+    let change = async |yes: Value| {
+        let mut body = json!({ "kind": "managed" });
+        if !yes.is_null() {
+            body["year_facts"] = yes;
+        }
+        call(&site, &people.ana, "PUT", &at(people.head, &format!("grants/{grant}/access")), Some(body)).await.1
+    };
+
+    assert_eq!(change(Value::Null).await["grant"]["year_facts"], false, "an app that does not ask");
+    assert_eq!(code(&call(&site, &people.ana, "PUT", &own, body()).await), (403, "year_facts_off"));
+    let refused = call(&site, &people.ben, "PUT", &at(row, "owner-year-facts"), body()).await;
+    assert_eq!(code(&refused), (403, "facts_not_shared"));
+    let item = json!({ "fact": "eopt_tier", "year": 2026, "value": "micro" });
+    let suggestion = Some(json!({ "facts_version": 0, "items": [item] }));
+    let refused = call(&site, &people.ben, "POST", &at(row, "suggestions"), suggestion).await;
+    assert_eq!(code(&refused), (403, "facts_not_shared"));
+    let read = call(&site, &people.ben, "GET", &at(row, "owner-details"), None).await.1;
+    assert!(read.get("owner_year_facts").is_none() && read.get("version").is_some(), "{read}");
+
+    assert_eq!(change(json!(true)).await["grant"]["year_facts"], true);
+    assert_eq!(call(&site, &people.ana, "PUT", &own, body()).await.0, 200);
+    let read = call(&site, &people.ben, "GET", &at(row, "owner-details"), None).await.1;
+    assert_eq!(read["owner_year_facts"]["version"], 1, "{read}");
+    // The other TIN is not shared.
+    assert_eq!(
+        code(&call(&site, &people.ana, "GET", &at(people.branch, "year-facts"), None).await),
+        (403, "year_facts_off")
+    );
+    assert_eq!(change(Value::Null).await["grant"]["year_facts"], true, "nothing said changes nothing");
+
+    assert_eq!(year_facts::upkeep(&db).await.unwrap(), 0);
+    sqlx::query("UPDATE claim_grants SET revoked_at = now()").execute(&db).await.unwrap();
+    assert_eq!(year_facts::upkeep(&db).await.unwrap(), 1);
+}
+
+/// The word on the facts is given beside the one on returns, and goes with it.
+#[sqlx::test(migrations = "./migrations")]
+async fn the_facts_have_a_word_of_their_own(db: PgPool) {
+    let site = Site::with_config(db.clone(), |config| {
+        config.year_facts = YearFacts::On;
+        config.returns_online = ReturnsOnline::On;
+    });
+    let people = people(&site).await;
+    let said = async || call(&site, &people.ana, "GET", "/api/returns", None).await.1["facts"].clone();
+    for (body, facts) in [
+        (json!({ "on": false }), false),
+        (json!({ "on": true }), false),
+        (json!({ "on": true, "facts": true }), true),
+        (json!({ "on": true }), true),
+        (json!({ "on": true, "facts": false }), false),
+    ] {
+        assert_eq!(call(&site, &people.ana, "PUT", "/api/returns", Some(body.clone())).await.0, 200);
+        assert_eq!(said().await, facts, "{body}");
+    }
+    let off = Site::with_config(db.clone(), |config| {
+        config.year_facts = YearFacts::Off;
+        config.returns_online = ReturnsOnline::On;
+    });
+    let list = call(&off, &people.ana, "GET", "/api/returns", None).await.1;
+    assert!(list.get("facts").is_none(), "not asked where it is not offered: {list}");
 }

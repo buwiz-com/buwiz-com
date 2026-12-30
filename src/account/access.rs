@@ -262,6 +262,9 @@ pub struct Wish {
     forms: Option<Vec<WishedForm>>,
     profile: Option<bool>,
     managed: Option<bool>,
+    /// The owner's yes, where the tax profile is shared, to keeping the tax facts of
+    /// each year online for it. None of an app that did not ask.
+    pub year_facts: Option<bool>,
 }
 
 impl Wish {
@@ -381,7 +384,10 @@ pub async fn store(tx: &mut PgConnection, grant_id: Uuid, access: &Access) -> sq
         Access::Forms { profile, .. } => ("forms", *profile),
         Access::Managed => ("managed", true),
     };
-    sqlx::query("UPDATE claim_grants SET access = $2, profile = $3, role = $4 WHERE id = $1")
+    sqlx::query(
+        "UPDATE claim_grants SET access = $2, profile = $3, role = $4, year_facts = year_facts AND $3 AND $2 <> 'legacy'
+         WHERE id = $1",
+    )
         .bind(grant_id)
         .bind(kind)
         .bind(profile)
@@ -398,6 +404,19 @@ pub async fn store(tx: &mut PgConnection, grant_id: Uuid, access: &Access) -> sq
         .bind(forms.values().map(|level| level.name()).collect::<Vec<_>>())
         .execute(&mut *tx)
         .await?;
+    }
+    Ok(())
+}
+
+/// Stores what the owner said of the year's tax facts with a share that shows the tax
+/// profile. An app that did not ask changes nothing.
+pub async fn store_facts(tx: &mut PgConnection, grant_id: Uuid, said: Option<bool>) -> sqlx::Result<()> {
+    if let Some(yes) = said {
+        sqlx::query("UPDATE claim_grants SET year_facts = $2 AND profile AND access <> 'legacy' WHERE id = $1")
+            .bind(grant_id)
+            .bind(yes)
+            .execute(tx)
+            .await?;
     }
     Ok(())
 }

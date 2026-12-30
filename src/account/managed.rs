@@ -308,6 +308,7 @@ pub async fn put_facts(
     let mut tx = state.db.begin().await?;
     let details = hold(&mut tx, key, (firm, profile_id), &share).await?;
     let owner = details.key();
+    year_facts::check_shared(&mut tx, share.grant_id).await?;
     let (version, years) = year_facts::put_body(&body, owner.2)?;
     let mut facts = YearFacts::read(&mut *tx, key, owner).await?;
     if facts.version != version {

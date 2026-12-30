@@ -356,6 +356,9 @@ pub async fn post(
         return Err(moved_on());
     }
     let names_fact = asked.iter().any(|(about, _)| matches!(about, About::Fact(..)));
+    if names_fact {
+        year_facts::check_shared(&mut tx, grant_id).await?;
+    }
     if names_fact && post.facts_version.ok_or_else(bad_post)? != profile.facts.version {
         return Err(moved_on());
     }

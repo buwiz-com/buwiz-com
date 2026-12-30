@@ -1034,11 +1034,12 @@ async fn add_owner_details(db: &PgPool, key: &[u8; 32], profiles: &mut [ProfileL
         ciphertext: Option<Vec<u8>>,
         updated_at: Option<OffsetDateTime>,
         chosen: bool,
+        year_facts: bool,
     }
     let owners: Vec<Owner> = sqlx::query_as(&format!(
         "SELECT DISTINCT ON (g.grantee_claim_id) g.grantee_claim_id, oc.account_id, oc.tin_root, oc.branch_code,
                 oc.registered_name, oc.trade_name, d.version, d.nonce, d.ciphertext, d.updated_at,
-                g.access <> 'legacy' AS chosen
+                g.access <> 'legacy' AS chosen, g.year_facts
          FROM claim_grants g
          JOIN tin_claims oc ON oc.id = g.owner_claim_id
          JOIN tin_claims gc ON gc.id = g.grantee_claim_id
@@ -1076,7 +1077,9 @@ async fn add_owner_details(db: &PgPool, key: &[u8; 32], profiles: &mut [ProfileL
                 profile.json["owner_details"]["owner_forms"] = forms.json();
             }
             let of = (owner.account_id, owner.tin_root.as_str(), owner.branch_code.as_str());
-            if let Err(error) = year_facts::add_shared(db, key, of, &mut profile.json["owner_details"]).await {
+            if owner.year_facts
+                && let Err(error) = year_facts::add_shared(db, key, of, &mut profile.json["owner_details"]).await
+            {
                 tracing::warn!(profile_id = %profile.id, error = ?error, "an owner's facts left out of the list");
             }
         }

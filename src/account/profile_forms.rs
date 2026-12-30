@@ -111,7 +111,7 @@ pub async fn read(
 /// The caller's own live row, of an account that is offered this.
 async fn profile(state: &AppState, bearer: &Bearer, claim_id: Uuid) -> Result<OwnRow, ApiError> {
     practice_check(&state.db, bearer.account.id).await?;
-    if !year_facts::offered(state, bearer.account.id).await? {
+    if year_facts::kept(state, bearer.account.id, &[claim_id]).await?.is_empty() {
         access::check_offered(state, bearer.account.id).await?;
     }
     live_row(state, bearer, claim_id).await

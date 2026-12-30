@@ -27,6 +27,7 @@ use uuid::Uuid;
 use crate::account::access;
 use crate::account::covers;
 use crate::account::oauth::Bearer;
+use crate::account::year_facts;
 use crate::base::config::{Config, ReturnsOnline};
 use crate::base::crypto;
 use crate::base::error::ApiError;
@@ -253,6 +254,9 @@ pub async fn turned_on(db: impl sqlx::PgExecutor<'_>, config: &Config, account_i
 #[serde(deny_unknown_fields)]
 pub struct Choice {
     on: bool,
+    /// The person's word on the tax facts of each year, which the app names beside the
+    /// question. None of an app that did not.
+    facts: Option<bool>,
 }
 
 /// `PUT /api/returns`: the person starts keeping returns online, or stops
@@ -268,11 +272,16 @@ pub async fn choose(State(state): State<AppState>, bearer: Bearer, body: Bytes) 
         bearer.require_app()?;
     }
     let mut tx = turn(&state.db, bearer.account.id).await?;
-    sqlx::query("UPDATE accounts SET returns_online = $2 WHERE id = $1")
-        .bind(bearer.account.id)
-        .bind(asked.on)
-        .execute(&mut *tx)
-        .await?;
+    // Who stops takes that word back too.
+    sqlx::query(
+        "UPDATE accounts SET returns_online = $2, year_facts_online = $2 AND coalesce($3, year_facts_online) WHERE id = $1",
+    )
+    .bind(bearer.account.id)
+    .bind(asked.on)
+    .bind(asked.facts)
+    .execute(&mut *tx)
+    .await?;
+    year_facts::drop_unkept(&mut *tx, Some(bearer.account.id)).await?;
     tx.commit().await?;
     Ok(no_store_json(json!({ "on": asked.on })))
 }
@@ -435,6 +444,9 @@ pub async fn list(
     .await?;
     let mut answer = page(saved, since, &sight);
     answer["on"] = json!(covered && turned_on(&state.db, &state.config, bearer.account.id).await?);
+    if let Some(facts) = year_facts::said(&state, bearer.account.id).await? {
+        answer["facts"] = json!(facts);
+    }
     if !covered {
         answer["can_start"] = json!(false);
     }
@@ -941,7 +953,10 @@ pub async fn delete_all(State(state): State<AppState>, bearer: Bearer) -> Result
 pub async fn drop_all(state: &AppState, account_id: Uuid, by: Uuid) -> Result<u64, ApiError> {
     let by_form = access::offered(state, account_id).await?;
     let mut tx = turn(&state.db, account_id).await?;
-    sqlx::query("UPDATE accounts SET returns_online = false WHERE id = $1").bind(account_id).execute(&mut *tx).await?;
+    sqlx::query("UPDATE accounts SET returns_online = false, year_facts_online = false WHERE id = $1")
+        .bind(account_id)
+        .execute(&mut *tx)
+        .await?;
     let deleted = sqlx::query(
         "UPDATE saved_returns SET version = version + 1, size_bytes = 0, nonce = NULL, ciphertext = NULL,
              deleted_at = now(), stopped = true, written_by = $2, changed_at = clock_timestamp()
@@ -954,12 +969,9 @@ pub async fn drop_all(state: &AppState, account_id: Uuid, by: Uuid) -> Result<u6
     .rows_affected();
     firm_drafts::remove_all(&mut tx, account_id).await?;
     if !by_form {
-        for of_years in
-            ["DELETE FROM claim_year_facts WHERE account_id = $1", "DELETE FROM claim_forms WHERE account_id = $1"]
-        {
-            sqlx::query(of_years).bind(account_id).execute(&mut *tx).await?;
-        }
+        sqlx::query("DELETE FROM claim_forms WHERE account_id = $1").bind(account_id).execute(&mut *tx).await?;
     }
+    year_facts::drop_unkept(&mut *tx, Some(account_id)).await?;
     tx.commit().await?;
     tracing::info!(account = %account_id, deleted, "the returns kept online were deleted");
     Ok(deleted)

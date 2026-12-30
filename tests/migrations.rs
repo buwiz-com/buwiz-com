@@ -4547,3 +4547,31 @@ async fn migration_61_up_and_down(db: PgPool) {
     MIGRATOR.run(&db).await.unwrap();
     assert_eq!(versions(&db).await, embedded());
 }
+
+/// Migration 62 (the yes to the years' tax facts): the down file restores the schema
+/// exactly, and refuses while somebody said yes.
+#[sqlx::test(migrations = false)]
+async fn migration_62_up_and_down(db: PgPool) {
+    let release_before = || Migrator {
+        migrations: Cow::Owned(MIGRATOR.iter().filter(|migration| migration.version <= 61).cloned().collect()),
+        ..Migrator::DEFAULT
+    };
+    release_before().run(&db).await.unwrap();
+    let schema_before = schema(&db).await;
+    MIGRATOR.run(&db).await.unwrap();
+    MIGRATOR.undo(&db, 62).await.unwrap();
+    let down = include_str!("../migrations/0062_year_facts_yes.down.sql");
+    exec(&db, "INSERT INTO accounts (email, year_facts_online) VALUES ('ana@example.test', true)").await;
+    let mut tx = db.begin().await.unwrap();
+    let refused = sqlx::raw_sql(down).execute(&mut *tx).await.unwrap_err();
+    assert!(refused.to_string().contains("refusing to roll back"), "{refused}");
+    tx.rollback().await.unwrap();
+    exec(&db, "UPDATE accounts SET year_facts_online = false").await;
+    let mut tx = db.begin().await.unwrap();
+    sqlx::raw_sql(down).execute(&mut *tx).await.unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(versions(&db).await, embedded_through(61));
+    assert_eq!(schema(&db).await, schema_before, "the schema before 62 is restored exactly");
+    MIGRATOR.run(&db).await.unwrap();
+    assert_eq!(versions(&db).await, embedded());
+}

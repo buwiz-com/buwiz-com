@@ -145,6 +145,9 @@ pub async fn run() -> anyhow::Result<()> {
                 if let Err(error) = account::profile_details::upkeep(&state.db).await {
                     tracing::error!(error = ?error, "tax profile details upkeep failed");
                 }
+                if let Err(error) = account::profile_forms::upkeep(&state.db).await {
+                    tracing::error!(error = ?error, "tax profile forms upkeep failed");
+                }
                 if let Err(error) = filing::confirmations::upkeep(&state.db).await {
                     tracing::error!(error = ?error, "confirmations retention upkeep failed");
                 }

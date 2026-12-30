@@ -331,7 +331,7 @@ DELETE CASCADE`) its browser sessions, devices and app and agent sign-ins
 with their tokens, device and agent sign-in requests, PIN reset requests,
 phone handoffs, its new-device mails (`new_device_mails`), every TIN with
 its files and their readings, its synced profile details
-(`claim_details`), the grants, asks and invites on it (`claim_grants`,
+(`claim_details`) and forms (`claim_forms`), the grants, asks and invites on it (`claim_grants`,
 `claim_access_requests`, `claim_invites`), its BIR confirmations with
 their signatures, its read marks (`tin_mail_reads`), its copy settings and
 queued copies, its returns with their receipts, and its tickets. The

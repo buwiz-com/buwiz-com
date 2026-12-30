@@ -7,6 +7,7 @@ mod common;
 
 use axum::body::Body;
 use axum::http::{Request, header};
+use buwiz_cloud::account::profile_forms;
 use buwiz_cloud::base::config::{FilingRecord, SharingForms};
 use buwiz_cloud::filing::submissions::{self, Deployment, RelayStart};
 use buwiz_cloud::relay::Control;
@@ -617,4 +618,120 @@ async fn my_tins_says_what_is_asked(db: PgPool) {
     assert_eq!(ask(&site, &people, json!({ "managed": true })).await.0, 201);
     let everything = page().await;
     assert!(everything.contains("for every form and the tax profile") && !everything.contains("Allow what is asked"));
+}
+
+async fn put_list(site: &Site, people: &Shared, version: i64, years: Value) -> (u16, Value) {
+    let path = format!("/api/tax-profiles/{}/forms", people.owner_row);
+    call(site, &people.owner_token, "PUT", &path, Some(json!({ "version": version, "years": years }))).await
+}
+
+/// The forms of the tax profile by year: written at the version that was
+/// read, and read by the other account beside the details.
+#[sqlx::test(migrations = "./migrations")]
+async fn the_forms_of_a_tax_profile(db: PgPool) {
+    let site = site(&db, SharingForms::On);
+    let people = shared(&site).await;
+    let path = format!("/api/tax-profiles/{}/forms", people.owner_row);
+    let theirs = format!("/api/tax-profiles/{}/owner-details", people.firm_row);
+    let empty = json!({ "version": 0, "updated_at": null, "years": [] });
+    assert_eq!(call(&site, &people.owner_token, "GET", &path, None).await, (200, empty.clone()));
+    assert_eq!(call(&site, &people.firm_token, "GET", &theirs, None).await.1["owner_forms"], Value::Null);
+
+    for (years, refused) in [
+        (json!([{ "year": 2026, "forms": ["1701Qv2018"] }]), "bad_form"),
+        (json!([{ "year": 2026, "forms": ["1701Q", "1701Q"] }]), "bad_form"),
+        (json!([{ "year": 2026, "forms": [] }, { "year": 2026, "forms": [] }]), "bad_field"),
+        (json!([{ "year": 26, "forms": [] }]), "bad_field"),
+        (json!((1990..2021).map(|year| json!({ "year": year, "forms": [] })).collect::<Vec<_>>()), "bad_field"),
+        (json!([{ "year": 2026 }]), "bad_request"),
+    ] {
+        assert_eq!(code(&put_list(&site, &people, 0, years.clone()).await), (400, refused), "{years}");
+    }
+    let sent = json!([{ "year": 2026, "forms": ["2550Q", "1701Q"] }, { "year": 2025, "forms": [] }]);
+    let (status, written) = put_list(&site, &people, 0, sent.clone()).await;
+    let years = json!([{ "year": 2025, "forms": [] }, { "year": 2026, "forms": ["1701Q", "2550Q"] }]);
+    assert_eq!((status, &written["version"], &written["years"]), (200, &json!(1), &years), "{written}");
+    assert_eq!(call(&site, &people.owner_token, "GET", &path, None).await, (200, written.clone()));
+    for version in [0, 2] {
+        let refused = put_list(&site, &people, version, json!([])).await;
+        assert_eq!((code(&refused), &refused.1["current"]), ((409, "version_conflict"), &written));
+    }
+
+    assert_eq!(call(&site, &people.firm_token, "GET", &theirs, None).await.1["owner_forms"], written);
+    let list = call(&site, &people.firm_token, "GET", "/api/tax-profiles?include=all,details", None).await.1;
+    assert_eq!(list["profiles"][0]["owner_details"]["owner_forms"], written);
+    allow(&db, people.grant, &[("1701Q", "file")]).await;
+    assert_eq!(code(&call(&site, &people.firm_token, "GET", &theirs, None).await), (403, "profile_not_shared"));
+
+    // Only its own account's row, and gone with the last live one.
+    assert_eq!(call(&site, &people.firm_token, "GET", &path, None).await.0, 404);
+    assert_eq!(profile_forms::upkeep(&db).await.unwrap(), 0);
+    sqlx::query("UPDATE tin_claims SET status = 'removed', removed_at = now(), verified_by = 'staff' WHERE id = $1")
+        .bind(people.owner_row)
+        .execute(&db)
+        .await
+        .unwrap();
+    assert_eq!(call(&site, &people.owner_token, "GET", &path, None).await.0, 404);
+    assert_eq!(profile_forms::upkeep(&db).await.unwrap(), 1);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn without_the_setting_no_forms_are_kept(db: PgPool) {
+    let site = site(&db, SharingForms::Off);
+    let people = shared(&site).await;
+    assert_eq!(code(&put_list(&site, &people, 0, json!([])).await), (403, "sharing_forms_off"));
+}
+
+/// The owner allows only forms of its tax profile, once its app sent them.
+#[sqlx::test(migrations = "./migrations")]
+async fn only_forms_of_the_tax_profile_are_allowed(db: PgPool) {
+    let site = site(&db, SharingForms::On);
+    let people = unshared(&site).await;
+    assert_eq!(put_list(&site, &people, 0, json!([{ "year": 2025, "forms": ["1701Q"] }])).await.0, 200);
+    let both = json!([{ "form": "1701Q", "level": "file" }, { "form": "2550Q", "level": "file" }]);
+    let (status, asked) = ask(&site, &people, json!({ "forms": both })).await;
+    assert_eq!((status, &asked["request"]["asked"]), (201, &forms_of(both.clone(), false)), "the asker is not told");
+    let marked = json!([
+        { "form": "1701Q", "level": "file" },
+        { "form": "2550Q", "level": "file", "in_profile": false },
+    ]);
+    let list = call(&site, &people.owner_token, "GET", "/api/access-requests", None).await.1;
+    assert_eq!(list["requests"][0]["asked"]["forms"], marked, "{list}");
+    let refused = answer(&site, &people, &asked, json!({ "answer": "allow", "forms": both })).await;
+    assert_eq!((code(&refused), &refused.1["form"]), ((400, "form_not_in_profile"), &json!("2550Q")));
+    for word in ["file", "view"] {
+        assert_eq!(code(&answer(&site, &people, &asked, json!({ "answer": word })).await), (400, "bad_request"));
+    }
+    let cookie = site.person_session(people.owner).await;
+    let page =
+        format!("/tins/claims/{}/requests/{}/answer", people.owner_row, asked["request"]["id"].as_str().unwrap());
+    assert!(location(&site.post(&page, &cookie, "answer=file").await).contains("share_in_app"));
+    let some = json!({ "answer": "allow", "forms": one("1701Q", "file") });
+    let (status, answered) = answer(&site, &people, &asked, some).await;
+    let allowed = forms_of(one("1701Q", "file"), false);
+    assert_eq!((status, &answered["request"]["allowed"]), (200, &allowed), "still open: {answered}");
+    assert_eq!(answered["request"]["asked"]["forms"], marked);
+
+    let invites = format!("/api/tax-profiles/{}/invites", people.owner_row);
+    let offer = json!({ "email": "cara@example.test", "forms": one("2550Q", "view") });
+    let refused = call(&site, &people.owner_token, "POST", &invites, Some(offer)).await;
+    assert_eq!(code(&refused), (400, "form_not_in_profile"));
+
+    // One that is shared may stay when it leaves the profile.
+    let grant: Uuid = sqlx::query_scalar("SELECT id FROM claim_grants").fetch_one(&db).await.unwrap();
+    let path = format!("/api/tax-profiles/{}/grants/{grant}/access", people.owner_row);
+    let set = async |forms: Value| {
+        call(&site, &people.owner_token, "PUT", &path, Some(json!({ "kind": "forms", "forms": forms }))).await
+    };
+    assert_eq!(code(&set(both).await), (400, "form_not_in_profile"));
+    assert_eq!(put_list(&site, &people, 1, json!([])).await.0, 200);
+    for (level, status) in [("file", 200), ("view", 200), ("prepare", 400)] {
+        assert_eq!(set(one("1701Q", level)).await.0, status, "{level}: it may stay or go lower");
+    }
+    // Everything had it too, so the owner can go down to it.
+    sqlx::query("UPDATE claim_grants SET access = 'managed', profile = true, role = 'file'")
+        .execute(&db)
+        .await
+        .unwrap();
+    assert_eq!(set(one("2550Q", "file")).await.0, 200);
 }

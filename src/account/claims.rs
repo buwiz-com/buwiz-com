@@ -41,7 +41,7 @@ use sqlx::PgPool;
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
-use crate::account::access;
+use crate::account::access::{self, Access};
 use crate::account::accounts::Account;
 use crate::account::notice::Notice;
 use crate::account::oauth::Bearer;
@@ -55,6 +55,7 @@ use crate::base::crypto;
 use crate::base::error::ApiError;
 use crate::base::state::AppState;
 use crate::base::storage::DocumentStore;
+use crate::filing::firm_drafts;
 use crate::filing::gate;
 use crate::uptime::keys::RateLimiter;
 
@@ -3029,13 +3030,14 @@ async fn sharing_of(
     struct Shared {
         id: Uuid,
         grantee_claim_id: Uuid,
+        owner_claim_id: Uuid,
         role: String,
         created_at: OffsetDateTime,
         owner_status: String,
         owner_paused: bool,
     }
     let grants: Vec<Shared> = sqlx::query_as(&format!(
-        "SELECT g.id, g.grantee_claim_id, g.role, g.created_at, oc.status AS owner_status,
+        "SELECT g.id, g.grantee_claim_id, g.owner_claim_id, g.role, g.created_at, oc.status AS owner_status,
                 oc.paused_at IS NOT NULL AS owner_paused
          FROM claim_grants g
          JOIN tin_claims oc ON oc.id = g.owner_claim_id
@@ -3051,6 +3053,12 @@ async fn sharing_of(
     .await?;
     let mut accesses = access::of_grants(db, &grants.iter().map(|grant| grant.id).collect::<Vec<_>>()).await?;
     let by_form = access::offered(state, account_id).await?;
+    let prepared: Vec<Uuid> = grants
+        .iter()
+        .filter(|grant| by_form && accesses.get(&grant.id).is_some_and(Access::prepares))
+        .map(|grant| grant.owner_claim_id)
+        .collect();
+    let takers = firm_drafts::takers(db, &state.config, &prepared, Uuid::nil()).await?;
     for id in ids {
         let mut sharing = Sharing {
             owned_elsewhere: owned.contains(id),
@@ -3083,6 +3091,9 @@ async fn sharing_of(
                 sharing.shared = json!({ "role": grant.role, "since": grant.created_at.unix_timestamp() });
                 if let Some(access) = accesses.remove(&grant.id).filter(|access| by_form || !access.is_legacy()) {
                     sharing.shared["access"] = access.json();
+                    if by_form && access.prepares() {
+                        sharing.shared["takes_drafts"] = json!(takers.contains(&grant.owner_claim_id));
+                    }
                 }
                 if grant.role == "file" && !grant.owner_paused {
                     sharing.standing = Some(gate::Standing::Sendable { claim_id: *id });

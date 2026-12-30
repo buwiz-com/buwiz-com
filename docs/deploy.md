@@ -2343,6 +2343,22 @@ is on for anybody.
 [migration 33](#migration-33-mail-boxes) (the version must then be 42) and
 put the previous binaries back. The columns are there again, and show nothing.
 
+## Migration 44 (drafts kept for an owner)
+
+The release where an account of a share keeps drafts in the owner's account
+runs migration 44 when it starts: the table `firm_drafts`, empty. The release
+before keeps working beside it, and does not start again on a database at 44.
+
+**Rolling back.** The down file refuses, changing nothing, while a draft or the
+mark of one is kept. Read-only, the count:
+```sql
+SELECT count(*) FROM firm_drafts;   -- 0
+```
+If it is not 0, keep this release and bring the fix in a new one. If it is 0,
+stop the service, run the down file as for
+[migration 33](#migration-33-mail-boxes) (the version must then be 43) and
+put the previous binaries back.
+
 ## Cloudflare rules for sign-in
 
 Set in the Cloudflare dashboard on the buwiz.com zone, not by this

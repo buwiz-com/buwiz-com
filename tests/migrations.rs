@@ -3910,3 +3910,48 @@ async fn migration_43_up_and_down(db: PgPool) {
     MIGRATOR.run(&db).await.unwrap();
     assert_eq!(versions(&db).await, embedded());
 }
+
+/// Migration 44 (drafts kept for an owner): the down file refuses while one is
+/// kept; without one it restores migration 43's schema exactly. A draft stays
+/// with the owner when the account that made it goes.
+#[sqlx::test(migrations = false)]
+async fn migration_44_up_and_down(db: PgPool) {
+    let release_before = || Migrator {
+        migrations: Cow::Owned(MIGRATOR.iter().filter(|migration| migration.version <= 43).cloned().collect()),
+        ..Migrator::DEFAULT
+    };
+    let down = include_str!("../migrations/0044_firm_drafts.down.sql");
+    release_before().run(&db).await.unwrap();
+    let schema_before = schema(&db).await;
+    MIGRATOR.run(&db).await.unwrap();
+    MIGRATOR.undo(&db, 44).await.unwrap();
+    assert_eq!(versions(&db).await, embedded_through(44));
+    exec(
+        &db,
+        "WITH ana AS (INSERT INTO accounts (email) VALUES ('ana@example.test') RETURNING id),
+              ben AS (INSERT INTO accounts (email) VALUES ('ben@example.test') RETURNING id)
+         INSERT INTO firm_drafts (account_id, id, firm_id, tin_root, branch_code, form_type, period, form_family,
+             period_key, version, size_bytes, nonce, ciphertext)
+         SELECT ana.id, gen_random_uuid(), ben.id, '000777001', '00000', '1701Qv2018', '2026Q1', '1701Q', '2026Q1', 1, 1,
+                decode(repeat('00', 12), 'hex'), decode('00', 'hex') FROM ana, ben",
+    )
+    .await;
+    exec(&db, "DELETE FROM accounts WHERE email = 'ben@example.test'").await;
+    let left: Vec<Option<uuid::Uuid>> =
+        sqlx::query_scalar("SELECT firm_id FROM firm_drafts").fetch_all(&db).await.unwrap();
+    assert_eq!(left, [None]);
+    let mut tx = db.begin().await.unwrap();
+    let refused = sqlx::raw_sql(down).execute(&mut *tx).await.unwrap_err();
+    assert!(refused.to_string().contains("refusing to roll back"), "{refused}");
+    tx.rollback().await.unwrap();
+    exec(&db, "DELETE FROM accounts WHERE email = 'ana@example.test'").await;
+
+    let mut tx = db.begin().await.unwrap();
+    sqlx::raw_sql(down).execute(&mut *tx).await.unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(versions(&db).await, embedded_through(43));
+    assert_eq!(schema(&db).await, schema_before, "the schema before 44 is restored exactly");
+    release_before().run(&db).await.unwrap();
+    MIGRATOR.run(&db).await.unwrap();
+    assert_eq!(versions(&db).await, embedded());
+}

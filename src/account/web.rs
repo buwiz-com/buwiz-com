@@ -193,6 +193,11 @@ pub fn router(state: AppState, pages: topcoat::router::Router) -> Router {
             )
             .layer(DefaultBodyLimit::max(crate::filing::returns::BODY_LIMIT)),
         )
+        .route("/api/returns/from-firms", signed(&state, get(crate::filing::firm_drafts::list)))
+        .route(
+            "/api/returns/from-firms/{draft_id}",
+            signed(&state, get(crate::filing::firm_drafts::show).delete(crate::filing::firm_drafts::delete)),
+        )
         .route("/api/bir-confirmations", signed(&state, get(crate::filing::confirmations_feed::feed)))
         .route("/api/bir-confirmations/{id}", signed(&state, get(crate::filing::confirmations_feed::one)))
         .route("/api/bir-confirmations/{id}/raw", signed(&state, get(crate::filing::confirmations_feed::raw)))
@@ -224,6 +229,16 @@ pub fn router(state: AppState, pages: topcoat::router::Router) -> Router {
         .route(
             "/api/tax-profiles/{id}/owner-returns/{return_id}",
             signed(&state, get(crate::filing::returns::show_shown)),
+        )
+        .route(
+            "/api/tax-profiles/{id}/owner-drafts/{draft_id}",
+            signed(
+                &state,
+                get(crate::filing::firm_drafts::show_own)
+                    .put(crate::filing::firm_drafts::save)
+                    .delete(crate::filing::firm_drafts::take_back),
+            )
+            .layer(DefaultBodyLimit::max(crate::filing::returns::BODY_LIMIT)),
         )
         .route("/api/tax-profiles/{id}/grant", delete(sharing::leave_grant))
         .route("/api/tax-profiles/{id}/invites", post(sharing::create_invite).get(sharing::list_invites))

@@ -13,6 +13,7 @@ pub mod cursor;
 pub mod devices;
 pub mod envelope;
 pub mod filings;
+pub mod firm_drafts;
 pub mod gate;
 pub mod hand_over;
 pub mod jws;

@@ -995,6 +995,45 @@ in it, `stopped` or not, takes the copy away here. A `404` ends the place in the
 drops the copies and its `since`, and reads from the start when the list is
 there again.
 
+**A draft for the owner.** For a form at `prepare` or `file`, and any on a
+`managed` share, the other account can keep its draft in the owner's account
+while the owner keeps returns online, on its own row:
+
+```json
+PUT /api/tax-profiles/{id}/owner-drafts/{draft_id}
+
+{"version": 0, "form": "1701Qv2018", "period": "2026Q1", "content": {"record": { … }, "form": { … }}}
+```
+
+- `draft_id` is a UUID of the app's own for the return; `version` and
+  `content` are as in a save of one's own draft, and so are the refusals of
+  both, `409 version_conflict` with `current`, `409 not_stored` and `409
+  another_return`. The answer is `{"draft":{"id","deleted":false,
+  "tax_profile_id","form","period","version","size","changed_at"}}`.
+- `GET` answers it with its `content`, for another device of that account.
+  `DELETE` takes it back; both sides then read `{"id","deleted":true,
+  "version","changed_at"}`.
+- `"takes_drafts"` in `shared` on the row says whether the owner takes one
+  now; it is there where the share lets a form be prepared. `403
+  owner_takes_none` when the owner keeps no returns online or has no room: the
+  two cannot be told apart. Drafts of others have room of their own, 500 for one
+  TIN and 64 MB for the account, and never use up the owner's.
+- `403 form_not_shared` with `form` for a form it may not prepare; `404` where
+  the share ended, and for reading or taking back a draft whose form went lower.
+- `410 owner_removed` once the owner deleted it: the app sends it no more.
+- When its return was filed and handed over, the draft goes by itself. It is
+  found by TIN, form and period.
+
+The owner reads them with `GET /api/returns/from-firms?since=`, paged as `GET
+/api/returns`, and `…/from-firms/{draft_id}` with the `content`. Each has `"by":
+{"grant_id","email"}`, `email` null once that account is gone, and `"ended"`:
+true once the share ended or no longer lets the form be prepared, with
+`grant_id` null. Such a draft stays, and nobody changes it. The list starts
+over by itself when that changes. The owner cannot change one; `DELETE
+…/from-firms/{draft_id}` deletes it for good, also while returns are off, and
+`DELETE /api/returns` deletes them with the owner's own. They are never among
+the owner's returns, and no other account of a share sees them.
+
 ## 6. The Sender
 
 The Gatekeeper reaches the Sender at `SENDER_URL` and presents

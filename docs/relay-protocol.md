@@ -2135,6 +2135,37 @@ not count towards the 20 TINs not verified. Its returns are kept online as
 those of an active TIN are, and the firm reads the filings it sent for it.
 A test TIN is never a client.
 
+**The owner's question.** Once a TIN is active, its owner decides about each firm
+that files for it as for a client. The owner's row in `include=all` has
+`"firm_questions": 1`, how many wait, and no such field when none does; before the
+TIN is active nothing there tells of a firm. The owner files meanwhile as always.
+
+`GET /api/tax-profiles/{id}/firm-questions`:
+
+```json
+{ "questions": [ { "id": "…", "firm_name": "Santos and Co", "registered_name": "SANTOS AND CO", "email": "…",
+                   "since": 1790000000, "filed": [ { "form": "1601C", "count": 9 } ],
+                   "answer_due_at": 1792592000 } ] }
+```
+
+`firm_name` is the firm's own word or null; `registered_name` is that of its
+business TIN, which Buwiz checked, or null while that is not active. `filed` is
+from the filing record.
+
+`POST /api/tax-profiles/{id}/firm-questions/{question}/answer` with one of:
+
+- `{"answer": "manage"}`: a managed share;
+- `{"answer": "forms", "forms": [{"form": "1601C", "level": "file"}], "profile": true}`:
+  a share by form, with the rules of a share. The forms the firm filed may be
+  chosen beside those of the owner's profile;
+- `{"answer": "end"}`: the firm files for this TIN no more;
+- `{"answer": "not_hired"}`: the same, and Buwiz stops the firm's sending for all
+  its clients until a person looked at it.
+
+`200` with `{"grant": …}`, the share or null. The line ends and the share starts
+together. `409 already_answered` with `answer`, what was said before; `409
+too_many_shares`; `404` for a question that is not there.
+
 **Adding clients.** All of these are for the BIR app (scope `app`), and the
 first two together take 60 calls in 10 minutes.
 

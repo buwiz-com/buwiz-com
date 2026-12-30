@@ -28,6 +28,7 @@ use uuid::Uuid;
 
 use crate::account::access::{self, Access, Wish};
 use crate::account::accounts::normalize_email;
+use crate::account::client_notes;
 use crate::account::clients;
 use crate::account::firms;
 use crate::account::oauth::Bearer;
@@ -968,6 +969,7 @@ pub async fn answer(
         }
     }
     tx.commit().await?;
+    client_notes::soon(&state);
     tracing::info!(%request_id, answer = body.answer, account = %bearer.account.id, "request answered");
     let request = request_json(&state.db, request_id, true).await?.ok_or_else(ApiError::not_found)?;
     Ok(Json(json!({ "request": request })).into_response())
@@ -2113,6 +2115,7 @@ pub async fn accept_invite(
     )
     .await?;
     tx.commit().await?;
+    client_notes::soon(&state);
     tracing::info!(%invite_id, %grant_id, account = %bearer.account.id, "invite accepted");
     let mut grant = json!({ "id": grant_id, "role": offer.role(), "tax_profile_id": grantee_claim_id });
     if !offer.is_legacy() {

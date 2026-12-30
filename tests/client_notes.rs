@@ -116,7 +116,7 @@ async fn both_are_told_until_the_owner_answers(db: PgPool) {
     assert!(world.mailed(BEN).await.is_empty());
 
     world.approve().await;
-    let asked = "A firm files for your TIN: please decide";
+    let asked = "A firm has your TIN as its client: please decide";
     let claimed = "The owner of a client's TIN is now on Buwiz";
     for _ in 0..2 {
         assert_eq!(world.mailed(ANA).await, [asked]);
@@ -135,10 +135,10 @@ async fn both_are_told_until_the_owner_answers(db: PgPool) {
     assert!(news[0]["until"].is_i64());
     assert!(world.news(&world.ana_token).await.is_empty(), "the owner's notes are mails alone");
 
-    world.exec("UPDATE tin_claims SET decided_at = now() - interval '25 days' WHERE status = 'approved'").await;
+    world.exec("UPDATE managed_tins SET answer_due_at = now() + interval '5 days'").await;
     assert_eq!(world.mailed(ANA).await, [asked, "Your answer about a firm is due"]);
     assert_eq!(world.mailed(BEN).await, [claimed, "A client's owner has not answered yet"]);
-    world.exec("UPDATE tin_claims SET decided_at = now() - interval '31 days' WHERE status = 'approved'").await;
+    world.exec("UPDATE managed_tins SET answer_due_at = now() - interval '1 day'").await;
     assert_eq!(world.mailed(BEN).await.last().unwrap(), "Filing for a client waits for its owner");
     assert_eq!(world.whats().await, ["claimed", "answer_late"]);
 }
@@ -190,4 +190,34 @@ async fn nothing_is_told_while_it_is_off(db: PgPool) {
         .unwrap();
     assert!(world.mailed(BEN).await.is_empty());
     assert_eq!(world.mailed(ANA).await.len(), 1);
+}
+
+/// A mail that failed waits an hour, and is passed over once it no longer holds. A
+/// TIN that is active again asks again.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_failed_mail_is_tried_later_while_it_holds(db: PgPool) {
+    let world = World::new(db).await;
+    world.approve().await;
+    let mailer = &world.site.state.mailer;
+    mailer.fail_notices(true);
+    assert!(world.mailed(ANA).await.is_empty());
+    mailer.fail_notices(false);
+    assert!(world.mailed(ANA).await.is_empty(), "not at once");
+    world.exec("UPDATE client_notes SET try_at = now() WHERE what = 'firm_asks'").await;
+    assert_eq!(world.mailed(ANA).await.len(), 1);
+
+    // The TIN is not active any more before the firm's mail went.
+    world
+        .exec("UPDATE tin_claims SET status = 'revoked' WHERE registered_name NOT IN ('BEN AND CO', 'Typed by Ben')")
+        .await;
+    world.exec("UPDATE client_notes SET try_at = now()").await;
+    assert!(world.mailed(BEN).await.is_empty());
+    world
+        .exec(
+            "UPDATE tin_claims SET status = 'approved', decided_at = now() + interval '1 second'
+             WHERE status = 'revoked'",
+        )
+        .await;
+    assert_eq!(world.mailed(ANA).await.len(), 2);
+    assert_eq!(world.mailed(BEN).await.len(), 1);
 }

@@ -7,6 +7,8 @@
 //! client's name goes into one, and only to the firm itself; an owner reads the
 //! firm's name as Buwiz checked it.
 
+use std::time::{Duration, Instant};
+
 use axum::Json;
 use axum::extract::{Query, State};
 use axum::response::{IntoResponse, Response};
@@ -15,7 +17,7 @@ use sqlx::PgPool;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-use crate::account::clients::{self, ANSWER_DUE, PAPER, ROW};
+use crate::account::clients::{self, ANSWER_DUE, OWNER, PAPER, ROW};
 use crate::account::firm_questions::asking_sql;
 use crate::account::oauth::Bearer;
 use crate::account::tin::Tin;
@@ -26,9 +28,16 @@ use crate::filing::cursor;
 use crate::filing::returns::{Since, parse_since};
 use crate::uptime::keys::manila_day;
 
-/// One page's size, and the mails of one round.
+/// One page's size.
 const PAGE: i64 = 100;
-const MAILS: i64 = 500;
+/// How long one round mails, and the failures in a row that end it.
+const ROUND: Duration = Duration::from_secs(120);
+const FAILURES: u32 = 3;
+/// A note's tries, each later than the one before by an hour more.
+const TRIES: i32 = 8;
+/// What a note about an owner's answer is told once for: the client's line and this
+/// activation of the TIN, from which its days count.
+const ACTIVATION: &str = "md5(concat_ws(' ', m.id, o.id, extract(epoch FROM o.decided_at)))::uuid";
 
 /// Writes the notes that are due and mails those not mailed yet. A failure is
 /// logged: the next round goes on.
@@ -50,10 +59,10 @@ pub(super) fn soon(state: &AppState) {
     tokio::spawn(async move { round(&state).await });
 }
 
-/// Hourly: a round, and notes of 120 days ago go. By then nothing of [`write`]
-/// writes them again.
+/// Hourly: a round, which nothing waits for, and notes of 120 days ago go. By
+/// then nothing of [`write`] writes them again.
 pub async fn upkeep(state: &AppState) -> sqlx::Result<()> {
-    round(state).await;
+    soon(state);
     sqlx::query("DELETE FROM client_notes WHERE at < now() - interval '120 days'").execute(&state.db).await?;
     Ok(())
 }
@@ -68,23 +77,23 @@ async fn write(db: &PgPool, switch: ManagedTins) -> sqlx::Result<()> {
     // old lines tells nothing stale.
     let notes = [
         format!(
-            "SELECT c.account_id, m.id, 'claimed', o.id, {ANSWER_DUE} FROM {asking}
+            "SELECT c.account_id, m.id, 'claimed', {ACTIVATION}, {ANSWER_DUE} FROM {asking}
              WHERE {ANSWER_DUE} > now()"
         ),
         format!(
-            "SELECT c.account_id, m.id, 'answer_due', o.id, {ANSWER_DUE} FROM {asking}
+            "SELECT c.account_id, m.id, 'answer_due', {ACTIVATION}, {ANSWER_DUE} FROM {asking}
              WHERE {ANSWER_DUE} > now() AND {ANSWER_DUE} <= now() + interval '7 days'"
         ),
         format!(
-            "SELECT c.account_id, m.id, 'answer_late', o.id, NULL::timestamptz FROM {asking}
+            "SELECT c.account_id, m.id, 'answer_late', {ACTIVATION}, NULL::timestamptz FROM {asking}
              WHERE {ANSWER_DUE} <= now() AND {ANSWER_DUE} > now() - interval '30 days'"
         ),
         format!(
-            "SELECT o.account_id, m.id, 'firm_asks', m.id, {ANSWER_DUE} FROM {asking}
+            "SELECT o.account_id, m.id, 'firm_asks', {ACTIVATION}, {ANSWER_DUE} FROM {asking}
              WHERE {ANSWER_DUE} > now()"
         ),
         format!(
-            "SELECT o.account_id, m.id, 'firm_asks_due', m.id, {ANSWER_DUE} FROM {asking}
+            "SELECT o.account_id, m.id, 'firm_asks_due', {ACTIVATION}, {ANSWER_DUE} FROM {asking}
              WHERE {ANSWER_DUE} > now() AND {ANSWER_DUE} <= now() + interval '7 days'"
         ),
         format!(
@@ -136,45 +145,72 @@ struct Mail {
     firm: Option<String>,
 }
 
-/// Mails what waits, each at most five times and for three days. A note is taken
-/// before it is sent, so two rounds at once send none twice.
+/// Passes over the mails that no longer hold: the owner answered, the TIN is not
+/// active any more, the day is over or the paper is there. The firm reads its news
+/// all the same.
+async fn pass_over(db: &PgPool) -> sqlx::Result<()> {
+    sqlx::query(&format!(
+        "UPDATE client_notes n SET mailed_at = now()
+         WHERE n.mailed_at IS NULL AND (n.until <= now()
+            OR (n.what IN ('claimed', 'answer_due', 'answer_late', 'firm_asks', 'firm_asks_due') AND NOT EXISTS (
+                    SELECT 1 FROM managed_tins m JOIN tin_claims c ON c.id = m.claim_id JOIN tin_claims o ON {OWNER}
+                    WHERE m.id = n.managed_id AND m.ended_at IS NULL AND {ROW}))
+            OR (n.what IN ('cor_due', 'cor_late') AND NOT EXISTS (
+                    SELECT 1 FROM managed_tins m WHERE m.id = n.managed_id AND m.ended_at IS NULL AND NOT {PAPER})))"
+    ))
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// Mails what waits, one at a time. A note is taken right before it is sent, so
+/// two rounds at once send none twice and a restart loses one at most.
 async fn mail(state: &AppState) -> sqlx::Result<()> {
     if state.config.managed_tins == ManagedTins::Off {
         return Ok(());
     }
-    let mails: Vec<Mail> = sqlx::query_as(
-        "WITH due AS (
-             SELECT id FROM client_notes
-             WHERE mailed_at IS NULL AND tries < 5 AND at > now() - interval '3 days'
-             ORDER BY at, id LIMIT $1 FOR UPDATE SKIP LOCKED),
-         taken AS (
-             UPDATE client_notes n SET mailed_at = now(), tries = n.tries + 1 FROM due WHERE n.id = due.id RETURNING n.*)
-         SELECT n.id, n.what, n.until, a.email AS to, c.registered_name AS client, c.tin_root, c.branch_code,
-                fc.registered_name AS firm
-         FROM taken n JOIN accounts a ON a.id = n.account_id AND a.banned_at IS NULL
-         LEFT JOIN managed_tins m ON m.id = n.managed_id
-         LEFT JOIN tin_claims c ON c.id = m.claim_id
-         LEFT JOIN tin_claims fc ON fc.id = m.firm_claim_id AND fc.status = 'approved'
-         ORDER BY n.at, n.id",
-    )
-    .bind(MAILS)
-    .fetch_all(&state.db)
-    .await?;
-    for mail in mails {
-        let (subject, text) = words(&mail, &state.config.account_origin);
-        if let Err(error) = state.mailer.send_notice(&mail.to, subject, &text).await {
-            tracing::error!(note = %mail.id, error = ?error, "a note about a client could not be mailed");
-            sqlx::query("UPDATE client_notes SET mailed_at = NULL WHERE id = $1")
-                .bind(mail.id)
-                .execute(&state.db)
-                .await?;
+    pass_over(&state.db).await?;
+    let start = Instant::now();
+    let mut failures = 0;
+    while start.elapsed() < ROUND && failures < FAILURES {
+        let mail: Option<Mail> = sqlx::query_as(
+            "WITH due AS (
+                 SELECT n.id FROM client_notes n JOIN accounts a ON a.id = n.account_id AND a.banned_at IS NULL
+                 WHERE n.mailed_at IS NULL AND n.try_at <= now() AND n.tries < $1
+                 ORDER BY n.at, n.id LIMIT 1 FOR UPDATE OF n SKIP LOCKED),
+             taken AS (
+                 UPDATE client_notes n SET mailed_at = now(), tries = n.tries + 1,
+                     try_at = now() + (n.tries + 1) * interval '1 hour'
+                 FROM due WHERE n.id = due.id RETURNING n.*)
+             SELECT n.id, n.what, n.until, a.email AS to, c.registered_name AS client, c.tin_root, c.branch_code,
+                    fc.registered_name AS firm
+             FROM taken n JOIN accounts a ON a.id = n.account_id
+             LEFT JOIN managed_tins m ON m.id = n.managed_id
+             LEFT JOIN tin_claims c ON c.id = m.claim_id
+             LEFT JOIN tin_claims fc ON fc.id = m.firm_claim_id AND fc.status = 'approved'",
+        )
+        .bind(TRIES)
+        .fetch_optional(&state.db)
+        .await?;
+        let Some(mail) = mail else { break };
+        let (subject, text) = words(&mail);
+        match state.mailer.send_notice_once(&mail.to, subject, &text).await {
+            Ok(()) => failures = 0,
+            Err(error) => {
+                failures += 1;
+                tracing::error!(note = %mail.id, error = ?error, "a note about a client could not be mailed");
+                sqlx::query("UPDATE client_notes SET mailed_at = NULL WHERE id = $1")
+                    .bind(mail.id)
+                    .execute(&state.db)
+                    .await?;
+            }
         }
     }
     Ok(())
 }
 
 /// The subject and text of a note, without a whole TIN.
-fn words(mail: &Mail, origin: &str) -> (&'static str, String) {
+fn words(mail: &Mail) -> (&'static str, String) {
     let tin = match (&mail.tin_root, &mail.branch_code) {
         (Some(root), Some(branch)) => Tin::parse_any(root, branch).map(|tin| tin.masked()).unwrap_or_default(),
         _ => String::new(),
@@ -186,16 +222,15 @@ fn words(mail: &Mail, origin: &str) -> (&'static str, String) {
         "claimed" => (
             "The owner of a client's TIN is now on Buwiz",
             format!(
-                "The owner of {client} now has this TIN active on Buwiz.\n\nYou can go on filing for it until {until}. \
-                 Before then the owner decides what your firm may do: everything, some forms, or nothing. You will get \
-                 a mail with the answer."
+                "The owner of {client} now has this TIN active on Buwiz.\n\nUntil {until} nothing changes in what your firm \
+                 can file for it. Before then the owner decides about your firm, and you will get a mail with the answer."
             ),
         ),
         "answer_due" => (
             "A client's owner has not answered yet",
             format!(
-                "The owner of {client} has not decided yet about your firm.\n\nYou can file for this client until \
-                 {until}. After that filing waits for the owner's answer, so ask them to answer in Buwiz."
+                "The owner of {client} has not decided yet about your firm.\n\nAfter {until} nothing is sent for this client \
+                 until the owner answers, so ask them to answer in the Buwiz app."
             ),
         ),
         "answer_late" => (
@@ -248,19 +283,19 @@ fn words(mail: &Mail, origin: &str) -> (&'static str, String) {
             "Buwiz looked at your firm, and you can send for your clients again.".to_owned(),
         ),
         "firm_asks" => (
-            "A firm files for your TIN: please decide",
+            "A firm has your TIN as its client: please decide",
             format!(
-                "{firm} has been filing BIR returns for your TIN {tin} as for its client.\n\nPlease decide before \
-                 {until}, in the Buwiz app or at {origin}/tins: let it go on with everything, choose the forms, end it, \
-                 or tell us that you never hired it. You can file yourself in the meantime."
+                "{firm} added your TIN {tin} as its client in Buwiz, to file BIR returns for it.\n\nPlease decide before \
+                 {until}, in the Buwiz app: what the firm may do for you, or that it does nothing more, or that you never \
+                 hired it. The app also shows what it filed. You can file yourself in the meantime."
             ),
         ),
         _ => (
             "Your answer about a firm is due",
             format!(
-                "{firm} files BIR returns for your TIN {tin}, and you have not decided about it yet.\n\nFrom {until} on \
-                 it can send nothing more for you until you answer, in the Buwiz app or at {origin}/tins. If it files a \
-                 return for you soon, answer before then."
+                "{firm} has your TIN {tin} as its client in Buwiz, and you have not decided about it yet.\n\nAfter {until} it \
+                 can send nothing for you until you answer in the Buwiz app. If you count on it for a return soon, answer \
+                 before then."
             ),
         ),
     };

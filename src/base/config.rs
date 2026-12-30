@@ -316,6 +316,7 @@ impl Config {
     }
 
     pub fn from_env() -> anyhow::Result<Self> {
+        let sharing_forms = sharing_forms(optional("SHARING_FORMS").as_deref())?;
         let account_origin = origin(&var_or("ACCOUNT_ORIGIN", "http://localhost:3008"))?;
         let secure_cookies = secure_cookies(&account_origin, std::env::var("SECURE_COOKIES").ok().as_deref())?;
         let mail = mail_config(optional)?;
@@ -377,8 +378,8 @@ impl Config {
             returns_online: returns_online(optional("RETURNS_ONLINE").as_deref())?,
             returns_online_start: on_or_off("RETURNS_ONLINE_START", optional("RETURNS_ONLINE_START").as_deref())?,
             covers_end: on_or_off("COVERS_END", optional("COVERS_END").as_deref())?,
-            sharing_forms: sharing_forms(optional("SHARING_FORMS").as_deref())?,
-            managed_tins: managed_tins(optional("MANAGED_TINS").as_deref())?,
+            sharing_forms,
+            managed_tins: managed_tins(optional("MANAGED_TINS").as_deref(), sharing_forms)?,
         })
     }
 
@@ -845,14 +846,22 @@ pub fn sharing_forms(raw: Option<&str>) -> anyhow::Result<SharingForms> {
     })
 }
 
-/// `MANAGED_TINS`: `off` (default), `test` or `on`.
-pub fn managed_tins(raw: Option<&str>) -> anyhow::Result<ManagedTins> {
-    Ok(match raw.unwrap_or("off") {
+/// `MANAGED_TINS`: `off` (default), `test` or `on`, never for more accounts than
+/// `SHARING_FORMS`: the owner of a client's TIN answers with a share.
+pub fn managed_tins(raw: Option<&str>, sharing: SharingForms) -> anyhow::Result<ManagedTins> {
+    let switch = match raw.unwrap_or("off") {
         "off" => ManagedTins::Off,
         "test" => ManagedTins::Test,
         "on" => ManagedTins::On,
         other => bail!("MANAGED_TINS must be off, test or on, not `{other}`"),
-    })
+    };
+    let shared = match switch {
+        ManagedTins::Off => true,
+        ManagedTins::Test => sharing != SharingForms::Off,
+        ManagedTins::On => sharing == SharingForms::On,
+    };
+    anyhow::ensure!(shared, "MANAGED_TINS needs SHARING_FORMS to be on, or test for test");
+    Ok(switch)
 }
 
 /// A setting that is `on` or `off`, off when unset.
@@ -1205,6 +1214,16 @@ mod tests {
         assert!(!secure_cookies("http://localhost:3008", None).unwrap());
         assert!(!secure_cookies("http://localhost:3008", Some("false")).unwrap());
         assert!(secure_cookies("http://localhost:3008", Some("true")).unwrap());
+    }
+
+    #[test]
+    fn clients_need_sharing_by_form() {
+        assert_eq!(managed_tins(None, SharingForms::Off).unwrap(), ManagedTins::Off);
+        assert_eq!(managed_tins(Some("test"), SharingForms::Test).unwrap(), ManagedTins::Test);
+        assert_eq!(managed_tins(Some("on"), SharingForms::On).unwrap(), ManagedTins::On);
+        for (raw, sharing) in [("test", SharingForms::Off), ("on", SharingForms::Test), ("yes", SharingForms::On)] {
+            assert!(managed_tins(Some(raw), sharing).is_err(), "{raw}");
+        }
     }
 
     #[test]

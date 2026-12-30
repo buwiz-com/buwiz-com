@@ -2142,7 +2142,10 @@ async fn answer_request_web(
         return refused.into_response();
     }
     let notice = match sharing::answer_web(&state.db, account.id, claim_id, request_id, &form.answer).await {
-        Ok(sharing::WebAnswer::Done) => Notice::ShareAnswered,
+        Ok(sharing::WebAnswer::Done) => {
+            crate::account::client_notes::soon(&state);
+            Notice::ShareAnswered
+        }
         Ok(sharing::WebAnswer::Gone) => Notice::ShareGone,
         Ok(sharing::WebAnswer::TooMany) => Notice::ShareTooMany,
         Ok(sharing::WebAnswer::InApp) => Notice::ShareInApp,

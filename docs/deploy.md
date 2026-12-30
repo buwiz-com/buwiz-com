@@ -2589,10 +2589,15 @@ when it starts: the table `client_notes`, empty. The release before does not sta
 a database at 57. Before `MANAGED_TINS` is on for anybody, the privacy policy
 must name these mails.
 
-**Rolling back.** Stop the service, run the down file as for
+**Rolling back.** The down file refuses, changing nothing, once there are notes:
+without them the release after would mail everybody again. Read-only, the count:
+```sql
+SELECT count(*) FROM client_notes;   -- 0
+```
+If it is not 0, keep this release and bring the fix in a new one. If it is 0,
+stop the service, run the down file as for
 [migration 33](#migration-33-mail-boxes) (the version must then be 56) and
-put the previous binaries back. The notes go; what they told is in the clients'
-lines and the accounts' history.
+put the previous binaries back.
 
 ## Cloudflare rules for sign-in
 

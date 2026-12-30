@@ -4384,8 +4384,8 @@ async fn migration_56_up_and_down(db: PgPool) {
     assert_eq!(versions(&db).await, embedded());
 }
 
-/// Migration 57 (what is told about a firm's clients): the down file drops the
-/// notes and restores the schema exactly.
+/// Migration 57 (what is told about a firm's clients): the down file refuses
+/// once somebody was told, and restores the schema exactly.
 #[sqlx::test(migrations = false)]
 async fn migration_57_up_and_down(db: PgPool) {
     let release_before = || Migrator {
@@ -4404,6 +4404,12 @@ async fn migration_57_up_and_down(db: PgPool) {
          INSERT INTO client_notes (account_id, what, about) SELECT id, 'frozen', gen_random_uuid() FROM ben",
     )
     .await;
+
+    let mut tx = db.begin().await.unwrap();
+    let refused = sqlx::raw_sql(down).execute(&mut *tx).await.unwrap_err();
+    assert!(refused.to_string().contains("refusing to roll back"), "{refused}");
+    tx.rollback().await.unwrap();
+    exec(&db, "DELETE FROM client_notes").await;
 
     let mut tx = db.begin().await.unwrap();
     sqlx::raw_sql(down).execute(&mut *tx).await.unwrap();

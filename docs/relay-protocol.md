@@ -1132,7 +1132,7 @@ Gatekeeper (`buwiz-cloud`):
 | `RETURNS_ONLINE_START` | `on`: an account keeps returns online until its person stops it. `off` (default): only once its person turned it on |
 | `COVERS_END` | `on`: an account whose cover ended keeps no new returns online ([section 5.6](#56-returns-kept-online)). `off` (default): no cover ends |
 | `SHARING_FORMS` | Who may ask, answer, invite and share form by form, and is told what a share allows ([section 10](#10-sharing-a-tin-ask-to-file-invites-and-grants)): `off` (default), `test` (accounts with the test label) or `on`; never a practice account. What a share allows holds in every setting. Another value stops the start |
-| `MANAGED_TINS` | Who may file for clients whose TIN no account has proven ([section 10](#clients-of-a-firm)): `off` (default), `test` (accounts with the test label) or `on`; never a practice account. Off also stops the sends for the clients there are. Another value stops the start |
+| `MANAGED_TINS` | Who may file for clients whose TIN no account has proven ([section 10](#clients-of-a-firm)): `off` (default), `test` (accounts with the test label) or `on`; never a practice account. The server does not start with it on for more accounts than `SHARING_FORMS`, by which an owner answers. Off also stops the sends for the clients there are. Another value stops the start |
 | `TIN_TEST_SENDER` | The one address whose mail to a test TIN is kept, as a test letter (design D53, [section 11.2](#112-the-answers)): one plain address, never one at `bir.gov.ph`; another value stops the start. Unset, a test TIN takes no mail. The mail server has the same value |
 
 Sender (`buwiz-sender`):

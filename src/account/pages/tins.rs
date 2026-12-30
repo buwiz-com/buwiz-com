@@ -1370,11 +1370,12 @@ async fn firm_row(
     let answer = format!("/tins/claims/{claim_id}/firms/{}/answer", question.id);
     let filed: Vec<String> = question.filed.iter().map(|filed| format!("{} ({})", filed.form, filed.count)).collect();
     let filed = if filed.is_empty() { "nothing yet".to_owned() } else { filed.join(", ") };
-    let late = question.answer_due_at <= OffsetDateTime::now_utc();
-    let due = if late {
-        "It can send nothing for you until you answer.".to_owned()
-    } else {
-        format!("It can send for you until {}. After that it waits for your answer.", date(question.answer_due_at))
+    let due = match question.state.as_str() {
+        "owner_asked" => {
+            format!("It can send for you until {}. After that it waits for your answer.", date(question.answer_due_at))
+        }
+        "answer_late" => "It can send nothing for you until you answer.".to_owned(),
+        _ => "It can send nothing for you now.".to_owned(),
     };
     let name = question.registered_name.clone().unwrap_or_else(|| question.email.clone());
     Ok(view! {

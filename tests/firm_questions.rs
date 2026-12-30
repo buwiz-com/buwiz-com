@@ -324,6 +324,7 @@ async fn an_owner_answers_on_my_tins(db: PgPool) {
     world.approve().await;
     let shown = page().await;
     assert!(shown.contains("A firm files for you") && shown.contains("Filed: 1601C (2), 2550Q (1)"), "{shown}");
+    assert!(shown.contains("It can send for you until ") && shown.contains("name=\"form_1701Q\""), "{shown}");
     assert!(shown.contains("ben@example.test") && shown.contains("name=\"form_1601C\""), "{shown}");
 
     let answer = async |firm: &Firm, form: &str| {
@@ -345,6 +346,8 @@ async fn an_owner_answers_on_my_tins(db: PgPool) {
 
     assert_eq!(answer(&eva, "answer=manage").await, "/tins?notice=firm_answered");
     assert_eq!(world.listed(&eva.token, eva.client).await["shared"]["access"]["kind"], "managed");
+    sqlx::query("UPDATE managed_tins SET cor_due_at = now()").execute(&world.db).await.unwrap();
+    assert!(page().await.contains("It can send nothing for you now."));
     assert_eq!(answer(&dan, "answer=not_hired").await, "/tins?notice=firm_not_hired");
     let frozen = "SELECT count(*) FROM managing_firms WHERE frozen_at IS NOT NULL AND account_id = $1";
     let frozen: i64 = sqlx::query_scalar(frozen).bind(dan.account).fetch_one(&world.db).await.unwrap();

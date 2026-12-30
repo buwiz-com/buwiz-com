@@ -5,7 +5,7 @@
 //! check the power first ([`crate::account::roles`]); the checks here are
 //! the ones that depend on the account acted on.
 
-use sqlx::{PgPool, Postgres, Transaction};
+use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::account::accounts::{self, Account};

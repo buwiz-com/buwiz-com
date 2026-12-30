@@ -210,7 +210,7 @@ async fn only_what_waits_is_listed_and_an_opened_firm_stays_open(db: PgPool) {
     let firm = Firm::new(&db).await;
     firm.add(0..21).await;
     assert!(firm.overview().await.contains("Firms to look at"));
-    sqlx::query("UPDATE tin_claims SET status = 'approved', decided_at = now() WHERE tin_root = '000445020'")
+    sqlx::query("UPDATE tin_claims SET status = 'approved', decided_at = now(), verified_by = 'staff' WHERE tin_root = '000445020'")
         .execute(&db)
         .await
         .unwrap();

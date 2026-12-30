@@ -63,11 +63,13 @@ pub(super) fn soon(state: &AppState) {
     tokio::spawn(async move { round(&state).await });
 }
 
-/// Hourly: a round, which nothing waits for, and notes of 120 days ago go. By
-/// then nothing of [`write`] writes them again.
+/// Hourly: a round, which nothing waits for. Notes of 120 days ago go, and by then
+/// nothing of [`write`] writes them again, as do the TINs a firm looked up more than
+/// 31 days ago: staff read 30.
 pub async fn upkeep(state: &AppState) -> sqlx::Result<()> {
     soon(state);
     sqlx::query("DELETE FROM client_notes WHERE at < now() - interval '120 days'").execute(&state.db).await?;
+    sqlx::query("DELETE FROM client_looks WHERE day < current_date - 31").execute(&state.db).await?;
     Ok(())
 }
 

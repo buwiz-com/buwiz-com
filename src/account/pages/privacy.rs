@@ -30,7 +30,7 @@ pub async fn privacy_page(cx: &Cx) -> Result<impl View> {
                     <h1>"Privacy Policy for Buwiz Forms"</h1>
                     <p class="policy-updated"><strong>"Last updated:"</strong>" December 27, 2026"</p>
                     <p>"This policy covers Buwiz Forms for macOS, Windows, Linux, iPhone, iPad and Android, version 1.0.0 and later, published by Goldcoders Corp. It says what the app stores, what it sends, and to whom."</p>
-                    <p>"Three things it describes are in the app from version 1.0.2, and not in versions 1.0.0 and 1.0.1: syncing profile details with your account, sharing a TIN, and sending papers to verify a TIN. The Buwiz address of a TIN, and Mail, the page that shows the BIR's letters sent there (section 4), are in the app from version 1.0.3. The name in parts, the suffix and the gender (section 1) are in the app from version 1.0.4. Keeping whole returns online (section 1) is in the app from version 1.0.5, and only for a person who turns it on; a return filed for a TIN that another account shares goes online when that TIN's owner turned it on. Sharing by form, the name an account gives itself, suggestions for a tax profile and certificates of registration (section 1) come with a version after 1.0.5, and only for an account that we turned them on for."</p>
+                    <p>"Three things it describes are in the app from version 1.0.2, and not in versions 1.0.0 and 1.0.1: syncing profile details with your account, sharing a TIN, and sending papers to verify a TIN. The Buwiz address of a TIN, and Mail, the page that shows the BIR's letters sent there (section 4), are in the app from version 1.0.3. The name in parts, the suffix and the gender (section 1) are in the app from version 1.0.4. Keeping whole returns online (section 1) is in the app from version 1.0.5, and only for a person who turns it on; a return filed for a TIN that another account shares goes online when that TIN's owner turned it on. Sharing by form, the name an account gives itself, suggestions for a tax profile, certificates of registration and the clients of a firm (section 1) come with a version after 1.0.5, and only for an account that we turned them on for."</p>
 
                     <h2>"In short"</h2>
                     <ul>
@@ -160,6 +160,20 @@ pub async fn privacy_page(cx: &Cx) -> Result<impl View> {
                         <strong>"Certificates of registration."</strong>
                         " Where we turned this on, you can add the BIR certificate of registration (COR) of a TIN to its tax profile and say for which taxable years it holds. We keep up to 30 for a TIN, as photos or PDF files. Our server encrypts each file before it is stored. The accounts you shared the tax profile with in the new way, by the permission above, can open them; an account with a view or a file share from before cannot. A certificate stays until you delete it, the TIN is no longer on your account, or you delete the account; its files are then deleted within about an hour, or later if they cannot be deleted at that moment. There is one exception: when an account has suggested the same paper to you, it stays, and that account can open it, until the suggestion is answered or taken back, for at most 30 days. These are not the papers you send to verify a TIN, which our staff open and which are deleted after the review."
                     </p>
+                    <p>
+                        <strong>"Clients of a firm."</strong>
+                        " Where we turned this on, a firm whose own business TIN is active on its account can add a taxpayer as its client, and file for that TIN while it is not active on any other account. A client needs no Buwiz account. This is what we hold of one:"
+                    </p>
+                    <ul>
+                        <li>"The firm gives us the TIN and its branch, the name, whether it is a person or a company, the certificate of registration or, for a person without one, the TIN ID, and an email address if it chooses to. For each client it confirms that the taxpayer authorized it. We keep that confirmation with the TIN, the time and the firm's account, without an end date."</li>
+                        <li>"Our server encrypts the certificate or the TIN ID before it is stored. It stays while the firm has the client, and for 30 days after that."</li>
+                        <li>"We encrypt the email address, send it one mail that names the firm and the last three digits of the TIN, and then delete it. We also delete it when the mail could not be sent after several tries, or when the firm stops working for the client before that. So that nobody is mailed twice about the same TIN, we keep a scrambled form of the address with the TIN until the firm's account is deleted."</li>
+                        <li>"A link in that mail lets the reader tell us that the firm is not theirs. We then stop the firm's sending for that client until our staff have looked at it, and keep a record that we were told."</li>
+                        <li>"When a firm types a TIN, it learns whether that TIN is active on another account, and nothing about whose account that is. We keep the list of TINs it looked up for 31 days."</li>
+                        <li>"What the firm files for a client is in its own records and in the filing record (section 3), and whole in its account if it keeps returns online."</li>
+                        <li>"When the taxpayer later makes the TIN active on an account of their own, we show them the firm's registered name and email address, since when it has them as a client, and which forms it filed and how many. They decide what the firm may do from then on. The firm is told that the TIN is active with its owner, and what the owner decided. The filing record of what it filed for the TIN goes to the owner, and the whole returns too if the owner keeps returns online, unless the owner says that the firm was never theirs."</li>
+                        <li>"A client without an account can ask us to see, correct or delete what a firm gave us: write to support@buwiz.com."</li>
+                    </ul>
                     <p>"Sharing can be ended by the owner or the receiving account. The other account can then no longer read the synced details, the TIN's letters or the filing record, or send for the TIN. Its own entry for the TIN, with the TIN and the registered name, stays on that account until it is removed there, and the profiles and returns already on its devices, and its own returns for the TIN that it keeps online, stay there. Our record that a share or a request existed stays as well; it names the accounts by an id, not by their email address, and for a share by form also the BIR forms and what each allowed."</p>
                     <p>
                         <strong>"What the app keeps on your device:"</strong>
@@ -385,7 +399,7 @@ pub async fn privacy_page(cx: &Cx) -> Result<impl View> {
                                 <tr>
                                     <td>"Neon"</td>
                                     <td>"Our database (hosted in Singapore)"</td>
-                                    <td>"Everything listed in sections 1, 3 and 4 as held by us, including encrypted profile details, the encrypted returns kept online and drafts kept for an owner, the encrypted suggestions and changes of tax profiles, the records of certificates of registration, the encrypted personal details sent to verify a TIN, verification-paper records, sharing records and encrypted confirmations, but not the TIN documents and the certificates themselves or the server logs"</td>
+                                    <td>"Everything listed in sections 1, 3 and 4 as held by us, including encrypted profile details, the encrypted returns kept online and drafts kept for an owner, the encrypted suggestions and changes of tax profiles, the records of certificates of registration, what firms gave us of their clients, the encrypted personal details sent to verify a TIN, verification-paper records, sharing records and encrypted confirmations, but not the TIN documents and the certificates themselves or the server logs"</td>
                                 </tr>
                                 <tr>
                                     <td>"Amazon Web Services"</td>
@@ -394,8 +408,8 @@ pub async fn privacy_page(cx: &Cx) -> Result<impl View> {
                                 </tr>
                                 <tr>
                                     <td>"Amazon Web Services, its mail service"</td>
-                                    <td>"Sends our account mails, from Singapore: the codes (sign-in, account deletion, PIN reset, confirmation copy), notices about your account (a new device, a repeated sign-in, a PIN reset, a changed copy address), and the optional confirmation copies"</td>
-                                    <td>"The email address and what the mail says: the code, or for a notice the device, the time or the hint of the new address; for a copy, the confirmed copy address and the BIR confirmation attached as an email message; in an alert to our own staff, only ids (of an account, a confirmation or a request). Before it sends a mail, Amazon checks whether the address can receive it; if not, the mail is not sent. Amazon can archive the mails it sends for us; we have not turned that on. An address that could not be reached, or whose owner reported a mail as spam, goes on our list there, so that no more mail is sent to it, and stays on it until we remove it; an address that could not be reached is also on a list of Amazon's own for up to 14 days. When a mail is not delivered or is reported as spam, Amazon also sends us a notice about it, with the address; we do not keep these notices. Resend, which sent these mails before, keeps its log of them for its own retention period."</td>
+                                    <td>"Sends our account mails, from Singapore: the codes (sign-in, account deletion, PIN reset, confirmation copy), notices about your account (a new device, a repeated sign-in, a PIN reset, a changed copy address), notices to a firm, its client and the owner of a client's TIN (section 1), and the optional confirmation copies"</td>
+                                    <td>"The email address and what the mail says: the code, or for a notice the device, the time or the hint of the new address, and for one about a firm's client the firm, the TIN in masked form, the client's name in a mail to the firm, and the days that count; for a copy, the confirmed copy address and the BIR confirmation attached as an email message; in an alert to our own staff, only ids (of an account, a confirmation or a request). Before it sends a mail, Amazon checks whether the address can receive it; if not, the mail is not sent. Amazon can archive the mails it sends for us; we have not turned that on. An address that could not be reached, or whose owner reported a mail as spam, goes on our list there, so that no more mail is sent to it, and stays on it until we remove it; an address that could not be reached is also on a list of Amazon's own for up to 14 days. When a mail is not delivered or is reported as spam, Amazon also sends us a notice about it, with the address; we do not keep these notices. Resend, which sent these mails before, keeps its log of them for its own retention period."</td>
                                 </tr>
                             </tbody>
                         </table>
@@ -434,6 +448,7 @@ pub async fn privacy_page(cx: &Cx) -> Result<impl View> {
                         <li>"the returns kept online;"</li>
                         <li>"your certificates of registration, the BIR forms and tax facts of your tax profiles, and the suggestions and changes made to them;"</li>
                         <li>"the drafts that other accounts kept in your account, and the name you gave your account;"</li>
+                        <li>"if you have a firm: your clients with what you gave us of them (section 1), and the TINs you looked up;"</li>
                         <li>"the records of the codes we sent to the account's email address."</li>
                     </ul>
                     <p>"If a stored document cannot be deleted at that moment, our server tries again every hour until it is gone."</p>
@@ -450,6 +465,7 @@ pub async fn privacy_page(cx: &Cx) -> Result<impl View> {
                         <li>"that account's filing record of those returns, which then no longer says which account sent them;"</li>
                         <li>"the returns you sent for such a TIN that were given to its owner (section 1), which are the owner's;"</li>
                         <li>"the drafts you kept in the account of such a TIN's owner, and what you changed in that owner's tax profile or the owner approved there, without your email address;"</li>
+                        <li>"if you have a firm: that you confirmed a client's authorization, with the TIN, the time and your account's id, and the filing record and the returns of a client whose TIN is active with its owner, which are the owner's;"</li>
                         <li>"copies of your returns that an account you showed them to already has on its devices;"</li>
                         <li>"the records of whether the BIR's servers could be reached (section 1), which hold scrambled codes instead of your account;"</li>
                         <li>"the mails you wrote to support, with your address, and our answers (section 12);"</li>
@@ -461,6 +477,7 @@ pub async fn privacy_page(cx: &Cx) -> Result<impl View> {
                     <p><strong>"When deletion is refused:"</strong></p>
                     <ul>
                         <li>"while a return is being sent: try again a few minutes later;"</li>
+                        <li>"while our staff have stopped your sending for your clients: write to support@buwiz.com;"</li>
                         <li>"if you have a staff role at Buwiz: ask an administrator to remove it first;"</li>
                         <li>
                             "if our staff records about other accounts name your account: write to "

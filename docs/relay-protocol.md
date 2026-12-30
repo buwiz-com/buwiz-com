@@ -1834,8 +1834,9 @@ own** row. Every change writes the grant audit.
 
 **A name beside the email.** An account can name itself for the owners it asks
 or shares a TIN with, where it is offered sharing by form: `PUT
-/api/account/firm-name` `{"name": "…"}`, 2 to 80 characters without an address
-in it (`400 bad_name`), null to take it away; the answer is `{"firm_name"}`, and
+/api/account/firm-name` `{"name": "…"}`, 2 to 80 letters, digits and simple marks
+without an address in it (`400 bad_name`), null to take it away, which always
+works; the answer is `{"firm_name"}`, and
 the app reads `firm_name` in `GET /me` where one is set. The owner reads it as
 `requester_name` on an ask, `grantee_name` on a grant and `name` in the `by` of
 a draft, each only where one is set. Buwiz does not check it: show it only

@@ -24,16 +24,24 @@ struct Name {
     name: Option<String>,
 }
 
-/// The name as it is kept: single spaces, and nothing that could pass for an
-/// address or changes how the text around it reads.
+/// The name as it is kept: single spaces, letters, digits and the marks that
+/// firms' names have. No quotation mark, which would end the site's own around
+/// it, nothing unseen, no address of the web or of mail, and not our name.
 fn kept(name: &str) -> Option<String> {
     let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
-    let reads_plain = name.chars().all(|ch| {
-        !ch.is_control()
-            && !matches!(ch, '@' | '<' | '>' | '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
+    // Letters by their kind that show nothing.
+    let unseen = |ch| matches!(ch, '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}' | '\u{3164}' | '\u{ffa0}');
+    let plain = name.chars().all(|ch| (ch.is_alphanumeric() && !unseen(ch)) || " &.,'\u{2019}-()/+#".contains(ch));
+    // "label.tld"; initials such as "J.P." are one letter each.
+    let address = name.split([' ', '/', ',', '(', ')']).any(|word| {
+        word.to_lowercase().starts_with("www.")
+            || word.trim_end_matches('.').rsplit_once('.').is_some_and(|(before, last)| {
+                !before.is_empty() && last.chars().count() >= 2 && last.chars().all(char::is_alphabetic)
+            })
     });
-    let named = name.chars().any(char::is_alphanumeric) && !name.contains("://");
-    (reads_plain && named && (MIN_CHARS..=MAX_CHARS).contains(&name.chars().count())).then_some(name)
+    let ours = name.to_lowercase().contains("buwiz");
+    let named = name.chars().any(char::is_alphanumeric);
+    (plain && named && !address && !ours && (MIN_CHARS..=MAX_CHARS).contains(&name.chars().count())).then_some(name)
 }
 
 /// `PUT /api/account/firm-name`: sets the account's own, or takes it away with
@@ -41,13 +49,19 @@ fn kept(name: &str) -> Option<String> {
 pub async fn put(State(state): State<AppState>, bearer: Bearer, body: Bytes) -> Result<Json<Value>, ApiError> {
     bearer.require_app()?;
     state.profile_limits.writes.check(bearer.grant_id, OffsetDateTime::now_utc()).map_err(ApiError::rate_limited)?;
-    access::check_offered(&state, bearer.account.id).await?;
     let asked: Name = serde_json::from_slice(&body)
         .map_err(|_| ApiError::bad_request("bad_request", "Send name, a text or null."))?;
+    // Taking it away always works.
+    if asked.name.is_some() {
+        access::check_offered(&state, bearer.account.id).await?;
+    }
     let name = match asked.name.as_deref() {
         None => None,
         Some(name) => Some(kept(name).ok_or_else(|| {
-            ApiError::bad_request("bad_name", "Use a name of 2 to 80 characters, without an address in it.")
+            ApiError::bad_request(
+                "bad_name",
+                "Use a name of 2 to 80 letters, digits and simple marks, without an address in it.",
+            )
         })?),
     };
     sqlx::query("UPDATE accounts SET firm_name = $2 WHERE id = $1")
@@ -65,7 +79,9 @@ mod tests {
     #[test]
     fn a_name_reads_plain() {
         assert_eq!(kept("  Cruz  &  Reyes\tCPAs "), Some("Cruz & Reyes CPAs".to_owned()));
-        assert_eq!(kept("Peña Accounting"), Some("Peña Accounting".to_owned()));
+        for good in ["Peña Accounting", "J.P. Cruz, CPA", "Reyes' Books (Cebu) #2", "Cruz & Co."] {
+            assert_eq!(kept(good).as_deref(), Some(good));
+        }
         for bad in [
             "",
             "A",
@@ -75,6 +91,15 @@ mod tests {
             "Cruz\u{202e}sAPC",
             "a\u{200b}b",
             "a\u{7}b",
+            "Cruz\". Checked. \"CPAs",
+            "Cruz \u{201d}CPAs",
+            "\u{3164}\u{3164}",
+            "Cruz\u{e0041}",
+            "Cruz\u{fe0f}",
+            "Verify at example.com/tin",
+            "www.example",
+            "Example.PH",
+            "Buwiz Support",
         ] {
             assert_eq!(kept(bad), None, "{bad:?}");
         }

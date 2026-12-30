@@ -485,7 +485,7 @@ pub async fn list(
     let sql = from_firms_sql("NULL::bytea AS nonce, NULL::bytea AS ciphertext");
     let sight: String = sqlx::query_scalar(&format!(
         "SELECT left(md5(coalesce(string_agg(DISTINCT s.stands, ' ' ORDER BY s.stands), '')), 12)
-         FROM (SELECT concat_ws(' ', y.profile_id, y.firm_id, y.form_family, y.grant_id) AS stands FROM ({sql}) y) s"
+         FROM (SELECT concat_ws(' ', y.profile_id, y.firm_id, md5(coalesce(y.firm_name, '')), y.form_family, y.grant_id) AS stands FROM ({sql}) y) s"
     ))
     .bind(bearer.account.id)
     .fetch_one(&state.db)

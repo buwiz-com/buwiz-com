@@ -768,7 +768,7 @@ async fn an_owner_reads_a_firms_name_beside_its_email(db: PgPool) {
     // An ask of another account that gave itself a name.
     let (carl, _) = site.person("carl@example.test").await;
     let carl_row = add_claim(&db, carl, ROOT, "unverified").await;
-    sqlx::query("UPDATE accounts SET firm_name = '<b>Carl</b> Books' WHERE id = $1")
+    sqlx::query("UPDATE accounts SET firm_name = 'Carl <b>Books</b>' WHERE id = $1")
         .bind(carl)
         .execute(&db)
         .await
@@ -783,13 +783,13 @@ async fn an_owner_reads_a_firms_name_beside_its_email(db: PgPool) {
     let ask = &asks["requests"][0];
     assert_eq!(
         (&ask["requester_email"], &ask["requester_name"]),
-        (&json!("carl@example.test"), &json!("<b>Carl</b> Books"))
+        (&json!("carl@example.test"), &json!("Carl <b>Books</b>"))
     );
 
     let cookie = site.person_session(shared.owner).await;
     let page = text(site.get("/tins", &cookie).await).await;
     assert!(page.contains("ben@example.test") && page.contains("Cruz &amp; Reyes"), "{page}");
-    assert!(page.contains("Buwiz has not checked this name.") && !page.contains("<b>Carl</b>"), "{page}");
+    assert!(page.contains("Buwiz has not checked this name.") && !page.contains("<b>Books</b>"), "{page}");
 
     for bad in [json!("A"), json!("ana@example.test"), json!("Cruz\u{202e}")] {
         let (status, answer) = put(bad).await;
@@ -805,6 +805,15 @@ async fn an_owner_reads_a_firms_name_beside_its_email(db: PgPool) {
 async fn a_firms_name_is_offered_where_sharing_by_form_is(db: PgPool) {
     let site = site(&db, SharingForms::Off);
     let shared = shared(&site).await;
+    // One that was given before still shows, and can be taken away.
+    sqlx::query("UPDATE accounts SET firm_name = 'Cruz & Reyes' WHERE id = $1")
+        .bind(shared.firm)
+        .execute(&db)
+        .await
+        .unwrap();
+    let none = Some(json!({ "name": null }));
+    assert_eq!(call(&site, &shared.firm_token, "PUT", "/api/account/firm-name", none).await.0, 200);
+    assert!(call(&site, &shared.firm_token, "GET", "/me", None).await.1.get("firm_name").is_none());
     let name = Some(json!({ "name": "Cruz & Reyes" }));
     let (status, answer) = call(&site, &shared.firm_token, "PUT", "/api/account/firm-name", name).await;
     assert_eq!((status, &answer["error"]["code"]), (403, &json!("sharing_forms_off")));

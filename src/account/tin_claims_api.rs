@@ -192,17 +192,7 @@ pub async fn get_profile(
         return Err(too_many(wait));
     }
     let mail_visible = crate::filing::tin_mail::address_visible(&state, &bearer).await?;
-    let Some(mut profile) = claims::api_profile(
-        &state.db,
-        &state.config.document_key,
-        bearer.account.id,
-        claim_id,
-        true,
-        &state.config.account_origin,
-        mail_visible,
-    )
-    .await?
-    else {
+    let Some(mut profile) = claims::api_profile(&state, bearer.account.id, claim_id, true, mail_visible).await? else {
         return Err(ApiError::not_found().into());
     };
     let (kind, status, fix_reasons, fix_note) = own_row_read(&state.db, &bearer, claim_id).await?;
@@ -443,17 +433,7 @@ pub async fn send_for_review(
         .map_err(refusal)?;
     ocr::queue_claim(&state, claim_id).await;
     let mail_visible = crate::filing::tin_mail::address_visible(&state, &bearer).await?;
-    let Some(profile) = claims::api_profile(
-        &state.db,
-        &state.config.document_key,
-        bearer.account.id,
-        claim_id,
-        true,
-        &state.config.account_origin,
-        mail_visible,
-    )
-    .await?
-    else {
+    let Some(profile) = claims::api_profile(&state, bearer.account.id, claim_id, true, mail_visible).await? else {
         return Err(ApiError::not_found().into());
     };
     Ok(answer(json!({ "profile": profile })))

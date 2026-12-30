@@ -2600,15 +2600,7 @@ pub async fn tax_profiles(
     let wants_details = include.contains(&"all") && include.contains(&"details") && full;
     if include.contains(&"all") {
         let mail_visible = full && crate::filing::tin_mail::address_visible(&state, &bearer).await?;
-        let mut entries = all_profiles(
-            &state.db,
-            &state.config.document_key,
-            bearer.account.id,
-            full,
-            &state.config.account_origin,
-            mail_visible,
-        )
-        .await?;
+        let mut entries = all_profiles(&state, bearer.account.id, full, mail_visible).await?;
         if wants_details {
             profile_details::add_details_to_profiles(
                 &state.db,
@@ -2810,17 +2802,9 @@ pub async fn add_tax_profile(State(state): State<AppState>, bearer: Bearer, body
     };
     tracing::info!(%claim_id, account = %bearer.account.id, grant = %bearer.grant_id, "tin added from the app");
     let mail_visible = crate::filing::tin_mail::address_visible(&state, &bearer).await?;
-    let profile = listed_profile(
-        &state.db,
-        &state.config.document_key,
-        bearer.account.id,
-        claim_id,
-        bearer.sees_full_tins(),
-        &state.config.account_origin,
-        mail_visible,
-    )
-    .await?
-    .ok_or_else(ApiError::not_found)?;
+    let profile = listed_profile(&state, bearer.account.id, claim_id, bearer.sees_full_tins(), mail_visible)
+        .await?
+        .ok_or_else(ApiError::not_found)?;
     Ok((StatusCode::CREATED, Json(json!({ "profile": profile }))).into_response())
 }
 
@@ -2898,13 +2882,12 @@ fn confirmation_email(
 /// active; then the rest, oldest first. Only the BIR app (`full`) gets the
 /// TIN, filing permissions, the links and the staff's note.
 async fn all_profiles(
-    db: &PgPool,
-    document_key: &[u8; 32],
+    state: &AppState,
     account_id: Uuid,
     full: bool,
-    origin: &str,
     mail_visible: bool,
 ) -> sqlx::Result<Vec<profile_details::ProfileListEntry>> {
+    let (db, document_key, origin) = (&state.db, &state.config.document_key, &state.config.account_origin);
     let rows: Vec<ListedClaim> = sqlx::query_as(&format!(
         "SELECT {LISTED_COLUMNS} FROM tin_claims
          WHERE account_id = $1 AND {}
@@ -2923,7 +2906,7 @@ async fn all_profiles(
         _ => (2, None),
     });
     let sharing = if full {
-        sharing_of(db, &listed.iter().map(|(_, row)| row.id).collect::<Vec<_>>()).await?
+        sharing_of(state, &listed.iter().map(|(_, row)| row.id).collect::<Vec<_>>()).await?
     } else {
         std::collections::HashMap::new()
     };
@@ -2990,7 +2973,8 @@ struct Sharing {
 /// The sharing of every row `id` of this account, for `include=all`.
 /// App scope only (D5, D33): callers of the plain and pending lists never
 /// reach this.
-async fn sharing_of(db: &PgPool, ids: &[Uuid]) -> sqlx::Result<std::collections::HashMap<Uuid, Sharing>> {
+async fn sharing_of(state: &AppState, ids: &[Uuid]) -> sqlx::Result<std::collections::HashMap<Uuid, Sharing>> {
+    let db = &state.db;
     use std::collections::HashMap;
     let mut map = HashMap::new();
     if ids.is_empty() {
@@ -3072,7 +3056,7 @@ async fn sharing_of(db: &PgPool, ids: &[Uuid]) -> sqlx::Result<std::collections:
             // fix or wait state, so the list and the send never disagree.
             if grant.owner_status == "approved" {
                 sharing.shared = json!({ "role": grant.role, "since": grant.created_at.unix_timestamp() });
-                if grant.returns_view != "none" {
+                if state.config.firm_view && grant.returns_view != "none" {
                     sharing.shared["returns"] = json!({ "view": grant.returns_view, "forms": grant.returns_forms });
                 }
                 if grant.role == "file" && !grant.owner_paused {
@@ -3092,14 +3076,13 @@ const LISTED_COLUMNS: &str =
 
 /// One claim of this account as `include=all` lists it.
 async fn listed_profile(
-    db: &PgPool,
-    document_key: &[u8; 32],
+    state: &AppState,
     account_id: Uuid,
     claim_id: Uuid,
     full: bool,
-    origin: &str,
     mail_visible: bool,
 ) -> sqlx::Result<Option<Value>> {
+    let (db, document_key, origin) = (&state.db, &state.config.document_key, &state.config.account_origin);
     let row: Option<ListedClaim> =
         sqlx::query_as(&format!("SELECT {LISTED_COLUMNS} FROM tin_claims WHERE id = $1 AND account_id = $2"))
             .bind(claim_id)
@@ -3111,7 +3094,7 @@ async fn listed_profile(
     };
     let standing = gate::classify(row.id, &row.status, row.paused, &row.fix_reasons);
     let json = if full {
-        let sharing = sharing_of(db, &[row.id]).await?;
+        let sharing = sharing_of(state, &[row.id]).await?;
         let mut base = match sharing.get(&row.id).and_then(|sharing| sharing.standing.as_ref()) {
             Some(overridden) => listed_json(overridden, &row, full, origin),
             None => listed_json(&standing, &row, full, origin),
@@ -3144,21 +3127,20 @@ async fn listed_profile(
 /// (`rejected`, `withdrawn`, `removed`, `revoked`) instead of
 /// `not_active`.
 pub async fn api_profile(
-    db: &PgPool,
-    document_key: &[u8; 32],
+    state: &AppState,
     account_id: Uuid,
     claim_id: Uuid,
     full: bool,
-    origin: &str,
     mail_visible: bool,
 ) -> sqlx::Result<Option<Value>> {
-    let Some(mut profile) = listed_profile(db, document_key, account_id, claim_id, full, origin, mail_visible).await?
-    else {
+    let Some(mut profile) = listed_profile(state, account_id, claim_id, full, mail_visible).await? else {
         return Ok(None);
     };
     if profile["status"] == "not_active" {
-        let status: Option<String> =
-            sqlx::query_scalar("SELECT status FROM tin_claims WHERE id = $1").bind(claim_id).fetch_optional(db).await?;
+        let status: Option<String> = sqlx::query_scalar("SELECT status FROM tin_claims WHERE id = $1")
+            .bind(claim_id)
+            .fetch_optional(&state.db)
+            .await?;
         if let Some(status) = status {
             profile["status"] = json!(status);
         }

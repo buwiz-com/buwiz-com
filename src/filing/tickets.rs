@@ -137,7 +137,7 @@ pub async fn issue(State(state): State<AppState>, signed: Signed<TicketRequest>)
     }
 
     gate::account_sends(&state.db, bearer.account.id).await?;
-    let claim_id = gate::own(&state.db, bearer.account.id, &tin).await?.sendable()?;
+    let claim_id = gate::own(&state.db, bearer.account.id, &tin, state.config.managed_tins).await?.sendable()?;
     access::check_form(&state.db, claim_id, &request.form).await?;
 
     let previous: Option<Previous> = sqlx::query_as(

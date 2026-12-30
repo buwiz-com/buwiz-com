@@ -29,8 +29,8 @@ pub(super) const PAGE: i64 = 100;
 
 /// The filings `$1` may read, as `f`, each with the reader's own row of the
 /// TIN as `r` and the owner's as `oc`: everything on record for a TIN active
-/// on the account; through a live share, what the reader sent itself and what
-/// the share lets it view, which for a share of the whole TIN is everything
+/// on the account; what the reader sent for a client of its own; through a
+/// live share, what the reader sent itself and what the share lets it view, which for a share of the whole TIN is everything
 /// when `$2` (`FILING_RECORD_FIRMS`) is true. A share lives as the
 /// gate reads it: both rows are live and the owner is not banned.
 fn visible() -> String {
@@ -38,15 +38,16 @@ fn visible() -> String {
         "filed_returns f
          JOIN tin_claims oc ON oc.id = f.owner_claim_id
          JOIN tin_claims r ON r.account_id = $1 AND r.tin_root = oc.tin_root AND r.branch_code = oc.branch_code
-         WHERE ((oc.account_id = $1 AND r.status = 'approved')
-                OR (oc.account_id <> $1 AND r.{} AND EXISTS (
+         WHERE ((oc.account_id = $1 AND (r.status = 'approved' OR (r.{live} AND EXISTS (
+                      SELECT 1 FROM managed_tins m WHERE m.claim_id = r.id))))
+                OR (oc.account_id <> $1 AND r.{live} AND EXISTS (
                       SELECT 1 FROM claim_grants g JOIN tin_claims gc ON gc.id = g.owner_claim_id
                       JOIN accounts oa ON oa.id = gc.account_id AND oa.banned_at IS NULL
                       WHERE g.grantee_claim_id = r.id AND g.revoked_at IS NULL AND g.left_at IS NULL
                         AND gc.account_id = oc.account_id AND gc.status = 'approved'
-                        AND (f.filer_account_id = $1 OR {}))))",
-        gate::LIVE_SQL,
-        access::may_view_sql("f.form_family", "$2")
+                        AND (f.filer_account_id = $1 OR {may_view}))))",
+        live = gate::LIVE_SQL,
+        may_view = access::may_view_sql("f.form_family", "$2")
     )
 }
 
@@ -58,16 +59,17 @@ fn visible() -> String {
 async fn sight(db: &PgPool, reader: Uuid, firms: bool) -> sqlx::Result<String> {
     sqlx::query_scalar(&format!(
         "SELECT left(md5(coalesce(string_agg(one, ' ' ORDER BY one), '')), 12) FROM (
-             SELECT r.id::text AS one FROM tin_claims r WHERE r.account_id = $1 AND r.status = 'approved'
+             SELECT r.id::text AS one FROM tin_claims r WHERE r.account_id = $1 AND (r.status = 'approved'
+                 OR (r.{live} AND EXISTS (SELECT 1 FROM managed_tins m WHERE m.claim_id = r.id)))
              UNION ALL
              SELECT concat(g.id, $2::boolean, g.access, (SELECT string_agg(gf.form_family, ',' ORDER BY gf.form_family)
                                                          FROM grant_forms gf WHERE gf.grant_id = g.id))
              FROM claim_grants g
-             JOIN tin_claims r ON r.id = g.grantee_claim_id AND r.account_id = $1 AND r.{}
+             JOIN tin_claims r ON r.id = g.grantee_claim_id AND r.account_id = $1 AND r.{live}
              JOIN tin_claims gc ON gc.id = g.owner_claim_id AND gc.status = 'approved'
              JOIN accounts oa ON oa.id = gc.account_id AND oa.banned_at IS NULL
              WHERE g.revoked_at IS NULL AND g.left_at IS NULL) seen",
-        gate::LIVE_SQL
+        live = gate::LIVE_SQL
     ))
     .bind(reader)
     .bind(firms)

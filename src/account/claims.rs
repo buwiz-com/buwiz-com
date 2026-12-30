@@ -43,6 +43,7 @@ use uuid::Uuid;
 
 use crate::account::access::{self, Access};
 use crate::account::accounts::Account;
+use crate::account::clients;
 use crate::account::managed;
 use crate::account::notice::Notice;
 use crate::account::oauth::Bearer;
@@ -485,7 +486,7 @@ async fn save(
         // verify them — another account owns the TIN — so they must not
         // block adds. A grant is live only while its owner row lives and
         // the owner's account is unbanned (D30): one that died with the
-        // owner row does not exempt the row.
+        // owner row does not exempt the row. Nor does a firm's client count.
         let waiting: i64 = sqlx::query_scalar(&format!(
             "SELECT count(*) FROM tin_claims c WHERE c.account_id = $1 AND c.status = 'unverified'
              AND NOT EXISTS (SELECT 1 FROM claim_grants g
@@ -493,7 +494,8 @@ async fn save(
                              JOIN accounts oa ON oa.id = ogc.account_id
                              WHERE g.grantee_claim_id = c.id
                                AND g.revoked_at IS NULL AND g.left_at IS NULL
-                               AND ogc.{live} AND oa.banned_at IS NULL)",
+                               AND ogc.{live} AND oa.banned_at IS NULL)
+             AND NOT EXISTS (SELECT 1 FROM managed_tins m WHERE m.claim_id = c.id AND m.ended_at IS NULL)",
             live = gate::LIVE_SQL
         ))
         .bind(account_id)
@@ -2941,11 +2943,9 @@ async fn all_profiles(
     listed
         .into_iter()
         .map(|(standing, row)| {
-            let mut json = match sharing.get(&row.id).and_then(|sharing| sharing.standing.as_ref()) {
-                Some(overridden) => listed_json(overridden, &row, full, origin),
-                None => listed_json(&standing, &row, full, origin),
-            };
-            let effective = sharing.get(&row.id).and_then(|sharing| sharing.standing.as_ref()).unwrap_or(&standing);
+            let through = sharing.get(&row.id).map_or(&standing, |sharing| sharing.over(&standing));
+            let mut json = listed_json(through, &row, full, origin);
+            let effective = sharing.get(&row.id).map_or(&standing, |sharing| sharing.addressed(&standing));
             let copy = match copies.remove(&row.id) {
                 // A failure to unseal is an error, never a silent "off".
                 Some(settings) => Some(settings.state(document_key, row.id).map_err(|error| {
@@ -2988,14 +2988,38 @@ struct Sharing {
     waiting: (i64, i64),
     /// Whether the server keeps certificates of registration.
     cor: bool,
+    /// The firm's client on the row.
+    client: Option<clients::Line>,
 }
 
 impl Sharing {
+    /// The standing the row takes, as the gate reads it: papers sent for review
+    /// keep their own unless the row sends.
+    fn over<'a>(&'a self, own: &'a gate::Standing) -> &'a gate::Standing {
+        match &self.standing {
+            Some(through) if through.can_send() || matches!(own, gate::Standing::Unverified) => through,
+            _ => own,
+        }
+    }
+
+    /// The standing the TIN's Buwiz address shows by: a client's TIN has no
+    /// owner whose mail it is.
+    fn addressed<'a>(&'a self, own: &'a gate::Standing) -> &'a gate::Standing {
+        if self.client.is_some() { own } else { self.over(own) }
+    }
+
     /// The sharing fields, on the row's JSON.
     fn add_to(&self, profile: &mut Value, row: &ListedClaim) {
         profile["owned_elsewhere"] = json!(self.owned_elsewhere);
         profile["access_request"] = self.access_request.clone();
         profile["shared"] = self.shared.clone();
+        if let Some(client) = &self.client {
+            profile["managed"] = client.json();
+            // A word of its own: "approved" reads as proven by this account.
+            if row.status == "unverified" || profile["can_send"] == true {
+                profile["status"] = json!("managed");
+            }
+        }
         let tin = Tin::parse_any(&row.tin_root, &row.branch_code);
         if self.by_form && tin.is_ok_and(|tin| !tin.is_test()) {
             profile["sharing"] = json!(2);
@@ -3088,6 +3112,7 @@ async fn sharing_of(
     } else {
         Default::default()
     };
+    let mut lines = clients::live_of(db, ids, state.config.managed_tins).await?;
     let of =
         |counts: &[(Uuid, i64)], id: Uuid| counts.iter().find(|(row, _)| *row == id).map_or(0, |(_, count)| *count);
     for id in ids {
@@ -3099,6 +3124,7 @@ async fn sharing_of(
             by_form,
             waiting: (of(&open, *id), of(&unread, *id)),
             cor: state.cor.is_some(),
+            client: None,
         };
         if let Some((_, state, asked_at, answered_at, asked, allowed)) =
             requests.iter().find(|request| request.0 == *id)
@@ -3136,6 +3162,14 @@ async fn sharing_of(
                 }
             }
         }
+        // A share comes first, as in the gate.
+        if sharing.shared.is_null()
+            && let Some(at) = lines.iter().position(|line| line.claim_id == *id)
+        {
+            let line = lines.swap_remove(at);
+            sharing.standing = line.standing();
+            sharing.client = Some(line);
+        }
         map.insert(*id, sharing);
     }
     Ok(map)
@@ -3167,14 +3201,12 @@ async fn listed_profile(
     let standing = gate::classify(row.id, &row.status, row.paused, &row.fix_reasons);
     let json = if full {
         let sharing = sharing_of(state, account_id, &[row.id]).await?;
-        let mut base = match sharing.get(&row.id).and_then(|sharing| sharing.standing.as_ref()) {
-            Some(overridden) => listed_json(overridden, &row, full, origin),
-            None => listed_json(&standing, &row, full, origin),
-        };
+        let through = sharing.get(&row.id).map_or(&standing, |sharing| sharing.over(&standing));
+        let mut base = listed_json(through, &row, full, origin);
         if let Some(sharing) = sharing.get(&row.id) {
             sharing.add_to(&mut base, &row);
         }
-        let effective = sharing.get(&row.id).and_then(|sharing| sharing.standing.as_ref()).unwrap_or(&standing);
+        let effective = sharing.get(&row.id).map_or(&standing, |sharing| sharing.addressed(&standing));
         let copy = if mail_visible {
             crate::filing::copy::promote(db, document_key).await?;
             crate::filing::copy::settings_of(db, document_key, row.id)

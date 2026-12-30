@@ -171,7 +171,7 @@ async fn a_waiting_return_of_a_form_taken_away_is_not_relayed(db: PgPool) {
 
     allow(&db, people.grant, &[("2550Q", "file")]).await;
     let RelayStart::Answer(Control::Result { status, error, .. }) =
-        submissions::claim_for_relay(&db, people.firm, waiting, Deployment::Lab).await.unwrap()
+        submissions::claim_for_relay(&db, people.firm, waiting, Deployment::Lab, Default::default()).await.unwrap()
     else {
         panic!("a form that is not allowed must not be relayed");
     };
@@ -182,7 +182,8 @@ async fn a_waiting_return_of_a_form_taken_away_is_not_relayed(db: PgPool) {
     allow(&db, people.grant, &[("1701Q", "file")]).await;
     let (_, stored) = call(&site, &people.firm_token, "POST", "/api/submissions", Some(v1("1701Qv2018"))).await;
     let waiting: Uuid = stored["id"].as_str().unwrap().parse().unwrap();
-    let start = submissions::claim_for_relay(&db, people.firm, waiting, Deployment::Lab).await.unwrap();
+    let start =
+        submissions::claim_for_relay(&db, people.firm, waiting, Deployment::Lab, Default::default()).await.unwrap();
     assert!(matches!(start, RelayStart::Send(_)), "a form at file is relayed");
 }
 

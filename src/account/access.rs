@@ -437,10 +437,12 @@ pub const FORM_NOT_SHARED_CODE: &str = "tin_view_only";
 pub const FORM_NOT_SHARED_MESSAGE: &str = "The owner of this TIN has not allowed you to file this form.";
 
 /// Whether the claim, one that can send, may send this form: its own active
-/// TIN sends every form, a shared one those the share has at `file`.
+/// TIN and a client's send every form, a shared one those the share has at
+/// `file`.
 pub async fn may_file(db: impl PgExecutor<'_>, claim_id: Uuid, form_type: &str) -> sqlx::Result<bool> {
     sqlx::query_scalar(&format!(
         "SELECT EXISTS (SELECT 1 FROM tin_claims c WHERE c.id = $1 AND c.status = 'approved')
+             OR EXISTS (SELECT 1 FROM managed_tins m WHERE m.claim_id = $1 AND m.ended_at IS NULL)
              OR EXISTS (SELECT 1 FROM claim_grants g
                         JOIN tin_claims oc ON oc.id = g.owner_claim_id AND oc.status = 'approved' AND oc.paused_at IS NULL
                         JOIN accounts oa ON oa.id = oc.account_id AND oa.banned_at IS NULL

@@ -212,7 +212,7 @@ async fn a_file_grantee_sends_through_its_own_row_and_the_audit_names_both(db: P
 
     // The gate answers sendable with ANA'S OWN row as the claim.
     let tin = buwiz_cloud::account::tin::Tin::parse_combined_any("00022200300000").unwrap();
-    let standing = buwiz_cloud::filing::gate::own(&site.db, ana, &tin).await.unwrap();
+    let standing = buwiz_cloud::filing::gate::own(&site.db, ana, &tin, Default::default()).await.unwrap();
     assert_eq!(standing, buwiz_cloud::filing::gate::Standing::Sendable { claim_id: ana_row });
 
     // A v1 send works and keeps claim_id = ana's row.
@@ -262,7 +262,8 @@ async fn a_file_grantee_sends_through_its_own_row_and_the_audit_names_both(db: P
         .fetch_one(&site.db)
         .await
         .unwrap();
-    let start = submissions::claim_for_relay(&site.db, ana, submission, Deployment::Lab).await.unwrap();
+    let start =
+        submissions::claim_for_relay(&site.db, ana, submission, Deployment::Lab, Default::default()).await.unwrap();
     assert!(matches!(start, RelayStart::Send(_)), "relay refused a file grantee");
 
     // A ticket under the grant is audited with its jti.
@@ -351,7 +352,7 @@ async fn the_grantee_can_leave_and_the_owner_pauses_sends(db: PgPool) {
     .await
     .unwrap();
     let tin = buwiz_cloud::account::tin::Tin::parse_combined_any("00022200500000").unwrap();
-    let standing = buwiz_cloud::filing::gate::own(&site.db, ana, &tin).await.unwrap();
+    let standing = buwiz_cloud::filing::gate::own(&site.db, ana, &tin, Default::default()).await.unwrap();
     // The row is unverified, so the grant's refusal wins: the owner's
     // pause reaches the grantee as Paused (D31).
     assert_eq!(standing, buwiz_cloud::filing::gate::Standing::Paused);
@@ -370,7 +371,7 @@ async fn the_grantee_can_leave_and_the_owner_pauses_sends(db: PgPool) {
     // the unverified row.
     let response = api(&site, &ana_token, "DELETE", &format!("/api/tax-profiles/{ana_row}/grant"), None).await;
     assert_eq!(response.status().as_u16(), 204);
-    let standing = buwiz_cloud::filing::gate::own(&site.db, ana, &tin).await.unwrap();
+    let standing = buwiz_cloud::filing::gate::own(&site.db, ana, &tin, Default::default()).await.unwrap();
     assert_eq!(standing, buwiz_cloud::filing::gate::Standing::ShareEnded);
     let left: i64 =
         sqlx::query_scalar("SELECT count(*) FROM grant_audit WHERE action = 'left'").fetch_one(&site.db).await.unwrap();
@@ -712,7 +713,7 @@ async fn either_account_can_delete_with_live_sharing(db: PgPool) {
     assert!(audit >= 2, "the audit outlives the account");
     // Ana's row survives; the gate reads tin_share_ended.
     let tin = buwiz_cloud::account::tin::Tin::parse_combined_any("00022201300000").unwrap();
-    let standing = buwiz_cloud::filing::gate::own(&site.db, ana, &tin).await.unwrap();
+    let standing = buwiz_cloud::filing::gate::own(&site.db, ana, &tin, Default::default()).await.unwrap();
     assert_eq!(standing, buwiz_cloud::filing::gate::Standing::Unverified, "{standing:?}: no grant rows remain");
 }
 
@@ -812,13 +813,13 @@ async fn the_list_the_row_and_the_gate_agree(db: PgPool) {
     let tin = buwiz_cloud::account::tin::Tin::parse_combined_any("00022201600000").unwrap();
 
     // Before any share: unverified everywhere.
-    let standing = buwiz_cloud::filing::gate::own(&site.db, ana, &tin).await.unwrap();
+    let standing = buwiz_cloud::filing::gate::own(&site.db, ana, &tin, Default::default()).await.unwrap();
     let list = include_all(&site, &ana_token).await;
     assert_eq!(row_of(&list, ana_row)["status"], standing.api_status());
 
     // With a file grant: approved everywhere, can_send true.
     ask_and_answer(&site, ana, bob, ana_row, "file").await;
-    let standing = buwiz_cloud::filing::gate::own(&site.db, ana, &tin).await.unwrap();
+    let standing = buwiz_cloud::filing::gate::own(&site.db, ana, &tin, Default::default()).await.unwrap();
     assert!(standing.can_send());
     let list = include_all(&site, &ana_token).await;
     let row = row_of(&list, ana_row);
@@ -828,7 +829,7 @@ async fn the_list_the_row_and_the_gate_agree(db: PgPool) {
     assert_eq!(row["status"] == "approved", row["can_send"].as_bool().unwrap());
 
     // of_claim agrees with own for the same row.
-    let of_claim = buwiz_cloud::filing::gate::of_claim(&site.db, ana, ana_row).await.unwrap();
+    let of_claim = buwiz_cloud::filing::gate::of_claim(&site.db, ana, ana_row, Default::default()).await.unwrap();
     assert_eq!(of_claim.can_send(), standing.can_send());
 }
 
@@ -883,7 +884,7 @@ async fn changing_a_role_is_audited_and_applies(db: PgPool) {
     .await;
     assert_eq!(response.status().as_u16(), 200);
     let tin = buwiz_cloud::account::tin::Tin::parse_combined_any("00022201800000").unwrap();
-    let standing = buwiz_cloud::filing::gate::own(&site.db, ana, &tin).await.unwrap();
+    let standing = buwiz_cloud::filing::gate::own(&site.db, ana, &tin, Default::default()).await.unwrap();
     assert!(standing.can_send(), "{standing:?}");
     let changed: i64 = sqlx::query_scalar("SELECT count(*) FROM grant_audit WHERE action = 'role_changed'")
         .fetch_one(&site.db)
@@ -1314,7 +1315,8 @@ async fn an_ended_grantee_row_can_not_be_relayed_through_a_file_grant(db: PgPool
         .execute(&site.db)
         .await
         .unwrap();
-    let start = submissions::claim_for_relay(&site.db, ana, submission, Deployment::Lab).await.unwrap();
+    let start =
+        submissions::claim_for_relay(&site.db, ana, submission, Deployment::Lab, Default::default()).await.unwrap();
     assert!(matches!(start, RelayStart::Answer(_)), "an ended grantee row must not relay through a grant");
 }
 
@@ -1470,10 +1472,11 @@ async fn a_banned_owners_share_does_nothing_until_the_ban_lifts(db: PgPool) {
         .execute(&site.db)
         .await
         .unwrap();
-    let start = submissions::claim_for_relay(&site.db, ana, submission, Deployment::Lab).await.unwrap();
+    let start =
+        submissions::claim_for_relay(&site.db, ana, submission, Deployment::Lab, Default::default()).await.unwrap();
     assert!(matches!(start, RelayStart::Answer(_)), "a banned owner's grantee must not relay");
     let tin = buwiz_cloud::account::tin::Tin::parse_combined_any("00022203500000").unwrap();
-    let standing = buwiz_cloud::filing::gate::own(&site.db, ana, &tin).await.unwrap();
+    let standing = buwiz_cloud::filing::gate::own(&site.db, ana, &tin, Default::default()).await.unwrap();
     assert!(!standing.can_send(), "the gate must not send through a banned owner's grant: {standing:?}");
     let list = include_all(&site, &ana_token).await;
     let row = row_of(&list, ana_row);
@@ -1493,7 +1496,8 @@ async fn a_banned_owners_share_does_nothing_until_the_ban_lifts(db: PgPool) {
         .execute(&site.db)
         .await
         .unwrap();
-    let start = submissions::claim_for_relay(&site.db, ana, submission, Deployment::Lab).await.unwrap();
+    let start =
+        submissions::claim_for_relay(&site.db, ana, submission, Deployment::Lab, Default::default()).await.unwrap();
     assert!(matches!(start, RelayStart::Send(_)), "lifting the ban must restore the share");
     let (status, body) =
         api_json(api(&site, &carol_token, "POST", &format!("/api/invites/{invite_id}/accept"), None).await).await;
@@ -1713,7 +1717,7 @@ async fn a_rejected_grantee_row_never_reads_sendable(db: PgPool) {
     assert_eq!(profile["status"], "rejected", "{profile}");
     // And the gate agrees: the grant is dead with the row.
     let tin = buwiz_cloud::account::tin::Tin::parse_combined_any("00022207000000").unwrap();
-    let standing = buwiz_cloud::filing::gate::own(&site.db, ana, &tin).await.unwrap();
+    let standing = buwiz_cloud::filing::gate::own(&site.db, ana, &tin, Default::default()).await.unwrap();
     assert_eq!(standing, buwiz_cloud::filing::gate::Standing::ShareEnded);
 }
 

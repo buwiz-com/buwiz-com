@@ -151,6 +151,7 @@ fn config() -> Config {
         returns_online_start: false,
         covers_end: false,
         sharing_forms: Default::default(),
+        managed_tins: Default::default(),
         trust_list: None,
         downloads_url: "http://127.0.0.1:9".into(),
         forms_origin: "https://buwiz.com".into(),

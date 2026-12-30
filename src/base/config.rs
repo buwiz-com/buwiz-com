@@ -122,6 +122,10 @@ pub struct Config {
     /// Who is offered sharing by form (`SHARING_FORMS`): `off` the default,
     /// `test` or `on`.
     pub sharing_forms: SharingForms,
+    /// Whose accounts may file for clients whose TIN no account has proven
+    /// (`MANAGED_TINS`): `off` the default, `test` or `on`. Off also stops the
+    /// sends for the clients there are.
+    pub managed_tins: ManagedTins,
 }
 
 /// `RETURNS_ONLINE`: whole returns kept online ([`crate::filing::returns`]).
@@ -138,6 +142,17 @@ pub enum ReturnsOnline {
 /// `SHARING_FORMS`: sharing a TIN form by form ([`crate::account::access`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SharingForms {
+    #[default]
+    Off,
+    /// Accounts with the test label alone, but for practice accounts.
+    Test,
+    /// Every account but a practice one.
+    On,
+}
+
+/// `MANAGED_TINS`: a firm files for clients ([`crate::account::clients`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ManagedTins {
     #[default]
     Off,
     /// Accounts with the test label alone, but for practice accounts.
@@ -253,6 +268,7 @@ impl std::fmt::Debug for Config {
             .field("returns_online_start", &self.returns_online_start)
             .field("covers_end", &self.covers_end)
             .field("sharing_forms", &self.sharing_forms)
+            .field("managed_tins", &self.managed_tins)
             .finish()
     }
 }
@@ -362,6 +378,7 @@ impl Config {
             returns_online_start: on_or_off("RETURNS_ONLINE_START", optional("RETURNS_ONLINE_START").as_deref())?,
             covers_end: on_or_off("COVERS_END", optional("COVERS_END").as_deref())?,
             sharing_forms: sharing_forms(optional("SHARING_FORMS").as_deref())?,
+            managed_tins: managed_tins(optional("MANAGED_TINS").as_deref())?,
         })
     }
 
@@ -828,6 +845,16 @@ pub fn sharing_forms(raw: Option<&str>) -> anyhow::Result<SharingForms> {
     })
 }
 
+/// `MANAGED_TINS`: `off` (default), `test` or `on`.
+pub fn managed_tins(raw: Option<&str>) -> anyhow::Result<ManagedTins> {
+    Ok(match raw.unwrap_or("off") {
+        "off" => ManagedTins::Off,
+        "test" => ManagedTins::Test,
+        "on" => ManagedTins::On,
+        other => bail!("MANAGED_TINS must be off, test or on, not `{other}`"),
+    })
+}
+
 /// A setting that is `on` or `off`, off when unset.
 fn on_or_off(name: &str, raw: Option<&str>) -> anyhow::Result<bool> {
     match raw.unwrap_or("off") {
@@ -902,6 +929,7 @@ mod tests {
             returns_online_start: false,
             covers_end: false,
             sharing_forms: SharingForms::Off,
+            managed_tins: ManagedTins::Off,
         };
         let printed = format!("{config:?}");
         assert!(!printed.contains("SECRET-"), "a secret printed: {printed}");

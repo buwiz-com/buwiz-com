@@ -34,7 +34,9 @@ use sqlx::PgExecutor;
 use uuid::Uuid;
 
 use crate::account::claims;
+use crate::account::clients::{self, Hold};
 use crate::account::tin::Tin;
+use crate::base::config::ManagedTins;
 use crate::base::error::ApiError;
 
 /// The condition on a claim `c` that may send, for queries that lock or
@@ -119,6 +121,8 @@ pub enum Standing {
     /// The share that covered this TIN ended: revoked, left, or a row
     /// ended (D31).
     ShareEnded,
+    /// A client of a firm, for which nothing is sent now.
+    Held(Hold),
     /// Anything else: no row, ended, someone else's.
     NotActive,
 }
@@ -154,8 +158,9 @@ type Row = (Uuid, String, bool, Vec<String>);
 /// `needs_fix` keep their own refusal: those are papers this person
 /// sent. Verifying stays open to the unverified row itself: it is a true
 /// owner's way to contest, and the review answers `tin_owned_elsewhere`
-/// until staff end the owner's ownership.
-pub async fn own(db: &sqlx::PgPool, account_id: Uuid, tin: &Tin) -> sqlx::Result<Standing> {
+/// until staff end the owner's ownership. A firm's client ([`clients`]) stands
+/// beside the shares, as [`beside`] says; `managed` is the switch for them.
+pub async fn own(db: &sqlx::PgPool, account_id: Uuid, tin: &Tin, managed: ManagedTins) -> sqlx::Result<Standing> {
     let row: Option<Row> = sqlx::query_as(&format!(
         "SELECT id, status, paused_at IS NOT NULL, fix_reasons FROM tin_claims
          WHERE account_id = $1 AND tin_root = $2 AND branch_code = $3 AND {LIVE_SQL}"
@@ -171,19 +176,8 @@ pub async fn own(db: &sqlx::PgPool, account_id: Uuid, tin: &Tin) -> sqlx::Result
             return Ok(standing);
         }
         let grants = crate::account::sharing::grants_for_claim(db, account_id, id).await?;
-        // A grant that makes the row sendable always wins. Short of that
-        // the grant's refusal wins while the row is `unverified` — a row
-        // nobody sent papers for has no standing of its own to keep —
-        // but `pending` and `needs_fix` keep their own: those are papers
-        // this person sent (D31). (Verifying stays open to the row: a
-        // true owner's way to contest, the review answering
-        // `tin_owned_elsewhere` until staff end the owner's ownership.)
-        match crate::account::sharing::grant_standing(&grants, id) {
-            Some(shared) if shared.can_send() || matches!(standing, Standing::NotActive | Standing::Unverified) => {
-                return Ok(shared);
-            }
-            _ => return Ok(standing),
-        }
+        let shared = crate::account::sharing::grant_standing(&grants, id);
+        return Ok(beside(standing, shared, clients::of_claim(db, id, managed).await?));
     }
     // No live row of its own: a grant may still join an ended row, and
     // reads `tin_share_ended` rather than `tin_not_active` (D31). The nil
@@ -196,12 +190,36 @@ pub async fn own(db: &sqlx::PgPool, account_id: Uuid, tin: &Tin) -> sqlx::Result
     })
 }
 
+/// Where a row that does not send by itself stands, given its shares and the
+/// firm's client on it. One that makes the row sendable always wins. Short of
+/// that the refusal of either wins while the row is `unverified` or ended — a
+/// row nobody sent papers for has no standing of its own to keep — but
+/// `pending` and `needs_fix` keep their own: those are papers this person sent
+/// (D31). A share that lives comes before a client, and a client that lives
+/// before a share that ended.
+fn beside(own: Standing, shared: Option<Standing>, client: Option<clients::Line>) -> Standing {
+    let client = client.and_then(|line| line.standing());
+    let through = match shared {
+        Some(Standing::ShareEnded) | None => client.or(shared),
+        live => live,
+    };
+    match through {
+        Some(through) if through.can_send() || matches!(own, Standing::NotActive | Standing::Unverified) => through,
+        _ => own,
+    }
+}
+
 /// Where the claim a ticket or a return was made for stands now, for the
 /// account sending it. A claim that ended is [`Standing::NotActive`] even
 /// when the account added the TIN again since: the ticket belongs to the
 /// old one. So is a claim of another account (a claim never changes
 /// account, but nothing here relies on that).
-pub async fn of_claim(db: &sqlx::PgPool, account_id: Uuid, claim_id: Uuid) -> sqlx::Result<Standing> {
+pub async fn of_claim(
+    db: &sqlx::PgPool,
+    account_id: Uuid,
+    claim_id: Uuid,
+    managed: ManagedTins,
+) -> sqlx::Result<Standing> {
     let row: Option<Row> = sqlx::query_as(
         "SELECT id, status, paused_at IS NOT NULL, fix_reasons FROM tin_claims WHERE id = $1 AND account_id = $2",
     )
@@ -217,15 +235,8 @@ pub async fn of_claim(db: &sqlx::PgPool, account_id: Uuid, claim_id: Uuid) -> sq
         return Ok(standing);
     }
     let grants = crate::account::sharing::grants_for_claim(db, account_id, claim_id).await?;
-    // The same precedence as [`own`]: a grant that sends wins; on an
-    // unverified or ended row the grant's refusal wins; `pending` and
-    // `needs_fix` keep their own, as D31 reads.
-    match crate::account::sharing::grant_standing(&grants, claim_id) {
-        Some(shared) if shared.can_send() || matches!(standing, Standing::NotActive | Standing::Unverified) => {
-            Ok(shared)
-        }
-        _ => Ok(standing),
-    }
+    let shared = crate::account::sharing::grant_standing(&grants, claim_id);
+    Ok(beside(standing, shared, clients::of_claim(db, claim_id, managed).await?))
 }
 
 /// [`of_claim`] inside a transaction: the spend-time re-validation of a
@@ -235,6 +246,7 @@ pub async fn of_claim_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     account_id: Uuid,
     claim_id: Uuid,
+    managed: ManagedTins,
 ) -> sqlx::Result<Standing> {
     let row: Option<Row> = sqlx::query_as(
         "SELECT id, status, paused_at IS NOT NULL, fix_reasons FROM tin_claims WHERE id = $1 AND account_id = $2",
@@ -254,12 +266,8 @@ pub async fn of_claim_tx(
     // the spend's own transaction, so it cannot slip between this check
     // and the spend.
     let grants = crate::account::sharing::grants_for_claim_for_share(&mut **tx, account_id, claim_id).await?;
-    match crate::account::sharing::grant_standing(&grants, claim_id) {
-        Some(shared) if shared.can_send() || matches!(standing, Standing::NotActive | Standing::Unverified) => {
-            Ok(shared)
-        }
-        _ => Ok(standing),
-    }
+    let shared = crate::account::sharing::grant_standing(&grants, claim_id);
+    Ok(beside(standing, shared, clients::of_claim_for_share(&mut **tx, claim_id, managed).await?))
 }
 
 impl Standing {
@@ -267,6 +275,12 @@ impl Standing {
     pub fn sendable(self) -> Result<Uuid, ApiError> {
         match self {
             Self::Sendable { claim_id } => Ok(claim_id),
+            Self::Held(hold) => Err(ApiError::WithFields {
+                status: StatusCode::FORBIDDEN,
+                code: self.code(),
+                message: self.message(),
+                fields: [("reason".to_owned(), hold.name().into())].into_iter().collect(),
+            }),
             refused => Err(ApiError::Refused {
                 status: StatusCode::FORBIDDEN,
                 code: refused.code(),
@@ -289,7 +303,8 @@ impl Standing {
             Self::Unverified => "unverified",
             Self::Pending => "pending",
             Self::NeedsFix { .. } => "needs_fix",
-            Self::Paused => "paused",
+            Self::Held(Hold::WaitsForLook) => "pending",
+            Self::Paused | Self::Held(_) => "paused",
             Self::ViewOnly | Self::ShareEnded | Self::NotActive => "not_active",
         }
     }
@@ -304,7 +319,9 @@ impl Standing {
         match self {
             Self::Sendable { .. } => "send",
             Self::Unverified | Self::NeedsFix { .. } => "fix",
-            Self::Pending | Self::Paused | Self::ViewOnly | Self::ShareEnded | Self::NotActive => "wait",
+            Self::Pending | Self::Paused | Self::Held(_) | Self::ViewOnly | Self::ShareEnded | Self::NotActive => {
+                "wait"
+            }
         }
     }
 
@@ -314,9 +331,12 @@ impl Standing {
             Self::Sendable { .. } => "Active. You can send returns for this TIN.".to_owned(),
             Self::Unverified => "Not verified. Verify it with its papers to send returns.".to_owned(),
             Self::Pending => "Waiting for review, usually within one business day.".to_owned(),
-            Self::NeedsFix { .. } | Self::Paused | Self::ViewOnly | Self::ShareEnded | Self::NotActive => {
-                self.message()
-            }
+            Self::NeedsFix { .. }
+            | Self::Paused
+            | Self::Held(_)
+            | Self::ViewOnly
+            | Self::ShareEnded
+            | Self::NotActive => self.message(),
         }
     }
 
@@ -327,7 +347,8 @@ impl Standing {
             Self::Unverified => "tin_unverified",
             Self::Pending => "tin_pending",
             Self::NeedsFix { .. } => "tin_needs_fix",
-            Self::Paused => "tin_paused",
+            Self::Held(Hold::WaitsForLook) => "tin_pending",
+            Self::Paused | Self::Held(_) => "tin_paused",
             Self::ViewOnly => "tin_view_only",
             Self::ShareEnded => "tin_share_ended",
             Self::NotActive => "tin_not_active",
@@ -343,6 +364,7 @@ impl Standing {
             Self::NeedsFix { reasons } if reasons.is_empty() => NEEDS_FIX_NO_REASON.to_owned(),
             Self::NeedsFix { reasons } => format!("{NEEDS_FIX_PREFIX}{}", reasons.join(" ")),
             Self::Paused => PAUSED_MESSAGE.to_owned(),
+            Self::Held(hold) => hold.message().to_owned(),
             Self::ViewOnly => crate::account::sharing::VIEW_ONLY_MESSAGE.to_owned(),
             Self::ShareEnded => crate::account::sharing::SHARE_ENDED_MESSAGE.to_owned(),
             Self::NotActive => NOT_ACTIVE_MESSAGE.to_owned(),

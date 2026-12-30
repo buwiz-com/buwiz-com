@@ -248,11 +248,17 @@ async fn the_gate_lets_an_active_test_tin_send(db: PgPool) {
     let stored: Value = serde_json::from_str(&text(response).await).unwrap();
 
     let tin = buwiz_cloud::tin::Tin::parse_any("000000000", "").unwrap();
-    assert_eq!(gate::own(&site.db, ana, &tin).await.unwrap(), gate::Standing::Sendable { claim_id: claim });
-    assert_eq!(gate::of_claim(&site.db, ana, claim).await.unwrap(), gate::Standing::Sendable { claim_id: claim });
+    assert_eq!(
+        gate::own(&site.db, ana, &tin, Default::default()).await.unwrap(),
+        gate::Standing::Sendable { claim_id: claim }
+    );
+    assert_eq!(
+        gate::of_claim(&site.db, ana, claim, Default::default()).await.unwrap(),
+        gate::Standing::Sendable { claim_id: claim }
+    );
 
     let id: Uuid = stored["id"].as_str().unwrap().parse().unwrap();
-    match submissions::claim_for_relay(&site.db, ana, id, Deployment::Lab).await.unwrap() {
+    match submissions::claim_for_relay(&site.db, ana, id, Deployment::Lab, Default::default()).await.unwrap() {
         RelayStart::Send(_) => {}
         RelayStart::Answer(other) => panic!("{other:?}"),
     }
@@ -274,7 +280,7 @@ async fn a_paused_test_tin_answers_as_paused(db: PgPool) {
     let refused = (403, "tin_paused".to_owned(), PAUSED.to_owned());
     assert_eq!(refusal(device.post(&site, "/api/tickets", &ticket_body("p1")).await).await, refused);
     let tin = buwiz_cloud::tin::Tin::parse_any("000000000", "").unwrap();
-    assert_eq!(gate::own(&site.db, ana, &tin).await.unwrap(), gate::Standing::Paused);
+    assert_eq!(gate::own(&site.db, ana, &tin, Default::default()).await.unwrap(), gate::Standing::Paused);
     let token = app_token(&site.db, ana).await;
     let all = profiles(&site, &token, "/api/tax-profiles?include=all").await;
     assert_eq!(
@@ -421,7 +427,13 @@ async fn every_reserved_root_is_a_test_tin_an_admin_adds(db: PgPool) {
         body["tin"] = json!(format!("{root}00000"));
         assert_eq!(device.post(&site, "/api/tickets", &body).await.status(), StatusCode::CREATED, "{root}");
         let tin = buwiz_cloud::tin::Tin::parse_any(root, "").unwrap();
-        assert!(matches!(gate::own(&site.db, ana, &tin).await.unwrap(), gate::Standing::Sendable { .. }), "{root}");
+        assert!(
+            matches!(
+                gate::own(&site.db, ana, &tin, Default::default()).await.unwrap(),
+                gate::Standing::Sendable { .. }
+            ),
+            "{root}"
+        );
     }
     let held: i64 = sqlx::query_scalar("SELECT count(*) FROM tin_claims WHERE account_id = $1")
         .bind(plain)

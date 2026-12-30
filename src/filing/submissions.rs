@@ -31,7 +31,7 @@ use uuid::Uuid;
 use crate::account::access;
 use crate::account::oauth::{BANNED_MESSAGE, Bearer};
 use crate::account::tin::Tin;
-use crate::base::config::Config;
+use crate::base::config::{Config, ManagedTins};
 use crate::base::crypto;
 use crate::base::error::ApiError;
 use crate::base::state::AppState;
@@ -213,7 +213,7 @@ pub async fn create(
         return Ok(Json(view).into_response());
     }
     gate::account_sends(&state.db, bearer.account.id).await?;
-    let claim_id = gate::own(&state.db, bearer.account.id, &name.tin).await?.sendable()?;
+    let claim_id = gate::own(&state.db, bearer.account.id, &name.tin, state.config.managed_tins).await?.sendable()?;
     access::check_form(&state.db, claim_id, &name.form_type).await?;
     let id = Uuid::new_v4();
     let (nonce, ciphertext) = crypto::seal(&state.config.document_key, &xml_context(id), xml)?;
@@ -432,7 +432,7 @@ pub async fn create_v2(State(state): State<AppState>, signed: Signed<NewSubmissi
     // transaction: a grant revoked since the ticket was made refuses here
     // as `tin_share_ended`, and the refusal rolls the spend back, so the
     // ticket is not used up by a send that never happens.
-    gate::of_claim_tx(&mut tx, bearer.account.id, spent.claim_id).await?.sendable()?;
+    gate::of_claim_tx(&mut tx, bearer.account.id, spent.claim_id, state.config.managed_tins).await?.sendable()?;
     // The grant's row is locked by now, and a change of its forms locks it too.
     access::check_form(&mut *tx, spent.claim_id, &spent.form_type).await?;
     let id = Uuid::new_v4();
@@ -539,10 +539,16 @@ pub enum RelayStart {
 
 /// The condition on a claim `c` that may send through the relay: its own
 /// approved, unpaused row, or a live `file` grant joining it to the
-/// owner's approved, unpaused row (D31). The grantee's row keeps its own
-/// claim id, so the join `c.account_id = s.account_id` still holds.
-fn grant_sendable_sql() -> String {
-    format!("({} OR {})", gate::SENDABLE_SQL, crate::account::sharing::grant_sendable_sql())
+/// owner's approved, unpaused row (D31), or a client of the account `a`. The
+/// grantee's row keeps its own claim id, so the join `c.account_id =
+/// s.account_id` still holds.
+fn sendable_sql(managed: ManagedTins) -> String {
+    format!(
+        "({} OR {} OR {})",
+        gate::SENDABLE_SQL,
+        crate::account::sharing::grant_sendable_sql(),
+        crate::account::clients::sendable_sql(managed)
+    )
 }
 
 /// Locks a submission for one send, or says why it cannot go now. Runs once
@@ -555,6 +561,7 @@ pub async fn claim_for_relay(
     account_id: Uuid,
     id: Uuid,
     deployment: Deployment,
+    managed: ManagedTins,
 ) -> anyhow::Result<RelayStart> {
     // Only one send at a time, and never after `sent` or `unknown`. A v2
     // submission gets one attempt: its ticket works once. The claim must be
@@ -578,7 +585,7 @@ pub async fn claim_for_relay(
                    (SELECT t.jws FROM tickets t WHERE t.jti = s.ticket_jti) AS ticket,
                    c.tin_root, c.branch_code,
                    (SELECT t.bir_admission FROM tickets t WHERE t.jti = s.ticket_jti) AS admission",
-        grant_sendable_sql(),
+        sendable_sql(managed),
         gate::PRACTICE_SQL,
         payload
     ))
@@ -614,7 +621,7 @@ pub async fn claim_for_relay(
         } else if practice {
             Some((gate::PRACTICE_CODE, format!("{} ({})", gate::PRACTICE_MESSAGE, gate::PRACTICE_CODE)))
         } else {
-            let standing = gate::of_claim(db, account_id, claim_id).await?;
+            let standing = gate::of_claim(db, account_id, claim_id, managed).await?;
             if !standing.can_send() {
                 Some((standing.code(), standing.failure()))
             } else if !access::may_file(db, claim_id, &form_type).await? {
@@ -665,14 +672,17 @@ async fn run_relay(
     id: Uuid,
     context: Option<TryContext>,
 ) -> anyhow::Result<()> {
-    let locked = match claim_for_relay(&state.db, account_id, id, Deployment::of(&state.config)).await? {
-        RelayStart::Send(locked) => locked,
-        RelayStart::Answer(result) => {
-            let _ = socket.send(Message::Text(serde_json::to_string(&result)?.into())).await;
-            let _ = socket.send(Message::Close(None)).await;
-            return Ok(());
-        }
-    };
+    let locked =
+        match claim_for_relay(&state.db, account_id, id, Deployment::of(&state.config), state.config.managed_tins)
+            .await?
+        {
+            RelayStart::Send(locked) => locked,
+            RelayStart::Answer(result) => {
+                let _ = socket.send(Message::Text(serde_json::to_string(&result)?.into())).await;
+                let _ = socket.send(Message::Close(None)).await;
+                return Ok(());
+            }
+        };
 
     let v2 = locked.envelope.is_some();
     let job = match (&locked.envelope, &locked.ticket, &locked.xml_nonce, &locked.xml_ciphertext) {

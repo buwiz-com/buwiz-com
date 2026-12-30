@@ -231,21 +231,29 @@ async fn a_firm_stops_working_for_a_client(db: PgPool) {
     assert_eq!(count(&db, sealed).await, 0);
 }
 
-/// 200 rows, each as long as it may be, fit in one call: only the day's limit
-/// refuses them, and nothing is added.
+/// 200 rows, each as long as it may be, fit in one call of a firm that staff
+/// opened; the day's limit refuses them to any other, and adds nothing.
 #[sqlx::test(migrations = "./migrations")]
 async fn a_full_list_fits(db: PgPool) {
     let site = site(&db);
-    let (_, token) = firm(&site).await;
-    let rows = (0..200)
+    let (ben, token) = firm(&site).await;
+    let rows: Vec<Value> = (0..200)
         .map(|n| {
             json!({ "ref": format!("{n:064}"), "tin": format!("000446{n:03}"), "branch": "00000", "name": "ñ".repeat(100),
                     "taxpayer": "company", "email": format!("{}@example.test", "a".repeat(240)) })
         })
         .collect();
-    let added = call(&site, &token, "POST", "/api/clients", list(rows)).await;
+    let added = call(&site, &token, "POST", "/api/clients", list(rows.clone())).await;
     assert_eq!(code(&added), (429, "rate_limited"));
     assert_eq!(count(&db, "SELECT count(*) FROM managed_tins").await, 0);
+    sqlx::query("INSERT INTO managing_firms (account_id, opened_at) VALUES ($1, now())")
+        .bind(ben)
+        .execute(&db)
+        .await
+        .unwrap();
+    let added = call(&site, &token, "POST", "/api/clients", list(rows)).await;
+    assert_eq!(states(&added).len(), 200);
+    assert_eq!(count(&db, "SELECT count(*) FROM managed_tins").await, 200);
 }
 
 /// The word stays when the firm's account goes, without its address.

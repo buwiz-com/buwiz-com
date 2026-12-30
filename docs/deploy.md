@@ -2547,6 +2547,23 @@ stop the service, run the down file as for
 [migration 33](#migration-33-mail-boxes) (the version must then be 53) and
 put the previous binaries back.
 
+## Migration 55 (staff and firms with clients)
+
+The release that lets staff open, stop and lift a firm runs migration 55 when it
+starts: two columns on `managing_firms`, and four more actions in the check of
+`account_audit`, which reads that table once. The release before does not start
+again on a database at 55.
+
+**Rolling back.** The down file refuses, changing nothing, once staff decided about
+a firm. Read-only, the count:
+```sql
+SELECT count(*) FROM account_audit WHERE action LIKE 'firm\_%';   -- 0
+```
+If it is not 0, keep this release and bring the fix in a new one. If it is 0,
+stop the service, run the down file as for
+[migration 33](#migration-33-mail-boxes) (the version must then be 54) and
+put the previous binaries back.
+
 ## Cloudflare rules for sign-in
 
 Set in the Cloudflare dashboard on the buwiz.com zone, not by this

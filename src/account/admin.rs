@@ -15,8 +15,8 @@ use crate::account::roles::{self, Power, Role, Staff};
 use crate::base::config::Config;
 
 /// An account locked for a change.
-struct Target {
-    id: Uuid,
+pub(crate) struct Target {
+    pub(crate) id: Uuid,
     email: String,
     role: Option<String>,
     banned: bool,
@@ -28,7 +28,7 @@ impl Target {
     }
 }
 
-async fn lock_account(tx: &mut Transaction<'_, Postgres>, account_id: Uuid) -> Result<Target, DecideError> {
+pub(crate) async fn lock_account(tx: &mut Transaction<'_, Postgres>, account_id: Uuid) -> Result<Target, DecideError> {
     let row: Option<(Uuid, String, Option<String>, bool)> =
         sqlx::query_as("SELECT id, email, role, banned_at IS NOT NULL FROM accounts WHERE id = $1 FOR UPDATE")
             .bind(account_id)

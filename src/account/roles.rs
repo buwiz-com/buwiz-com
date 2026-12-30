@@ -49,7 +49,10 @@ impl Role {
     pub fn can(self, power: Power) -> bool {
         match self {
             Self::Admin => true,
-            Self::Support => matches!(power, Power::Review | Power::SeeUsers | Power::SignOut | Power::ConfirmAuto),
+            Self::Support => matches!(
+                power,
+                Power::Review | Power::SeeUsers | Power::SignOut | Power::ConfirmAuto | Power::ManageFirms
+            ),
         }
     }
 }
@@ -88,6 +91,9 @@ pub enum Power {
     /// "declare Online"), and resume sending after the relay paused
     /// ([`crate::uptime::notes`]).
     SetBirStatus,
+    /// Look at a firm that files for clients: open it for more, stop its
+    /// sending and lift that ([`crate::account::firms`]).
+    ManageFirms,
 }
 
 /// A signed-in staff member.
@@ -332,12 +338,13 @@ mod tests {
             ChangeRole,
             CreateLogin,
             SetBirStatus,
+            ManageFirms,
         ];
         for power in all {
             assert!(Role::Admin.can(power), "{power:?}");
             assert_eq!(
                 Role::Support.can(power),
-                matches!(power, Review | SeeUsers | SignOut | ConfirmAuto),
+                matches!(power, Review | SeeUsers | SignOut | ConfirmAuto | ManageFirms),
                 "{power:?}"
             );
         }

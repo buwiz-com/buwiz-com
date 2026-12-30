@@ -29,6 +29,7 @@ use uuid::Uuid;
 use crate::account::access::{self, Access, Wish};
 use crate::account::accounts::normalize_email;
 use crate::account::clients;
+use crate::account::firms;
 use crate::account::oauth::Bearer;
 use crate::account::profile_details;
 use crate::account::profile_forms::{self, Listed};
@@ -228,13 +229,16 @@ pub struct GrantRow {
     /// Whether the owner chose what this share allows, and did not only give
     /// the whole TIN before that could be chosen.
     pub chosen: bool,
+    /// Staff stopped the other account's sending for any TIN but its own.
+    pub frozen: bool,
 }
 
 const GRANT_COLUMNS: &str = "g.id, g.role, g.owner_claim_id, g.grantee_claim_id, g.revoked_at, g.left_at,
      oc.status AS owner_status, oc.paused_at IS NOT NULL AS owner_paused,
      gc.status AS grantee_status, g.created_at,
      (SELECT oa.banned_at IS NOT NULL FROM accounts oa WHERE oa.id = oc.account_id) AS owner_banned, g.profile,
-     g.access <> 'legacy' AS chosen";
+     g.access <> 'legacy' AS chosen,
+     EXISTS (SELECT 1 FROM managing_firms mf WHERE mf.account_id = gc.account_id AND mf.frozen_at IS NOT NULL) AS frozen";
 
 /// Whether this grant row still works on the rows it joins: not revoked,
 /// not left, and both rows live (an ended row ends the grant, D30).
@@ -331,6 +335,9 @@ pub fn grant_standing(grants: &[GrantRow], grantee_claim_id: Uuid) -> Option<gat
         if row.role == "view" {
             return Some(gate::Standing::ViewOnly);
         }
+        if row.frozen {
+            return Some(gate::Standing::Held(clients::Hold::Frozen));
+        }
         return Some(gate::Standing::Sendable { claim_id: grantee_claim_id });
     }
     if usable.is_empty() { None } else { Some(gate::Standing::ShareEnded) }
@@ -367,7 +374,9 @@ pub fn grant_sendable_sql() -> String {
       AND ogc.status = 'approved' AND ogc.paused_at IS NULL
       AND EXISTS (SELECT 1 FROM accounts oa WHERE oa.id = ogc.account_id AND oa.banned_at IS NULL)
       AND c.status IN ('unverified', 'pending', 'needs_fix', 'approved')
+      AND NOT {}
       AND {})",
+        firms::frozen_sql("c.account_id"),
         access::may_file_sql(&access::family_sql("s.form_type"))
     )
 }

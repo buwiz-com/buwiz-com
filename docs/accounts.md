@@ -76,6 +76,7 @@ reads the list.
 | Approve, reject, send back | ✓ (not one's own claim; approving a TIN that was ever paused is an Admin's) | ✓ (one's own too) |
 | Record what a check of a claim with the BIR found | ✓ (not one's own) | ✓ (one's own too) |
 | Confirm a TIN activated automatically | ✓ (not one's own, nor while it is paused) | ✓ (one's own too; lifting Buwiz's pause takes a reason) |
+| Look at a firm that files for clients: open it for more, stop its sending, lift that (never one's own account) | ✓ | ✓ |
 | Sign an account out everywhere, or out of one app (never an Admin) | ✓ | ✓ |
 | Revoke an ownership, activate without papers, pause and resume (one's own TINs too) | – | ✓ |
 | Delete a claim (one's own: as its owner, on My TINs), ban and lift a ban, the test label, change a role (never on one's own account) | – | ✓ |
@@ -129,6 +130,22 @@ Admin activating it without papers, approving it or confirming its
 automatic activation, on their own account: `decided_by` or
 `auto_confirmed_by` is the account itself) is flagged "Activated by its
 owner, an admin" in the queue and on the claim.
+
+### Firms with clients
+
+A firm that files for clients (docs/relay-protocol.md, "Clients of a firm") has
+its first 20 open at once. The next ones wait: staff get one mail, and the
+Overview lists the firm under "Firms to look at". On the account's TINs tab staff
+read how many clients it has, whose papers are kept or late, how many owners said
+that the firm is not theirs, and how many TINs it looked at. With a reason each,
+kept in the account's history, they
+
+- open it for more: those that wait and every later one can be sent for;
+- say not now: the first ones go on, the others wait, and the firm leaves the
+  Overview's list;
+- stop its sending: nothing is sent for its clients or for a TIN shared with it,
+  while its own TINs go on;
+- lift that.
 
 ### Bans and test accounts
 
@@ -397,6 +414,8 @@ and when it is typed:
   unbanned; support decides what to keep. Its sign-in with `next=/delete`
   gets a session that only `/delete` takes (every other page still treats
   it as signed out), so the page can say this.
+- A firm whose sending for clients is stopped: write to support@buwiz.com,
+  for the same reason. It lasts until staff lift the stop.
 
 **Sign-in records** are deleted by the hourly upkeep
 (`accounts::upkeep`): codes 30 days after they were made, and device and

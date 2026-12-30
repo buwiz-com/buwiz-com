@@ -44,6 +44,7 @@ use uuid::Uuid;
 use crate::account::access::{self, Access};
 use crate::account::accounts::Account;
 use crate::account::clients;
+use crate::account::firms;
 use crate::account::managed;
 use crate::account::notice::Notice;
 use crate::account::oauth::Bearer;
@@ -3123,6 +3124,7 @@ async fn sharing_of(
     } else {
         Default::default()
     };
+    let frozen = !grants.is_empty() && firms::is_frozen(db, account_id).await?;
     let mut lines = clients::live_of(db, ids, state.config.managed_tins).await?;
     let of =
         |counts: &[(Uuid, i64)], id: Uuid| counts.iter().find(|(row, _)| *row == id).map_or(0, |(_, count)| *count);
@@ -3169,7 +3171,11 @@ async fn sharing_of(
                     }
                 }
                 if grant.role == "file" && !grant.owner_paused {
-                    sharing.standing = Some(gate::Standing::Sendable { claim_id: *id });
+                    sharing.standing = Some(if frozen {
+                        gate::Standing::Held(clients::Hold::Frozen)
+                    } else {
+                        gate::Standing::Sendable { claim_id: *id }
+                    });
                 }
             }
         }

@@ -191,6 +191,7 @@ const MATRIX: &[&str] = &[
     "/staff/users/{account_id}/role",
     "/staff/users/{account_id}/ban",
     "/staff/users/{account_id}/unban",
+    "/staff/users/{account_id}/firm",
     "/staff/users/{account_id}/test",
     "/staff/users/{account_id}/test-tin",
     "/staff/users/{account_id}/fixed-code",
@@ -524,6 +525,11 @@ async fn roles_on_the_account_decide_staff_powers(db: PgPool) {
         let done = format!("{user}?notice=ban_lifted");
         expect_post(site, (who, &cookie), &format!("{user}/unban"), "reason=Sorted", true, &user, &done).await;
         assert!(!banned().await, "{who:?}");
+
+        // A firm with clients: Support too.
+        let done = format!("{user}?notice=firm_frozen");
+        let form = "decision=freeze&reason=Complaint";
+        expect_post(site, (who, &cookie), &format!("{user}/firm"), form, false, &user, &done).await;
     }
     let hit = site.hits.lock().unwrap().clone();
     let listed: std::collections::BTreeSet<String> = MATRIX.iter().map(|route| (*route).to_owned()).collect();
@@ -1220,6 +1226,7 @@ fn staff_posts(t: &Target, user: &str) -> Vec<(String, String)> {
         (format!("{user}/role"), "role=support&reason=Joins".into()),
         (format!("{user}/ban"), "reason=Abuse".into()),
         (format!("{user}/unban"), "reason=Sorted".into()),
+        (format!("{user}/firm"), "decision=freeze&reason=Complaint".into()),
         (format!("{user}/test"), "test=on&reason=Trial".into()),
         (format!("{user}/test-tin"), "tin=000-000-000&kind=personal&registered_name=Test&reason=Trial".into()),
         (format!("{user}/fixed-code"), "code=730215&reason=Store+review".into()),

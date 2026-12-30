@@ -62,9 +62,9 @@ const OWNER: &str = "o.tin_root = c.tin_root AND o.branch_code = c.branch_code A
                      AND o.account_id <> c.account_id";
 /// The firm's row `c` while a line speaks for it. Once the firm proved the TIN
 /// itself the row stands on its own, paused or not.
-const ROW: &str = "c.status IN ('unverified', 'pending', 'needs_fix')";
+pub(super) const ROW: &str = "c.status IN ('unverified', 'pending', 'needs_fix')";
 /// The client's paper is there: its certificate or, for a person, the TIN ID.
-const PAPER: &str = "EXISTS (SELECT 1 FROM cor_certificates p WHERE p.claim_id = m.claim_id
+pub(super) const PAPER: &str = "EXISTS (SELECT 1 FROM cor_certificates p WHERE p.claim_id = m.claim_id
                              AND (p.paper = 'cor' OR m.taxpayer = 'person'))";
 const ANSWER_DUE: &str = "coalesce(m.answer_due_at, o.decided_at + interval '30 days')";
 

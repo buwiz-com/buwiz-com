@@ -39,3 +39,10 @@ SELECT account_id, claim_id, form_type, period, 'f-'||jti||'.xml', payload_sha25
 UPDATE tickets t SET submission_id = s.id, used_at = now() FROM submissions s WHERE s.ticket_jti = t.jti;
 INSERT INTO tin_confirmations (id, claim_id, delivery_id, signature, raw_nonce, raw_ciphertext, file_name, form_type, period, bir_received_at, received_at, signing_domain, size_bytes, ticket_jti)
 SELECT gen_random_uuid(), claim_id, 'seed-'||jti, sha256(jti::text::bytea), '\x00', '\x00', 'c.xml', '1701Qv2018', period, now(), now(), 'bir.gov.ph', 10, jti FROM tickets WHERE period = '2026Q1';
+-- the confirmation copy, letters read, a PIN reset and a phone link
+INSERT INTO tin_copy_settings (claim_id, address_nonce, address_ciphertext) SELECT id, decode(repeat('01',12),'hex'), '\x00' FROM tin_claims WHERE status = 'approved' AND tin_root LIKE '3%';
+INSERT INTO tin_copy_audit (claim_id, account_id, action) SELECT id, account_id, a FROM tin_claims, unnest(ARRAY['on','changed']) a WHERE status = 'approved' AND tin_root LIKE '3%';
+INSERT INTO tin_mail_reads (confirmation_id, account_id) SELECT f.id, c.account_id FROM tin_confirmations f JOIN tin_claims c ON c.id = f.claim_id;
+INSERT INTO tin_confirmation_signatures (signature, confirmation_id) SELECT sha256(id::text::bytea), id FROM tin_confirmations;
+INSERT INTO pin_resets (account_id, device_id, grant_id, device_name, expires_at) SELECT account_id, id, grant_id, name, now() + interval '30 days' FROM devices;
+INSERT INTO claim_handoffs (claim_id, account_id, grant_id, token_hash, kinds, expires_at) SELECT c.id, c.account_id, g.id, sha256(c.id::text::bytea), '{selfie}', now() + interval '30 days' FROM tin_claims c JOIN oauth_grants g ON g.account_id = c.account_id WHERE c.status = 'pending';

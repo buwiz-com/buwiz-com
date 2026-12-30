@@ -183,7 +183,7 @@ async fn nothing_is_told_while_it_is_off(db: PgPool) {
     let notes: i64 = sqlx::query_scalar("SELECT count(*) FROM client_notes").fetch_one(&world.db).await.unwrap();
     assert_eq!(notes, 0);
 
-    sqlx::query("UPDATE accounts SET banned_at = now() WHERE id = $1")
+    sqlx::query("UPDATE accounts SET banned_at = now(), banned_by = id, ban_reason = 'Abuse' WHERE id = $1")
         .bind(world.ben)
         .execute(&world.db)
         .await

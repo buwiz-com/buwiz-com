@@ -1129,6 +1129,7 @@ Gatekeeper (`buwiz-cloud`):
 | `FILING_RECORD` | What a return that is on record already does to a ticket ([section 5.2](#52-ticket)): `off` (default), `warn` or `refuse`. Another value stops the start |
 | `FILING_RECORD_FIRMS` | `on`: an account a whole TIN is shared with is told of the owner's and others' filings too. `off` (default): only of its own. A share by form tells of its forms in either |
 | `YEAR_FACTS` | Whose app keeps the tax facts of each year on the account ([section 9](#the-facts-of-a-year)): `off` (default), nobody's but where sharing by form is on; `test`, accounts with the test label but for practice accounts; `on`, everybody's but theirs. Another value stops the start |
+| `CHANGES_MAIL` | Which owners get the daily mail about changes on a managed share ([section 10](#10-sharing-a-tin-ask-to-file-invites-and-grants)): `off` (default), nobody; `test`, accounts with the test label but for practice accounts; `on`, everybody but them; in each only where `SHARING_FORMS` is on for the account. Another value stops the start |
 | `RETURNS_ONLINE` | Whose returns are kept online ([section 5.6](#56-returns-kept-online)): `off` (default), nobody's; `test`, accounts with the test label but for practice accounts; `on`, everybody's. Another value stops the start |
 | `RETURNS_ONLINE_START` | `on`: an account keeps returns online until its person stops it. `off` (default): only once its person turned it on |
 | `COVERS_END` | `on`: an account whose cover ended keeps no new returns online ([section 5.6](#56-returns-kept-online)). `off` (default): no cover ends |
@@ -2025,6 +2026,8 @@ where `SHARING_FORMS` is on, and the owner is told of every change.
   what this change replaced.
 - `POST …/changes/read` `{"until": id}`: that change and all before it are read;
   `204`. One goes 90 days after it was read, and after a year in any case.
+- By `CHANGES_MAIL` the owner is also mailed, once a day in Manila's daytime, how many
+  new changes of each TIN are not read and which account made them, never what changed.
 - The owner's row in the list of TINs has `"open_suggestions"` and
   `"unread_changes"`, how many wait.
 - Ending or lowering the share stops the writing at once and undoes nothing. To

@@ -11,7 +11,8 @@ use axum::response::{IntoResponse, Response};
 use buwiz_cloud::account::accounts;
 use buwiz_cloud::account::verify::Verification;
 use buwiz_cloud::base::config::{
-    Config, FilingRecord, MailConfig, ManagedTins, ReturnsOnline, SesConfig, SharingForms, TurnstileConfig, YearFacts,
+    ChangesMail, Config, FilingRecord, MailConfig, ManagedTins, ReturnsOnline, SesConfig, SharingForms,
+    TurnstileConfig, YearFacts,
 };
 use buwiz_cloud::base::crypto;
 use buwiz_cloud::base::state::AppState;
@@ -536,6 +537,7 @@ fn test_config(downloads_url: &str, admin_emails: Vec<String>) -> Config {
         sharing_forms: if on_test { SharingForms::Test } else { SharingForms::Off },
         managed_tins: if on_test { ManagedTins::Test } else { ManagedTins::Off },
         year_facts: if on_test { YearFacts::Test } else { YearFacts::Off },
+        changes_mail: if on_test { ChangesMail::Test } else { ChangesMail::Off },
     }
 }
 

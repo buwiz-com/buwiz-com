@@ -8,6 +8,7 @@ pub mod admin;
 pub mod agents;
 pub mod app_sign_in;
 pub mod assets;
+pub mod changes_mail;
 pub mod claims;
 pub mod client_letter;
 pub mod client_list;

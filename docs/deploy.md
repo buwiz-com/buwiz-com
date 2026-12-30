@@ -2624,6 +2624,23 @@ stop the service, run the down file as for
 [migration 33](#migration-33-mail-boxes) (the version must then be 57) and
 put the previous binaries back.
 
+## Migration 59 (the daily mail about a managed share)
+
+The release that mails an owner once a day about changes on a managed share runs
+migration 59 when it starts: the table `change_mails`, empty. The release before does
+not start again on a database at 59.
+
+**Switching it on.** `CHANGES_MAIL` is off until set (`/buwiz/CHANGES_MAIL`, then a
+restart), and goes to nobody whom `SHARING_FORMS` does not offer sharing by form.
+`test` is for accounts with the test label, `on` for everybody; neither for practice
+accounts. The privacy policy must name this mail first. The first mail also counts the
+changes from before that the owner has not read.
+
+**Rolling back.** The down file never refuses: it forgets only up to which change each
+owner was mailed. Stop the service, run the down file as for
+[migration 33](#migration-33-mail-boxes) (the version must then be 58) and
+put the previous binaries back.
+
 ## Cloudflare rules for sign-in
 
 Set in the Cloudflare dashboard on the buwiz.com zone, not by this

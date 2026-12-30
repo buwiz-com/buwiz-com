@@ -233,7 +233,12 @@ async fn a_managed_share_writes_facts_and_the_owner_is_told(db: PgPool) {
 /// none.
 #[sqlx::test(migrations = "./migrations")]
 async fn the_owners_devices_keep_them_without_sharing(db: PgPool) {
-    let switched = |switch: YearFacts| Site::with_config(db.clone(), move |config| config.year_facts = switch);
+    let switched = |switch: YearFacts| {
+        Site::with_config(db.clone(), move |config| {
+            config.year_facts = switch;
+            config.sharing_forms = SharingForms::Off;
+        })
+    };
     let site = switched(YearFacts::On);
     let people = people(&site).await;
     let path = at(people.head, "year-facts");

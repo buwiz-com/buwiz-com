@@ -2655,10 +2655,9 @@ const COR_PAGES_PER_SIGN_IN: u32 = 600;
 const RETURN_SAVES_PER_ACCOUNT: u32 = 2_000;
 /// Calls of `/api/mail/…` one sign-in may make in [`PROFILE_READS_WINDOW`].
 /// The app asks every 10 minutes and after a letter was opened.
-
+const MAIL_CALLS_PER_SIGN_IN: u32 = 60;
 /// Looks at and adds of a firm's clients per sign-in, in [`PROFILE_READS_WINDOW`].
 const CLIENT_CALLS_PER_SIGN_IN: u32 = 60;
-const MAIL_CALLS_PER_SIGN_IN: u32 = 60;
 
 /// Once a limiter's map of sign-ins is full (100,000 in one window), the
 /// sign-ins new in that window share this many times one sign-in's

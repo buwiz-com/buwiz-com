@@ -80,6 +80,17 @@ async fn ticket(site: &Site, firm: &Firm, period: &str) -> (u16, Value) {
     (response.status().as_u16(), serde_json::from_str(&text(response).await).unwrap_or_default())
 }
 
+/// A return of the client that waits for its relay.
+async fn store(site: &Site, firm: &Firm) -> Uuid {
+    let body = json!({
+        "filename": format!("{ROOT}00000-1701Qv2018-2026Q1#ben@example.test#.xml"),
+        "xml": iaf_return("frm1701q", &format!("{ROOT}00000"), "2026"),
+    });
+    let (status, stored) = call(site, &firm.token, "POST", "/api/submissions", Some(body)).await;
+    assert_eq!(status, 201, "{stored}");
+    stored["id"].as_str().unwrap().parse().unwrap()
+}
+
 /// The client's row as the app lists it.
 async fn row(site: &Site, firm: &Firm) -> Value {
     let (_, list) = call(site, &firm.token, "GET", "/api/tax-profiles?include=all", None).await;
@@ -186,16 +197,70 @@ async fn an_owner_of_the_tin_has_time_to_answer(db: PgPool) {
     assert_held(&site, &firm, "tin_paused", "answer_late").await;
     exec(&db, "UPDATE managed_tins SET answer_due_at = now() + interval '1 day'").await;
     assert_eq!(ticket(&site, &firm, "122026Q1").await.0, 201);
+}
 
-    sqlx::query("INSERT INTO claim_grants (owner_claim_id, grantee_claim_id, role) VALUES ($1, $2, 'view')")
-        .bind(owned)
-        .bind(firm.client)
-        .execute(&db)
-        .await
-        .unwrap();
-    let (status, body) = ticket(&site, &firm, "122026Q2").await;
-    assert_eq!((status, &body["error"]["code"]), (403, &json!("tin_view_only")), "the owner's word comes first");
-    assert!(row(&site, &firm).await.get("managed").is_none());
+/// What the owner decides holds from then on, for a new ticket and for a return
+/// that waits: a share takes the line's place, also once it is revoked, and a no
+/// ends it.
+#[sqlx::test(migrations = "./migrations")]
+async fn the_owners_answer_takes_the_place_of_the_line(db: PgPool) {
+    let site = site(&db, ManagedTins::On);
+    let firm = firm(&site).await;
+    let (ana, _) = site.person("ana@example.test").await;
+    add_claim(&db, ana, ROOT, "approved").await;
+    let ana = app_token(&db, ana).await;
+    let answer = async |answer: &str| {
+        let ask = format!("/api/tax-profiles/{}/access-request", firm.client);
+        let (status, body) = call(&site, &firm.token, "POST", &ask, None).await;
+        assert!((200..300).contains(&status), "{body}");
+        let id: Uuid = sqlx::query_scalar("SELECT id FROM claim_access_requests WHERE state = 'open'")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        let path = format!("/api/access-requests/{id}/answer");
+        let (status, body) = call(&site, &ana, "POST", &path, Some(json!({ "answer": answer }))).await;
+        assert!((200..300).contains(&status), "{body}");
+    };
+    let refused = async |code: &str| {
+        let (status, body) = ticket(&site, &firm, "122026Q1").await;
+        assert_eq!((status, &body["error"]["code"]), (403, &json!(code)), "{body}");
+        assert!(row(&site, &firm).await.get("managed").is_none());
+    };
+    let waiting = store(&site, &firm).await;
+    answer("view").await;
+    refused("tin_view_only").await;
+    let start =
+        submissions::claim_for_relay(&db, firm.account, waiting, Deployment::Lab, ManagedTins::On).await.unwrap();
+    assert!(matches!(start, RelayStart::Answer(_)), "a share to view relays nothing");
+    exec(&db, "UPDATE claim_grants SET revoked_at = now()").await;
+    refused("tin_share_ended").await;
+
+    exec(&db, "DELETE FROM claim_access_requests; DELETE FROM claim_grants").await;
+    exec(&db, "UPDATE managed_tins SET ended_at = NULL, ended_as = NULL").await;
+    assert_eq!(ticket(&site, &firm, "122026Q1").await.0, 201);
+    answer("decline").await;
+    refused("tin_share_ended").await;
+}
+
+/// Once the firm proved the TIN itself, its row stands on its own.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_line_never_lifts_the_pause_of_an_active_row(db: PgPool) {
+    let site = site(&db, ManagedTins::On);
+    let firm = firm(&site).await;
+    let waiting = store(&site, &firm).await;
+    sqlx::query(
+        "UPDATE tin_claims SET status = 'approved', decided_at = now(), verified_by = 'staff', paused_at = now() WHERE id = $1",
+    )
+    .bind(firm.client)
+    .execute(&db)
+    .await
+    .unwrap();
+    let (status, body) = ticket(&site, &firm, "122026Q1").await;
+    assert_eq!((status, &body["error"]["code"], body.get("reason")), (403, &json!("tin_paused"), None));
+    assert_eq!(row(&site, &firm).await["can_send"], false);
+    let start =
+        submissions::claim_for_relay(&db, firm.account, waiting, Deployment::Lab, ManagedTins::On).await.unwrap();
+    assert!(matches!(start, RelayStart::Answer(_)));
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -223,16 +288,7 @@ async fn a_line_that_ended_sends_nothing(db: PgPool) {
 async fn a_waiting_return_follows_the_client(db: PgPool) {
     let site = site(&db, ManagedTins::On);
     let firm = firm(&site).await;
-    let store = async || -> Uuid {
-        let body = json!({
-            "filename": format!("{ROOT}00000-1701Qv2018-2026Q1#ben@example.test#.xml"),
-            "xml": iaf_return("frm1701q", &format!("{ROOT}00000"), "2026"),
-        });
-        let (status, stored) = call(&site, &firm.token, "POST", "/api/submissions", Some(body)).await;
-        assert_eq!(status, 201, "{stored}");
-        stored["id"].as_str().unwrap().parse().unwrap()
-    };
-    let waiting = store().await;
+    let waiting = store(&site, &firm).await;
     let relay = async |id, setting| {
         submissions::claim_for_relay(&db, firm.account, id, Deployment::Lab, setting).await.unwrap()
     };
@@ -241,7 +297,7 @@ async fn a_waiting_return_follows_the_client(db: PgPool) {
     };
     assert_eq!(status, "failed");
     assert!(error.unwrap().ends_with("(tin_paused)"));
-    let waiting = store().await;
+    let waiting = store(&site, &firm).await;
     assert!(matches!(relay(waiting, ManagedTins::On).await, RelayStart::Send(_)));
 }
 

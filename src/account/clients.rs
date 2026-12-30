@@ -52,14 +52,17 @@ fn state_sql(switch: ManagedTins) -> String {
 /// The active row `o` of the TIN of `c` on another account; there is one at most.
 const OWNER: &str = "o.tin_root = c.tin_root AND o.branch_code = c.branch_code AND o.status = 'approved'
                      AND o.account_id <> c.account_id";
+/// The firm's row `c` while a line speaks for it. Once the firm proved the TIN
+/// itself the row stands on its own, paused or not.
+const ROW: &str = "c.status IN ('unverified', 'pending', 'needs_fix')";
 const ANSWER_DUE: &str = "coalesce(m.answer_due_at, o.decided_at + interval '30 days')";
 
 /// The condition on a claim `c` of the account `a` that sends for a client.
 pub fn sendable_sql(switch: ManagedTins) -> String {
     format!(
-        "EXISTS (SELECT 1 FROM managed_tins m WHERE m.claim_id = c.id AND m.ended_at IS NULL AND c.{}
+        "EXISTS (SELECT 1 FROM managed_tins m WHERE m.claim_id = c.id AND m.ended_at IS NULL AND {}
                    AND {} IN ('ok', 'owner_asked'))",
-        gate::LIVE_SQL,
+        ROW,
         state_sql(switch)
     )
 }
@@ -165,9 +168,8 @@ fn lines_sql(switch: ManagedTins) -> String {
         "SELECT m.claim_id, m.taxpayer, m.started_at, m.cor_due_at, m.ended_as,
                 (SELECT {ANSWER_DUE} FROM tin_claims o WHERE {OWNER}) AS answer_due_at, {} AS state
          FROM managed_tins m JOIN tin_claims c ON c.id = m.claim_id JOIN accounts a ON a.id = c.account_id
-         WHERE c.{}",
-        state_sql(switch),
-        gate::LIVE_SQL
+         WHERE {ROW}",
+        state_sql(switch)
     )
 }
 
@@ -199,6 +201,31 @@ async fn newest(
     .bind(claim_id)
     .fetch_optional(db)
     .await
+}
+
+/// Ends the live line of a row in the transaction of what the TIN's owner
+/// decided: a share, which takes the line's place for good, or a no.
+pub async fn end(db: impl PgExecutor<'_>, claim_id: Uuid, ended_as: Ended) -> sqlx::Result<()> {
+    let ended_as = match ended_as {
+        Ended::Managed => "managed",
+        Ended::Forms => "forms",
+        Ended::Ended => "ended",
+    };
+    sqlx::query("UPDATE managed_tins SET ended_at = now(), ended_as = $2 WHERE claim_id = $1 AND ended_at IS NULL")
+        .bind(claim_id)
+        .bind(ended_as)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+/// What the owner decided about a firm.
+#[derive(Clone, Copy, Debug)]
+pub enum Ended {
+    Managed,
+    /// A share that is less than everything.
+    Forms,
+    Ended,
 }
 
 /// The live lines of these rows.

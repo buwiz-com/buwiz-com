@@ -2105,8 +2105,10 @@ this holds, asked anew at the ticket, at the spend and at the relay:
 - the TIN is active on no other account, or its owner still has time to answer
   the firm: 30 days from the day the TIN became active.
 
-A share of the owner that lives comes first and is read as above. A row in
-review or sent back keeps its own refusal. Otherwise a client that does not
+What the owner decides ends the client: a share takes its place and is read as
+above, also once it is revoked, and an ask the owner declines leaves nothing. A
+row in review or sent back keeps its own refusal, and one the firm proved itself
+stands on its own. Otherwise a client that does not
 send is refused with the codes every app knows and a top-level `reason`:
 
 | HTTP | `code` | `reason` |

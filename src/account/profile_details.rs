@@ -820,7 +820,7 @@ async fn add_owner_details(db: &PgPool, key: &[u8; 32], profiles: &mut [ProfileL
          LEFT JOIN claim_details d ON d.account_id = oc.account_id AND d.tin_root = oc.tin_root
               AND d.branch_code = oc.branch_code
          WHERE g.grantee_claim_id = ANY($1) AND g.revoked_at IS NULL AND g.left_at IS NULL
-           AND oc.status = 'approved' AND gc.{}
+           AND g.profile AND oc.status = 'approved' AND gc.{}
          ORDER BY g.grantee_claim_id, g.created_at DESC",
         gate::LIVE_SQL
     ))

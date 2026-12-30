@@ -26,6 +26,7 @@ use sqlx::PgPool;
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
+use crate::account::access;
 use crate::account::accounts::normalize_email;
 use crate::account::oauth::Bearer;
 use crate::account::profile_details;
@@ -222,12 +223,14 @@ pub struct GrantRow {
     /// While the owner's account is banned the share does nothing (D30):
     /// read when used, so lifting the ban brings it back.
     pub owner_banned: bool,
+    /// Whether the owner shares the tax profile too.
+    pub profile: bool,
 }
 
 const GRANT_COLUMNS: &str = "g.id, g.role, g.owner_claim_id, g.grantee_claim_id, g.revoked_at, g.left_at,
      oc.status AS owner_status, oc.paused_at IS NOT NULL AS owner_paused,
      gc.status AS grantee_status, g.created_at,
-     (SELECT oa.banned_at IS NOT NULL FROM accounts oa WHERE oa.id = oc.account_id) AS owner_banned";
+     (SELECT oa.banned_at IS NOT NULL FROM accounts oa WHERE oa.id = oc.account_id) AS owner_banned, g.profile";
 
 /// Whether this grant row still works on the rows it joins: not revoked,
 /// not left, and both rows live (an ended row ends the grant, D30).
@@ -348,15 +351,22 @@ pub async fn live_file_grant(db: impl sqlx::PgExecutor<'_>, claim_id: Uuid) -> s
 
 /// The EXISTS half of the grant-aware sendable condition, on a claim
 /// aliased `c` (D31): a live `file` grant joining `c` to an approved,
-/// unpaused owner row. The relay's lock adds it to [`gate::SENDABLE_SQL`].
-pub const GRANT_SENDABLE_SQL: &str = "EXISTS (
+/// unpaused owner row, which allows the form of the submission `s`. The
+/// relay's lock adds it to [`gate::SENDABLE_SQL`].
+pub fn grant_sendable_sql() -> String {
+    format!(
+        "EXISTS (
     SELECT 1 FROM claim_grants g
     JOIN tin_claims ogc ON ogc.id = g.owner_claim_id
     WHERE g.grantee_claim_id = c.id AND g.role = 'file'
       AND g.revoked_at IS NULL AND g.left_at IS NULL
       AND ogc.status = 'approved' AND ogc.paused_at IS NULL
       AND EXISTS (SELECT 1 FROM accounts oa WHERE oa.id = ogc.account_id AND oa.banned_at IS NULL)
-      AND c.status IN ('unverified', 'pending', 'needs_fix', 'approved'))";
+      AND c.status IN ('unverified', 'pending', 'needs_fix', 'approved')
+      AND {})",
+        access::may_file_sql(&access::family_sql("s.form_type"))
+    )
+}
 // The grantee row's own paused_at is never in this condition because it
 // cannot be set: staff pause only `approved` rows (claims::pause), and a
 // grant's grantee row is never approved — the owner holds the TIN's one
@@ -958,7 +968,14 @@ pub async fn answer(
 /// is there only while the owner has Mail (`mail_on`), and never on a test
 /// TIN. `returns` is what the account may view of the returns kept online,
 /// there while the owner is offered that (`may_show`) or something is shown.
-async fn grant_json(db: &PgPool, grant_id: Uuid, mail_on: bool, may_show: bool) -> sqlx::Result<Option<Value>> {
+async fn grant_json(
+    state: &AppState,
+    owner: Uuid,
+    grant_id: Uuid,
+    mail_on: bool,
+    may_show: bool,
+) -> sqlx::Result<Option<Value>> {
+    let db = &state.db;
     #[derive(sqlx::FromRow)]
     struct Grant {
         id: Uuid,
@@ -983,6 +1000,8 @@ async fn grant_json(db: &PgPool, grant_id: Uuid, mail_on: bool, may_show: bool) 
     .bind(grant_id)
     .fetch_optional(db)
     .await?;
+    let access = access::of_grants(db, &[grant_id]).await?.remove(&grant_id);
+    let by_form = access::offered(state, owner).await?;
     Ok(grant.map(|grant| {
         let tin = Tin::parse_any(&grant.tin_root, &grant.branch_code).expect("stored TINs have the shape of one");
         let mut json = json!({
@@ -998,6 +1017,9 @@ async fn grant_json(db: &PgPool, grant_id: Uuid, mail_on: bool, may_show: bool) 
         }
         if may_show || grant.returns_view != "none" {
             json["returns"] = json!({ "view": grant.returns_view, "forms": grant.returns_forms });
+        }
+        if let Some(access) = access.filter(|access| by_form || !access.is_legacy()) {
+            json["access"] = access.json();
         }
         json
     }))
@@ -1029,7 +1051,7 @@ pub async fn list_grants(
     let may_show = returns::may_show(&state, bearer.account.id).await?;
     let mut grants = Vec::new();
     for id in ids {
-        if let Some(grant) = grant_json(&state.db, id, mail_on, may_show).await? {
+        if let Some(grant) = grant_json(&state, bearer.account.id, id, mail_on, may_show).await? {
             grants.push(grant);
         }
     }
@@ -1062,6 +1084,7 @@ pub async fn change_grant(
     let found: Option<(String, Uuid)> = sqlx::query_as(&format!(
         "UPDATE claim_grants g SET role = $3
          WHERE g.id = $1 AND g.owner_claim_id = $2 AND g.revoked_at IS NULL AND g.left_at IS NULL
+           AND g.access = 'legacy'
            AND EXISTS (SELECT 1 FROM tin_claims oc WHERE oc.id = g.owner_claim_id AND oc.{live})
            AND EXISTS (SELECT 1 FROM tin_claims gc WHERE gc.id = g.grantee_claim_id AND gc.{live})
          RETURNING g.role, (SELECT account_id FROM tin_claims WHERE id = g.grantee_claim_id)",
@@ -1073,6 +1096,21 @@ pub async fn change_grant(
     .fetch_optional(&mut *tx)
     .await?;
     let Some((_, grantee_account_id)) = found else {
+        // One word cannot say what a share by form allows.
+        let by_form: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM claim_grants WHERE id = $1 AND owner_claim_id = $2
+                              AND revoked_at IS NULL AND left_at IS NULL AND access <> 'legacy')",
+        )
+        .bind(grant_id)
+        .bind(claim_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        if by_form {
+            return Err(ApiError::conflict(
+                "share_has_forms",
+                "This share is set form by form. Change it in the newest Buwiz Forms.",
+            ));
+        }
         return Err(ApiError::not_found());
     };
     audit(
@@ -1091,7 +1129,8 @@ pub async fn change_grant(
     tx.commit().await?;
     let mail_on = mail_box::is_on(&state.db, &state.config, bearer.account.id).await?;
     let may_show = returns::may_show(&state, bearer.account.id).await?;
-    let grant = grant_json(&state.db, grant_id, mail_on, may_show).await?.ok_or_else(ApiError::not_found)?;
+    let grant =
+        grant_json(&state, bearer.account.id, grant_id, mail_on, may_show).await?.ok_or_else(ApiError::not_found)?;
     Ok(Json(json!({ "grant": grant })).into_response())
 }
 
@@ -1119,7 +1158,8 @@ pub async fn change_mail(
         return Err(ApiError::not_found());
     }
     let may_show = returns::may_show(&state, bearer.account.id).await?;
-    let grant = grant_json(&state.db, grant_id, true, may_show).await?.ok_or_else(ApiError::not_found)?;
+    let grant =
+        grant_json(&state, bearer.account.id, grant_id, true, may_show).await?.ok_or_else(ApiError::not_found)?;
     Ok(Json(json!({ "grant": grant })).into_response())
 }
 
@@ -1235,7 +1275,8 @@ pub async fn change_returns(
     }
     let mail_on = mail_box::is_on(&state.db, &state.config, bearer.account.id).await?;
     let may_show = returns::may_show(&state, bearer.account.id).await?;
-    let grant = grant_json(&state.db, grant_id, mail_on, may_show).await?.ok_or_else(ApiError::not_found)?;
+    let grant =
+        grant_json(&state, bearer.account.id, grant_id, mail_on, may_show).await?.ok_or_else(ApiError::not_found)?;
     Ok(Json(json!({ "grant": grant })).into_response())
 }
 
@@ -1990,6 +2031,12 @@ pub async fn owner_details(
     let Some(grant) = grants.iter().find(|row| grant_live(row) && !row.owner_banned) else {
         return Err(ApiError::not_found());
     };
+    if !grant.profile {
+        return Err(ApiError::forbidden(
+            "profile_not_shared",
+            "The owner of this TIN has not shared its tax profile with you.",
+        ));
+    }
     // `grant_live` has already required both rows to be live; this re-read loads the owner's details under the same live-row rule.
     let Some(owner) = sqlx::query_as::<_, OwnerProfile>(&format!(
         "SELECT account_id, tin_root, branch_code, registered_name, trade_name FROM tin_claims
@@ -2064,6 +2111,8 @@ pub struct WebGrant {
     pub can_read_mail: bool,
     pub returns_view: String,
     pub returns_forms: Vec<String>,
+    /// 'legacy', 'forms' or 'managed'.
+    pub access: String,
 }
 
 /// The live grants of this account's rows, oldest first.
@@ -2071,7 +2120,7 @@ pub async fn web_grants(db: &PgPool, account_id: Uuid) -> sqlx::Result<Vec<WebGr
     sqlx::query_as(&format!(
         "SELECT g.id, g.owner_claim_id, g.role, a.email AS grantee_email,
                 oc.tin_root, oc.branch_code, oc.registered_name, g.created_at,
-                g.mail_since IS NOT NULL AS can_read_mail, g.returns_view, g.returns_forms
+                g.mail_since IS NOT NULL AS can_read_mail, g.returns_view, g.returns_forms, g.access
          FROM claim_grants g
          JOIN tin_claims oc ON oc.id = g.owner_claim_id AND oc.account_id = $1
          JOIN tin_claims gc ON gc.id = g.grantee_claim_id
@@ -2286,7 +2335,7 @@ pub async fn change_role_web(
     let found: Option<Uuid> = sqlx::query_scalar(&format!(
         "UPDATE claim_grants g SET role = $4 FROM tin_claims oc
          WHERE g.id = $1 AND g.owner_claim_id = $2 AND oc.id = g.owner_claim_id AND oc.account_id = $3
-           AND g.revoked_at IS NULL AND g.left_at IS NULL
+           AND g.revoked_at IS NULL AND g.left_at IS NULL AND g.access = 'legacy'
            AND oc.{live}
            AND EXISTS (SELECT 1 FROM tin_claims gc WHERE gc.id = g.grantee_claim_id AND gc.{live})
          RETURNING (SELECT account_id FROM tin_claims WHERE id = g.grantee_claim_id)",

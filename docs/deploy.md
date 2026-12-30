@@ -2265,6 +2265,27 @@ stop the service, run the down file as for
 [migration 33](#migration-33-mail-boxes) (the version must then be 38) and
 put the previous binaries back.
 
+## Migration 40 (what a share allows, form by form)
+
+The release that knows shares by form runs migration 40 when it starts: two
+columns on `claim_grants`, where every share there is stays the whole TIN at
+its role, and the table `grant_forms`. The release before keeps working beside
+it, and does not start again on a database at 40.
+
+**Switching it on.** `SHARING_FORMS` is off until set. The privacy policy must
+name sharing by form first.
+
+**Rolling back.** The down file refuses, changing nothing, while a share is by
+form or managed: the release before would read it as the whole TIN. Read-only,
+the count:
+```sql
+SELECT count(*) FROM claim_grants WHERE access <> 'legacy';   -- 0
+```
+If it is not 0, keep this release and bring the fix in a new one. If it is 0,
+stop the service, run the down file as for
+[migration 33](#migration-33-mail-boxes) (the version must then be 39) and
+put the previous binaries back.
+
 ## Cloudflare rules for sign-in
 
 Set in the Cloudflare dashboard on the buwiz.com zone, not by this

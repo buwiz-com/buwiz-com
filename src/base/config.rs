@@ -119,6 +119,9 @@ pub struct Config {
     /// Whether an owner can let an account of a share view returns kept
     /// online (`FIRM_VIEW`: `on`, or unset for no).
     pub firm_view: bool,
+    /// Who is offered sharing by form (`SHARING_FORMS`): `off` the default,
+    /// `test` or `on`.
+    pub sharing_forms: SharingForms,
 }
 
 /// `RETURNS_ONLINE`: whole returns kept online ([`crate::filing::returns`]).
@@ -129,6 +132,17 @@ pub enum ReturnsOnline {
     /// Accounts with the test label alone, but for practice accounts.
     Test,
     /// Every account.
+    On,
+}
+
+/// `SHARING_FORMS`: sharing a TIN form by form ([`crate::account::access`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SharingForms {
+    #[default]
+    Off,
+    /// Accounts with the test label alone, but for practice accounts.
+    Test,
+    /// Every account but a practice one.
     On,
 }
 
@@ -238,6 +252,7 @@ impl std::fmt::Debug for Config {
             .field("returns_online", &self.returns_online)
             .field("returns_online_start", &self.returns_online_start)
             .field("firm_view", &self.firm_view)
+            .field("sharing_forms", &self.sharing_forms)
             .finish()
     }
 }
@@ -346,6 +361,7 @@ impl Config {
             returns_online: returns_online(optional("RETURNS_ONLINE").as_deref())?,
             returns_online_start: on_or_off("RETURNS_ONLINE_START", optional("RETURNS_ONLINE_START").as_deref())?,
             firm_view: on_or_off("FIRM_VIEW", optional("FIRM_VIEW").as_deref())?,
+            sharing_forms: sharing_forms(optional("SHARING_FORMS").as_deref())?,
         })
     }
 
@@ -782,6 +798,16 @@ pub fn returns_online(raw: Option<&str>) -> anyhow::Result<ReturnsOnline> {
     })
 }
 
+/// `SHARING_FORMS`: `off` (default), `test` or `on`.
+pub fn sharing_forms(raw: Option<&str>) -> anyhow::Result<SharingForms> {
+    Ok(match raw.unwrap_or("off") {
+        "off" => SharingForms::Off,
+        "test" => SharingForms::Test,
+        "on" => SharingForms::On,
+        other => bail!("SHARING_FORMS must be off, test or on, not `{other}`"),
+    })
+}
+
 /// A setting that is `on` or `off`, off when unset.
 fn on_or_off(name: &str, raw: Option<&str>) -> anyhow::Result<bool> {
     match raw.unwrap_or("off") {
@@ -855,6 +881,7 @@ mod tests {
             returns_online: ReturnsOnline::On,
             returns_online_start: false,
             firm_view: false,
+            sharing_forms: SharingForms::Off,
         };
         let printed = format!("{config:?}");
         assert!(!printed.contains("SECRET-"), "a secret printed: {printed}");

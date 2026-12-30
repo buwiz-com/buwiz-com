@@ -16,6 +16,7 @@ use serde_json::json;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
+use crate::account::access;
 use crate::account::tin::Tin;
 use crate::base::error::ApiError;
 use crate::base::state::AppState;
@@ -137,6 +138,7 @@ pub async fn issue(State(state): State<AppState>, signed: Signed<TicketRequest>)
 
     gate::account_sends(&state.db, bearer.account.id).await?;
     let claim_id = gate::own(&state.db, bearer.account.id, &tin).await?.sendable()?;
+    access::check_form(&state.db, claim_id, &request.form).await?;
 
     let previous: Option<Previous> = sqlx::query_as(
         "SELECT t.jti, t.device_id, t.claim_id, c.tin_root = $3 AND c.branch_code = $4 AS same_tin,

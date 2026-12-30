@@ -2,6 +2,7 @@
 //! review, app and agent sign-in (OAuth, MCP), and the account site's pages
 //! and form posts. See `docs/accounts.md`.
 
+pub mod access;
 pub mod accounts;
 pub mod admin;
 pub mod agents;

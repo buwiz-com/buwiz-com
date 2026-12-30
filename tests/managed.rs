@@ -309,6 +309,14 @@ async fn the_owner_is_mailed_once_a_day(db: PgPool) {
     people.owner(&site, "POST", "changes/read", Some(json!({ "until": told["changes"][0]["id"] }))).await;
     changes_mail::round(&site.state, datetime!(2027-01-08 08:00 +8)).await.unwrap();
     assert_eq!(mails().len(), 2);
+
+    // A mail begun on a day and never sent, as when the server stops, is made up the next.
+    rdo(3, "047").await;
+    run(&db, "UPDATE change_mails SET day = '2027-01-09' WHERE $1::uuid IS NOT NULL", people.grant).await;
+    changes_mail::round(&site.state, datetime!(2027-01-09 09:00 +8)).await.unwrap();
+    assert_eq!(mails().len(), 2);
+    changes_mail::round(&site.state, datetime!(2027-01-10 08:00 +8)).await.unwrap();
+    assert_eq!(mails().len(), 3);
 }
 
 /// Off it mails nobody, on test the label alone, and never a banned or a practice account.
@@ -327,6 +335,7 @@ async fn the_daily_mail_goes_by_its_switch(db: PgPool) {
     assert_eq!(people.firm(&site, "PUT", "owner-details", body).await.0, 200);
     let mailed = async |changes: ChangesMail, sharing: SharingForms| {
         run(&db, "DELETE FROM change_mails WHERE $1::uuid IS NOT NULL", people.grant).await;
+        run(&db, "UPDATE profile_changes SET mailed_at = NULL WHERE $1::uuid IS NOT NULL", people.grant).await;
         let site = switched(changes, sharing);
         changes_mail::round(&site.state, datetime!(2027-01-05 09:00 +8)).await.unwrap();
         site.state.mailer.notices().len()

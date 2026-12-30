@@ -4473,7 +4473,7 @@ async fn migration_59_up_and_down(db: PgPool) {
     exec(
         &db,
         "WITH ana AS (INSERT INTO accounts (email) VALUES ('ana@example.test') RETURNING id)
-         INSERT INTO change_mails (account_id, seq, day) SELECT id, 7, '2027-01-05' FROM ana",
+         INSERT INTO change_mails (account_id, day) SELECT id, '2027-01-05' FROM ana",
     )
     .await;
     let mut tx = db.begin().await.unwrap();

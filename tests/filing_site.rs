@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex};
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use buwiz_cloud::base::config::{HandOver, SharingForms};
 use buwiz_cloud::sites::downloads::{self, Arch, Kind, Platform, Total};
 use serde_json::Value;
 use sqlx::PgPool;
@@ -1247,6 +1248,29 @@ async fn the_support_and_delete_account_pages_are_public(db: PgPool) {
         let page = text(site.on_host(FORMS_HOST, path).await).await;
         let footer = page.split("<footer").nth(1).unwrap();
         assert!(footer.contains(r#"<a href="/support">Support</a>"#), "{path}");
+    }
+}
+
+/// `/rules` is there, and in the footer, while people can share by form or give returns
+/// to an owner, and a 404 before; no other host has it.
+#[sqlx::test(migrations = "./migrations")]
+async fn the_rules_come_with_what_they_are_about(db: PgPool) {
+    let site = |sharing_forms, hand_over| {
+        Site::with_config(db.clone(), |config| (config.sharing_forms, config.hand_over) = (sharing_forms, hand_over))
+    };
+    let off = site(SharingForms::Off, HandOver::Off);
+    assert_eq!(off.on_host(FORMS_HOST, "/rules").await.status(), StatusCode::NOT_FOUND);
+    assert!(!text(off.on_host(FORMS_HOST, "/privacy").await).await.contains(r#"href="/rules""#));
+    for on in [site(SharingForms::On, HandOver::Off), site(SharingForms::Off, HandOver::Test)] {
+        let response = on.on_host(FORMS_HOST, "/rules").await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let page = text(response).await;
+        assert!(page.contains("<h1>Rules for sharing in Buwiz Forms</h1>"), "{page}");
+        assert!(page.contains(r#"<a href="mailto:support@buwiz.com">"#));
+        assert!(text(on.on_host(FORMS_HOST, "/privacy").await).await.contains(r#"<a href="/rules">Rules</a>"#));
+        for host in ["buwiz.com", "account.buwiz.com", "api.buwiz.com"] {
+            assert_eq!(on.on_host(host, "/rules").await.status(), StatusCode::NOT_FOUND, "{host}");
+        }
     }
 }
 

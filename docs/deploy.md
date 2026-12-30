@@ -2683,6 +2683,12 @@ for everybody. The release before does not start again on a database at 62.
 the down file as for [migration 33](#migration-33-mail-boxes) (the version must then be 61)
 and put the previous binaries back.
 
+## The rules page
+
+`forms.buwiz.com/rules` (`src/account/pages/rules.rs`) says what is not allowed between
+accounts and how to report one. It is there, and linked in the footer, from the first of
+`SHARING_FORMS` and `HAND_OVER` that is not off, and needs no step of its own.
+
 ## Cloudflare rules for sign-in
 
 Set in the Cloudflare dashboard on the buwiz.com zone, not by this

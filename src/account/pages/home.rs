@@ -794,6 +794,7 @@ async fn faq() -> Result<impl View> {
 pub(super) async fn footer(cx: &Cx) -> Result<impl View> {
     // The BIR status page exists from `BIR_UPTIME=public`.
     let bir_status = state(cx).uptime.level.is_public();
+    let rules = super::rules::shown(&state(cx).config);
     Ok(view! {
         <footer class="home-footer">
             <div class="home-footer-inner">
@@ -806,6 +807,9 @@ pub(super) async fn footer(cx: &Cx) -> Result<impl View> {
                         <a href="/bir-status">"BIR status"</a>
                     }
                     <a href="/privacy">"Privacy"</a>
+                    if rules {
+                        <a href="/rules">"Rules"</a>
+                    }
                     <a href="/support">"Support"</a>
                     <a href="mailto:support@buwiz.com">"support@buwiz.com"</a>
                 </nav>

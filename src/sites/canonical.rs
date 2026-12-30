@@ -285,7 +285,7 @@ mod tests {
 
     #[test]
     fn a_page_is_the_filing_sites_or_the_accounts() {
-        let filing = ["/", "/bir-status", "/delete-account", "/download", "/privacy", "/support"];
+        let filing = ["/", "/bir-status", "/delete-account", "/download", "/privacy", "/rules", "/support"];
         let not_found_elsewhere = ["/app-check", "/app-check/done", "/app-sign-in"];
         let pages = pages(concat!(env!("CARGO_MANIFEST_DIR"), "/src/account").as_ref());
         let served = include_str!("../account/pages.rs").matches(".page(").count();

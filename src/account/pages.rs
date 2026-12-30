@@ -36,6 +36,7 @@ mod home;
 mod mail;
 mod not_my_accountant;
 mod privacy;
+mod rules;
 mod staff;
 mod support;
 mod tins;
@@ -50,6 +51,7 @@ pub fn router(state: AppState) -> Router {
         .page(home::home_page)
         .page(download::download_page)
         .page(privacy::privacy_page)
+        .page(rules::rules_page)
         .page(support::support_page)
         .page(support::delete_account_page)
         .page(login_page)
@@ -284,7 +286,7 @@ async fn root_layout(cx: &Cx, slot: Slot<'_>) -> Result<impl View> {
 struct Head {
     title: &'static str,
     description: &'static str,
-    /// Only the public pages (home, download, privacy, support and account
+    /// Only the public pages (home, download, privacy, rules, support and account
     /// deletion) are for search engines;
     /// every other page asks not to be indexed.
     index: bool,
@@ -300,6 +302,7 @@ fn head_for(path: &str) -> Head {
         "/" => return Head { title: home::TITLE, description: home::DESCRIPTION, index: true },
         "/download" => return Head { title: download::TITLE, description: download::DESCRIPTION, index: true },
         "/privacy" => return Head { title: privacy::TITLE, description: privacy::DESCRIPTION, index: true },
+        "/rules" => return Head { title: rules::TITLE, description: rules::DESCRIPTION, index: true },
         "/support" => {
             return Head { title: support::SUPPORT_TITLE, description: support::SUPPORT_DESCRIPTION, index: true };
         }

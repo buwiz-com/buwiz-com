@@ -181,6 +181,7 @@ pub fn router(state: AppState, pages: topcoat::router::Router) -> Router {
             signed(&state, put(crate::filing::hand_over::give))
                 .layer(DefaultBodyLimit::max(crate::filing::returns::BODY_LIMIT)),
         )
+        .route("/api/tax-profiles/{id}/gives-owner", signed(&state, put(crate::filing::hand_over::agree)))
         .route("/api/tax-profiles/{id}/filings", signed(&state, get(crate::filing::filings::one_return)))
         .route(
             "/api/returns",

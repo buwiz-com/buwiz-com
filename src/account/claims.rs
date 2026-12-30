@@ -63,6 +63,7 @@ use crate::base::state::AppState;
 use crate::base::storage::DocumentStore;
 use crate::filing::firm_drafts;
 use crate::filing::gate;
+use crate::filing::hand_over;
 use crate::filing::returns;
 use crate::uptime::keys::RateLimiter;
 
@@ -3038,6 +3039,8 @@ struct Sharing {
     client: Option<clients::Line>,
     /// On an owner's row: firms that ask whether they go on.
     firm_questions: i64,
+    /// Whether the owner gets the returns filed on the row, where that is offered.
+    gives_owner: Option<bool>,
 }
 
 impl Sharing {
@@ -3067,6 +3070,11 @@ impl Sharing {
             if row.status == "unverified" || profile["can_send"] == true {
                 profile["status"] = json!("managed");
             }
+        }
+        if let Some(gives_owner) = self.gives_owner
+            && (self.shared["role"] == "file" || self.client.is_some())
+        {
+            profile["gives_owner"] = json!(gives_owner);
         }
         if self.firm_questions > 0 {
             profile["firm_questions"] = json!(self.firm_questions);
@@ -3170,6 +3178,11 @@ async fn sharing_of(
     };
     let frozen = !grants.is_empty() && firms::is_frozen(db, account_id).await?;
     let questions = firm_questions::open_on(db, ids, state.config.managed_tins).await?;
+    let gives = if hand_over::offered(db, &state.config, account_id).await? {
+        Some(hand_over::agreed(db, ids).await?)
+    } else {
+        None
+    };
     let mut lines = clients::live_of(db, ids, state.config.managed_tins).await?;
     let of =
         |counts: &[(Uuid, i64)], id: Uuid| counts.iter().find(|(row, _)| *row == id).map_or(0, |(_, count)| *count);
@@ -3185,6 +3198,7 @@ async fn sharing_of(
             cor: state.cor.is_some(),
             client: None,
             firm_questions: questions.get(id).copied().unwrap_or(0),
+            gives_owner: gives.as_ref().map(|agreed| agreed.contains(id)),
         };
         if let Some((_, state, asked_at, answered_at, asked, allowed)) =
             requests.iter().find(|request| request.0 == *id)

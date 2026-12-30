@@ -11,7 +11,7 @@ use axum::response::{IntoResponse, Response};
 use buwiz_cloud::account::accounts;
 use buwiz_cloud::account::verify::Verification;
 use buwiz_cloud::base::config::{
-    ChangesMail, Config, FilingRecord, MailConfig, ManagedTins, ReturnsOnline, SesConfig, SharingForms,
+    ChangesMail, Config, FilingRecord, HandOver, MailConfig, ManagedTins, ReturnsOnline, SesConfig, SharingForms,
     TurnstileConfig, YearFacts,
 };
 use buwiz_cloud::base::crypto;
@@ -539,6 +539,7 @@ fn test_config(downloads_url: &str, admin_emails: Vec<String>) -> Config {
         year_facts: if on_test { YearFacts::Test } else { YearFacts::Off },
         // Its own tests say what is asked while it is off.
         claim_person: true,
+        hand_over: if on_test { HandOver::Test } else { HandOver::Off },
         changes_mail: if on_test { ChangesMail::Test } else { ChangesMail::Off },
     }
 }

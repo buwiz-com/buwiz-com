@@ -7,7 +7,7 @@ mod common;
 
 use axum::body::Body;
 use axum::http::{Request, header};
-use buwiz_cloud::base::config::{FilingRecord, ManagedTins, ReturnsOnline, SharingForms};
+use buwiz_cloud::base::config::{FilingRecord, HandOver, ManagedTins, ReturnsOnline, SharingForms};
 use buwiz_cloud::base::crypto;
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -40,6 +40,7 @@ impl World {
             config.sharing_forms = SharingForms::On;
             config.filing_record = FilingRecord::Warn;
             config.returns_online = ReturnsOnline::On;
+            config.hand_over = HandOver::On;
         });
         let ana = person(&site, "ana@example.test", "pending").await;
         exec(&db, "UPDATE accounts SET returns_online = true WHERE id = $1", ana.account).await;
@@ -60,6 +61,7 @@ impl World {
         .execute(&self.db)
         .await
         .unwrap();
+        exec(&self.db, "UPDATE tin_claims SET gives_owner_since = now() WHERE id = $1", firm.row).await;
         firm
     }
 

@@ -7,7 +7,7 @@ mod common;
 
 use axum::body::Body;
 use axum::http::Request;
-use buwiz_cloud::base::config::{FilingRecord, ReturnsOnline};
+use buwiz_cloud::base::config::{FilingRecord, HandOver, ReturnsOnline};
 use buwiz_cloud::base::crypto;
 use buwiz_cloud::filing::returns;
 use serde_json::{Value, json};
@@ -23,8 +23,12 @@ fn site(db: &PgPool, online: ReturnsOnline) -> Site {
     Site::with_config(db.clone(), |config| {
         config.returns_online = online;
         config.filing_record = FilingRecord::Warn;
+        config.hand_over = HandOver::On;
     })
 }
+
+/// The person agreed that the TIN's owner gets the returns filed on this row.
+const AGREED: &str = "UPDATE tin_claims SET gives_owner_since = now() WHERE id = $1";
 
 async fn call(site: &Site, token: &str, method: &str, path: &str, body: Option<&Value>) -> (u16, Value) {
     let request = Request::builder()
@@ -64,6 +68,7 @@ async fn people(site: &Site) -> People {
     let ana_claim = add_claim(&site.db, ana, ROOT, "approved").await;
     let (ben, _) = site.person("ben@example.test").await;
     let ben_row = add_claim(&site.db, ben, ROOT, "unverified").await;
+    run(&site.db, AGREED, ben_row).await;
     let grant = sqlx::query_scalar(
         "INSERT INTO claim_grants (owner_claim_id, grantee_claim_id, role) VALUES ($1, $2, 'file') RETURNING id",
     )
@@ -508,4 +513,65 @@ async fn a_firm_learns_nothing_else_of_the_owners_returns(db: PgPool) {
     }
     keep(0, 0, false).await;
     assert_eq!(asked_for(&site, &people.ben_token).await, [json!(filing)], "room again");
+}
+
+/// Nothing goes to the owner before the person who files said yes on that TIN, and
+/// nothing more after they took it back; what was given stays. Without `HAND_OVER`
+/// nobody is asked, and a yes from before gives nothing.
+#[sqlx::test(migrations = "./migrations")]
+async fn an_owner_gets_nothing_before_the_filers_yes(db: PgPool) {
+    let on = site(&db, ReturnsOnline::On);
+    let people = people(&on).await;
+    run(&db, "UPDATE tin_claims SET gives_owner_since = NULL WHERE id = $1", people.ben_row).await;
+    let first = filing(&db, &people, people.ben, "filed").await;
+    let said = async |site: &Site, token: &str, row: Uuid, yes: bool| {
+        call(site, token, "PUT", &format!("/api/tax-profiles/{row}/gives-owner"), Some(&json!({ "on": yes }))).await
+    };
+    let shown = async |site: &Site, token: &str| {
+        call(site, token, "GET", "/api/tax-profiles?include=all", None).await.1["profiles"][0]
+            .get("gives_owner")
+            .cloned()
+    };
+    assert_eq!(shown(&on, &people.ben_token).await, Some(json!(false)));
+    assert_eq!(shown(&on, &people.ana_token).await, None, "the owner is not asked");
+    assert!(asked_for(&on, &people.ben_token).await.is_empty());
+    assert_eq!(give(&on, &people.ben_token, first, &the_return()).await.0, 404);
+
+    // Their own row alone, and never an owner's.
+    assert_eq!(said(&on, &people.ana_token, people.ben_row, true).await.0, 404);
+    assert_eq!(said(&on, &people.ana_token, people.ana_claim, true).await.0, 404);
+    assert_eq!(said(&on, &people.ben_token, people.ben_row, true).await, (200, json!({ "gives_owner": true })));
+    assert_eq!(shown(&on, &people.ben_token).await, Some(json!(true)));
+    assert_eq!(asked_for(&on, &people.ben_token).await.len(), 1, "one filed before the yes comes too");
+
+    // Off: not offered, not asked, not taken.
+    let off = Site::with_config(db.clone(), |config| {
+        config.returns_online = ReturnsOnline::On;
+        config.filing_record = FilingRecord::Warn;
+        config.hand_over = HandOver::Off;
+    });
+    assert_eq!(shown(&off, &people.ben_token).await, None);
+    assert!(asked_for(&off, &people.ben_token).await.is_empty());
+    assert_eq!(give(&off, &people.ben_token, first, &the_return()).await.0, 404);
+    assert_eq!(said(&off, &people.ben_token, people.ben_row, true).await.0, 403);
+
+    // On test: between accounts with the test label.
+    let test = Site::with_config(db.clone(), |config| {
+        config.returns_online = ReturnsOnline::On;
+        config.filing_record = FilingRecord::Warn;
+        config.hand_over = HandOver::Test;
+    });
+    let labelled = "UPDATE accounts SET test_account = true WHERE id = $1";
+    run(&db, labelled, people.ben).await;
+    assert!(asked_for(&test, &people.ben_token).await.is_empty(), "the owner has no label");
+    assert_eq!(give(&test, &people.ben_token, first, &the_return()).await.0, 403);
+    run(&db, labelled, people.ana).await;
+    assert_eq!(asked_for(&test, &people.ben_token).await.len(), 1);
+
+    assert_eq!(give(&on, &people.ben_token, first, &the_return()).await.0, 200);
+    let second = filing(&db, &people, people.ben, "filed").await;
+    assert_eq!(said(&off, &people.ben_token, people.ben_row, false).await.0, 200, "no is always taken");
+    assert!(asked_for(&on, &people.ben_token).await.is_empty());
+    assert_eq!(give(&on, &people.ben_token, second, &the_return()).await.0, 404);
+    assert_eq!(stored(&db).await, 1);
 }

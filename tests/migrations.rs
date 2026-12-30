@@ -4497,6 +4497,7 @@ async fn migration_60_up_and_down(db: PgPool) {
     release_before().run(&db).await.unwrap();
     let schema_before = schema(&db).await;
     MIGRATOR.run(&db).await.unwrap();
+    MIGRATOR.undo(&db, 60).await.unwrap();
     let down = include_str!("../migrations/0060_stopped_firms.down.sql");
     exec(&db, "INSERT INTO stopped_firms (address_hash) VALUES ('x')").await;
     let mut tx = db.begin().await.unwrap();
@@ -4509,6 +4510,40 @@ async fn migration_60_up_and_down(db: PgPool) {
     tx.commit().await.unwrap();
     assert_eq!(versions(&db).await, embedded_through(59));
     assert_eq!(schema(&db).await, schema_before, "the schema before 60 is restored exactly");
+    MIGRATOR.run(&db).await.unwrap();
+    assert_eq!(versions(&db).await, embedded());
+}
+
+/// Migration 61 (who agreed that a TIN's owner gets the returns filed for it): the down
+/// file restores the schema exactly, and refuses while somebody agreed.
+#[sqlx::test(migrations = false)]
+async fn migration_61_up_and_down(db: PgPool) {
+    let release_before = || Migrator {
+        migrations: Cow::Owned(MIGRATOR.iter().filter(|migration| migration.version <= 60).cloned().collect()),
+        ..Migrator::DEFAULT
+    };
+    release_before().run(&db).await.unwrap();
+    let schema_before = schema(&db).await;
+    MIGRATOR.run(&db).await.unwrap();
+    MIGRATOR.undo(&db, 61).await.unwrap();
+    let down = include_str!("../migrations/0061_gives_owner.down.sql");
+    exec(
+        &db,
+        "WITH ben AS (INSERT INTO accounts (email) VALUES ('ben@example.test') RETURNING id)
+         INSERT INTO tin_claims (account_id, tin_root, branch_code, registered_name, status, kind, gives_owner_since)
+         SELECT id, '000444300', '00000', 'ANA SAMPLE', 'unverified', 'personal', now() FROM ben",
+    )
+    .await;
+    let mut tx = db.begin().await.unwrap();
+    let refused = sqlx::raw_sql(down).execute(&mut *tx).await.unwrap_err();
+    assert!(refused.to_string().contains("refusing to roll back"), "{refused}");
+    tx.rollback().await.unwrap();
+    exec(&db, "UPDATE tin_claims SET gives_owner_since = NULL").await;
+    let mut tx = db.begin().await.unwrap();
+    sqlx::raw_sql(down).execute(&mut *tx).await.unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(versions(&db).await, embedded_through(60));
+    assert_eq!(schema(&db).await, schema_before, "the schema before 61 is restored exactly");
     MIGRATOR.run(&db).await.unwrap();
     assert_eq!(versions(&db).await, embedded());
 }

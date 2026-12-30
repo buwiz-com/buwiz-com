@@ -22,7 +22,7 @@ use serde_json::json;
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use buwiz_cloud::base::config::{FilingRecord, ReturnsOnline};
+use buwiz_cloud::base::config::{FilingRecord, HandOver, ReturnsOnline};
 use buwiz_cloud::base::crypto;
 use buwiz_cloud::filing::returns;
 use common::*;
@@ -96,6 +96,7 @@ fn site(db: &PgPool) -> Site {
     Site::with_config(db.clone(), |config| {
         config.returns_online = ReturnsOnline::On;
         config.filing_record = FilingRecord::Warn;
+        config.hand_over = HandOver::On;
     })
 }
 
@@ -333,6 +334,7 @@ async fn firm(db: &PgPool, owner_row: Uuid, sent: Sent) -> Firm {
     let site = site(db);
     let (id, _) = site.person("firm@example.test").await;
     let row = add_claim(db, id, ROOT, "unverified").await;
+    sqlx::query("UPDATE tin_claims SET gives_owner_since = now() WHERE id = $1").bind(row).execute(db).await.unwrap();
     sqlx::query("INSERT INTO claim_grants (owner_claim_id, grantee_claim_id, role) VALUES ($1, $2, 'file')")
         .bind(owner_row)
         .bind(row)

@@ -14,6 +14,7 @@ use sqlx::PgExecutor;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
+use crate::account::blocks;
 use crate::account::client_letter::REPORTED;
 use crate::base::config::ManagedTins;
 use crate::filing::gate::{self, Standing};
@@ -52,11 +53,12 @@ pub(super) fn state_sql(switch: ManagedTins) -> String {
             WHEN m.cor_due_at <= now() AND NOT {PAPER} THEN 'cor_late'
             ELSE coalesce((
                 SELECT CASE WHEN o.paused_at IS NOT NULL THEN 'tin_paused'
-                            WHEN {ANSWER_DUE} > now() THEN 'owner_asked'
+                            WHEN {ANSWER_DUE} > now() AND {unblocked} THEN 'owner_asked'
                             ELSE 'answer_late' END
                 FROM tin_claims o WHERE {OWNER}), 'ok')
          END",
-        offered = offered_sql(switch)
+        offered = offered_sql(switch),
+        unblocked = blocks::none_between("o", "c")
     )
 }
 

@@ -365,3 +365,32 @@ async fn a_firm_sees_its_client_on_my_tins(db: PgPool) {
     assert!(shown.contains("Your client") && shown.contains("You file for this client from the Buwiz app."), "{shown}");
     assert!(!shown.contains("Verify to send"), "{shown}");
 }
+
+/// Of two accounts of which one blocked the other, the firm asks nothing for a TIN that
+/// becomes active later, and sends nothing for it.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_blocked_firm_asks_nothing(db: PgPool) {
+    let world = World::new(db).await;
+    let firm = world.firm("ben@example.test", FIRM_ROOT).await;
+    let other = world.firm("eva@example.test", "000444203").await;
+    for (by, of) in [(world.ana, firm.account), (other.account, world.ana)] {
+        sqlx::query("INSERT INTO account_blocks (account_id, blocked_id, named) VALUES ($1, $2, true)")
+            .bind(by)
+            .bind(of)
+            .execute(&world.db)
+            .await
+            .unwrap();
+    }
+    world.approve().await;
+    assert!(world.questions().await.is_empty());
+    assert_eq!(world.listed(&firm.token, firm.client).await["can_send"], false);
+    let line: Uuid = sqlx::query_scalar("SELECT id FROM managed_tins WHERE claim_id = $1")
+        .bind(firm.client)
+        .fetch_one(&world.db)
+        .await
+        .unwrap();
+    assert_eq!(world.answer(&json!({ "id": line }), json!({ "answer": "manage" })).await.0, 404);
+    sqlx::query("DELETE FROM account_blocks").execute(&world.db).await.unwrap();
+    assert_eq!(world.questions().await.len(), 2);
+    assert_eq!(world.listed(&firm.token, firm.client).await["can_send"], true);
+}

@@ -61,6 +61,9 @@ pub(crate) struct YearFacts {
     stopped: bool,
 }
 
+/// Its version, nonce and ciphertext, and when it was written.
+type Stored = (i32, Option<Vec<u8>>, Option<Vec<u8>>, OffsetDateTime);
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Year {
@@ -78,7 +81,7 @@ fn list(years: &Years) -> Vec<Year> {
 
 impl YearFacts {
     pub(crate) async fn read(db: impl PgExecutor<'_>, key: &[u8; 32], of: Key<'_>) -> Result<Self, ApiError> {
-        let row: Option<(i32, Option<Vec<u8>>, Option<Vec<u8>>, OffsetDateTime)> = sqlx::query_as(
+        let row: Option<Stored> = sqlx::query_as(
             "SELECT version, nonce, ciphertext, updated_at FROM claim_year_facts
              WHERE account_id = $1 AND tin_root = $2 AND branch_code = $3",
         )

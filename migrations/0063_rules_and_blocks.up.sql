@@ -15,7 +15,7 @@ CREATE TABLE account_blocks (
     -- it filed alone.
     named      boolean NOT NULL,
     created_at timestamptz NOT NULL DEFAULT now(),
-    UNIQUE (account_id, blocked_id),
+    UNIQUE (account_id, blocked_id, named),
     CHECK (account_id <> blocked_id)
 );
 CREATE INDEX account_blocks_blocked ON account_blocks (blocked_id);

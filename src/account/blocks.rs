@@ -94,7 +94,9 @@ impl Of {
                 return found.map(|other| (other, true)).ok_or_else(ApiError::not_found);
             }
             Self::Grant(id) => (
-                "SELECT CASE WHEN oc.account_id = $2 THEN gc.account_id ELSE oc.account_id END, oc.account_id = $2
+                // Who came by an invitation was shown whose it is.
+                "SELECT CASE WHEN oc.account_id = $2 THEN gc.account_id ELSE oc.account_id END,
+                        oc.account_id = $2 OR EXISTS (SELECT 1 FROM claim_invites i WHERE i.grant_id = g.id)
                  FROM claim_grants g JOIN tin_claims oc ON oc.id = g.owner_claim_id
                  JOIN tin_claims gc ON gc.id = g.grantee_claim_id
                  WHERE g.id = $1 AND $2 IN (oc.account_id, gc.account_id)",
@@ -151,8 +153,17 @@ pub(crate) async fn blocked(db: impl PgExecutor<'_>, account_id: Uuid, other: Uu
         .await
 }
 
-/// The `409` of asking or inviting an account that the caller blocked. One without its
-/// address is not told apart: the answer would say whose it is.
+/// That neither of the accounts of two rows blocked the other.
+pub(crate) fn none_between(one: &str, other: &str) -> String {
+    format!(
+        "NOT EXISTS (SELECT 1 FROM account_blocks b
+                     WHERE (b.account_id = {one}.account_id AND b.blocked_id = {other}.account_id)
+                        OR (b.account_id = {other}.account_id AND b.blocked_id = {one}.account_id))"
+    )
+}
+
+/// The `409` of inviting an account that the caller blocked. One without its address is
+/// not told apart: the answer would say whose it is.
 pub(crate) async fn check_not_blocked_by(
     db: impl PgExecutor<'_>,
     account_id: Uuid,
@@ -290,6 +301,15 @@ async fn close(tx: &mut PgConnection, key: &[u8; 32], account: &Account, other: 
         sharing::audit(&mut *tx, "ended", line).await?;
         closed.shares += 1;
     }
+    // Nor do returns filed before go to the other one's account.
+    sqlx::query(
+        "UPDATE tin_claims SET gives_owner_to = NULL
+         WHERE (account_id = $1 AND gives_owner_to = $2) OR (account_id = $2 AND gives_owner_to = $1)",
+    )
+    .bind(account.id)
+    .bind(other)
+    .execute(&mut *tx)
+    .await?;
     Ok(closed)
 }
 
@@ -316,7 +336,8 @@ const BLOCKS: &str = "SELECT b.id, CASE WHEN b.named THEN a.email END AS email,
         CASE WHEN b.named THEN a.firm_name END AS firm_name, b.created_at
     FROM account_blocks b JOIN accounts a ON a.id = b.blocked_id WHERE b.account_id = $1";
 
-/// `POST /api/blocks`: `201` with the block and how much it ended.
+/// `POST /api/blocks`: `201` with the block and how much it ended, which is not said of an
+/// account without its address.
 pub async fn add(State(state): State<AppState>, bearer: Bearer, body: Bytes) -> Result<Response, ApiError> {
     bearer.require_app()?;
     state.profile_limits.writes.check(bearer.grant_id, OffsetDateTime::now_utc()).map_err(ApiError::rate_limited)?;
@@ -336,9 +357,11 @@ pub async fn add(State(state): State<AppState>, bearer: Bearer, body: Bytes) -> 
     if held.len() != 2 {
         return Err(ApiError::not_found());
     }
+    // One known by its address and one known without it are two blocks, so that the second
+    // does not say who the first is.
     sqlx::query(
         "INSERT INTO account_blocks (account_id, blocked_id, named) VALUES ($1, $2, $3)
-         ON CONFLICT (account_id, blocked_id) DO UPDATE SET named = account_blocks.named OR excluded.named",
+         ON CONFLICT (account_id, blocked_id, named) DO NOTHING",
     )
     .bind(account.id)
     .bind(other)
@@ -346,14 +369,16 @@ pub async fn add(State(state): State<AppState>, bearer: Bearer, body: Bytes) -> 
     .execute(&mut *tx)
     .await?;
     let closed = close(&mut tx, &state.config.document_key, account, other).await?;
-    let block: Block = sqlx::query_as(&format!("{BLOCKS} AND b.blocked_id = $2"))
+    let block: Block = sqlx::query_as(&format!("{BLOCKS} AND b.blocked_id = $2 AND b.named = $3"))
         .bind(account.id)
         .bind(other)
+        .bind(named)
         .fetch_one(&mut *tx)
         .await?;
     tx.commit().await?;
     tracing::info!(account = %account.id, blocked = %other, "an account blocked");
-    let ended = json!({ "requests": closed.requests, "invites": closed.invites, "shares": closed.shares });
+    let ended =
+        named.then(|| json!({ "requests": closed.requests, "invites": closed.invites, "shares": closed.shares }));
     Ok((StatusCode::CREATED, Json(json!({ "block": block.json(), "ended": ended }))).into_response())
 }
 

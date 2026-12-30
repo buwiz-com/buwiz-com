@@ -161,6 +161,7 @@ notices! {
     SuggestionNeedsOther = "suggestion_needs_other" => error "This doesn't fit your tax profile yet. Answer the other suggestions first, such as the taxpayer type.",
     SuggestionInApp = "suggestion_in_app" => error "This suggestion can't be approved here. Open it in the Buwiz app.",
     ChangesRead = "changes_read" => info "Marked as read.",
+    RulesFirst = "rules_first" => error "The rules for sharing are new on this page. Read them below, then choose again.",
     ShareTooMany = "share_too_many" => error "This TIN is shared with too many accounts already.",
     TestUnmarked = "test_unmarked" => info "No longer marked as a test account.",
     PausedLocked = "paused_locked" => error "This TIN is paused. Write to support@buwiz.com to remove it.",

@@ -1,7 +1,7 @@
 //! The forms of a tax profile, year by year (docs/relay-protocol.md, section
 //! 9): the owner's app writes them, and an owner allows another account only
 //! forms that are among them. Offered where sharing by form is
-//! (`SHARING_FORMS`). A profile without a stored list is one whose app never
+//! (`SHARING_FORMS`), and with the facts of the years (`YEAR_FACTS`). A profile without a stored list is one whose app never
 //! sent it, which says nothing about its forms.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -21,6 +21,7 @@ use crate::account::access;
 use crate::account::oauth::Bearer;
 use crate::account::profile_details::bad_field;
 use crate::account::sharing::{OwnRow, own_row, practice_check, test_tin_check};
+use crate::account::year_facts;
 use crate::base::error::ApiError;
 use crate::base::state::AppState;
 use crate::filing::gate;
@@ -108,9 +109,16 @@ pub async fn read(
 }
 
 /// The caller's own live row, of an account that is offered this.
-pub(crate) async fn profile(state: &AppState, bearer: &Bearer, claim_id: Uuid) -> Result<OwnRow, ApiError> {
+async fn profile(state: &AppState, bearer: &Bearer, claim_id: Uuid) -> Result<OwnRow, ApiError> {
     practice_check(&state.db, bearer.account.id).await?;
-    access::check_offered(state, bearer.account.id).await?;
+    if !year_facts::offered(state, bearer.account.id).await? {
+        access::check_offered(state, bearer.account.id).await?;
+    }
+    live_row(state, bearer, claim_id).await
+}
+
+/// The caller's own live row, but for a test TIN's.
+pub(crate) async fn live_row(state: &AppState, bearer: &Bearer, claim_id: Uuid) -> Result<OwnRow, ApiError> {
     let row = own_row(&state.db, bearer.account.id, claim_id).await?;
     if !gate::is_live(&row.status) {
         return Err(ApiError::not_found());

@@ -669,8 +669,18 @@ async fn the_forms_of_a_tax_profile(db: PgPool) {
         assert_eq!((code(&refused), &refused.1["current"]), ((409, "version_conflict"), &written));
     }
 
+    // A share from before shows none of it, a managed one does.
+    let listed = "/api/tax-profiles?include=all,details";
+    assert_eq!(call(&site, &people.firm_token, "GET", &theirs, None).await.1["owner_forms"], Value::Null);
+    let list = call(&site, &people.firm_token, "GET", listed, None).await.1;
+    assert_eq!(list["profiles"][0]["owner_details"]["owner_forms"], Value::Null);
+    sqlx::query("UPDATE claim_grants SET access = 'managed', role = 'file' WHERE id = $1")
+        .bind(people.grant)
+        .execute(&db)
+        .await
+        .unwrap();
     assert_eq!(call(&site, &people.firm_token, "GET", &theirs, None).await.1["owner_forms"], written);
-    let list = call(&site, &people.firm_token, "GET", "/api/tax-profiles?include=all,details", None).await.1;
+    let list = call(&site, &people.firm_token, "GET", listed, None).await.1;
     assert_eq!(list["profiles"][0]["owner_details"]["owner_forms"], written);
     allow(&db, people.grant, &[("1701Q", "file")]).await;
     assert_eq!(code(&call(&site, &people.firm_token, "GET", &theirs, None).await), (403, "profile_not_shared"));

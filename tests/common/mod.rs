@@ -530,6 +530,7 @@ fn test_config(downloads_url: &str, admin_emails: Vec<String>) -> Config {
         covers_end: false,
         sharing_forms: Default::default(),
         managed_tins: Default::default(),
+        year_facts: Default::default(),
     }
 }
 

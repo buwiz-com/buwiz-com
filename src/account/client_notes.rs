@@ -68,6 +68,7 @@ pub(super) fn soon(state: &AppState) {
 /// 31 days ago: staff read 30.
 pub async fn upkeep(state: &AppState) -> sqlx::Result<()> {
     soon(state);
+    client_letter::upkeep(&state.db).await?;
     sqlx::query("DELETE FROM client_notes WHERE at < now() - interval '120 days'").execute(&state.db).await?;
     sqlx::query("DELETE FROM client_looks WHERE day < current_date - 31").execute(&state.db).await?;
     Ok(())

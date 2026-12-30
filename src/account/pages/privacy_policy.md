@@ -73,8 +73,7 @@ changes daily and is never stored). A BIR server proves who it is with a digital
 we keep the 50 newest pairs of these codes after the 90 days, with no end date, to show how many people saw the same
 key. Once the day's key is gone, the codes themselves cannot be turned back into your account or your network.
 
-**The TINs on your account.** A return can be sent only for a TIN that is registered and approved on your account, or
-for a TIN another account has shared with yours for filing. For each TIN we hold: the TIN and branch code, the
+**The TINs on your account.** A return can be sent only for a TIN that is registered and approved on your account, for a TIN another account has shared with yours for filing, or for a client of your firm (below). For each TIN we hold: the TIN and branch code, the
 registered name and trade name, whether it is personal or business, its status, who decided it and when, any note or
 reason our staff recorded (for a decision, a correction, a pause or a removal), and the result of our automatic check
 (its scores, or the reasons why it left the request to our staff). The details this check reads from a paper, such as
@@ -142,7 +141,7 @@ returns stay on the device.
 
 **Returns kept online.** From version 1.0.5 the app can keep your returns on your account, drafts and filed ones, so
 that each of your devices has the same ones and a lost device does not lose them. It does so only after you turn it on,
-and only for a TIN that is verified on your account or shared with it. There are two exceptions, both only if the owner
+and only for a TIN that is verified on your account or shared with it, or a client of your firm. There are two exceptions, both only if the owner
 of a TIN that another account shares with you turned it on: a return you file for that TIN is also given to that owner,
 and so is each draft you prepare for it where the TIN is shared by form (the parts on sharing, below). The app then
 sends each return when you save it: everything you entered in it, such as names, TINs, addresses and tax amounts
@@ -243,9 +242,7 @@ account. This is what we hold of one:
   without an end date.
 - Our server encrypts the certificate or the TIN ID before it is stored. It stays while the firm has the client, and
   for 30 days after that.
-- We encrypt the email address, send it one mail that names the firm and the last three digits of the TIN, and then
-  delete it. We also delete it when the mail could not be sent after several tries, or when the firm stops working
-  for the client before that. So that nobody is mailed twice about the same TIN, we keep a scrambled form of the
+- We encrypt the email address, send it one mail that names the firm, the email address of the firm's account and the last three digits of the TIN, and then delete it. We also delete it when the mail could not be sent after several tries, when the TIN becomes active with its owner or the firm stops working for the client before that, and in any case after 90 days. So that nobody is mailed twice about the same TIN, we keep a scrambled form of the
   address with the TIN until the firm's account is deleted.
 - A link in that mail lets the reader tell us that the firm is not theirs. We then stop the firm's sending for that
   client until our staff have looked at it, and keep a record that we were told.
@@ -255,9 +252,7 @@ account. This is what we hold of one:
   account if it keeps returns online.
 - When the taxpayer later makes the TIN active on an account of their own, we show them the firm's registered name
   and email address, since when it has them as a client, and which forms it filed and how many. They decide what the
-  firm may do from then on. The firm is told that the TIN is active with its owner, and what the owner decided. The
-  filing record of what it filed for the TIN goes to the owner, and the whole returns too if the owner keeps returns
-  online, unless the owner says that the firm was never theirs.
+  firm may do from then on. The firm is told that the TIN is active with its owner and whether it may go on, and for which forms; it is not told when the owner says that it was never theirs. The owner sees the filing record of what the firm filed for the TIN. Once the owner has answered, and keeps returns online, the owner also gets those returns whole, but not from a firm that the owner says was never theirs.
 - A client without an account can ask us to see, correct or delete what a firm gave us: write to support@buwiz.com.
 
 Sharing can be ended by the owner or the receiving account. The other account can then no longer read the synced
@@ -377,7 +372,7 @@ on a list signed by the key built into the app. Then:
    signature made with the device's key, the app's name and version and the operating system's name, the TIN, the
    form, the period, whether it is an amended return, the email address the BIR should confirm to, a check code
    calculated from the return (a hash), and a request id. Our server checks that the TIN can send on your account —
-   your own approved TIN, or one shared with filing permission — and that you are within the send limits. It refuses a
+   your own approved TIN, one shared with filing permission, or a client of your firm — and that you are within the send limits. It refuses a
    practice account before any ticket is issued, so that refusal leaves no ticket and no send record; asking can
    register the device on the account (section 1). Otherwise the server answers with a signed permission for this one
    return (a ticket).
@@ -406,7 +401,7 @@ on a list signed by the key built into the app. Then:
   as long as the account exists, and delete them when the account is deleted.
 - The permission from step 1 is kept in the same way, also when no return follows it: with the TIN, the form, the
   period, the confirmation email address and the check code of the return.
-- A filing record for each approved TIN, made from the records of its sends: which form was filed for which period,
+- A filing record for each approved TIN and each client of a firm, made from the records of its sends: which form was filed for which period,
   whether it was an original or an amended return, how the send stands (under way, sent, confirmed by the BIR, or cut
   off), when, and which account and device sent it. It holds no amounts, no file name and no email address. With it
   the app shows the same state on all your devices, and our server warns you, or says no, before the same return is
@@ -542,7 +537,7 @@ ask GitHub for updates (section 7).
 | Cloudflare | Carries all traffic to our servers and protects sign-in from abuse; stores the encrypted TIN documents and certificates of registration; receives mail sent to `buwiz.com` addresses and runs our confirmation mail service | Everything the app and your browser send to our server passes through it, including TIN documents and the permission request in step 1 of section 3, and with it your IP address (your network address). A return on its way to the BIR passes through it sealed, and the upload to the BIR stays encrypted. A return kept online, and one given to the owner of a shared TIN, is not sealed in that way: it passes through Cloudflare, encrypted on its way to Cloudflare and from there to our server, as the documents do. For the check against robots at sign-in, your browser runs a script from Cloudflare, which reads technical details of the browser. The name of a certificate's file holds the TIN, the branch and the year; the certificate itself is encrypted. Where a TIN has a Buwiz address, each BIR confirmation sent there passes through it, with the TIN and the return's file name in it, and is held there until our server has taken it or finally refused it, for at most 30 days. Cloudflare's own list of received messages (sender, address, subject, time, the result of its checks, accepted or not) is kept for about a month. Mails you write to support@buwiz.com arrive there too, with your address, your message and what you attach. |
 | Neon | Our database (hosted in Singapore) | Everything listed in sections 1, 3 and 4 as held by us, including encrypted profile details, the encrypted returns kept online and drafts kept for an owner, the encrypted suggestions and changes of tax profiles, the records of certificates of registration, what firms gave us of their clients, the encrypted personal details sent to verify a TIN, verification-paper records, sharing records and encrypted confirmations, but not the TIN documents and the certificates themselves or the server logs |
 | Amazon Web Services | The servers that run our service (Singapore) | The same data, and the TIN documents and certificates of registration while they are being processed, the return itself while the sending service has it open in memory, and server logs |
-| Amazon Web Services, its mail service | Sends our account mails, from Singapore: the codes (sign-in, account deletion, PIN reset, confirmation copy), notices about your account (a new device, a repeated sign-in, a PIN reset, a changed copy address), notices to a firm, its client and the owner of a client's TIN (section 1), and the optional confirmation copies | The email address and what the mail says: the code, or for a notice the device, the time or the hint of the new address, and for one about a firm's client the firm, the TIN in masked form, the client's name in a mail to the firm, and the days that count; for a copy, the confirmed copy address and the BIR confirmation attached as an email message; in an alert to our own staff, only ids (of an account, a confirmation or a request). Before it sends a mail, Amazon checks whether the address can receive it; if not, the mail is not sent. Amazon can archive the mails it sends for us; we have not turned that on. An address that could not be reached, or whose owner reported a mail as spam, goes on our list there, so that no more mail is sent to it, and stays on it until we remove it; an address that could not be reached is also on a list of Amazon's own for up to 14 days. When a mail is not delivered or is reported as spam, Amazon also sends us a notice about it, with the address; we do not keep these notices. Resend, which sent these mails before, keeps its log of them for its own retention period. |
+| Amazon Web Services, its mail service | Sends our account mails, from Singapore: the codes (sign-in, account deletion, PIN reset, confirmation copy), notices about your account (a new device, a repeated sign-in, a PIN reset, a changed copy address), notices to a firm, its client and the owner of a client's TIN (section 1), and the optional confirmation copies | The email address and what the mail says: the code, or for a notice the device, the time or the hint of the new address, and for one about a firm's client the firm (with its account's email address in the mail to the client), the TIN in masked form, the client's name in a mail to the firm, and the days that count; for a copy, the confirmed copy address and the BIR confirmation attached as an email message; in an alert to our own staff, only ids (of an account, a confirmation or a request). Before it sends a mail, Amazon checks whether the address can receive it; if not, the mail is not sent. Amazon can archive the mails it sends for us; we have not turned that on. An address that could not be reached, or whose owner reported a mail as spam, goes on our list there, so that no more mail is sent to it, and stays on it until we remove it; an address that could not be reached is also on a list of Amazon's own for up to 14 days. When a mail is not delivered or is reported as spam, Amazon also sends us a notice about it, with the address; we do not keep these notices. Resend, which sent these mails before, keeps its log of them for its own retention period. |
 
 Some of our code mails ask your mail program to load our logo from our own site, and nothing else. A mail program that
 does so shows our site your IP address. The logo has the same address for everyone.

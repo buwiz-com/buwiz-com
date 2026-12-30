@@ -290,3 +290,27 @@ async fn a_wrong_link_says_nothing(db: PgPool) {
     let told = world.site.post("/not-my-accountant", "", "token=//evil.example").await;
     assert_eq!(location(&told), "/not-my-accountant/gone");
 }
+
+/// An address that no mail can go to is not kept: the TIN has an owner, or the client
+/// waited for 90 days.
+#[sqlx::test(migrations = "./migrations")]
+async fn an_address_without_a_mail_is_deleted(db: PgPool) {
+    let world = World::new(db).await;
+    let (_, ben) = world.firm("ben@example.test", "000444202", "BEN AND CO").await;
+    for root in [ROOT, "000444301", "000444302"] {
+        world.add(&ben, root, JUANA).await;
+    }
+    sqlx::query("UPDATE managed_tins SET opened_at = NULL").execute(&world.db).await.unwrap();
+    let (juana, _) = world.site.person("owner@example.test").await;
+    add_claim(&world.db, juana, ROOT, "approved").await;
+    sqlx::query(
+        "UPDATE managed_tins SET started_at = now() - interval '91 days'
+         WHERE claim_id = (SELECT id FROM tin_claims WHERE tin_root = '000444301')",
+    )
+    .execute(&world.db)
+    .await
+    .unwrap();
+    client_notes::upkeep(&world.site.state).await.unwrap();
+    assert_eq!(world.count("SELECT count(*) FROM managed_tins WHERE email_ciphertext IS NOT NULL").await, 1);
+    assert!(world.letters(JUANA).await.is_empty());
+}

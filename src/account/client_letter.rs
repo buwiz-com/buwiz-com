@@ -20,7 +20,7 @@ use crate::account::accounts::Account;
 use crate::account::admin::{Line, Source, audit};
 use crate::account::app_sign_in::mail_staff;
 use crate::account::client_list::email_context;
-use crate::account::clients::{self, ROW};
+use crate::account::clients::{self, OWNER, ROW};
 use crate::account::tin::Tin;
 use crate::account::web::{internal, same_origin};
 use crate::base::config::ManagedTins;
@@ -121,6 +121,20 @@ pub(super) async fn round(state: &AppState) -> anyhow::Result<()> {
             .await?;
         }
     }
+    Ok(())
+}
+
+/// Deletes the addresses that wait for no mail any more: the TIN has an owner, who is
+/// asked in the app and by mail, or the client was added 90 days ago.
+pub(super) async fn upkeep(db: &PgPool) -> sqlx::Result<()> {
+    sqlx::query(&format!(
+        "UPDATE managed_tins m SET letter_at = now(), email_nonce = NULL, email_ciphertext = NULL FROM tin_claims c
+         WHERE c.id = m.claim_id AND m.email_ciphertext IS NOT NULL
+           AND (m.started_at < now() - interval '90 days' OR c.status = 'approved'
+                OR EXISTS (SELECT 1 FROM tin_claims o WHERE {OWNER}))"
+    ))
+    .execute(db)
+    .await?;
     Ok(())
 }
 

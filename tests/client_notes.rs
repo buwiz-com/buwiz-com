@@ -222,6 +222,26 @@ async fn a_failed_mail_is_tried_later_while_it_holds(db: PgPool) {
     assert_eq!(world.mailed(BEN).await.len(), 1);
 }
 
+/// The TINs a firm looked up go after 31 days.
+#[sqlx::test(migrations = "./migrations")]
+async fn old_looks_are_deleted(db: PgPool) {
+    let world = World::new(db).await;
+    for age in [0, 31, 32] {
+        sqlx::query(
+            "INSERT INTO client_looks (account_id, day, tin_root, branch_code, owned)
+             VALUES ($1, current_date - $2::int, '000444301', '00000', false)",
+        )
+        .bind(world.ben)
+        .bind(age)
+        .execute(&world.db)
+        .await
+        .unwrap();
+    }
+    client_notes::upkeep(&world.site.state).await.unwrap();
+    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM client_looks").fetch_one(&world.db).await.unwrap();
+    assert_eq!(left, 2);
+}
+
 /// "Stopped" is not mailed any more once the firm was lifted, nor a note of days ago.
 #[sqlx::test(migrations = "./migrations")]
 async fn a_late_mail_that_is_no_longer_true_is_not_sent(db: PgPool) {

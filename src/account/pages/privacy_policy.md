@@ -142,13 +142,14 @@ profiles the Buwiz confirmation addresses and copy settings that came from your 
 returns stay on the device.
 
 **Returns kept online.** From version 1.0.5 the app can keep your returns on your account, drafts and filed ones, so
-that each of your devices has the same ones and a lost device does not lose them. It does so only after you turn it
-on, and only for a TIN that is verified on your account or shared with it. There is one exception: a return you file
-for a TIN that another account shares with you is also given to that owner, if the owner turned it on (the part on
-sharing a TIN, below). The app then sends each return when you save it: everything you entered in it, such as names,
-TINs, addresses and tax amounts (section 3 says what a return can hold), and for a filed return the file that was
-sent, when it was sent and confirmed, and whether you marked it Paid. It does not send a payment receipt's place on
-your device or anything that could send the return from another device.
+that each of your devices has the same ones and a lost device does not lose them. It does so only after you turn it on,
+and only for a TIN that is verified on your account or shared with it. There are two exceptions, both only if the owner
+of a TIN that another account shares with you turned it on: a return you file for that TIN is also given to that owner,
+and so is each draft you prepare for it where the TIN is shared by form (the parts on sharing, below). The app then
+sends each return when you save it: everything you entered in it, such as names, TINs, addresses and tax amounts
+(section 3 says what a return can hold), and for a filed return the file that was sent, when it was sent and confirmed,
+and whether you marked it Paid. It does not send a payment receipt's place on your device or anything that could send
+the return from another device.
 
 Our server encrypts each return before it stores it (sealed with AES-256-GCM) and ties it to your account. The server
 holds the key, so that a new device needs only your sign-in; it opens a return only to give it to you. Beside it, not
@@ -184,13 +185,13 @@ users cannot send each other messages.
   everything the filing account entered in it, and the file that was sent. That includes returns it filed before the
   owner turned this on, while the share lasts. It does not depend on whether the filing account keeps its own returns
   online. An account that you allow to file for your TIN can tell whether you keep returns online, but not how many or
-  which ones. The return is stored in the owner's account and is the owner's from then on, also after the share has
-  ended. The filing record of the TIN (section 3) is common to both while the share is live: the owner sees which
-  returns the other account filed for the TIN, and the other account can see which returns were filed for it, each
-  with its form, period, state and date. It shows no amounts, and says only that the owner or another account filed,
-  not who. The BIR's confirmation of a return that carries the TIN's Buwiz address goes to the owner's account, also
-  when the other account sent the return (section 4). A share never hands over the owner's passwordless sign-in,
-  device keys, verification documents or local database.
+  which ones, unless you share by form with it (below). The return is stored in the owner's account and is the owner's
+  from then on, also after the share has ended. The filing record of the TIN (section 3) is common to both while the
+  share is live: the owner sees which returns the other account filed for the TIN, and the other account can see which
+  returns were filed for it, each with its form, period, state and date. It shows no amounts, and says only that the
+  owner or another account filed, not who. The BIR's confirmation of a return that carries the TIN's Buwiz address goes
+  to the owner's account, also when the other account sent the return (section 4). A share never hands over the owner's
+  passwordless sign-in, device keys, verification documents or local database.
 
 **Sharing by form.** Where we turned this on, the owner decides for each BIR form what another account may do. An
 account that asks names the forms it needs, what it wants to do with each, and whether it needs the tax profile; the
@@ -199,9 +200,11 @@ profile holds. A share made before stays a view or a file share, as described ab
 
 - **View** lets the other account read the returns of that form that the owner keeps online, drafts included, and see
   the filing record of that form. It cannot change or delete the owner's returns.
-- **Prepare** also lets it keep its own drafts of that form in the owner's account. Such a draft is stored there,
-  encrypted like a return kept online, and the owner sees it before it is filed, with the account that made it. That is
-  so whether or not the other account keeps its own returns online.
+- **Prepare** also lets it keep its own drafts of that form in the owner's account. While the owner keeps returns
+  online, such a draft is stored there, encrypted like any return kept online, and the owner sees it, with the account
+  that made it. That is so whether or not the other account keeps its own returns online. While the owner does not, or
+  has no room left, our server takes no such draft: a return can then be filed without the owner having seen a draft of
+  it.
 - **File** also lets it send returns of that form for the TIN.
 - **The tax profile** is a permission of its own. With it the other account sees the synced details (but not the
   gender), the BIR forms of each taxable year and the certificates of registration, and it can suggest corrections and
@@ -222,14 +225,17 @@ TIN to its tax profile and say for which taxable years it holds. We keep up to 3
 Our server encrypts each file before it is stored. The accounts you shared the tax profile with in the new way, by the
 permission above, can open them; an account with a view or a file share from before cannot. A certificate stays until
 you delete it, the TIN is no longer on your account, or you delete the account; its files are then deleted within about
-an hour, or later if they cannot be deleted at that moment. These are not the papers you send to verify a TIN, which
-our staff open and which are deleted after the review.
+an hour, or later if they cannot be deleted at that moment. There is one exception: when an account has suggested the
+same paper to you, it stays, and that account can open it, until the suggestion is answered or taken back, for at most
+30 days. These are not the papers you send to verify a TIN, which our staff open and which are deleted after the
+review.
 
 Sharing can be ended by the owner or the receiving account. The other account can then no longer read the synced
 details, the TIN's letters or the filing record, or send for the TIN. Its own entry for the TIN, with the TIN and the
 registered name, stays on that account until it is removed there, and the profiles and returns already on its devices,
-and its own returns for the TIN that it keeps online, stay there. Our record that a share or a request existed stays
-as well; it names the accounts by an id, not by their email address.
+and its own returns for the TIN that it keeps online, stay there. Our record that a share or a request existed stays as
+well; it names the accounts by an id, not by their email address, and for a share by form also the BIR forms and what
+each allowed.
 
 **What the app keeps on your device:** the saved sign-in (tokens, your email address and account id) and the device's
 key and id. On iPhone, iPad and Android they are in files in the app's own storage. On a computer they are in the
@@ -332,9 +338,10 @@ or a lawyer's roll number, the location and title number of a property, shares o
 1801 also asks for the date of death, the administrator's name and TIN and what the estate owns, and can hold a bank
 account number.
 
-Nothing from a return is sent to the BIR until you press Queue on it. While you keep returns online, each save of a
-return also goes to our server (section 1). The app first downloads our signed list of trusted keys and servers, and
-seals nothing unless the sending service's key is on a list signed by the key built into the app. Then:
+Nothing from a return is sent to the BIR until you press Queue on it. While you keep returns online, and when you
+prepare a draft for the owner of a TIN shared by form, each save of a return also goes to our server (section 1). The
+app first downloads our signed list of trusted keys and servers, and seals nothing unless the sending service's key is
+on a list signed by the key built into the app. Then:
 
 1. **The app asks our server for permission to send.** That request carries your sign-in, the device's id and a
    signature made with the device's key, the app's name and version and the operating system's name, the TIN, the
@@ -503,8 +510,8 @@ ask GitHub for updates (section 7).
 | Company | What it does for us | What it receives |
 | --- | --- | --- |
 | Cloudflare | Carries all traffic to our servers and protects sign-in from abuse; stores the encrypted TIN documents and certificates of registration; receives mail sent to `buwiz.com` addresses and runs our confirmation mail service | Everything the app and your browser send to our server passes through it, including TIN documents and the permission request in step 1 of section 3, and with it your IP address (your network address). A return on its way to the BIR passes through it sealed, and the upload to the BIR stays encrypted. A return kept online, and one given to the owner of a shared TIN, is not sealed in that way: it passes through Cloudflare, encrypted on its way to Cloudflare and from there to our server, as the documents do. For the check against robots at sign-in, your browser runs a script from Cloudflare, which reads technical details of the browser. The name of a certificate's file holds the TIN, the branch and the year; the certificate itself is encrypted. Where a TIN has a Buwiz address, each BIR confirmation sent there passes through it, with the TIN and the return's file name in it, and is held there until our server has taken it or finally refused it, for at most 30 days. Cloudflare's own list of received messages (sender, address, subject, time, the result of its checks, accepted or not) is kept for about a month. Mails you write to support@buwiz.com arrive there too, with your address, your message and what you attach. |
-| Neon | Our database (hosted in Singapore) | Everything listed in sections 1, 3 and 4 as held by us, including encrypted profile details, the encrypted returns kept online and drafts kept for an owner, the encrypted suggestions and changes of tax profiles, the records of certificates of registration, the encrypted personal details sent to verify a TIN, verification-paper records, sharing records and encrypted confirmations, but not the TIN documents themselves or the server logs |
-| Amazon Web Services | The servers that run our service (Singapore) | The same data and the TIN documents while they are being processed, the return itself while the sending service has it open in memory, and server logs |
+| Neon | Our database (hosted in Singapore) | Everything listed in sections 1, 3 and 4 as held by us, including encrypted profile details, the encrypted returns kept online and drafts kept for an owner, the encrypted suggestions and changes of tax profiles, the records of certificates of registration, the encrypted personal details sent to verify a TIN, verification-paper records, sharing records and encrypted confirmations, but not the TIN documents and the certificates themselves or the server logs |
+| Amazon Web Services | The servers that run our service (Singapore) | The same data, and the TIN documents and certificates of registration while they are being processed, the return itself while the sending service has it open in memory, and server logs |
 | Amazon Web Services, its mail service | Sends our account mails, from Singapore: the codes (sign-in, account deletion, PIN reset, confirmation copy), notices about your account (a new device, a repeated sign-in, a PIN reset, a changed copy address), and the optional confirmation copies | The email address and what the mail says: the code, or for a notice the device, the time or the hint of the new address; for a copy, the confirmed copy address and the BIR confirmation attached as an email message; in an alert to our own staff, only ids (of an account, a confirmation or a request). Before it sends a mail, Amazon checks whether the address can receive it; if not, the mail is not sent. Amazon can archive the mails it sends for us; we have not turned that on. An address that could not be reached, or whose owner reported a mail as spam, goes on our list there, so that no more mail is sent to it, and stays on it until we remove it; an address that could not be reached is also on a list of Amazon's own for up to 14 days. When a mail is not delivered or is reported as spam, Amazon also sends us a notice about it, with the address; we do not keep these notices. Resend, which sent these mails before, keeps its log of them for its own retention period. |
 
 Some of our code mails ask your mail program to load our logo from our own site, and nothing else. A mail program that
@@ -539,9 +546,10 @@ requests carry no information about you beyond what any web request does, such a
 ## 8. What the app does not do
 
 - No analytics, advertising, behavioural tracking, crash reporting or remote logging.
-- The app does not ask your device for your contacts, microphone or location. A photo file you choose yourself can
-  hold the place where it was taken (section 1). The camera and your photos are used only when you choose to
-  photograph or pick a document, or take the selfie, to verify a TIN (from version 1.0.2).
+- The app does not ask your device for your contacts, microphone or location. A photo file you choose yourself can hold
+  the place where it was taken (section 1). The camera and your photos are used only when you choose to photograph or
+  pick a document, or take the selfie, to verify a TIN (from version 1.0.2) or to add a certificate of registration
+  (section 1).
 - No sale of personal data and no sharing for advertising. A tax profile is shared with another account only when its
   owner invites that account or approves its Ask to file request, as section 1 says.
 
@@ -572,8 +580,8 @@ If a stored document cannot be deleted at that moment, our server tries again ev
 - the history of the account and its TINs (section 1), with a line that the account was deleted: what was done and
   when, with a TIN in masked form and the account by its id; a line can also hold the reason our staff wrote and, for
   a PIN reset, the name and id of the device;
-- a record of each sharing step, returns sent under a share included, and of each change of a confirmation copy, with
-  ids only;
+- a record of each sharing step, returns sent under a share included, and of each change of a confirmation copy: it
+  names accounts by ids only, and for a share by form also the BIR forms and what each allowed;
 - if our staff made or changed your login, or added or moved a TIN on it, with their setup tool, the records of that,
   with your email address and the TIN in masked form;
 - the record of a code sent to a confirmation-copy address, with that address, for up to about 30 days;

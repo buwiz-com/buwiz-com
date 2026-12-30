@@ -204,9 +204,12 @@ impl Line {
 fn lines_sql(switch: ManagedTins) -> String {
     format!(
         "SELECT m.claim_id, m.taxpayer, m.started_at, CASE WHEN NOT {PAPER} THEN m.cor_due_at END AS cor_due_at, m.ended_as,
-                (SELECT {ANSWER_DUE} FROM tin_claims o WHERE {OWNER}) AS answer_due_at, {} AS state
+                (SELECT CASE WHEN {} THEN {ANSWER_DUE} ELSE o.decided_at END FROM tin_claims o WHERE {OWNER}) AS answer_due_at,
+                {} AS state
          FROM managed_tins m JOIN tin_claims c ON c.id = m.claim_id JOIN accounts a ON a.id = c.account_id
          WHERE {ROW}",
+        // A block is not told: the day agrees with the late answer that the state says.
+        blocks::none_between("o", "c"),
         state_sql(switch)
     )
 }

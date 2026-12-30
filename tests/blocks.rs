@@ -245,14 +245,18 @@ async fn an_account_known_by_a_filing_is_blocked_without_its_address(db: PgPool)
     .fetch_one(&db)
     .await
     .unwrap();
+    let path = format!("/api/tax-profiles/{}/invites", people.ana_row);
+    let invite = Some(json!({ "email": "ben@example.test", "managed": true }));
+    assert_eq!(call(&site, &people.ana_token, "POST", &path, invite.clone()).await.0, 201);
     let body = Some(json!({ "filing": filing }));
     assert_eq!(call(&site, &people.ben_token, "POST", "/api/blocks", body.clone()).await.0, 404, "ben's own");
     let said = call(&site, &people.ana_token, "POST", "/api/blocks", body).await;
     assert_eq!((said.0, &said.1["block"]["email"], &said.1["block"]["name"]), (201, &Value::Null, &Value::Null));
     assert_eq!(said.1["ended"], Value::Null, "what it ended would say who it is");
-    let path = format!("/api/tax-profiles/{}/invites", people.ana_row);
-    let invite = Some(json!({ "email": "ben@example.test", "managed": true }));
     assert_eq!(call(&site, &people.ana_token, "POST", &path, invite).await.0, 201, "it does not say whose it is");
+    let open: Vec<String> = sqlx::query_scalar("SELECT state FROM claim_invites").fetch_all(&db).await.unwrap();
+    assert_eq!(open, ["open"]);
+    assert_eq!(call(&site, &people.ben_token, "GET", "/api/invites", None).await.1["invites"], json!([]));
     assert_eq!(code(&call(&site, &people.ben_token, "POST", &ask_path(&people), forms()).await).0, 429);
 }
 

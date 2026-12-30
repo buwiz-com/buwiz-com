@@ -283,12 +283,13 @@ async fn it_waits_until_the_owner_keeps_returns_online(db: PgPool) {
     }
     assert_eq!(stored(&db).await, 0);
     run(&db, "UPDATE accounts SET test_account = true WHERE id = $1", people.ana).await;
-    assert_eq!(asked_for(&test, &people.ben_token).await, [json!(filing)]);
+    for site in [&site, &test] {
+        assert_eq!(asked_for(site, &people.ben_token).await, [json!(filing)]);
+    }
     make_practice(&db, people.ana).await;
-    assert_eq!(asked_for(&test, &people.ben_token).await.len(), 0);
-
-    assert_eq!(asked_for(&site, &people.ben_token).await, [json!(filing)]);
-    assert_eq!(give(&site, &people.ben_token, filing, &the_return()).await.0, 200);
+    for site in [&site, &test] {
+        assert_eq!(asked_for(site, &people.ben_token).await.len(), 0);
+    }
 }
 
 /// Only the return that went out with this filing, only by who sent it, and

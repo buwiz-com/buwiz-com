@@ -1,0 +1,202 @@
+//! What staff see and decide about a firm that files for clients
+//! ([`crate::account::clients`]): its first clients are open at once, and one
+//! look opens it for more. A frozen firm sends for no other TIN than its own, be it
+//! a client's or one shared with it.
+
+use sqlx::{PgExecutor, PgPool};
+use time::OffsetDateTime;
+use uuid::Uuid;
+
+use crate::account::admin::{Line, Source, audit, lock_account, required_reason};
+use crate::account::app_sign_in::mail_staff;
+use crate::account::claims::DecideError;
+use crate::account::clients;
+use crate::account::notice::Notice;
+use crate::account::roles::{self, Power, Staff};
+use crate::base::config::Config;
+use crate::base::state::AppState;
+
+/// The condition that the account with the id `account`, an SQL text, is frozen.
+pub fn frozen_sql(account: &str) -> String {
+    format!("EXISTS (SELECT 1 FROM managing_firms mf WHERE mf.account_id = {account} AND mf.frozen_at IS NOT NULL)")
+}
+
+pub async fn is_frozen(db: impl PgExecutor<'_>, account_id: Uuid) -> sqlx::Result<bool> {
+    sqlx::query_scalar(&format!("SELECT {}", frozen_sql("$1"))).bind(account_id).fetch_one(db).await
+}
+
+/// A firm as staff see it.
+#[derive(Clone, Debug, sqlx::FromRow)]
+pub struct Firm {
+    pub clients: i64,
+    /// Clients that wait for the look.
+    pub waiting: i64,
+    /// Clients whose paper is there, and those whose paper is late.
+    pub papers: i64,
+    pub late: i64,
+    /// Clients whose TIN's owner said that the firm is not theirs.
+    pub not_hired: i64,
+    /// TINs it looked at in the last 30 days, and those that have an owner here.
+    pub looks: i64,
+    pub owned: i64,
+    pub opened_at: Option<OffsetDateTime>,
+    pub refused_at: Option<OffsetDateTime>,
+    pub frozen_at: Option<OffsetDateTime>,
+}
+
+/// None for an account that never had a client and that staff decided nothing
+/// about.
+pub async fn of(db: &PgPool, account_id: Uuid) -> sqlx::Result<Option<Firm>> {
+    sqlx::query_as(&format!(
+        "SELECT count(m.id) FILTER (WHERE m.ended_at IS NULL) AS clients,
+                count(m.id) FILTER (WHERE m.ended_at IS NULL AND m.opened_at IS NULL) AS waiting,
+                count(m.id) FILTER (WHERE m.ended_at IS NULL AND m.paper) AS papers,
+                count(m.id) FILTER (WHERE m.ended_at IS NULL AND NOT m.paper AND m.cor_due_at <= now()) AS late,
+                count(m.id) FILTER (WHERE m.ended_as = 'not_hired') AS not_hired,
+                (SELECT count(DISTINCT (l.tin_root, l.branch_code)) FROM client_looks l
+                 WHERE l.account_id = a.id AND l.day > current_date - 30) AS looks,
+                (SELECT count(DISTINCT (l.tin_root, l.branch_code)) FROM client_looks l
+                 WHERE l.account_id = a.id AND l.day > current_date - 30 AND l.owned) AS owned,
+                f.opened_at, f.refused_at, f.frozen_at
+         FROM accounts a
+         LEFT JOIN managing_firms f ON f.account_id = a.id
+         LEFT JOIN LATERAL (
+             SELECT m.*, {} AS paper
+             FROM managed_tins m JOIN tin_claims c ON c.id = m.claim_id WHERE c.account_id = a.id) m ON true
+         WHERE a.id = $1
+         GROUP BY a.id, f.account_id
+         HAVING count(m.id) > 0 OR f.account_id IS NOT NULL",
+        clients::PAPER
+    ))
+    .bind(account_id)
+    .fetch_optional(db)
+    .await
+}
+
+/// A firm that waits for the look, and for how many clients.
+#[derive(Clone, Debug, sqlx::FromRow)]
+pub struct Waiting {
+    pub account_id: Uuid,
+    pub email: String,
+    pub clients: i64,
+}
+
+/// The firms with clients that wait and no answer yet, the longest first.
+pub async fn waiting(db: &PgPool) -> sqlx::Result<Vec<Waiting>> {
+    sqlx::query_as(
+        "SELECT a.id AS account_id, a.email, count(*) AS clients
+         FROM managed_tins m JOIN tin_claims c ON c.id = m.claim_id JOIN accounts a ON a.id = c.account_id
+         WHERE m.ended_at IS NULL AND m.opened_at IS NULL AND a.banned_at IS NULL
+           AND NOT EXISTS (SELECT 1 FROM managing_firms f WHERE f.account_id = a.id
+                             AND (f.refused_at IS NOT NULL OR f.frozen_at IS NOT NULL))
+         GROUP BY a.id ORDER BY min(m.started_at), a.id LIMIT 20",
+    )
+    .fetch_all(db)
+    .await
+}
+
+/// What staff decide about a firm.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Decision {
+    /// Open for more than the first clients, those that wait too.
+    Open,
+    /// Not now: its first clients go on, the others wait.
+    Refuse,
+    Freeze,
+    Lift,
+}
+
+impl Decision {
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "open" => Some(Self::Open),
+            "refuse" => Some(Self::Refuse),
+            "freeze" => Some(Self::Freeze),
+            "lift" => Some(Self::Lift),
+            _ => None,
+        }
+    }
+
+    /// What it sets, while that is not so yet, the history's line and what the
+    /// page then says.
+    fn change(self) -> (&'static str, &'static str, &'static str, Notice) {
+        match self {
+            Self::Open => {
+                ("opened_at = now(), refused_at = NULL", "opened_at IS NULL", "firm_opened", Notice::FirmOpened)
+            }
+            Self::Refuse => {
+                ("refused_at = now(), opened_at = NULL", "refused_at IS NULL", "firm_refused", Notice::FirmRefused)
+            }
+            Self::Freeze => ("frozen_at = now()", "frozen_at IS NULL", "firm_frozen", Notice::FirmFrozen),
+            Self::Lift => ("frozen_at = NULL", "frozen_at IS NOT NULL", "firm_lifted", Notice::FirmLifted),
+        }
+    }
+}
+
+/// Staff decide about a firm, with a reason; never about their own account.
+pub async fn decide(
+    db: &PgPool,
+    config: &Config,
+    actor: &Staff,
+    account_id: Uuid,
+    decision: Decision,
+    reason: &str,
+) -> Result<Notice, DecideError> {
+    let reason = required_reason(reason)?;
+    if account_id == actor.account.id {
+        return Err(DecideError::Refused(Notice::OwnAccount));
+    }
+    let mut tx = db.begin().await?;
+    roles::lock(&mut tx).await?;
+    if !roles::may(&mut tx, config, actor.account.id, Power::ManageFirms).await? {
+        return Err(DecideError::Refused(Notice::AdminOnly));
+    }
+    // The account's lock is the one adding clients takes, so none is added past
+    // this decision.
+    let target = lock_account(&mut tx, account_id).await?;
+    let (change, unless, action, notice) = decision.change();
+    sqlx::query("INSERT INTO managing_firms (account_id) VALUES ($1) ON CONFLICT DO NOTHING")
+        .bind(target.id)
+        .execute(&mut *tx)
+        .await?;
+    let changed = sqlx::query(&format!("UPDATE managing_firms SET {change} WHERE account_id = $1 AND {unless}"))
+        .bind(target.id)
+        .execute(&mut *tx)
+        .await?;
+    // Somebody was first: nothing to do, and no line of its own.
+    if changed.rows_affected() == 0 {
+        return Ok(notice);
+    }
+    if decision == Decision::Open {
+        sqlx::query(
+            "UPDATE managed_tins m SET opened_at = now() FROM tin_claims c
+             WHERE c.id = m.claim_id AND c.account_id = $1 AND m.ended_at IS NULL AND m.opened_at IS NULL",
+        )
+        .bind(target.id)
+        .execute(&mut *tx)
+        .await?;
+    }
+    let line = Line {
+        account_id: target.id,
+        action,
+        old_value: None,
+        new_value: None,
+        source: Source::Web,
+        reason: Some(&reason),
+    };
+    audit(&mut tx, &actor.account, line).await?;
+    tx.commit().await?;
+    tracing::info!(account = %target.id, actor = %actor.account.id, action, "a firm was decided about");
+    Ok(notice)
+}
+
+/// Mails staff that a firm waits for the look. A failure is logged; the firm is
+/// on the Overview.
+pub async fn mail_look(state: &AppState, account_id: Uuid) {
+    let text = format!(
+        "A firm added more clients than are open at once. Its first ones go on, the others wait until a person \
+         looked at the firm.\n\n{}/staff/users/{account_id}?tab=tins",
+        state.config.account_origin
+    );
+    mail_staff(state, "A firm waits for a look", &text).await;
+}

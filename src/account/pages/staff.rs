@@ -8,6 +8,7 @@
 
 use super::*;
 use crate::account::claims::fix_reasons_for;
+use crate::account::firms;
 use crate::account::person::{self, Person};
 use crate::account::roles::Role;
 use crate::account::staff::{
@@ -1888,6 +1889,8 @@ pub mod account_id {
         let sessions = queries::sessions(db, account_id).await?;
         let audit = queries::audit(db, account_id).await?;
         let account_audit = queries::account_audit(db, account_id).await?;
+        let firm = firms::of(db, account_id).await?;
+        let may_firm = viewer.can(Power::ManageFirms) && !own_page;
         let role = user_role(config, &user);
         // A test TIN proves no identity.
         let real = claims.iter().filter(|claim| !claim.tin().is_test());
@@ -2193,6 +2196,9 @@ pub mod account_id {
                                         }
                                     </div>
                                 }
+                                if let Some(firm) = firm {
+                                    firm_card(account_id: account_id, firm: firm, may: may_firm)
+                                }
                                 <section class="sx-sub">
                                     <div class="sx-subh">
                                         <h3>"Identity documents"</h3>
@@ -2396,6 +2402,87 @@ async fn test_tin_form(account_id: Uuid) -> Result<impl View> {
 }
 
 /// One file in a user's identity documents, linking to its claim's review.
+/// The clients of a firm in numbers, and what staff decide about it.
+#[component]
+async fn firm_card(account_id: Uuid, firm: firms::Firm, may: bool) -> Result<impl View> {
+    let action = format!("/staff/users/{account_id}/firm");
+    let mut acts: Vec<(&'static str, &'static str, &'static str, &'static str)> = Vec::new();
+    if firm.opened_at.is_none() {
+        acts.push((
+            "open",
+            "Open for more",
+            "Open this firm for more clients?",
+            "Every client it has or adds can be sent for.",
+        ));
+        if firm.refused_at.is_none() && firm.waiting > 0 {
+            acts.push((
+                "refuse",
+                "Not now",
+                "Keep this firm at its first clients?",
+                "Those go on. The others wait until you open the firm.",
+            ));
+        }
+    }
+    acts.push(if firm.frozen_at.is_some() {
+        (
+            "lift",
+            "Lift",
+            "Let this firm send for its clients again?",
+            "Its clients and the TINs shared with it can be sent for again.",
+        )
+    } else {
+        (
+            "freeze",
+            "Stop sending",
+            "Stop this firm's sending for others?",
+            "Nothing is sent for its clients and the TINs shared with it until you lift it. Its own TINs go on.",
+        )
+    });
+    let facts = [
+        ("Clients", format!("{} ({} waiting for a look)", firm.clients, firm.waiting)),
+        ("Papers", format!("{} kept, {} late", firm.papers, firm.late)),
+        ("Owners who said it is not theirs", firm.not_hired.to_string()),
+        ("TINs looked at in 30 days", format!("{} ({} with an owner here)", firm.looks, firm.owned)),
+    ];
+    Ok(view! {
+        <section class="sx-sub" id="firm">
+            <div class="sx-subh">
+                <h3>"Clients of this firm"</h3>
+                if firm.frozen_at.is_some() {
+                    sx_pill(label: "Sending stopped", sym: "pause", tone: "bad")
+                } else if firm.opened_at.is_some() {
+                    sx_pill(label: "Open for more", sym: "check-circle", tone: "ok")
+                } else if firm.refused_at.is_some() {
+                    sx_pill(label: "Kept at its first clients", sym: "clock", tone: "warn")
+                }
+            </div>
+            <div class="sx-facts">
+                for (name, value) in facts {
+                    <div class="sx-fact">
+                        <span class="k">(name)</span>
+                        <span class="v">(value)</span>
+                        <span></span>
+                    </div>
+                }
+            </div>
+            if may {
+                <div class="sx-uacts">
+                    for (decision, label, question, detail) in acts {
+                        act(id: format!("act-firm-{decision}"), label: label, small: true, question: question.to_owned(), detail: detail.to_owned(),
+                            <form class="sx-form" method="post" action=(action.clone())>
+                                <input type="hidden" name="decision" value=(decision)>
+                                tab_field(tab: "tins")
+                                reason_field()
+                                act_buttons(label: label, danger: decision == "freeze")
+                            </form>
+                        )
+                    }
+                </div>
+            }
+        </section>
+    })
+}
+
 #[component]
 async fn document_card(document: DocumentRow, tin: String, status: String) -> Result<impl View> {
     let pending = status == "pending";
@@ -2712,6 +2799,9 @@ fn account_audit_icon(action: &str) -> &'static str {
         "signed_out" | "app_signed_out" => "logout",
         "created" => "person_add",
         "pin_reset_verified" => "key",
+        "firm_opened" => "check_circle",
+        "firm_refused" | "firm_frozen" => "pause_circle",
+        "firm_lifted" => "play_circle",
         _ => "draft",
     }
 }
@@ -2738,6 +2828,10 @@ fn account_audit_text(line: &AccountAuditRow) -> String {
             None => "signed an app or agent out".to_owned(),
         },
         "created" => "created the login".to_owned(),
+        "firm_opened" => "opened the firm for more clients".to_owned(),
+        "firm_refused" => "kept the firm at its first clients".to_owned(),
+        "firm_frozen" => "stopped the firm's sending for clients".to_owned(),
+        "firm_lifted" => "let the firm send for its clients again".to_owned(),
         // The device's name and id, or the practice sign-in's, are the reason.
         "pin_reset_verified" => "verified a PIN reset code in the BIR app".to_owned(),
         other => other.replace('_', " "),

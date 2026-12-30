@@ -24,6 +24,7 @@ use uuid::Uuid;
 use crate::account::accounts::{Account, normalize_email};
 use crate::account::claims::check_names;
 use crate::account::clients;
+use crate::account::firms;
 use crate::account::oauth::Bearer;
 use crate::account::tin::{Tin, test_roots_sql};
 use crate::base::config::ManagedTins;
@@ -36,8 +37,9 @@ use crate::filing::gate;
 const MAX_ROWS: usize = 200;
 /// The clients a firm has before staff look at it once.
 const FIRST_CLIENTS: i64 = 20;
-/// The different TINs a firm looks at in a day (Manila).
-const LOOKS_PER_DAY: i64 = 200;
+/// The different TINs a firm looks at in a day (Manila), before staff opened it
+/// and after.
+const LOOKS_PER_DAY: (i64, i64) = (200, 500);
 const MAX_REF: usize = 64;
 
 /// What a firm declares for each client, by version. A text once given is never
@@ -168,31 +170,46 @@ async fn look(tx: &mut PgConnection, account_id: Uuid, tins: &[Tin]) -> Result<V
     .bind(&owned)
     .execute(&mut *tx)
     .await?;
-    let (today, left): (i64, f64) = sqlx::query_as(
+    let (today, left, opened): (i64, f64, bool) = sqlx::query_as(
         "SELECT count(*), extract(epoch FROM date_trunc('day', now() AT TIME ZONE 'Asia/Manila') + interval '1 day'
-                                             - now() AT TIME ZONE 'Asia/Manila')::float8
+                                             - now() AT TIME ZONE 'Asia/Manila')::float8,
+                EXISTS (SELECT 1 FROM managing_firms f WHERE f.account_id = $1 AND f.opened_at IS NOT NULL)
          FROM client_looks WHERE account_id = $1 AND day = (now() AT TIME ZONE 'Asia/Manila')::date",
     )
     .bind(account_id)
     .fetch_one(&mut *tx)
     .await?;
-    if today > LOOKS_PER_DAY {
+    if today > if opened { LOOKS_PER_DAY.1 } else { LOOKS_PER_DAY.0 } {
         // The caller's transaction ends without this look, which told nothing.
         return Err(ApiError::rate_limited(Duration::seconds_f64(left.max(1.0))));
     }
     Ok(seen)
 }
 
-/// How many more clients are open at once.
+/// How many more clients are open at once: any number once staff opened the
+/// firm.
 async fn first_left(tx: &mut PgConnection, account_id: Uuid) -> sqlx::Result<i64> {
-    let opened: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM managed_tins m JOIN tin_claims c ON c.id = m.claim_id
-         WHERE c.account_id = $1 AND m.opened_at IS NOT NULL",
+    let (opened, firm_open): (i64, bool) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM managed_tins m JOIN tin_claims c ON c.id = m.claim_id
+                 WHERE c.account_id = $1 AND m.opened_at IS NOT NULL),
+                EXISTS (SELECT 1 FROM managing_firms f WHERE f.account_id = $1 AND f.opened_at IS NOT NULL)",
     )
     .bind(account_id)
     .fetch_one(tx)
     .await?;
-    Ok(FIRST_CLIENTS - opened)
+    Ok(if firm_open { MAX_ROWS as i64 } else { FIRST_CLIENTS - opened })
+}
+
+/// Whether the firm waits for staff's look already, or staff said not now.
+async fn staff_know(tx: &mut PgConnection, account_id: Uuid) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM managed_tins m JOIN tin_claims c ON c.id = m.claim_id
+                        WHERE c.account_id = $1 AND m.ended_at IS NULL AND m.opened_at IS NULL)
+             OR EXISTS (SELECT 1 FROM managing_firms f WHERE f.account_id = $1 AND f.refused_at IS NOT NULL)",
+    )
+    .bind(account_id)
+    .fetch_one(tx)
+    .await
 }
 
 #[derive(Deserialize)]
@@ -368,6 +385,7 @@ pub async fn add(State(state): State<AppState>, bearer: Bearer, body: Bytes) -> 
     hold(&mut tx, account.id, &tins).await?;
     let seen = look(&mut tx, account.id, &tins).await?;
     let mut left = first_left(&mut tx, account.id).await?;
+    let told = staff_know(&mut tx, account.id).await?;
     let mut answers = Vec::with_capacity(rows.len());
     for ((row, read), typed) in rows.iter().zip(read).zip(typed) {
         let mut answer = json!({ "ref": row.name });
@@ -395,8 +413,13 @@ pub async fn add(State(state): State<AppState>, bearer: Bearer, body: Bytes) -> 
         };
         answers.push(answer);
     }
+    let look = !told && answers.iter().any(|answer| answer["state"] == "waits");
     tx.commit().await?;
     tracing::info!(account = %account.id, rows = answers.len(), "clients asked for");
+    if look {
+        let (state, account_id) = (state.clone(), account.id);
+        tokio::spawn(async move { firms::mail_look(&state, account_id).await });
+    }
     Ok(Json(json!({ "rows": answers })).into_response())
 }
 

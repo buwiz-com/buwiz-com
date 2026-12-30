@@ -3,6 +3,7 @@
 
 use super::ui::{ic, kind_icon, page_head, short_span, sx_notice};
 use super::*;
+use crate::account::firms;
 use crate::account::staff::Activity;
 use topcoat::view::ViewExt;
 
@@ -117,6 +118,10 @@ fn activity_words(line: &Activity) -> (&'static str, String, String) {
         (_, "signed_out") => ("log-out", "signed out", format!("{email} everywhere")),
         (_, "app_signed_out") => ("log-out", "signed an app out of", email),
         (_, "created") => ("user-plus", "created a login for", email),
+        (_, "firm_opened") => ("check-circle", "opened for more clients", email),
+        (_, "firm_refused") => ("pause", "kept at its first clients", email),
+        (_, "firm_frozen") => ("ban", "stopped the sending for clients of", email),
+        (_, "firm_lifted") => ("play", "let send for its clients again", email),
         (_, other) => ("file", "changed", format!("{email} ({})", other.replace('_', " "))),
     };
     (sym, verb.to_owned(), what)
@@ -160,6 +165,7 @@ pub async fn overview_page(cx: &Cx) -> Result<impl View> {
             (sym, who, verb, what, line.account_id, line.created_at)
         })
         .collect();
+    let waiting_firms = firms::waiting(db).await?;
     let oldest = numbers.oldest_waiting.map(short_span);
     Ok(view! {
         <main id="main" class="sx-main" tabindex="-1">
@@ -243,6 +249,22 @@ pub async fn overview_page(cx: &Cx) -> Result<impl View> {
                             }
                             <a class="sx-btn" href="/staff/queue?status=waiting">(ic("arrow-right")) "Open the queue"</a>
                         </section>
+                        if !waiting_firms.is_empty() {
+                            <section class="sx-card sx-sec" aria-labelledby="sx-firms">
+                                <h2 id="sx-firms">"Firms to look at"</h2>
+                                <div class="sx-lis">
+                                    for firm in waiting_firms {
+                                        <a class="sx-li" href=(format!("/staff/users/{}?tab=tins", firm.account_id))>
+                                            (ic("users"))
+                                            <span class="x">
+                                                <b>(firm.email.clone())</b>
+                                                <span>(format!("{} client{} wait{}", firm.clients, if firm.clients == 1 { "" } else { "s" }, if firm.clients == 1 { "s" } else { "" }))</span>
+                                            </span>
+                                        </a>
+                                    }
+                                </div>
+                            </section>
+                        }
                         if admin {
                             <section class="sx-card sx-sec" aria-labelledby="sx-activity">
                                 <h2 id="sx-activity">"Recent staff activity"</h2>
@@ -331,6 +353,10 @@ mod tests {
             "signed_out",
             "app_signed_out",
             "created",
+            "firm_opened",
+            "firm_refused",
+            "firm_frozen",
+            "firm_lifted",
         ];
         let lines =
             claim.iter().map(|action| ("claim", *action)).chain(account.iter().map(|action| ("account", *action)));

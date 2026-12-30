@@ -24,6 +24,7 @@ use crate::account::claims::{
     self, By, ClaimKind, DecideError, Decision, DocumentKind, NewClaim, Papers, Resend, SubmitError, Upload,
 };
 use crate::account::deletion::{self, DeleteError};
+use crate::account::firms;
 use crate::account::guard::{Capped, Refused};
 use crate::account::handoff;
 use crate::account::mcp;
@@ -401,6 +402,7 @@ pub fn router(state: AppState, pages: topcoat::router::Router) -> Router {
         .route("/staff/users/{account_id}/role", post(change_role))
         .route("/staff/users/{account_id}/ban", post(ban_user))
         .route("/staff/users/{account_id}/unban", post(unban_user))
+        .route("/staff/users/{account_id}/firm", post(decide_firm))
         .route("/staff/users/{account_id}/test", post(mark_test))
         .route("/staff/users/{account_id}/test-tin", post(add_test_tin))
         .route("/staff/users/{account_id}/fixed-code", post(set_fixed_code))
@@ -2681,6 +2683,39 @@ struct TestForm {
     reason: String,
     #[serde(default)]
     tab: String,
+}
+
+#[derive(Deserialize)]
+struct FirmForm {
+    #[serde(default)]
+    decision: String,
+    #[serde(default)]
+    reason: String,
+    #[serde(default)]
+    tab: String,
+}
+
+/// Staff decide about a firm that files for clients (`decision`: open, refuse,
+/// freeze or lift), with a reason.
+async fn decide_firm(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(account_id): Path<Uuid>,
+    Form(form): Form<FirmForm>,
+) -> Response {
+    if let Err(refused) = same_origin(&state, &headers) {
+        return refused;
+    }
+    let back_to = user_page(account_id, &form.tab);
+    let staff = match require_staff(&state, &headers, &back_to, Power::ManageFirms).await {
+        Ok(staff) => staff,
+        Err(response) => return response,
+    };
+    let Some(decision) = firms::Decision::parse(&form.decision) else {
+        return (StatusCode::BAD_REQUEST, "decision must be open, refuse, freeze or lift").into_response();
+    };
+    let outcome = firms::decide(&state.db, &state.config, &staff, account_id, decision, &form.reason).await;
+    staff_outcome(&back_to, outcome)
 }
 
 /// An Admin puts the test-account label on (`test=on`) or takes it off.

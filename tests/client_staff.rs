@@ -1,0 +1,198 @@
+//! What staff see and decide about a firm that files for clients: the look that
+//! opens it for more, and the stop that holds everything but its own TINs. Each
+//! test gets its own database from `#[sqlx::test]`.
+
+mod common;
+
+use axum::body::Body;
+use axum::http::{Request, header};
+use buwiz_cloud::base::config::ManagedTins;
+use serde_json::{Value, json};
+use sqlx::PgPool;
+use uuid::Uuid;
+
+use common::*;
+
+const FIRM_ROOT: &str = "000444202";
+const SHARED: &str = "000444203";
+
+struct Firm {
+    site: Site,
+    account: Uuid,
+    token: String,
+    /// Support's cookie.
+    staff: String,
+}
+
+impl Firm {
+    async fn new(db: &PgPool) -> Self {
+        let site = Site::with_config(db.clone(), |config| config.managed_tins = ManagedTins::On);
+        let (_, staff) = site.staff_with_role("helper@example.test", "support").await;
+        let (account, _) = site.person("ben@example.test").await;
+        add_claim(db, account, FIRM_ROOT, "approved").await;
+        let token = app_token(db, account).await;
+        Self { site, account, token, staff }
+    }
+
+    async fn call(&self, method: &str, path: &str, body: Option<Value>) -> Value {
+        let request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header(header::AUTHORIZATION, format!("Bearer {}", self.token))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(body.map_or_else(Body::empty, |body| Body::from(body.to_string())))
+            .unwrap();
+        let response = self.site.send(request).await;
+        assert_eq!(response.status().as_u16(), 200);
+        serde_json::from_str(&text(response).await).unwrap()
+    }
+
+    /// Adds the clients with these numbers and answers how many were opened.
+    async fn add(&self, numbers: std::ops::Range<usize>) -> usize {
+        let rows: Vec<Value> = numbers
+            .map(|n| {
+                json!({ "ref": format!("r{n}"), "tin": format!("000445{n:03}"), "branch": "00000",
+                        "name": "Juana Santos", "taxpayer": "person" })
+            })
+            .collect();
+        let body = json!({ "word": { "version": 1, "given": true }, "rows": rows });
+        let answer = self.call("POST", "/api/clients", Some(body)).await;
+        answer["rows"].as_array().unwrap().iter().filter(|row| row["state"] == "added").count()
+    }
+
+    async fn decide(&self, decision: &str) -> String {
+        let path = format!("/staff/users/{}/firm", self.account);
+        let response = self.site.post(&path, &self.staff, &format!("decision={decision}&reason=Looked&tab=tins")).await;
+        location(&response).to_owned()
+    }
+
+    /// Whether the list says that this TIN can be sent for, and the reason if not.
+    async fn sends(&self, root: &str) -> (bool, Value) {
+        let list = self.call("GET", "/api/tax-profiles?include=all", None).await;
+        let tin = format!("{root}00000");
+        let row = list["profiles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["tin"].as_str().unwrap().replace('-', "") == tin)
+            .unwrap_or_else(|| panic!("{tin} in {list}"))
+            .clone();
+        (row["can_send"].as_bool().unwrap(), row["message"].clone())
+    }
+
+    async fn page(&self) -> String {
+        text(self.site.get(&format!("/staff/users/{}?tab=tins", self.account), &self.staff).await).await
+    }
+
+    async fn overview(&self) -> String {
+        text(self.site.get("/staff", &self.staff).await).await
+    }
+
+    fn look_mails(&self) -> usize {
+        self.site.state.mailer.notices().iter().filter(|mail| mail.subject == "A firm waits for a look").count()
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn one_look_opens_a_firm_for_more(db: PgPool) {
+    let firm = Firm::new(&db).await;
+    assert_eq!(firm.add(0..20).await, 20);
+    assert!(!firm.overview().await.contains("Firms to look at"));
+    assert_eq!(firm.add(20..21).await, 0);
+    let overview = firm.overview().await;
+    assert!(overview.contains("Firms to look at") && overview.contains("1 client waits"), "{overview}");
+    for _ in 0..200 {
+        if firm.look_mails() > 0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert_eq!(firm.add(21..23).await, 0);
+    let page = firm.page().await;
+    assert!(page.contains("23 (3 waiting for a look)") && page.contains("0 kept, 0 late"), "{page}");
+
+    // Not now: off the list, and nothing else changes.
+    let done = format!("/staff/users/{}?tab=tins&notice=firm_refused", firm.account);
+    assert_eq!(firm.decide("refuse").await, done);
+    assert!(!firm.overview().await.contains("Firms to look at"));
+    assert!(firm.sends("000445019").await.0);
+    assert!(!firm.sends("000445020").await.0);
+
+    firm.decide("open").await;
+    firm.decide("open").await;
+    assert!(firm.sends("000445022").await.0);
+    assert_eq!(firm.add(23..25).await, 2);
+    assert_eq!(firm.look_mails(), 1, "one mail, for the first that waited");
+    let lines: Vec<(String, String)> =
+        sqlx::query_as("SELECT action, reason FROM account_audit WHERE account_id = $1 ORDER BY created_at")
+            .bind(firm.account)
+            .fetch_all(&db)
+            .await
+            .unwrap();
+    let actions: Vec<&str> = lines.iter().map(|(action, _)| action.as_str()).collect();
+    assert_eq!(actions, ["firm_refused", "firm_opened"], "a second press writes nothing");
+    assert!(lines.iter().all(|(_, reason)| reason == "Looked"));
+}
+
+/// Stopped, the firm sends for nobody else, shared TINs too; its own go on.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_stopped_firm_sends_for_its_own_tins_only(db: PgPool) {
+    let firm = Firm::new(&db).await;
+    firm.add(0..1).await;
+    let (ana, _) = firm.site.person("ana@example.test").await;
+    let owner = add_claim(&db, ana, SHARED, "approved").await;
+    let row = add_claim(&db, firm.account, SHARED, "unverified").await;
+    sqlx::query("INSERT INTO claim_grants (owner_claim_id, grantee_claim_id, role) VALUES ($1, $2, 'file')")
+        .bind(owner)
+        .bind(row)
+        .execute(&db)
+        .await
+        .unwrap();
+    let device = TestDevice::new(&db, firm.account).await;
+    let ticket = async || {
+        let body = json!({
+            "tin": format!("{SHARED}00000"), "form": "2550Qv2024", "period": "122026Q1",
+            "payload_sha256": "ab".repeat(32), "email": "ben@example.test",
+            "idempotency_key": Uuid::new_v4().to_string(),
+        });
+        let response = device.post(&firm.site, "/api/tickets", &body).await;
+        let status = response.status().as_u16();
+        (status, serde_json::from_str::<Value>(&text(response).await).unwrap())
+    };
+    let (status, given) = ticket().await;
+    assert_eq!(status, 201, "{given}");
+
+    firm.decide("freeze").await;
+    let paused = json!("Sending for your clients is paused. Write to support@buwiz.com.");
+    assert_eq!(firm.sends("000445000").await, (false, paused.clone()));
+    assert_eq!(firm.sends(SHARED).await, (false, paused));
+    assert!(firm.sends(FIRM_ROOT).await.0);
+    let (status, refused) = ticket().await;
+    assert_eq!((status, &refused["reason"]), (403, &json!("frozen")), "{refused}");
+    let sealed = json!({ "ticket": given["ticket"], "envelope": { "kid": "k", "enc": "e", "ct": "c" } });
+    assert_eq!(device.post(&firm.site, "/api/v2/submissions", &sealed).await.status().as_u16(), 403);
+    assert!(firm.page().await.contains("Sending stopped"));
+
+    firm.decide("lift").await;
+    assert!(firm.sends("000445000").await.0);
+    assert!(firm.sends(SHARED).await.0);
+    assert_eq!(ticket().await.0, 201);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_decision_needs_a_reason_and_is_never_about_oneself(db: PgPool) {
+    let firm = Firm::new(&db).await;
+    firm.add(0..1).await;
+    let user = format!("/staff/users/{}", firm.account);
+    let path = format!("{user}/firm");
+    let none = firm.site.post(&path, &firm.staff, "decision=freeze&reason=+").await;
+    assert_eq!(location(&none), format!("{user}?notice=reason_missing"));
+    let odd = firm.site.post(&path, &firm.staff, "decision=close&reason=Looked").await;
+    assert_eq!(odd.status().as_u16(), 400);
+
+    sqlx::query("UPDATE accounts SET role = 'admin' WHERE id = $1").bind(firm.account).execute(&db).await.unwrap();
+    let own = firm.site.person_session(firm.account).await;
+    let response = firm.site.post(&path, &own, "decision=open&reason=Mine").await;
+    assert_eq!(location(&response), format!("{user}?notice=own_account"));
+    assert!(!text(firm.site.get(&format!("{user}?tab=tins"), &own).await).await.contains("act-firm-"));
+}

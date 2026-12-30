@@ -2098,7 +2098,8 @@ this holds, asked anew at the ticket, at the spend and at the relay:
 
 - the firm's own business TIN, the one the client stands on, is active and not
   paused;
-- Buwiz has not paused sending for the firm's clients;
+- Buwiz has not paused sending for the firm's clients (this holds for a TIN shared
+  with the firm too: `403 tin_paused` with the `reason` `frozen`);
 - the client is open: the firm's first ones are at once, the rest after Buwiz
   looked at the firm;
 - the client's certificate of registration is kept, or not due yet;
@@ -2208,7 +2209,7 @@ client.
 | 400 | `no_word` | The declaration is missing or not given |
 | 409 | `word_changed` | The text is a newer one; top-level `version` and `text` |
 | 400 | `bad_request` | Not the JSON above, or a `ref` that is empty, over 64 bytes or there twice |
-| 429 | `rate_limited` | Too many calls, or over 200 different TINs looked at in a day (Manila), with `Retry-After` |
+| 429 | `rate_limited` | Too many calls, or over 200 different TINs looked at in a day (Manila; 500 once Buwiz opened the firm for more), with `Retry-After` |
 
 ## 11. BIR confirmations from the mail server (S4)
 

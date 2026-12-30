@@ -28,7 +28,7 @@ impl Target {
     }
 }
 
-async fn lock_account(tx: &mut Transaction<'_, Postgres>, account_id: Uuid) -> Result<Target, DecideError> {
+pub(crate) async fn lock_account(tx: &mut Transaction<'_, Postgres>, account_id: Uuid) -> Result<Target, DecideError> {
     let row: Option<(Uuid, String, Option<String>, bool)> =
         sqlx::query_as("SELECT id, email, role, banned_at IS NOT NULL FROM accounts WHERE id = $1 FOR UPDATE")
             .bind(account_id)

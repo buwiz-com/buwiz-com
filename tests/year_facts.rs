@@ -343,17 +343,26 @@ async fn a_share_keeps_facts_only_by_the_owners_yes(db: PgPool) {
     let suggestion =
         Some(json!({ "facts_version": 1, "items": [{ "fact": "eopt_tier", "year": 2026, "value": "small" }] }));
     assert_eq!(call(&site, &people.ben, "POST", &at(row, "suggestions"), suggestion).await.0, 201);
+    let changed = Some(json!({ "version": 1, "years": [{ "year": 2026, "facts": { "eopt_tier": "medium" } }] }));
+    assert_eq!(call(&site, &people.ben, "PUT", &at(row, "owner-year-facts"), changed).await.0, 200);
+    let changes =
+        async || sqlx::query_scalar::<_, i64>("SELECT count(*) FROM profile_changes").fetch_one(&db).await.unwrap();
+    assert_eq!(changes().await, 1);
     assert_eq!(change(json!(false)).await["grant"]["year_facts"], false);
     let list = call(&site, &people.ben, "GET", &at(row, "suggestions"), None).await.1;
     assert_eq!(list["suggestions"], json!([]));
     assert_eq!(year_facts::upkeep(&db).await.unwrap(), 1);
+    assert_eq!(changes().await, 0);
     // A device that was away does not write its old ones over what comes after.
     assert_eq!(change(json!(true)).await["grant"]["year_facts"], true);
-    let old = Some(json!({ "version": 1, "years": [] }));
+    let old = Some(json!({ "version": 2, "years": [] }));
     let late = call(&site, &people.ana, "PUT", &own, old).await;
     assert_eq!((code(&late), &late.1["current"]["years"]), ((409, "version_conflict"), &json!([])));
-    let again = Some(json!({ "version": 2, "years": [{ "year": 2026, "facts": { "eopt_tier": "micro" } }] }));
-    assert_eq!(call(&site, &people.ana, "PUT", &own, again).await.1["version"], 3);
+    // It is told that they went with the yes, and were not taken out one by one.
+    assert_eq!(late.1["current"]["stopped"], true);
+    let again = Some(json!({ "version": 3, "years": [{ "year": 2026, "facts": { "eopt_tier": "micro" } }] }));
+    let written = call(&site, &people.ana, "PUT", &own, again).await.1;
+    assert_eq!((&written["version"], written.get("stopped")), (&json!(4), None));
 
     assert_eq!(year_facts::upkeep(&db).await.unwrap(), 0);
     sqlx::query("UPDATE claim_grants SET revoked_at = now()").execute(&db).await.unwrap();

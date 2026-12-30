@@ -57,6 +57,8 @@ pub(crate) struct YearFacts {
     pub(crate) version: i32,
     updated_at: Option<OffsetDateTime>,
     years: Years,
+    /// The yes to them was taken back, and nothing is written since.
+    stopped: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -88,12 +90,12 @@ impl YearFacts {
         let Some((version, nonce, ciphertext, updated_at)) = row else { return Ok(Self::default()) };
         // Taken back: the version alone is left.
         let (Some(nonce), Some(ciphertext)) = (nonce, ciphertext) else {
-            return Ok(Self { version, updated_at: Some(updated_at), years: Years::new() });
+            return Ok(Self { version, updated_at: Some(updated_at), years: Years::new(), stopped: true });
         };
         let opened = crypto::open(key, &context(of), &nonce, &ciphertext)?;
         let years: Vec<Year> = serde_json::from_slice(&opened).map_err(anyhow::Error::from)?;
         let years = years.into_iter().map(|Year { year, facts }| (year, facts)).collect();
-        Ok(Self { version, updated_at: Some(updated_at), years })
+        Ok(Self { version, updated_at: Some(updated_at), years, stopped: false })
     }
 
     /// Replaces them at the version they were read at; false where another
@@ -125,16 +127,20 @@ impl YearFacts {
             .fetch_optional(db)
             .await?;
         let Some((version, updated_at)) = written else { return Ok(false) };
-        *self = Self { version, updated_at: Some(updated_at), years };
+        *self = Self { version, updated_at: Some(updated_at), years, stopped: false };
         Ok(true)
     }
 
     pub(crate) fn json(&self) -> Value {
-        json!({
+        let mut said = json!({
             "version": self.version,
             "updated_at": self.updated_at.map(OffsetDateTime::unix_timestamp),
             "years": list(&self.years),
-        })
+        });
+        if self.stopped {
+            said["stopped"] = json!(true);
+        }
+        said
     }
 
     /// A fact of a year, null where it is not set.
@@ -435,19 +441,28 @@ pub async fn upkeep(db: &PgPool) -> anyhow::Result<u64> {
 }
 
 /// The part of [`upkeep`] that goes by the yes, or the same at once for one account. The
-/// version stays and moves on, so that a device that was away is told of it.
+/// changes made to them go too; the version stays and moves on, so that a device that was
+/// away is told of it.
 pub(crate) async fn drop_unkept(db: impl PgExecutor<'_>, account_id: Option<Uuid>) -> sqlx::Result<u64> {
-    let done = sqlx::query(&format!(
-        "UPDATE claim_year_facts f SET version = version + 1, nonce = NULL, ciphertext = NULL, updated_at = now()
-         WHERE ($1::uuid IS NULL OR f.account_id = $1) AND f.ciphertext IS NOT NULL
-           AND NOT EXISTS (SELECT 1 FROM accounts a
-                           WHERE a.id = f.account_id AND a.returns_online IS TRUE AND a.year_facts_online)
-           AND NOT EXISTS ({} AND oc.account_id = f.account_id AND oc.tin_root = f.tin_root
-                             AND (oc.branch_code = f.branch_code OR f.branch_code = '{HEAD_OFFICE}'))",
+    let dropped: i64 = sqlx::query_scalar(&format!(
+        "WITH dropped AS (
+             UPDATE claim_year_facts f SET version = version + 1, nonce = NULL, ciphertext = NULL, updated_at = now()
+             WHERE ($1::uuid IS NULL OR f.account_id = $1) AND f.ciphertext IS NOT NULL
+               AND NOT EXISTS (SELECT 1 FROM accounts a
+                               WHERE a.id = f.account_id AND a.returns_online IS TRUE AND a.year_facts_online)
+               AND NOT EXISTS ({} AND oc.account_id = f.account_id AND oc.tin_root = f.tin_root
+                                 AND (oc.branch_code = f.branch_code OR f.branch_code = '{HEAD_OFFICE}'))
+             RETURNING f.account_id, f.tin_root, f.branch_code
+         ), changes AS (
+             DELETE FROM profile_changes p USING dropped d
+             WHERE p.account_id = d.account_id AND p.tin_root = d.tin_root AND p.branch_code = d.branch_code
+               AND p.field IS NOT NULL AND p.field <> 'cor' AND p.year IS NOT NULL
+         )
+         SELECT count(*) FROM dropped",
         shared_sql()
     ))
     .bind(account_id)
-    .execute(db)
+    .fetch_one(db)
     .await?;
-    Ok(done.rows_affected())
+    Ok(dropped.unsigned_abs())
 }

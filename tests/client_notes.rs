@@ -241,3 +241,20 @@ async fn old_looks_are_deleted(db: PgPool) {
     let left: i64 = sqlx::query_scalar("SELECT count(*) FROM client_looks").fetch_one(&world.db).await.unwrap();
     assert_eq!(left, 2);
 }
+
+/// "Stopped" is not mailed any more once the firm was lifted, nor a note of days ago.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_late_mail_that_is_no_longer_true_is_not_sent(db: PgPool) {
+    let world = World::new(db).await;
+    world.exec("DELETE FROM client_notes").await;
+    sqlx::query(
+        "INSERT INTO client_notes (account_id, what, about, at)
+         VALUES ($1, 'frozen', gen_random_uuid(), now()), ($1, 'lifted', gen_random_uuid(), now()),
+                ($1, 'lifted', gen_random_uuid(), now() - interval '4 days')",
+    )
+    .bind(world.ben)
+    .execute(&world.db)
+    .await
+    .unwrap();
+    assert_eq!(world.mailed(BEN).await, ["Sending for your clients goes on"]);
+}

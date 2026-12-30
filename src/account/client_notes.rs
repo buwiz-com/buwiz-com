@@ -20,6 +20,7 @@ use uuid::Uuid;
 use crate::account::client_letter;
 use crate::account::clients::{self, ANSWER_DUE, OWNER, PAPER, ROW};
 use crate::account::firm_questions::asking_sql;
+use crate::account::firms;
 use crate::account::oauth::Bearer;
 use crate::account::tin::Tin;
 use crate::base::config::ManagedTins;
@@ -141,6 +142,7 @@ async fn write(db: &PgPool, switch: ManagedTins) -> sqlx::Result<()> {
 #[derive(sqlx::FromRow)]
 struct Mail {
     id: Uuid,
+    account_id: Uuid,
     what: String,
     until: Option<OffsetDateTime>,
     to: String,
@@ -153,24 +155,28 @@ struct Mail {
 }
 
 /// Passes over the mails that no longer hold: the owner answered, the TIN is not
-/// active any more, the day is over or the paper is there. The firm reads its news
-/// all the same.
+/// active any more, the day is over, the paper is there, or the firm was stopped or
+/// lifted since; and those of three days ago. The firm reads its news all the same.
 async fn pass_over(db: &PgPool) -> sqlx::Result<()> {
     sqlx::query(&format!(
         "UPDATE client_notes n SET mailed_at = now()
-         WHERE n.mailed_at IS NULL AND (n.until <= now()
+         WHERE n.mailed_at IS NULL AND (n.until <= now() OR n.at < now() - interval '3 days'
             OR (n.what IN ('claimed', 'answer_due', 'answer_late', 'firm_asks', 'firm_asks_due') AND NOT EXISTS (
                     SELECT 1 FROM managed_tins m JOIN tin_claims c ON c.id = m.claim_id JOIN tin_claims o ON {OWNER}
                     WHERE m.id = n.managed_id AND m.ended_at IS NULL AND {ROW}))
             OR (n.what IN ('cor_due', 'cor_late') AND NOT EXISTS (
-                    SELECT 1 FROM managed_tins m WHERE m.id = n.managed_id AND m.ended_at IS NULL AND NOT {PAPER})))"
+                    SELECT 1 FROM managed_tins m JOIN tin_claims c ON c.id = m.claim_id
+                    WHERE m.id = n.managed_id AND m.ended_at IS NULL AND {ROW} AND NOT {PAPER}))
+            OR (n.what IN ('frozen', 'lifted') AND (n.what = 'frozen') <> {}))",
+        firms::frozen_sql("n.account_id")
     ))
     .execute(db)
     .await?;
     Ok(())
 }
 
-/// Mails what waits, one at a time. A note is taken right before it is sent, so
+/// Mails what waits, one at a time. An account whose mail failed waits for the next
+/// round, so it holds nobody else up; when several fail, the round ends. A note is taken right before it is sent, so
 /// two rounds at once send none twice and a restart loses one at most.
 async fn mail(state: &AppState) -> sqlx::Result<()> {
     if state.config.managed_tins == ManagedTins::Off {
@@ -179,17 +185,18 @@ async fn mail(state: &AppState) -> sqlx::Result<()> {
     pass_over(&state.db).await?;
     let start = Instant::now();
     let mut failures = 0;
+    let mut failed: Vec<Uuid> = Vec::new();
     while start.elapsed() < ROUND && failures < FAILURES {
         let mail: Option<Mail> = sqlx::query_as(
             "WITH due AS (
                  SELECT n.id FROM client_notes n JOIN accounts a ON a.id = n.account_id AND a.banned_at IS NULL
-                 WHERE n.mailed_at IS NULL AND n.try_at <= now() AND n.tries < $1
+                 WHERE n.mailed_at IS NULL AND n.try_at <= now() AND n.tries < $1 AND n.account_id <> ALL($2)
                  ORDER BY n.at, n.id LIMIT 1 FOR UPDATE OF n SKIP LOCKED),
              taken AS (
                  UPDATE client_notes n SET mailed_at = now(), tries = n.tries + 1,
                      try_at = now() + (n.tries + 1) * interval '1 hour'
                  FROM due WHERE n.id = due.id RETURNING n.*)
-             SELECT n.id, n.what, n.until, a.email AS to, c.registered_name AS client, c.tin_root, c.branch_code,
+             SELECT n.id, n.account_id, n.what, n.until, a.email AS to, c.registered_name AS client, c.tin_root, c.branch_code,
                     fc.registered_name AS firm
              FROM taken n JOIN accounts a ON a.id = n.account_id
              LEFT JOIN managed_tins m ON m.id = n.managed_id
@@ -197,14 +204,17 @@ async fn mail(state: &AppState) -> sqlx::Result<()> {
              LEFT JOIN tin_claims fc ON fc.id = m.firm_claim_id AND fc.status = 'approved'",
         )
         .bind(TRIES)
+        .bind(&failed)
         .fetch_optional(&state.db)
         .await?;
         let Some(mail) = mail else { break };
         let (subject, text) = words(&mail, &state.config.account_origin);
         match state.mailer.send_notice_once(&mail.to, subject, &text).await {
-            Ok(()) => failures = 0,
+            Ok(true) => failures = 0,
+            Ok(false) => failures += 1,
             Err(error) => {
                 failures += 1;
+                failed.push(mail.account_id);
                 tracing::error!(note = %mail.id, error = ?error, "a note about a client could not be mailed");
                 sqlx::query("UPDATE client_notes SET mailed_at = NULL WHERE id = $1")
                     .bind(mail.id)

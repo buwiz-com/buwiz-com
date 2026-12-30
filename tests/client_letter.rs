@@ -158,7 +158,7 @@ async fn a_failed_letter_holds_no_other_firm_up(db: PgPool) {
 
     world.add(&ben, "000444301", JUANA).await;
     world.site.state.mailer.fail_notices(true);
-    for left in [1, 1, 1, 1, 1, 1, 1, 0] {
+    for left in (0..20).rev().map(|left| i64::from(left > 0)) {
         assert_eq!(world.letters(JUANA).await.len(), 1);
         assert_eq!(world.count(kept).await, left);
         sqlx::query("UPDATE managed_tins SET letter_try_at = now()").execute(&world.db).await.unwrap();
@@ -247,6 +247,28 @@ async fn a_client_says_so_while_the_firm_stopped(db: PgPool) {
     world.site.post("/not-my-accountant", "", &form).await;
     let row = world.add(&ben, ROOT, JUANA).await;
     assert_eq!(world.state(&ben, &row).await, "reported");
+}
+
+/// Once the owner shares the TIN with the firm, the old mail's link says that it holds
+/// nothing.
+#[sqlx::test(migrations = "./migrations")]
+async fn the_link_holds_no_share(db: PgPool) {
+    let world = World::new(db).await;
+    let (_, ben) = world.firm("ben@example.test", "000444202", "BEN AND CO").await;
+    let row = world.add(&ben, ROOT, JUANA).await;
+    let link = link(&world.letters(JUANA).await[0]);
+    let (juana, _) = world.site.person("owner@example.test").await;
+    let owner = add_claim(&world.db, juana, ROOT, "approved").await;
+    sqlx::query("INSERT INTO claim_grants (owner_claim_id, grantee_claim_id, role) VALUES ($1, $2::uuid, 'file')")
+        .bind(owner)
+        .bind(Uuid::parse_str(&row).unwrap())
+        .execute(&world.db)
+        .await
+        .unwrap();
+    assert!(text(world.site.get(&link, "").await).await.contains("This link stops nothing now"));
+    let form = format!("token={}", link.rsplit('/').next().unwrap());
+    world.site.post("/not-my-accountant", "", &form).await;
+    assert_eq!(world.count("SELECT count(*) FROM client_letters WHERE reported_at IS NOT NULL").await, 0);
 }
 
 #[sqlx::test(migrations = "./migrations")]

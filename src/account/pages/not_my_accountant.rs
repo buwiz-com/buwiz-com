@@ -21,6 +21,20 @@ pub async fn not_my_accountant_page(cx: &Cx) -> Result<impl View> {
         }
         .boxed());
     };
+    if letter.said() == Said::Shared {
+        return Ok(view! {
+            <main class="home auth">
+                <section class="auth-card">
+                    <h1>"This link stops nothing now"</h1>
+                    <p class="lead">(format!("The TIN ending in {} was shared with {} by its owner, or is active on the firm's own account.", letter.ending(), letter.firm))</p>
+                    <p>"The owner decides on My TINs what the firm may do, and can end it there."</p>
+                    <p><a class="btn btn-solid" href="/tins">"Open My TINs"</a></p>
+                    <p class="fine">"Is something wrong? Write to " <a href="mailto:support@buwiz.com">"support@buwiz.com"</a> "."</p>
+                </section>
+            </main>
+        }
+        .boxed());
+    }
     if letter.said() == Said::Lifted {
         return Ok(view! {
             <main class="home auth">

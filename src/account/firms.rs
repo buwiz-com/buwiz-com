@@ -141,7 +141,14 @@ pub async fn look_at_client(
         tx.commit().await?;
         tracing::info!(account = %account_id, actor = %actor.account.id, %letter, lift, "a client's word was looked at");
     }
-    Ok(if lift { Notice::ClientLifted } else { Notice::ClientKept })
+    // Somebody may have lifted it first: say what holds.
+    let lifted: Option<bool> =
+        sqlx::query_scalar("SELECT lifted_at IS NOT NULL FROM client_letters WHERE id = $1 AND account_id = $2")
+            .bind(letter)
+            .bind(account_id)
+            .fetch_optional(db)
+            .await?;
+    Ok(if lifted == Some(true) { Notice::ClientLifted } else { Notice::ClientKept })
 }
 
 /// What staff decide about a firm.

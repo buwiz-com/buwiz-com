@@ -1884,7 +1884,8 @@ pub async fn my_invites(State(state): State<AppState>, bearer: Bearer) -> Result
          JOIN accounts a ON a.id = c.account_id
          WHERE i.email_hash = $1 AND i.state = 'open' AND c.status = 'approved'
            AND NOT EXISTS (SELECT 1 FROM accounts oa WHERE oa.id = c.account_id AND oa.banned_at IS NOT NULL)
-           AND NOT EXISTS (SELECT 1 FROM account_blocks b WHERE b.account_id = $2 AND b.blocked_id = c.account_id)
+           AND NOT EXISTS (SELECT 1 FROM account_blocks b WHERE (b.account_id = $2 AND b.blocked_id = c.account_id)
+                                                             OR (b.account_id = c.account_id AND b.blocked_id = $2))
          ORDER BY i.created_at",
     )
     .bind(&hash)
@@ -1933,7 +1934,8 @@ async fn invite_for(
                 i.offered
          FROM claim_invites i JOIN tin_claims c ON c.id = i.owner_claim_id
          WHERE i.id = $1 AND i.email_hash = $2 AND i.state = 'open'
-           AND NOT EXISTS (SELECT 1 FROM account_blocks b WHERE b.account_id = $3 AND b.blocked_id = c.account_id)
+           AND NOT EXISTS (SELECT 1 FROM account_blocks b WHERE (b.account_id = $3 AND b.blocked_id = c.account_id)
+                                                             OR (b.account_id = c.account_id AND b.blocked_id = $3))
          FOR UPDATE OF i",
     )
     .bind(invite_id)

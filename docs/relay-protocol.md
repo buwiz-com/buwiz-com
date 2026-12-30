@@ -2144,7 +2144,9 @@ Offered where `SHARING_FORMS` or `HAND_OVER` is on for the account, else `403 ru
   gone or not the caller's. Shares end in both directions, and `gives-owner` between the two
   is taken back.
 - `GET /api/blocks`: `{"blocks": […]}`. `DELETE /api/blocks/{id}`: `204`; what the block
-  ended does not come back.
+  ended does not come back. An account blocked twice, with its address and without, stays blocked
+  until both are lifted: the app says so where the list has one without an address. With one
+  of these the caller's own open invitations stay in its list, and open for nobody.
 - The blocked account is not told: its ask is answered as by a full queue (`429`), and its
   invitation is made and not shown. Who blocked invites it again only after lifting the block
   (`409 you_blocked`), and an ask for a TIN of an account that the caller blocked gets that

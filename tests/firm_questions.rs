@@ -383,7 +383,10 @@ async fn a_blocked_firm_asks_nothing(db: PgPool) {
     }
     world.approve().await;
     assert!(world.questions().await.is_empty());
-    assert_eq!(world.listed(&firm.token, firm.client).await["can_send"], false);
+    let listed = world.listed(&firm.token, firm.client).await;
+    assert_eq!((&listed["can_send"], &listed["managed"]["state"]), (&json!(false), &json!("answer_late")));
+    let due = listed["managed"]["answer_due_at"].as_i64().unwrap();
+    assert!(due <= time::OffsetDateTime::now_utc().unix_timestamp(), "a day ahead would tell of the block");
     let line: Uuid = sqlx::query_scalar("SELECT id FROM managed_tins WHERE claim_id = $1")
         .bind(firm.client)
         .fetch_one(&world.db)

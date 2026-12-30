@@ -192,7 +192,12 @@ struct Closed {
 }
 
 /// Ends what is open between the two, each as its own answer would.
-async fn close(tx: &mut PgConnection, key: &[u8; 32], account: &Account, other: Uuid) -> Result<Closed, ApiError> {
+async fn close(
+    tx: &mut PgConnection,
+    key: &[u8; 32],
+    account: &Account,
+    (other, named): (Uuid, bool),
+) -> Result<Closed, ApiError> {
     let mut closed = Closed::default();
     let asks: Vec<(Uuid, Uuid, Uuid, bool)> = sqlx::query_as(
         "UPDATE claim_access_requests r
@@ -227,6 +232,11 @@ async fn close(tx: &mut PgConnection, key: &[u8; 32], account: &Account, other: 
         (other, &account.email, "declined", "invite_declined"),
         (account.id, &other_email, "revoked", "invite_revoked"),
     ] {
+        // The caller sees its own invitations with their addresses: one that ends with the
+        // block would say who an account without its address is. It opens for nobody meanwhile.
+        if from == account.id && !named {
+            continue;
+        }
         let ended: Vec<(Uuid, Uuid)> = sqlx::query_as(
             "UPDATE claim_invites i SET state = $3, answered_at = now() FROM tin_claims c
              WHERE i.state = 'open' AND c.id = i.owner_claim_id AND c.account_id = $1 AND i.email_hash = $2
@@ -368,7 +378,7 @@ pub async fn add(State(state): State<AppState>, bearer: Bearer, body: Bytes) -> 
     .bind(named)
     .execute(&mut *tx)
     .await?;
-    let closed = close(&mut tx, &state.config.document_key, account, other).await?;
+    let closed = close(&mut tx, &state.config.document_key, account, (other, named)).await?;
     let block: Block = sqlx::query_as(&format!("{BLOCKS} AND b.blocked_id = $2 AND b.named = $3"))
         .bind(account.id)
         .bind(other)

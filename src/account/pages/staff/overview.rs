@@ -5,6 +5,7 @@ use super::ui::{ic, kind_icon, page_head, short_span, sx_notice};
 use super::*;
 use crate::account::firms;
 use crate::account::staff::Activity;
+use crate::filing::record;
 use topcoat::view::ViewExt;
 
 /// Lines of recent staff activity the Overview shows.
@@ -170,6 +171,7 @@ pub async fn overview_page(cx: &Cx) -> Result<impl View> {
         .collect();
     let waiting_firms = firms::waiting(db).await?;
     let reported_firms = firms::reported(db).await?;
+    let sent_twice = record::sent_twice(db).await?;
     let oldest = numbers.oldest_waiting.map(short_span);
     Ok(view! {
         <main id="main" class="sx-main" tabindex="-1">
@@ -276,6 +278,32 @@ pub async fn overview_page(cx: &Cx) -> Result<impl View> {
                                         </a>
                                     }
                                 </div>
+                            </section>
+                        }
+                        if !sent_twice.is_empty() {
+                            <section class="sx-card sx-sec" aria-labelledby="sx-twice">
+                                <h2 id="sx-twice">"Returns sent twice"</h2>
+                                <p class="sx-empty">"Several accounts sent the same return in the last 30 days, one of them for its client."</p>
+                                <ul class="sx-feed">
+                                    for twice in sent_twice {
+                                        <li>
+                                            <span class="sx-feed-ic">(ic("warning"))</span>
+                                            <span class="x">
+                                                <b class="sx-mono">(twice.tin())</b>
+                                                for ((sent, account), email) in twice.returns.into_iter().zip(twice.accounts).zip(twice.emails) {
+                                                    <span class="t">
+                                                        (sent) " by "
+                                                        if let (Some(account), Some(email)) = (account, email) {
+                                                            <a class="w" href=(format!("/staff/users/{account}?tab=tins"))>(email)</a>
+                                                        } else {
+                                                            "a deleted account"
+                                                        }
+                                                    </span>
+                                                }
+                                            </span>
+                                        </li>
+                                    }
+                                </ul>
                             </section>
                         }
                         if admin {

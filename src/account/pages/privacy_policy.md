@@ -141,7 +141,7 @@ returns stay on the device.
 **Tax facts synced to your account.** Where we turned this on, the app also keeps on your account, for each taxable year of a tax profile, the BIR forms it files and its tax facts: the kind of taxpayer, the income tax choice, the size and the start of the
 business, the line of business, whether it withholds for the government, and its tax codes (ATC). It sends them
 when you set or change one, and reads them back as it does the profile details, so that a return is computed in the
-same way on each of your devices. It does so only after you turned on returns kept online (below), or where sharing by form is on. The tax facts are encrypted like the synced details; the list of forms is not. Both are deleted with the synced details. Another account sees them only where you share the tax profile by form, or share the TIN fully managed (below).
+same way on each of your devices. It does so only after you turned on returns kept online (below), or where sharing by form is on. The tax facts are encrypted like the synced details; the list of forms is not. Both are deleted with the synced details, and with your returns when you delete all that is kept online, unless sharing by form is on. Another account sees them only where you share the tax profile by form, or share the TIN fully managed (below).
 
 **Returns kept online.** Where we turned this on, the app can keep your returns on your account from version 1.0.5, drafts and filed ones, so
 that each of your devices has the same ones and a lost device does not lose them. It does so only after you turn it on,

@@ -276,4 +276,19 @@ async fn the_owners_devices_keep_them_without_sharing(db: PgPool) {
     sqlx::query("UPDATE accounts SET test_account = true WHERE email = 'ana@example.test'").execute(&db).await.unwrap();
     assert_eq!(call(&test, &people.ana, "GET", &path, None).await.1, kept.1);
     assert_eq!(code(&call(&switched(YearFacts::Off), &people.ana, "GET", &path, None).await), (403, "year_facts_off"));
+
+    // They go with the returns when the person deletes what is kept online, but not where
+    // sharing by form keeps them.
+    let kept = async || -> i64 {
+        sqlx::query_scalar("SELECT (SELECT count(*) FROM claim_year_facts) + (SELECT count(*) FROM claim_forms)")
+            .fetch_one(&db)
+            .await
+            .unwrap()
+    };
+    assert_eq!(kept().await, 2);
+    let by_form = Site::with_config(db.clone(), |config| config.sharing_forms = SharingForms::On);
+    assert_eq!(call(&by_form, &people.ana, "DELETE", "/api/returns", None).await.0, 200);
+    assert_eq!(kept().await, 2);
+    assert_eq!(call(&site, &people.ana, "DELETE", "/api/returns", None).await.0, 200);
+    assert_eq!(kept().await, 0);
 }

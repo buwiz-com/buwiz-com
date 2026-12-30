@@ -9,6 +9,7 @@ pub mod agents;
 pub mod app_sign_in;
 pub mod assets;
 pub mod claims;
+pub mod client_list;
 pub mod clients;
 pub mod cor;
 pub mod covers;

@@ -1680,6 +1680,14 @@ pub async fn create_invite(
             if changed != 1 {
                 return Err(ApiError::conflict("invite_answered", "This invitation was answered just now."));
             }
+            let line = Audit {
+                owner_account_id: Some(bearer.account.id),
+                owner_claim_id: Some(claim_id),
+                invite_id: Some(invite.id),
+                detail: if yes { "tax facts on" } else { "tax facts off" }.to_owned(),
+                ..Audit::default()
+            };
+            audit(&mut *tx, "invited", line).await?;
         }
         tx.commit().await?;
         return Ok((StatusCode::CREATED, Json(json!({ "invite": invite.json() }))).into_response());

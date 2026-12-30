@@ -4040,3 +4040,40 @@ async fn migration_47_up_and_down(db: PgPool) {
     MIGRATOR.run(&db).await.unwrap();
     assert_eq!(versions(&db).await, embedded());
 }
+
+/// Migration 48 (changes by a managed share): the down file refuses while an
+/// owner has not read one; else it restores migration 47's schema exactly.
+#[sqlx::test(migrations = false)]
+async fn migration_48_up_and_down(db: PgPool) {
+    let release_before = || Migrator {
+        migrations: Cow::Owned(MIGRATOR.iter().filter(|migration| migration.version <= 47).cloned().collect()),
+        ..Migrator::DEFAULT
+    };
+    let down = include_str!("../migrations/0048_profile_changes.down.sql");
+    release_before().run(&db).await.unwrap();
+    let schema_before = schema(&db).await;
+    MIGRATOR.run(&db).await.unwrap();
+    MIGRATOR.undo(&db, 48).await.unwrap();
+    assert_eq!(versions(&db).await, embedded_through(48));
+    exec(
+        &db,
+        "WITH ana AS (INSERT INTO accounts (email) VALUES ('ana@example.test') RETURNING id)
+         INSERT INTO profile_changes (account_id, tin_root, branch_code, field, nonce, ciphertext)
+         SELECT id, '000777001', '00000', 'rdo_code', decode(repeat('00', 12), 'hex'), decode('00', 'hex') FROM ana",
+    )
+    .await;
+    let mut tx = db.begin().await.unwrap();
+    let refused = sqlx::raw_sql(down).execute(&mut *tx).await.unwrap_err();
+    assert!(refused.to_string().contains("refusing to roll back"), "{refused}");
+    tx.rollback().await.unwrap();
+    exec(&db, "UPDATE profile_changes SET read_at = now()").await;
+
+    let mut tx = db.begin().await.unwrap();
+    sqlx::raw_sql(down).execute(&mut *tx).await.unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(versions(&db).await, embedded_through(47));
+    assert_eq!(schema(&db).await, schema_before, "the schema before 48 is restored exactly");
+    release_before().run(&db).await.unwrap();
+    MIGRATOR.run(&db).await.unwrap();
+    assert_eq!(versions(&db).await, embedded());
+}

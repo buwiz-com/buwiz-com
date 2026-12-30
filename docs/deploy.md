@@ -2407,6 +2407,25 @@ must name what is suggested, by whom, and how long it is kept.
 put the previous binaries back. Suggestions that wait for an answer are lost;
 what an owner approved stays in the owner's profile.
 
+## Migration 48 (changes on a managed share)
+
+The release where an account with a managed share writes the owner's tax profile
+runs migration 48 when it starts: the table `profile_changes`, empty. The release
+before keeps working beside it, and does not start again on a database at 48.
+Before `SHARING_FORMS` is on for anybody, the privacy policy must say that such
+an account changes the profile without asking, and that each change is kept with
+the value before it for up to a year.
+
+**Rolling back.** The down file refuses, changing nothing, while an owner has not
+read a change. Read-only, the count:
+```sql
+SELECT count(*) FROM profile_changes WHERE read_at IS NULL;   -- 0
+```
+If it is not 0, keep this release and bring the fix in a new one. If it is 0,
+stop the service, run the down file as for
+[migration 33](#migration-33-mail-boxes) (the version must then be 47) and
+put the previous binaries back.
+
 ## Cloudflare rules for sign-in
 
 Set in the Cloudflare dashboard on the buwiz.com zone, not by this

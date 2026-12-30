@@ -16,6 +16,7 @@ pub mod guard;
 pub mod handoff;
 pub mod letter_words;
 pub mod mail;
+pub mod managed;
 pub mod mcp;
 pub mod notice;
 pub mod oauth;

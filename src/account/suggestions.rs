@@ -512,7 +512,9 @@ pub async fn answer(
             About::Detail(field) => {
                 if !done {
                     let fields = profile.details.with(&[(field, &content.value)])?;
-                    profile.details.write(&mut tx, key, fields, bearer.grant_id).await?;
+                    if !profile.details.write(&mut tx, key, fields, bearer.grant_id).await? {
+                        return Err(profile.details.conflict(true));
+                    }
                 }
                 answer["details"] = profile.details.json();
             }
@@ -543,6 +545,19 @@ pub async fn answer(
     tx.commit().await?;
     tracing::info!(suggestion = %id, grant = %row.grant_id, state = state_now, "a suggestion for a tax profile was answered");
     Ok(no_store(StatusCode::OK, answer))
+}
+
+/// How many open ones wait for the owner on each of these rows of the account.
+pub async fn open_on(db: &PgPool, account_id: Uuid, rows: &[Uuid]) -> sqlx::Result<Vec<(Uuid, i64)>> {
+    sqlx::query_as(&format!(
+        "SELECT oc.id, count(*) FROM {SHARES} JOIN profile_suggestions s ON s.grant_id = g.id
+         WHERE oc.id = ANY($1) AND oc.account_id = $2 AND s.state = 'open' AND {} GROUP BY oc.id",
+        suggests_sql()
+    ))
+    .bind(rows)
+    .bind(account_id)
+    .fetch_all(db)
+    .await
 }
 
 /// The hourly upkeep: answered ones go after 90 days, and all of a share once

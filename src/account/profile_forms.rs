@@ -169,6 +169,29 @@ fn checked(years: Vec<Year>) -> Result<Value, ApiError> {
     Ok(list.into_iter().map(|(year, forms)| json!({ "year": year, "forms": forms })).collect())
 }
 
+/// The version and the list of a write.
+pub fn put_body(body: &[u8]) -> Result<(i32, Value), ApiError> {
+    let body: FormsBody = serde_json::from_slice(body).map_err(|_| ApiError::bad_request("bad_request", BAD_PUT))?;
+    if body.version < 0 {
+        return Err(bad_field("version", "The version must be a whole number from 0 up."));
+    }
+    Ok((body.version, checked(body.years)?))
+}
+
+/// The forms of a list, each with its year; a year without a form as itself
+/// with an empty one, since it says that there is none.
+pub fn picks(years: &Value) -> BTreeSet<(i32, String)> {
+    let years: Vec<Year> = serde_json::from_value(years.clone()).unwrap_or_default();
+    let mut picks = BTreeSet::new();
+    for Year { year, mut forms } in years {
+        if forms.is_empty() {
+            forms.push(String::new());
+        }
+        picks.extend(forms.into_iter().map(|form| (year, form)));
+    }
+    picks
+}
+
 /// `PUT /api/tax-profiles/{id}/forms`: replaces the whole list at the version
 /// the writer read. The version is checked by the statement that writes, so
 /// two devices cannot both win.
@@ -180,13 +203,9 @@ pub async fn put_forms(
 ) -> Result<Response, ApiError> {
     bearer.require_app()?;
     state.profile_limits.writes.check(bearer.grant_id, OffsetDateTime::now_utc()).map_err(ApiError::rate_limited)?;
-    let body: FormsBody = serde_json::from_slice(&body).map_err(|_| ApiError::bad_request("bad_request", BAD_PUT))?;
-    if body.version < 0 {
-        return Err(bad_field("version", "The version must be a whole number from 0 up."));
-    }
-    let years = checked(body.years)?;
+    let (version, years) = put_body(&body)?;
     let row = profile(&state, &bearer, claim_id).await?;
-    let written = write(&state.db, (bearer.account.id, &row.tin_root, &row.branch_code), body.version, &years).await?;
+    let written = write(&state.db, (bearer.account.id, &row.tin_root, &row.branch_code), version, &years).await?;
     if written.is_none() {
         let current = read(&state.db, bearer.account.id, &row.tin_root, &row.branch_code).await?;
         return Err(version_conflict(current.as_ref()));

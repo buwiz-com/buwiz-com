@@ -259,7 +259,13 @@ pub fn router(state: AppState, pages: topcoat::router::Router) -> Router {
         .route("/api/invites", get(sharing::my_invites))
         .route("/api/invites/{invite_id}/accept", post(sharing::accept_invite))
         .route("/api/invites/{invite_id}/decline", post(sharing::decline_invite))
-        .route("/api/tax-profiles/{id}/owner-details", get(sharing::owner_details))
+        .route(
+            "/api/tax-profiles/{id}/owner-details",
+            get(sharing::owner_details).merge(signed(&state, put(crate::account::managed::put_details))),
+        )
+        .route("/api/tax-profiles/{id}/owner-forms", signed(&state, put(crate::account::managed::put_forms)))
+        .route("/api/tax-profiles/{id}/changes", signed(&state, get(crate::account::managed::changes)))
+        .route("/api/tax-profiles/{id}/changes/read", signed(&state, post(crate::account::managed::read)))
         // Submission relay.
         .route(
             "/api/submissions",

@@ -297,6 +297,15 @@ async fn a_share_suggests_a_certificate(db: PgPool) {
         }
         assert_eq!(count().await, 2, "{way}");
     }
+    // One the owner no longer keeps can still be taken from a suggestion.
+    let free = ana.add(&site, 2028, &[JPEG, PDF]).await.1["certificate"].as_str().unwrap().to_owned();
+    assert_eq!(ana.call(&site, "PUT", "cor/years/2028", json!({ "certificate": null })).await.0, 200);
+    let (_, sent) = ben.upload(&site, "owner-cor", 2029, &[JPEG, PDF]).await;
+    assert_eq!(sent["certificate"], json!(free));
+    assert_eq!(ana.call(&site, "DELETE", &format!("cor/{free}"), Value::Null).await.0, 204);
+    assert_eq!(ana.call(&site, "GET", "cor", Value::Null).await.1["certificates"].as_array().unwrap().len(), 2);
+    let path = format!("suggestions/{}/answer", sent["suggestions"][0]["id"].as_str().unwrap());
+    assert_eq!(ana.call(&site, "POST", &path, json!({ "answer": "approve" })).await.0, 200);
     // At most five wait.
     for year in 2030..2035 {
         assert_eq!(ben.upload(&site, "owner-cor", year, &[PDF]).await.0, 201);
@@ -320,6 +329,8 @@ async fn a_managed_share_adds_a_certificate_and_the_owner_is_told(db: PgPool) {
     let (status, answer) = ben.upload(&site, "owner-cor", 2026, &[JPEG]).await;
     assert_eq!(status, 201, "{answer}");
     assert_eq!(answer["years"], json!([{ "year": 2026, "certificate": answer["certificate"] }]));
+    let again = ben.upload(&site, "owner-cor", 2026, &[JPEG]).await;
+    assert_eq!((again.0, &again.1), (200, &answer), "a repeat is safe");
     let told = ana.call(&site, "GET", "changes", Value::Null).await.1["changes"][0].clone();
     assert_eq!((&told["field"], &told["year"]), (&json!("cor"), &json!(2026)));
     assert_eq!((&told["was"], &told["now"]), (&before, &answer["certificate"]));

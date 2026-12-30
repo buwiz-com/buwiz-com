@@ -480,16 +480,30 @@ pub async fn take_back(
     state.profile_limits.writes.check(bearer.grant_id, OffsetDateTime::now_utc()).map_err(ApiError::rate_limited)?;
     let mut tx = state.db.begin().await?;
     let owner_claim_id: Option<Uuid> = sqlx::query_scalar(
-        "DELETE FROM profile_suggestions s USING claim_grants g, tin_claims gc
-         WHERE s.id = $1 AND s.state = 'open' AND g.id = s.grant_id AND gc.id = g.grantee_claim_id
-           AND gc.id = $2 AND gc.account_id = $3 RETURNING g.owner_claim_id",
+        "SELECT g.owner_claim_id FROM profile_suggestions s JOIN claim_grants g ON g.id = s.grant_id
+         JOIN tin_claims gc ON gc.id = g.grantee_claim_id WHERE s.id = $1 AND gc.id = $2 AND gc.account_id = $3",
     )
     .bind(id)
     .bind(profile_id)
     .bind(bearer.account.id)
     .fetch_optional(&mut *tx)
     .await?;
-    cor::drop_unkept(&mut tx, Some(owner_claim_id.ok_or_else(ApiError::not_found)?)).await?;
+    let owner_claim_id = owner_claim_id.ok_or_else(ApiError::not_found)?;
+    cor::hold(&mut tx, owner_claim_id).await?;
+    let gone = sqlx::query(
+        "DELETE FROM profile_suggestions s USING claim_grants g, tin_claims gc
+         WHERE s.id = $1 AND s.state = 'open' AND g.id = s.grant_id AND gc.id = g.grantee_claim_id
+           AND gc.id = $2 AND gc.account_id = $3",
+    )
+    .bind(id)
+    .bind(profile_id)
+    .bind(bearer.account.id)
+    .execute(&mut *tx)
+    .await?;
+    if gone.rows_affected() == 0 {
+        return Err(ApiError::not_found());
+    }
+    cor::drop_unkept(&mut tx, owner_claim_id).await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -587,7 +601,7 @@ pub async fn answer(
     .await?;
     state_now.clone_into(&mut row.state);
     answer["suggestion"] = profile.json(&row, key, true)?;
-    cor::drop_unkept(&mut tx, Some(profile_id)).await?;
+    cor::drop_unkept(&mut tx, profile_id).await?;
     tx.commit().await?;
     tracing::info!(suggestion = %id, grant = %row.grant_id, state = state_now, "a suggestion for a tax profile was answered");
     Ok(no_store(StatusCode::OK, answer))

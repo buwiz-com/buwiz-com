@@ -2006,7 +2006,7 @@ before (`shared.cor` is true in the list; else `403 profile_not_shared`):
   share wait (`409 too_many_suggestions`). The paper goes when it is declined,
   taken back or left.
 - On a managed share it is kept at once: the answer is the owner's list with
-  `certificate`, and the owner finds a change with `"field": "cor"`, its `year` and
+  `certificate`, `200` for a repeat, and the owner finds a change with `"field": "cor"`, its `year` and
   the ids before and after.
 
 ### Sending through a grant

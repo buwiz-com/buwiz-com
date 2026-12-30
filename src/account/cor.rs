@@ -108,7 +108,7 @@ async fn check_offered(state: &AppState, account_id: Uuid) -> Result<(), ApiErro
 }
 
 /// Holds the TIN's row while its certificates change: false once it ended.
-async fn hold(tx: &mut PgConnection, claim_id: Uuid) -> sqlx::Result<bool> {
+pub(crate) async fn hold(tx: &mut PgConnection, claim_id: Uuid) -> sqlx::Result<bool> {
     let held: Option<Uuid> =
         sqlx::query_scalar("SELECT id FROM tin_claims WHERE id = $1 AND status = 'approved' FOR UPDATE")
             .bind(claim_id)
@@ -299,11 +299,12 @@ pub(crate) async fn use_for(
     Ok(())
 }
 
-/// Deletes what no open suggestion offers any more and the owner did not take:
-/// of one TIN, or of every one.
-pub(crate) async fn drop_unkept(tx: &mut PgConnection, claim_id: Option<Uuid>) -> sqlx::Result<()> {
+/// Deletes what no open suggestion offers any more and the owner did not take.
+/// The TIN's row is held, so that no suggestion of the same paper comes in
+/// between.
+pub(crate) async fn drop_unkept(tx: &mut PgConnection, claim_id: Uuid) -> sqlx::Result<()> {
     sqlx::query(
-        "DELETE FROM cor_certificates c WHERE NOT c.kept AND ($1::uuid IS NULL OR c.claim_id = $1)
+        "DELETE FROM cor_certificates c WHERE NOT c.kept AND c.claim_id = $1
            AND NOT EXISTS (SELECT 1 FROM profile_suggestions s WHERE s.certificate_id = c.id AND s.state = 'open')",
     )
     .bind(claim_id)
@@ -502,6 +503,19 @@ pub async fn delete(
         .bind(certificate_id)
         .fetch_all(&mut *tx)
         .await?;
+    // One that an open suggestion offers waits for its answer as before.
+    let offered = sqlx::query(
+        "UPDATE cor_certificates c SET kept = false WHERE c.id = $1 AND c.claim_id = $2 AND c.kept
+           AND EXISTS (SELECT 1 FROM profile_suggestions s WHERE s.certificate_id = c.id AND s.state = 'open')",
+    )
+    .bind(certificate_id)
+    .bind(row.id)
+    .execute(&mut *tx)
+    .await?;
+    if offered.rows_affected() == 1 {
+        tx.commit().await?;
+        return Ok(StatusCode::NO_CONTENT.into_response());
+    }
     let gone = sqlx::query("DELETE FROM cor_certificates WHERE id = $1 AND claim_id = $2 AND kept")
         .bind(certificate_id)
         .bind(row.id)
@@ -650,6 +664,12 @@ pub async fn suggest(
     };
     let was = Certificates::read(&mut tx, owner).await?.of(year);
     if was == json!(certificate_id) {
+        // A repeat of one that is kept already, as with the owner's own.
+        if managed {
+            let mut answer = Certificates::read(&mut tx, owner).await?.json();
+            answer["certificate"] = was;
+            return Ok(no_store(StatusCode::OK, answer));
+        }
         return Err(ApiError::bad_request("no_change", "The year uses this certificate already."));
     }
     if managed {
@@ -674,7 +694,7 @@ pub async fn suggest(
             "5 certificates for this TIN wait for the owner. Take one back first.",
         ));
     }
-    drop_unkept(&mut tx, Some(owner)).await?;
+    drop_unkept(&mut tx, owner).await?;
     tx.commit().await?;
     Ok(no_store(StatusCode::CREATED, json!({ "suggestions": [{ "id": id }], "certificate": certificate_id })))
 }
@@ -750,7 +770,14 @@ pub async fn upkeep(state: &AppState) -> sqlx::Result<()> {
     )
     .execute(db)
     .await?;
-    drop_unkept(&mut *db.acquire().await?, None).await?;
+    let waiting: Vec<Uuid> =
+        sqlx::query_scalar("SELECT DISTINCT claim_id FROM cor_certificates WHERE NOT kept").fetch_all(db).await?;
+    for claim_id in waiting {
+        let mut tx = db.begin().await?;
+        hold(&mut tx, claim_id).await?;
+        drop_unkept(&mut tx, claim_id).await?;
+        tx.commit().await?;
+    }
     sqlx::query(
         "DELETE FROM cor_certificates c
          WHERE NOT EXISTS (SELECT 1 FROM tin_claims t WHERE t.id = c.claim_id AND t.status = 'approved')",

@@ -264,7 +264,7 @@ you first share a TIN by form, ask for one or send a suggestion. We keep which v
 block another account: that ends the shares, requests and invitations between the two of you, and the other account can
 ask you for nothing new. We do not tell it. We keep the block until you lift it or one of the two accounts is deleted.
 You can also report an account to us from the app: we keep the report, your words in it encrypted, for 12 months or
-until that account is deleted, and our staff read it and see how many accounts blocked that account, not which. We do not tell the other account who
+until the reported account is deleted. It names what you reported and holds no copy of it. Our staff read it and see how many accounts blocked that account, not which. We do not tell the other account who
 reported it.
 
 **What the app keeps on your device:** the saved sign-in (tokens, your email address and account id) and the device's

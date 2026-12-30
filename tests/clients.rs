@@ -135,10 +135,10 @@ async fn a_client_sends_while_every_condition_holds(db: PgPool) {
             "UPDATE managed_tins SET opened_at = now()",
         ),
         (
-            "UPDATE tin_claims SET paused_at = now() WHERE status = 'approved'",
+            "UPDATE tin_claims SET paused_at = now(), paused_by = account_id, pause_reason = 'Checking.' WHERE status = 'approved'",
             "tin_paused",
             "firm_not_active",
-            "UPDATE tin_claims SET paused_at = NULL",
+            "UPDATE tin_claims SET paused_at = NULL, paused_by = NULL, pause_reason = NULL",
         ),
         (
             "INSERT INTO managing_firms (account_id, frozen_at) SELECT id, now() FROM accounts",
@@ -191,9 +191,12 @@ async fn an_owner_of_the_tin_has_time_to_answer(db: PgPool) {
     let listed = row(&site, &firm).await;
     assert_eq!((&listed["can_send"], &listed["managed"]["state"]), (&json!(true), &json!("owner_asked")), "{listed}");
     assert!(listed["managed"]["answer_due_at"].is_i64());
-    set("UPDATE tin_claims SET paused_at = now() WHERE id = $1").await;
+    set("UPDATE tin_claims SET paused_at = now(), paused_by = account_id, pause_reason = 'Checking.' WHERE id = $1")
+        .await;
     assert_held(&site, &firm, "tin_paused", "tin_paused").await;
-    set("UPDATE tin_claims SET paused_at = NULL, decided_at = now() - interval '31 days' WHERE id = $1").await;
+    set("UPDATE tin_claims SET paused_at = NULL, paused_by = NULL, pause_reason = NULL,
+                decided_at = now() - interval '31 days' WHERE id = $1")
+    .await;
     assert_held(&site, &firm, "tin_paused", "answer_late").await;
     exec(&db, "UPDATE managed_tins SET answer_due_at = now() + interval '1 day'").await;
     assert_eq!(ticket(&site, &firm, "122026Q1").await.0, 201);
@@ -249,7 +252,8 @@ async fn a_line_never_lifts_the_pause_of_an_active_row(db: PgPool) {
     let firm = firm(&site).await;
     let waiting = store(&site, &firm).await;
     sqlx::query(
-        "UPDATE tin_claims SET status = 'approved', decided_at = now(), verified_by = 'staff', paused_at = now() WHERE id = $1",
+        "UPDATE tin_claims SET status = 'approved', decided_at = now(), verified_by = 'staff', paused_at = now(),
+                paused_by = account_id, pause_reason = 'Checking.' WHERE id = $1",
     )
     .bind(firm.client)
     .execute(&db)

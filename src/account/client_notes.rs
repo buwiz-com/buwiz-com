@@ -168,7 +168,7 @@ async fn pass_over(db: &PgPool) -> sqlx::Result<()> {
     Ok(())
 }
 
-/// Mails what waits, one at a time. An account whose mail failed waits for the next
+/// Mails what waits, one at a time, those never tried first. An account whose mail failed waits for the next
 /// round, so it holds nobody else up; when several fail, the round ends. A note is taken right before it is sent, so
 /// two rounds at once send none twice and a restart loses one at most.
 async fn mail(state: &AppState) -> sqlx::Result<()> {
@@ -184,7 +184,7 @@ async fn mail(state: &AppState) -> sqlx::Result<()> {
             "WITH due AS (
                  SELECT n.id FROM client_notes n JOIN accounts a ON a.id = n.account_id AND a.banned_at IS NULL
                  WHERE n.mailed_at IS NULL AND n.try_at <= now() AND n.tries < $1 AND n.account_id <> ALL($2)
-                 ORDER BY n.at, n.id LIMIT 1 FOR UPDATE OF n SKIP LOCKED),
+                 ORDER BY n.tries, n.at, n.id LIMIT 1 FOR UPDATE OF n SKIP LOCKED),
              taken AS (
                  UPDATE client_notes n SET mailed_at = now(), tries = n.tries + 1,
                      try_at = now() + (n.tries + 1) * interval '1 hour'

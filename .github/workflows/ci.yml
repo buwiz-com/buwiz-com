@@ -39,6 +39,30 @@ jobs:
       - run: cargo test --locked --no-fail-fast
       - run: python3 -m unittest discover -s scripts/tests -v
 
+  # The server's tests again, with every switch that a test does not set itself
+  # on for accounts with the test label (tests/common/mod.rs).
+  switches:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: buwiz_cloud
+          POSTGRES_PASSWORD: buwiz_cloud
+          POSTGRES_DB: buwiz_cloud
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 5s --health-retries 10
+    env:
+      DATABASE_URL: postgres://buwiz_cloud:buwiz_cloud@localhost:5432/buwiz_cloud
+      TEST_SWITCHES: test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.99"
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --locked --no-fail-fast
+
   # The OCR build and its tests (tests/ocr.rs): oar-ocr (vendor/oar-ocr,
   # patched to zip 9), ONNX Runtime and the PaddleOCR models.
   ocr:

@@ -10,7 +10,9 @@ use axum::http::{Method, Request, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use buwiz_cloud::account::accounts;
 use buwiz_cloud::account::verify::Verification;
-use buwiz_cloud::base::config::{Config, MailConfig, SesConfig, TurnstileConfig};
+use buwiz_cloud::base::config::{
+    Config, FilingRecord, MailConfig, ManagedTins, ReturnsOnline, SesConfig, SharingForms, TurnstileConfig, YearFacts,
+};
 use buwiz_cloud::base::crypto;
 use buwiz_cloud::base::state::AppState;
 use buwiz_cloud::base::storage::{DocumentStore, ObjectStore};
@@ -498,8 +500,11 @@ fn is_copy(mail: &Value) -> bool {
     mail["Content"].get("Raw").is_some()
 }
 
-/// The settings of every test site.
+/// The settings of every test site. With `TEST_SWITCHES=test` in the
+/// environment, each switch a test does not set itself is on for accounts with
+/// the test label (CI's `switches` job); without it, every one is off.
 fn test_config(downloads_url: &str, admin_emails: Vec<String>) -> Config {
+    let on_test = std::env::var("TEST_SWITCHES").is_ok_and(|value| value == "test");
     Config {
         host: "127.0.0.1".into(),
         port: 0,
@@ -523,14 +528,14 @@ fn test_config(downloads_url: &str, admin_emails: Vec<String>) -> Config {
         tin_push_secret: None,
         tin_mail: Default::default(),
         tin_test_sender: None,
-        filing_record: Default::default(),
+        filing_record: if on_test { FilingRecord::Warn } else { FilingRecord::Off },
         filing_record_firms: false,
-        returns_online: Default::default(),
+        returns_online: if on_test { ReturnsOnline::Test } else { ReturnsOnline::Off },
         returns_online_start: false,
         covers_end: false,
-        sharing_forms: Default::default(),
-        managed_tins: Default::default(),
-        year_facts: Default::default(),
+        sharing_forms: if on_test { SharingForms::Test } else { SharingForms::Off },
+        managed_tins: if on_test { ManagedTins::Test } else { ManagedTins::Off },
+        year_facts: if on_test { YearFacts::Test } else { YearFacts::Off },
     }
 }
 

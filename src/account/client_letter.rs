@@ -264,7 +264,8 @@ pub async fn by_token(db: impl PgExecutor<'_>, token: &str) -> sqlx::Result<Opti
                 EXISTS (SELECT 1 FROM tin_claims c
                         WHERE c.account_id = l.account_id AND c.tin_root = l.tin_root AND c.branch_code = l.branch_code
                           AND (c.status = 'approved'
-                               OR EXISTS (SELECT 1 FROM claim_grants g WHERE g.grantee_claim_id = c.id
+                               OR EXISTS (SELECT 1 FROM claim_grants g JOIN tin_claims oc ON oc.id = g.owner_claim_id
+                                          WHERE g.grantee_claim_id = c.id AND oc.status = 'approved'
                                             AND g.revoked_at IS NULL AND g.left_at IS NULL))) AS shared
          FROM client_letters l WHERE token_hash = $1",
     )

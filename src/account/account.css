@@ -880,16 +880,7 @@
 .mail-switch-track::after { content: ""; display: block; width: 18px; height: 18px; border-radius: 50%; background: var(--surface); transition: transform 0.15s; }
 [aria-checked="true"] > .mail-switch-track { background: var(--brand); }
 [aria-checked="true"] > .mail-switch-track::after { transform: translateX(16px); }
-/* Which returns a person may view: the form codes show for "Only the forms I choose". */
-.share-view { flex: 1 1 100%; min-width: 0; margin-left: 52px; }
-.share-view fieldset { display: flex; flex-direction: column; gap: 4px; margin: 0; padding: 0; border: 0; min-width: 0; }
-.share-view legend { padding: 0; font-weight: 700; }
-.share-view .person-tick { display: flex; align-items: center; gap: 10px; min-height: 36px; font-size: 14px; }
-.share-view .share-forms { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 0 12px; }
-.share-view .share-forms legend { grid-column: 1 / -1; }
-.share-view:has([value="forms"]:not(:checked)) .share-forms { display: none; }
-.share-view .btn { align-self: flex-start; }
-@media (max-width: 480px) { .mail-switch { padding-left: 0; } .share-view { margin-left: 0; } }
+@media (max-width: 480px) { .mail-switch { padding-left: 0; } }
 @media (prefers-reduced-motion: reduce) { .mail-switch-track, .mail-switch-track::after { transition: none; } }
 
 /* Confirm dialog (account.js): the site's own, never the browser's. */

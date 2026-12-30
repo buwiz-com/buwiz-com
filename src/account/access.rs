@@ -388,6 +388,17 @@ pub fn may_file_sql(form: &str) -> String {
     )
 }
 
+/// The condition on a share `g` that lets the other account view what there is
+/// of `form`, an SQL text without the version: a form the owner allowed, at any
+/// level, or everything. A share of the whole TIN says nothing of viewing, so
+/// there `legacy`, an SQL boolean, decides.
+pub fn may_view_sql(form: &str, legacy: &str) -> String {
+    format!(
+        "(g.access = 'managed' OR (g.access = 'legacy' AND {legacy}) OR EXISTS (
+            SELECT 1 FROM grant_forms gf WHERE gf.grant_id = g.id AND gf.form_family = {form}))"
+    )
+}
+
 /// The form of a stored `form_type` without its version, in SQL: what
 /// [`ReturnKey::family_of`] does.
 pub fn family_sql(form_type: &str) -> String {

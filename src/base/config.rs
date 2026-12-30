@@ -107,8 +107,8 @@ pub struct Config {
     /// What a return that seems filed already does to a ticket
     /// (`FILING_RECORD`): `off` the default, `warn` or `refuse`.
     pub filing_record: FilingRecord,
-    /// Whether an account a TIN is shared with sees what others filed for
-    /// it (`FILING_RECORD_FIRMS`: `on`, or unset for no).
+    /// Whether an account that a whole TIN is shared with sees what others
+    /// filed for it (`FILING_RECORD_FIRMS`: `on`, or unset for no).
     pub filing_record_firms: bool,
     /// Whose returns are kept online (`RETURNS_ONLINE`): `off` the
     /// default, `test` or `on`.
@@ -116,9 +116,6 @@ pub struct Config {
     /// Whether an account whose person has not chosen keeps its returns
     /// online (`RETURNS_ONLINE_START`: `on`, or unset for no).
     pub returns_online_start: bool,
-    /// Whether an owner can let an account of a share view returns kept
-    /// online (`FIRM_VIEW`: `on`, or unset for no).
-    pub firm_view: bool,
     /// Who is offered sharing by form (`SHARING_FORMS`): `off` the default,
     /// `test` or `on`.
     pub sharing_forms: SharingForms,
@@ -251,7 +248,6 @@ impl std::fmt::Debug for Config {
             .field("filing_record_firms", &self.filing_record_firms)
             .field("returns_online", &self.returns_online)
             .field("returns_online_start", &self.returns_online_start)
-            .field("firm_view", &self.firm_view)
             .field("sharing_forms", &self.sharing_forms)
             .finish()
     }
@@ -360,7 +356,6 @@ impl Config {
             filing_record_firms: on_or_off("FILING_RECORD_FIRMS", optional("FILING_RECORD_FIRMS").as_deref())?,
             returns_online: returns_online(optional("RETURNS_ONLINE").as_deref())?,
             returns_online_start: on_or_off("RETURNS_ONLINE_START", optional("RETURNS_ONLINE_START").as_deref())?,
-            firm_view: on_or_off("FIRM_VIEW", optional("FIRM_VIEW").as_deref())?,
             sharing_forms: sharing_forms(optional("SHARING_FORMS").as_deref())?,
         })
     }
@@ -880,7 +875,6 @@ mod tests {
             filing_record_firms: true,
             returns_online: ReturnsOnline::On,
             returns_online_start: false,
-            firm_view: false,
             sharing_forms: SharingForms::Off,
         };
         let printed = format!("{config:?}");

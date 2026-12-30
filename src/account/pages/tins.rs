@@ -16,7 +16,6 @@ pub async fn tins_page(cx: &Cx) -> Result<impl View> {
     let share_requests = sharing::web_requests(&state(cx).db, account.id).await?;
     let share_grants = sharing::web_grants(&state(cx).db, account.id).await?;
     let mail_on = crate::filing::mail_box::is_on(&state(cx).db, &state(cx).config, account.id).await?;
-    let can_show = crate::filing::returns::can_show(state(cx), account.id).await?;
     let with_a_box = mail::rows_with_a_box(cx).await?;
     let devices = devices::for_account(&state(cx).db, account.id).await?;
     // Apps signed in that have not added this device yet: the same list
@@ -107,7 +106,7 @@ pub async fn tins_page(cx: &Cx) -> Result<impl View> {
                         <ul class="device-list">
                             #[key(grant.id.as_u128())]
                             for grant in share_grants {
-                                share_grant_row(grant: grant, mail_on: mail_on, can_show: can_show)
+                                share_grant_row(grant: grant, mail_on: mail_on)
                             }
                         </ul>
                     </section>
@@ -1258,6 +1257,10 @@ pub mod claim_id {
     }
 }
 
+/// What a form at any level opens besides, on an ask and on a share by form.
+const FORMS_ARE_VIEWED: &str =
+    "They can also see your returns of these forms that you keep online, drafts too, and what was filed.";
+
 /// One ask to file on My TINs: the asker's email, the TIN, when it was
 /// asked, and the three answers (docs/relay-protocol.md section 10).
 #[component]
@@ -1273,6 +1276,11 @@ async fn share_request_row(request: sharing::WebRequest) -> Result<impl View> {
         Some(Access::Managed) => (None, "Allow view of the whole TIN"),
         Some(_) => (Some("Allow what is asked"), "Allow the same to view only"),
     };
+    let names_forms = match &asked {
+        Some(Access::Forms { forms, .. }) => !forms.is_empty(),
+        Some(Access::Managed) => true,
+        _ => false,
+    };
     let asks = if asked.is_some() { "asks for access to " } else { "asks to file for " };
     let what = asked.as_ref().map(|asked| format!("for {}", asked.words()));
     Ok(view! {
@@ -1283,6 +1291,9 @@ async fn share_request_row(request: sharing::WebRequest) -> Result<impl View> {
                 <span>(asks) (tin.masked()) " · " (request.registered_name.clone())</span>
                 if let Some(what) = what {
                     <span>(what)</span>
+                }
+                if names_forms {
+                    <span>(FORMS_ARE_VIEWED)</span>
                 }
                 <span>(format!("asked {}", short_date(request.asked_at)))</span>
             </span>
@@ -1308,10 +1319,9 @@ async fn share_request_row(request: sharing::WebRequest) -> Result<impl View> {
 
 /// One access in the People section: who, what they may do, since when,
 /// with the role change and the revoke, and whether they read the TIN's
-/// letters: a switch, there while the owner has Mail. Which returns they view
-/// is chosen here while the owner keeps returns online.
+/// letters: a switch, there while the owner has Mail.
 #[component]
-async fn share_grant_row(grant: sharing::WebGrant, mail_on: bool, can_show: bool) -> Result<impl View> {
+async fn share_grant_row(grant: sharing::WebGrant, mail_on: bool) -> Result<impl View> {
     let tin = crate::account::tin::Tin::parse_any(&grant.tin_root, &grant.branch_code)
         .expect("stored TINs have the shape of one");
     let role = format!("/tins/claims/{}/grants/{}/role", grant.owner_claim_id, grant.id);
@@ -1337,19 +1347,6 @@ async fn share_grant_row(grant: sharing::WebGrant, mail_on: bool, can_show: bool
             "Off until you switch it on. Then this person can read the BIR's letters for this TIN, the older ones too.",
         )
     };
-    let stop_returns = format!("/tins/claims/{}/grants/{}/returns/stop", grant.owner_claim_id, grant.id);
-    let returns_line = match grant.returns_view.as_str() {
-        "all" => Some("Can view all your returns of this TIN".to_owned()),
-        "forms" => Some(format!("Can view your returns: {}", grant.returns_forms.join(", "))),
-        _ => None,
-    };
-    let shows_returns = returns_line.is_some();
-    let choose_returns = format!("/tins/claims/{}/grants/{}/returns", grant.owner_claim_id, grant.id);
-    let view = grant.returns_view.clone();
-    let forms: Vec<(&str, bool)> = crate::sender::identity::ReturnKey::families()
-        .into_iter()
-        .map(|form| (form, grant.returns_forms.iter().any(|shown| shown == form)))
-        .collect();
     Ok(view! {
         <li class="device-row share-row">
             <span class="device-icon">icon(name: "group")</span>
@@ -1357,16 +1354,11 @@ async fn share_grant_row(grant: sharing::WebGrant, mail_on: bool, can_show: bool
                 <strong>(grant.grantee_email.clone())</strong>
                 <span>(role_label) " · " (tin.masked()) " · " (grant.registered_name.clone())</span>
                 <span>(format!("since {}", short_date(grant.created_at)))</span>
-                if let Some(line) = returns_line {
-                    <span>(line)</span>
+                if !one_word {
+                    <span>(FORMS_ARE_VIEWED)</span>
                 }
             </span>
             <span class="share-actions">
-                if shows_returns {
-                    <form method="post" action=(stop_returns)>
-                        <button class="btn btn-ghost device-remove" type="submit">"Stop showing returns"</button>
-                    </form>
-                }
                 if one_word {
                     <form method="post" action=(role)>
                         <input type="hidden" name="role" value=(other) />
@@ -1386,30 +1378,6 @@ async fn share_grant_row(grant: sharing::WebGrant, mail_on: bool, can_show: bool
                     </button>
                     <p id=(mail_line_id)>(mail_line)</p>
                 </form>
-            }
-            if can_show {
-                <details class="tin-copy share-view">
-                    <summary>
-                        <span class="tin-copy-now"><b>"Choose the returns they can view"</b></span>
-                        icon(name: "expand_more")
-                    </summary>
-                    <form method="post" action=(choose_returns) class="tin-copy-panel">
-                        <p>"They can view your returns of this TIN that are kept online, drafts too. They can't change or delete them."</p>
-                        <fieldset>
-                            <legend class="visually-hidden">"Returns they can view"</legend>
-                            <label class="person-tick"><input type="radio" name="view" value="none" checked=(view == "none")> <span>"Nothing"</span></label>
-                            <label class="person-tick"><input type="radio" name="view" value="forms" checked=(view == "forms")> <span>"Only the forms I choose"</span></label>
-                            <label class="person-tick"><input type="radio" name="view" value="all" checked=(view == "all")> <span>"Everything"</span></label>
-                        </fieldset>
-                        <fieldset class="share-forms">
-                            <legend>"Forms"</legend>
-                            for (form, shown) in forms {
-                                <label class="person-tick"><input type="checkbox" name="form" value=(form) checked=(shown)> <span>(form)</span></label>
-                            }
-                        </fieldset>
-                        <button class="btn btn-solid" type="submit">"Save"</button>
-                    </form>
-                </details>
             }
         </li>
     })

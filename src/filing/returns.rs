@@ -7,8 +7,8 @@
 //! read; a save on an older one is refused with the newer one beside it.
 //! `RETURNS_ONLINE` says who may use it ([`ReturnsOnline`]). A return belongs
 //! to the account that saved it: an account a TIN is shared with keeps its
-//! own. It views the owner's only as far as the owner chose on the share
-//! (`claim_grants.returns_view`), and never changes them. What it filed for
+//! own. It views the owner's of the forms that the owner allowed it
+//! ([`crate::account::access`]), and never changes them. What it filed for
 //! the owner it can hand over whole ([`super::hand_over`]).
 
 use std::time::Duration;
@@ -25,7 +25,6 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::account::oauth::Bearer;
-use crate::account::sharing;
 use crate::base::config::{Config, ReturnsOnline};
 use crate::base::crypto;
 use crate::base::error::ApiError;
@@ -205,25 +204,6 @@ pub(crate) async fn turn(
     }
 }
 
-/// Whether the account may show returns to those its TINs are shared with,
-/// once it keeps some online: only with `FIRM_VIEW` on. A practice account
-/// never does.
-pub async fn may_show(state: &AppState, account_id: Uuid) -> sqlx::Result<bool> {
-    if !state.config.firm_view {
-        return Ok(false);
-    }
-    let practice: bool = sqlx::query_scalar("SELECT fixed_code_hash IS NOT NULL FROM accounts WHERE id = $1")
-        .bind(account_id)
-        .fetch_one(&state.db)
-        .await?;
-    Ok(!practice && kept_for(state, account_id).await?)
-}
-
-/// Whether it has returns online to show now.
-pub async fn can_show(state: &AppState, account_id: Uuid) -> sqlx::Result<bool> {
-    Ok(may_show(state, account_id).await? && turned_on(&state.db, &state.config, account_id).await?)
-}
-
 /// Whether the person keeps returns online now: what they chose, and before
 /// that `RETURNS_ONLINE_START`.
 pub async fn turned_on(db: impl sqlx::PgExecutor<'_>, config: &Config, account_id: Uuid) -> sqlx::Result<bool> {
@@ -242,7 +222,7 @@ pub struct Choice {
 
 /// `PUT /api/returns`: the person starts keeping returns online, or stops
 /// and leaves what is stored. No device saves one before this said so. Who
-/// stops shows them to nobody either, and chooses again after a new start.
+/// stops shows them to nobody either until a new start.
 pub async fn choose(State(state): State<AppState>, bearer: Bearer, body: Bytes) -> Result<Response, ApiError> {
     let asked: Choice = serde_json::from_slice(&body)
         .map_err(|_| ApiError::bad_request("bad_request", "Send a JSON object with on, true or false."))?;
@@ -258,9 +238,6 @@ pub async fn choose(State(state): State<AppState>, bearer: Bearer, body: Bytes) 
         .bind(asked.on)
         .execute(&mut *tx)
         .await?;
-    if !asked.on {
-        sharing::show_no_returns(&mut tx, bearer.account.id).await?;
-    }
     tx.commit().await?;
     Ok(no_store_json(json!({ "on": asked.on })))
 }
@@ -436,19 +413,17 @@ pub async fn show(State(state): State<AppState>, Path(id): Path<Uuid>, bearer: B
 /// What the owner of the TIN of the reader's own row lets the reader view,
 /// while the share lives: the owner's account and the forms, none for all.
 /// The same `404` for a row that is not the reader's, one that is not
-/// shared, and one whose owner shows no returns or keeps none online.
+/// shared, one shared without a form or as the whole TIN, whose owner was
+/// never asked about viewing, and one whose owner keeps none online.
 async fn shown_to(state: &AppState, reader: Uuid, profile_id: Uuid) -> Result<(Uuid, Option<Vec<String>>), ApiError> {
-    if !state.config.firm_view {
-        return Err(ApiError::not_found());
-    }
     let shown: Option<(Uuid, String, Vec<String>)> = sqlx::query_as(&format!(
-        "SELECT oc.account_id, g.returns_view, g.returns_forms
+        "SELECT oc.account_id, g.access,
+                ARRAY(SELECT gf.form_family FROM grant_forms gf WHERE gf.grant_id = g.id ORDER BY 1)
          FROM claim_grants g
          JOIN tin_claims gc ON gc.id = g.grantee_claim_id AND gc.account_id = $1 AND gc.{live}
          JOIN tin_claims oc ON oc.id = g.owner_claim_id AND oc.status = 'approved'
          JOIN accounts oa ON oa.id = oc.account_id AND oa.banned_at IS NULL
-         WHERE g.grantee_claim_id = $2 AND g.revoked_at IS NULL AND g.left_at IS NULL AND g.returns_view <> 'none'
-           AND g.access = 'legacy'
+         WHERE g.grantee_claim_id = $2 AND g.revoked_at IS NULL AND g.left_at IS NULL
          ORDER BY g.created_at DESC LIMIT 1",
         live = gate::LIVE_SQL
     ))
@@ -456,11 +431,15 @@ async fn shown_to(state: &AppState, reader: Uuid, profile_id: Uuid) -> Result<(U
     .bind(profile_id)
     .fetch_optional(&state.db)
     .await?;
-    let (owner, view, forms) = shown.ok_or_else(ApiError::not_found)?;
-    if !kept_for(state, owner).await? || !turned_on(&state.db, &state.config, owner).await? {
+    let (owner, access, forms) = shown.ok_or_else(ApiError::not_found)?;
+    let forms = (access != "managed").then_some(forms);
+    if forms.as_ref().is_some_and(Vec::is_empty)
+        || !kept_for(state, owner).await?
+        || !turned_on(&state.db, &state.config, owner).await?
+    {
         return Err(ApiError::not_found());
     }
-    Ok((owner, (view == "forms").then_some(forms)))
+    Ok((owner, forms))
 }
 
 /// The owner's returns `$1` of the TIN of the reader's row `$2`, of the
@@ -919,7 +898,6 @@ pub async fn delete_all(State(state): State<AppState>, bearer: Bearer) -> Result
         .bind(bearer.account.id)
         .execute(&mut *tx)
         .await?;
-    sharing::show_no_returns(&mut tx, bearer.account.id).await?;
     let deleted = sqlx::query(
         "UPDATE saved_returns SET version = version + 1, size_bytes = 0, nonce = NULL, ciphertext = NULL,
              deleted_at = now(), stopped = true, written_by = $2, changed_at = clock_timestamp()

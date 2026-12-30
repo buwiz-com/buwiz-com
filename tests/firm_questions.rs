@@ -71,8 +71,8 @@ impl World {
             ("1701Q", "122026Q1", "not_filed"),
         ] {
             sqlx::query(
-                "INSERT INTO filed_returns (owner_claim_id, filer_account_id, form_family, period, state, filed_at)
-                 VALUES ($1, $2, $3, $4, $5, now())",
+                "INSERT INTO filed_returns (owner_claim_id, filer_account_id, form_family, period, state, filed_at, managed_id)
+                 SELECT $1, $2, $3, $4, $5, now(), id FROM managed_tins WHERE claim_id = $1",
             )
             .bind(client)
             .bind(account)

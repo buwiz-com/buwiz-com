@@ -801,7 +801,9 @@ GET /api/filings?since=<next of the last read>
   they are there from the first read, with `by` `another_account`, whatever the
   owner answers about the firm. The firm goes on reading those it sent. From then on a
   ticket of the owner and of a firm that waits for the answer is held against
-  all of them. An account the TIN is shared
+  all of them. After `not_hired` those of that firm read `"not_hired": true` for
+  the owner; the field is there only then. A firm that deletes its account leaves
+  them with the owner; before there is one they go with the account. An account the TIN is shared
   with, to view or to file, reads what it sent itself and those of the forms the
   share allows it, on a `managed` share all. A share of the whole TIN names no
   forms: there it reads the others' only with `FILING_RECORD_FIRMS=on`. When

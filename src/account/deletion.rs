@@ -195,7 +195,8 @@ pub async fn delete(
     for claim_id in rows {
         crate::account::sharing::audit_grants_ended(&mut tx, claim_id).await?;
     }
-    // What it filed for a client stays on record for the owner of the TIN.
+    // What it filed for a client stays on record for the owner of the TIN, if
+    // there is one; else it goes with the account.
     sqlx::query(&format!(
         "UPDATE filed_returns f SET owner_claim_id = {FILING_ROW} FROM tin_claims fo
          WHERE fo.id = f.owner_claim_id AND fo.account_id = $1 AND {FILING_ROW} <> fo.id"

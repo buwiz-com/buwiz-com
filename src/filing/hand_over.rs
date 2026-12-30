@@ -55,10 +55,9 @@ fn for_an_owner() -> String {
                             AND g.revoked_at IS NULL AND g.left_at IS NULL
          LEFT JOIN submissions s ON s.id = f.submission_id
          WHERE f.filer_account_id = $1
-           AND (g.id IS NOT NULL OR (fo.account_id = $1 AND EXISTS (
+           AND (g.id IS NOT NULL OR EXISTS (
                  SELECT 1 FROM managed_tins m
-                 WHERE m.claim_id = fo.id AND m.ended_as IN ('managed', 'forms', 'ended') AND m.ended_at >= oc.decided_at
-                   AND f.created_at >= m.started_at AND f.created_at <= m.ended_at)))",
+                 WHERE m.id = f.managed_id AND m.ended_as IN ('managed', 'forms', 'ended') AND m.ended_by = oc.account_id))",
         live = gate::LIVE_SQL
     )
 }

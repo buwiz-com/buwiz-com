@@ -21,7 +21,7 @@ use uuid::Uuid;
 use http::StatusCode;
 
 use crate::account::access;
-use crate::account::clients::{FILING_ROW, OWNER, ROW};
+use crate::account::clients::{self, FILING_ROW, OWNER, ROW};
 use crate::account::sharing;
 use crate::account::tin::{self, Tin};
 use crate::base::config::{Config, FilingRecord};
@@ -119,11 +119,18 @@ fn message(code: &str) -> &'static str {
     }
 }
 
-/// The row the asker's filings are written on, and the account they belong to:
-/// the asker's own; the owner's, when a live share to file joins the two; or
-/// the asker's row and the owner's account, for a client whose owner has the TIN
-/// active and has not answered yet ([`FILING_ROW`]).
-async fn owner_of(tx: &mut sqlx::PgConnection, claim_id: Uuid) -> sqlx::Result<(Uuid, Uuid)> {
+/// Where a filing is written and whose it is.
+struct On {
+    row: Uuid,
+    owner: Uuid,
+    /// The client's line it is filed for.
+    managed_id: Option<Uuid>,
+}
+
+/// The asker's own row and account; the owner's, when a live share to file joins
+/// the two; or the asker's row for a client, whose owner's account it is once
+/// there is one ([`FILING_ROW`]).
+async fn owner_of(tx: &mut sqlx::PgConnection, claim_id: Uuid) -> sqlx::Result<On> {
     let (account_id, status): (Uuid, String) =
         sqlx::query_as("SELECT account_id, status FROM tin_claims WHERE id = $1")
             .bind(claim_id)
@@ -136,19 +143,21 @@ async fn owner_of(tx: &mut sqlx::PgConnection, claim_id: Uuid) -> sqlx::Result<(
             .bind(grant.owner_claim_id)
             .fetch_one(&mut *tx)
             .await?;
-        return Ok((grant.owner_claim_id, owner));
+        return Ok(On { row: grant.owner_claim_id, owner, managed_id: None });
     }
     if status != "approved" {
-        let owner: Option<Uuid> = sqlx::query_scalar(&format!(
-            "SELECT o.account_id FROM managed_tins m JOIN tin_claims c ON c.id = m.claim_id AND {ROW}
-             JOIN tin_claims o ON {OWNER} WHERE m.claim_id = $1 AND m.ended_at IS NULL"
+        let line: Option<(Uuid, Option<Uuid>)> = sqlx::query_as(&format!(
+            "SELECT m.id, o.account_id FROM managed_tins m JOIN tin_claims c ON c.id = m.claim_id AND {ROW}
+             LEFT JOIN tin_claims o ON {OWNER} WHERE m.claim_id = $1 AND m.ended_at IS NULL"
         ))
         .bind(claim_id)
         .fetch_optional(&mut *tx)
         .await?;
-        return Ok((claim_id, owner.unwrap_or(account_id)));
+        if let Some((line, owner)) = line {
+            return Ok(On { row: claim_id, owner: owner.unwrap_or(account_id), managed_id: Some(line) });
+        }
     }
-    Ok((claim_id, account_id))
+    Ok(On { row: claim_id, owner: account_id, managed_id: None })
 }
 
 /// Looks whether the asked return is on record, refuses its ticket or
@@ -163,7 +172,7 @@ pub async fn hold(tx: &mut sqlx::PgConnection, config: &Config, asked: &Asked<'_
         tracing::warn!(form = asked.form, "a return without a key: it is not on the filing record");
         return Ok(None);
     };
-    let (owner_claim, owner) = owner_of(tx, asked.claim_id).await?;
+    let On { row, owner, managed_id } = owner_of(tx, asked.claim_id).await?;
     let (instead, instead_year) = key.instead.clone().unzip();
     // One lock for the forms that replace one another, one for any other.
     let what = match (&instead, &instead_year) {
@@ -183,10 +192,10 @@ pub async fn hold(tx: &mut sqlx::PgConnection, config: &Config, asked: &Asked<'_
     }
     sqlx::query(
         "INSERT INTO filed_returns (owner_claim_id, filer_account_id, device_id, form_family, period, amended,
-             instead, instead_year, state, held_until, ticket_jti)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'held', $9, $10)",
+             instead, instead_year, state, held_until, ticket_jti, managed_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'held', $9, $10, $11)",
     )
-    .bind(owner_claim)
+    .bind(row)
     .bind(asked.account_id)
     .bind(asked.device_id)
     .bind(key.family)
@@ -196,6 +205,7 @@ pub async fn hold(tx: &mut sqlx::PgConnection, config: &Config, asked: &Asked<'_
     .bind(instead_year)
     .bind(asked.expires_at)
     .bind(asked.jti)
+    .bind(managed_id)
     .execute(&mut *tx)
     .await?;
     Ok(warning)
@@ -242,13 +252,15 @@ async fn known(
                 OR (f.state = 'held' AND f.held_until > now()
                     AND NOT EXISTS (SELECT 1 FROM devices d WHERE d.id = f.device_id AND d.revoked_at IS NOT NULL)
                     AND (f.filer_account_id = $1
-                         OR EXISTS (SELECT 1 FROM managed_tins m WHERE m.claim_id = fo.id AND m.ended_at IS NULL) OR EXISTS (
+                         OR EXISTS (SELECT 1 FROM tin_claims c JOIN accounts a ON a.id = c.account_id
+                                    WHERE c.id = fo.id AND c.{live} AND {sendable}) OR EXISTS (
                           SELECT 1 FROM claim_grants g JOIN tin_claims gc ON gc.id = g.grantee_claim_id
                           WHERE g.owner_claim_id = oc.id AND gc.account_id = f.filer_account_id
                             AND gc.{live} AND g.role = 'file' AND g.revoked_at IS NULL AND g.left_at IS NULL
                             AND {may_file}))))
          ORDER BY f.created_at DESC",
         live = gate::LIVE_SQL,
+        sendable = clients::sendable_sql(config.managed_tins),
         may_file = access::may_file_sql("f.form_family"),
         may_view = access::may_view_sql("$4", "$8")
     ))
@@ -386,12 +398,15 @@ pub async fn upkeep(db: &PgPool, config: &Config) -> sqlx::Result<()> {
         filed_at: Option<OffsetDateTime>,
         created_at: OffsetDateTime,
         owner_claim_id: Uuid,
+        managed_id: Option<Uuid>,
     }
     let sent: Vec<Sent> = sqlx::query_as(&format!(
         "SELECT s.id, s.account_id, s.device_id, s.form_type, s.period, s.ticket_jti, s.created_at,
                 CASE WHEN l.ticket_jti IS NOT NULL THEN 'confirmed' WHEN s.status = 'sent' THEN 'filed'
                      ELSE 'maybe' END AS state,
-                coalesce(s.sent_at, l.bir_received_at) AS filed_at, oc.id AS owner_claim_id
+                coalesce(s.sent_at, l.bir_received_at) AS filed_at, oc.id AS owner_claim_id,
+                (SELECT m.id FROM managed_tins m WHERE m.claim_id = oc.id AND oc.status <> 'approved'
+                   AND s.created_at >= m.started_at AND (m.ended_at IS NULL OR s.created_at <= m.ended_at) LIMIT 1) AS managed_id
          FROM submissions s
          LEFT JOIN tin_confirmations l ON l.ticket_jti = s.ticket_jti
          JOIN tin_claims oc ON oc.id = coalesce(
@@ -411,8 +426,8 @@ pub async fn upkeep(db: &PgPool, config: &Config) -> sqlx::Result<()> {
         let (instead, instead_year) = key.instead.unzip();
         written += sqlx::query(
             "INSERT INTO filed_returns (owner_claim_id, filer_account_id, device_id, form_family, period, amended,
-                 instead, instead_year, state, ticket_jti, submission_id, filed_at, created_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+                 instead, instead_year, state, ticket_jti, submission_id, filed_at, created_at, managed_id)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
              ON CONFLICT DO NOTHING",
         )
         .bind(send.owner_claim_id)
@@ -428,6 +443,7 @@ pub async fn upkeep(db: &PgPool, config: &Config) -> sqlx::Result<()> {
         .bind(send.id)
         .bind(send.filed_at)
         .bind(send.created_at)
+        .bind(send.managed_id)
         .execute(db)
         .await?
         .rows_affected();

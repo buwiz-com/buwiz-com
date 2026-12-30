@@ -81,13 +81,16 @@ async fn sight(db: &PgPool, reader: Uuid, firms: bool) -> sqlx::Result<String> {
     .await
 }
 
-/// `held` past its time is a ticket nothing came of.
+/// Of the filings [`visible`] or those to hand over, `$1` the reader. `held` past
+/// its time is a ticket nothing came of.
 pub(super) fn columns() -> String {
     format!(
         "f.id, r.id AS profile_id, f.form_family, f.period, f.amended, f.filed_at, f.changed_at,
          CASE WHEN f.state = 'held' AND f.held_until <= now() THEN 'not_filed' ELSE {STATE_NOW} END AS state,
          CASE WHEN f.state = 'held' AND f.held_until > now() THEN f.held_until END AS held_until,
-         f.filer_account_id, f.ticket_jti, oc.account_id AS owner"
+         f.filer_account_id, f.ticket_jti, oc.account_id AS owner,
+         oc.account_id = $1 AND EXISTS (
+             SELECT 1 FROM managed_tins m WHERE m.id = f.managed_id AND m.ended_as = 'not_hired' AND m.ended_by = $1) AS not_hired"
     )
 }
 
@@ -105,13 +108,15 @@ pub(super) struct Filing {
     filer_account_id: Option<Uuid>,
     ticket_jti: Option<Uuid>,
     owner: Uuid,
+    /// The reader said of the firm that sent it that it is not theirs.
+    not_hired: bool,
 }
 
 impl Filing {
     fn json(&self, reader: Uuid) -> Value {
         // The ticket is the sender's own: by it an app finds its return.
         let sent_by_reader = self.filer_account_id == Some(reader);
-        json!({
+        let mut filing = json!({
             "id": self.id,
             "ticket": self.ticket_jti.filter(|_| sent_by_reader),
             "tax_profile_id": self.profile_id,
@@ -123,7 +128,11 @@ impl Filing {
             "until": self.held_until.map(OffsetDateTime::unix_timestamp),
             "filed_at": self.filed_at.map(OffsetDateTime::unix_timestamp),
             "changed_at": self.changed_at.unix_timestamp(),
-        })
+        });
+        if self.not_hired {
+            filing["not_hired"] = json!(true);
+        }
+        filing
     }
 }
 

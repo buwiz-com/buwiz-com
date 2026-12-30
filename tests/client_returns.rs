@@ -109,8 +109,9 @@ impl World {
         .unwrap();
         sqlx::query_scalar(
             "INSERT INTO filed_returns (owner_claim_id, filer_account_id, form_family, period, amended, state, submission_id,
-                 filed_at, ticket_jti)
-             VALUES ($1, $2, '1701Q', '2026Q1', false, 'filed', $3, now(), gen_random_uuid()) RETURNING id",
+                 filed_at, ticket_jti, managed_id)
+             SELECT $1, $2, '1701Q', '2026Q1', false, 'filed', $3, now(), gen_random_uuid(), id
+             FROM managed_tins WHERE claim_id = $1 RETURNING id",
         )
         .bind(firm.row)
         .bind(firm.account)
@@ -241,6 +242,12 @@ async fn the_returns_come_after_the_answer(db: PgPool) {
         assert_eq!(world.give(firm, *filing).await, if *comes { 200 } else { 404 }, "{email}");
         assert!(world.list(firm, TO_GIVE).await.is_empty(), "{email}: once");
     }
+    // What the owner reads of the firm that is not theirs says so.
+    let (_, list) = world.call(&world.ana, "GET", FILINGS, None).await;
+    let marked: Vec<&Value> =
+        list["filings"].as_array().unwrap().iter().filter(|filing| filing["not_hired"] == true).collect();
+    assert_eq!(marked.len(), 1, "{list}");
+    assert_eq!(marked[0]["id"], json!(filed[3].2));
     let (_, kept) = world.call(&world.ana, "GET", "/api/returns", None).await;
     let kept = kept["returns"].as_array().unwrap();
     assert_eq!(kept.len(), 3);
@@ -258,4 +265,51 @@ async fn the_record_stays_when_the_firm_deletes_its_account(db: PgPool) {
     let code = world.site.state.mailer.deletion_codes().pop().unwrap().1;
     world.site.post("/delete/confirm", &cookie, &format!("code={code}")).await;
     assert_eq!(world.list(&world.ana, FILINGS).await, [(filing, json!("another_account"))]);
+}
+
+/// The answer holds for the owner who gave it, also when that account removed the
+/// TIN and has it active again.
+#[sqlx::test(migrations = "./migrations")]
+async fn the_answer_outlives_the_owners_row(db: PgPool) {
+    let world = World::new(db).await;
+    let ben = world.firm("ben@example.test", "000444202").await;
+    let filing = world.filed(&ben).await;
+    world.approve().await;
+    world.answer("ben@example.test", json!({ "answer": "end" })).await;
+    exec(&world.db, "UPDATE tin_claims SET status = 'removed' WHERE id = $1", world.ana.row).await;
+    assert!(world.list(&ben, TO_GIVE).await.is_empty());
+    let (eve, _) = world.site.person("eve@example.test").await;
+    let hers = add_claim(&world.db, eve, ROOT, "approved").await;
+    exec(&world.db, "UPDATE accounts SET returns_online = true WHERE id = $1", eve).await;
+    assert!(world.list(&ben, TO_GIVE).await.is_empty(), "another owner gave no answer");
+    exec(&world.db, "UPDATE tin_claims SET status = 'removed' WHERE id = $1", hers).await;
+    add_claim(&world.db, world.ana.account, ROOT, "approved").await;
+    assert_eq!(world.list(&ben, TO_GIVE).await.len(), 1);
+    assert_eq!(world.give(&ben, filing).await, 200);
+}
+
+/// What a firm filed once the TIN was its own is not the next owner's, and a
+/// ticket of a firm that was stopped keeps nobody back.
+#[sqlx::test(migrations = "./migrations")]
+async fn only_what_was_filed_for_a_client_counts(db: PgPool) {
+    let world = World::new(db).await;
+    let ben = world.firm("ben@example.test", "000444202").await;
+    assert_eq!(world.ticket(&ben).await, Value::Null);
+    sqlx::query("INSERT INTO managing_firms (account_id, frozen_at) VALUES ($1, now())")
+        .bind(ben.account)
+        .execute(&world.db)
+        .await
+        .unwrap();
+    world.approve().await;
+    assert_eq!(world.ticket(&world.ana).await, Value::Null);
+
+    exec(&world.db, "UPDATE tin_claims SET status = 'revoked' WHERE id = $1", world.ana.row).await;
+    let own = "UPDATE tin_claims SET status = 'approved', decided_at = now(), verified_by = 'staff' WHERE id = $1";
+    exec(&world.db, own, ben.row).await;
+    sqlx::query("DELETE FROM filed_returns").execute(&world.db).await.unwrap();
+    assert_eq!(world.ticket(&ben).await, Value::Null);
+    exec(&world.db, "UPDATE tin_claims SET status = 'revoked' WHERE id = $1", ben.row).await;
+    world.approve().await;
+    assert!(world.list(&world.ana, FILINGS).await.is_empty());
+    assert_eq!(world.ticket(&world.ana).await, Value::Null);
 }

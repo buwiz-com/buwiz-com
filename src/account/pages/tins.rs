@@ -1278,7 +1278,7 @@ pub mod claim_id {
         let person = person::of_claim(db, &state(cx).config.document_key, claim_id).await.map_err(fail)?;
         // Asked for by the reviewer, or already given: a part of it is no fix.
         let need_person = person.is_some() || claim.fix_reasons.iter().any(|code| code == "person_details_missing");
-        let takes_person = claims::takes_person(state(cx).config.claim_person, &claim.fix_reasons);
+        let takes_person = claims::takes_person(state(cx).config.claim_person, person.is_some(), &claim.fix_reasons);
         let action = format!("/tins/claims/{claim_id}/resend");
         Ok(view! {
             <main class="home page">

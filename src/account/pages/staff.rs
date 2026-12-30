@@ -641,6 +641,8 @@ struct ClaimView {
     auto_doubts: Vec<String>,
     can_pause: bool,
     fix_reasons: Vec<&'static str>,
+    /// Staff record checks with the BIR (`CLAIM_PERSON`).
+    claim_person: bool,
     /// Those staff may send it back for: the code, the label and what the person reads.
     offered_reasons: Vec<&'static (&'static str, &'static str, &'static str)>,
     show_delete: bool,
@@ -723,7 +725,9 @@ async fn load_claim(cx: &Cx, reviewer: &Staff, claim_id: Uuid) -> Result<Option<
     let compare = comparison(&claim, kind, reading.as_ref(), person.as_ref());
     let claim_person = state(cx).config.claim_person;
     let offered_reasons = fix_reasons_for(&claim.kind, claim_person).collect();
-    let bir_check = if claim.is_open() && claim_person {
+    // What a claim has or was asked for shows with the switch off too; only the check waits.
+    let shows_person = claims::takes_person(claim_person, person.is_some(), &claim.fix_reasons);
+    let bir_check = if claim.is_open() && shows_person {
         Some(bir_check_view(&claim, kind, person.as_ref(), claims::bir_checks(db, claim_id).await?))
     } else {
         None
@@ -799,6 +803,7 @@ async fn load_claim(cx: &Cx, reviewer: &Staff, claim_id: Uuid) -> Result<Option<
         auto_doubts,
         can_pause,
         fix_reasons,
+        claim_person,
         offered_reasons,
         show_delete,
         show_revoke,
@@ -846,6 +851,7 @@ async fn claim_body(view: ClaimView, wide: bool, #[default] review: Option<Strin
         auto_doubts,
         can_pause,
         fix_reasons,
+        claim_person,
         offered_reasons,
         show_delete,
         show_revoke,
@@ -923,7 +929,7 @@ async fn claim_body(view: ClaimView, wide: bool, #[default] review: Option<Strin
             typed_vs_document(comparison: compare)
         }
         if let Some(check) = bir_check {
-            check_with_bir(claim_id: claim_id, check: check, record: decides)
+            check_with_bir(claim_id: claim_id, check: check, record: decides && claim_person)
         }
         if !checks.is_empty() {
             <section class="sx-sub" aria-labelledby="sx-checks">

@@ -2135,8 +2135,8 @@ both pages, and of the sitemap, to that day.
 details or keeps them, and staff record no check with the BIR, so neither this down
 file nor 35's refuses. Turn it on once the release has run for a day and nobody wants
 the one before back: from the first person who fills the boxes in, the way back is
-closed. Off again, what is kept stays, and a claim that was sent back for the details
-still takes them.
+closed. Off again, what is kept stays, staff still read it, and a claim that has the details or
+was sent back for them still takes them.
 
 **Rolling back.** The down file refuses, changing nothing, while a claim's
 details are kept or a claim was sent back for them. Read-only, the count:

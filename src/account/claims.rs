@@ -251,10 +251,10 @@ pub fn fix_reasons_for(
     FIX_REASONS.iter().filter(move |(code, ..)| personal || *code != PERSON_DETAILS_MISSING)
 }
 
-/// Whether a claim sent back for `reasons` takes the details of its person: by
-/// `CLAIM_PERSON`, or because they were asked for while it was on.
-pub fn takes_person(claim_person: bool, reasons: &[String]) -> bool {
-    claim_person || reasons.iter().any(|reason| reason == PERSON_DETAILS_MISSING)
+/// Whether a claim takes the details of its person: by `CLAIM_PERSON`, or because it has
+/// some (`kept`) or was sent back for them in `reasons` while that was on.
+pub fn takes_person(claim_person: bool, kept: bool, reasons: &[String]) -> bool {
+    claim_person || kept || reasons.iter().any(|reason| reason == PERSON_DETAILS_MISSING)
 }
 
 /// The reasons that flag a paper itself. A fix sent back for one must carry
@@ -708,7 +708,8 @@ pub async fn resend(
     let kind = ClaimKind::parse(&kind).expect("stored kinds are valid");
     let (registered_name, trade_name) =
         check_names(&fix.registered_name, &fix.trade_name).map_err(SubmitError::Invalid)?;
-    let takes_person = kind == ClaimKind::Personal && takes_person(claim_person, &reasons);
+    let kept = person::is_kept(&mut *tx, claim_id).await?;
+    let takes_person = kind == ClaimKind::Personal && takes_person(claim_person, kept, &reasons);
     let person = if takes_person && !fix.person.is_empty() {
         Some(fix.person.check().map_err(|_| SubmitError::Invalid(Notice::PersonMissing))?)
     } else {
@@ -2107,7 +2108,7 @@ pub async fn submit_stored(
     let (registered_name, trade_name) =
         check_names(&registered_name, trade_name.as_deref().unwrap_or_default()).map_err(SubmitError::Invalid)?;
     check_person_kind(kind, names.person.is_some()).map_err(SubmitError::Invalid)?;
-    if !takes_person(claim_person, &reasons) {
+    if !takes_person(claim_person, person::is_kept(&mut *tx, claim_id).await?, &reasons) {
         names.person = None;
     }
     let present = present_kinds(&mut tx, claim_id).await?;

@@ -444,4 +444,16 @@ async fn a_claim_asked_for_them_takes_them_with_the_switch_off(db: PgPool) {
     let sent = off.upload_as_is(&format!("/tins/claims/{claim}/resend"), &cookie, &parts).await;
     assert_eq!(location(&sent), "/tins?notice=claim_resent");
     assert_eq!(kept(&db).await, 1);
+
+    // Staff read them without a check to record, and the person can correct them.
+    let page = text(off.get(&format!("/staff/claims/{claim}"), &staff).await).await;
+    assert!(page.contains("Reyes") && !page.contains("/bir-check"));
+    off.post(&format!("/staff/claims/{claim}/decision"), &staff, "decision=fix&reasons=name_mismatch").await;
+    assert!(text(off.get(&fix, &cookie).await).await.contains("value=\"1990-01-15\""));
+    let mut right = ana();
+    right["birth_date"] = json!("1990-01-16");
+    let token = app_token(&db, owner).await;
+    let send = format!("/api/tax-profiles/{claim}/send-for-review");
+    assert_eq!(api(&off, Method::POST, &send, &token, json!({ "person": right })).await.0, 200);
+    assert_eq!(person(&off, &token, claim).await["birth_date"], "1990-01-16");
 }

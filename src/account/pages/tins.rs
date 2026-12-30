@@ -16,7 +16,7 @@ pub async fn tins_page(cx: &Cx) -> Result<impl View> {
     let mut claims = claims::for_account(&state(cx).db, account.id).await?;
     let share_requests = sharing::web_requests(&state(cx).db, account.id).await?;
     let share_grants = sharing::web_grants(&state(cx).db, account.id).await?;
-    let mut accesses = crate::account::access::of_grants(
+    let accesses = crate::account::access::of_grants(
         &state(cx).db,
         &share_grants.iter().map(|grant| grant.id).collect::<Vec<_>>(),
     )
@@ -146,7 +146,7 @@ pub async fn tins_page(cx: &Cx) -> Result<impl View> {
                         <ul class="device-list">
                             #[key(grant.id.as_u128())]
                             for grant in share_grants {
-                                share_grant_row(access: accesses.remove(&grant.id), grant: grant, mail_on: mail_on)
+                                share_grant_row(access: accesses.get(&grant.id).cloned(), grant: grant, mail_on: mail_on)
                             }
                         </ul>
                     </section>

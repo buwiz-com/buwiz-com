@@ -2299,8 +2299,7 @@ pub async fn owner_details(
         &owner.tin_root,
         &owner.branch_code,
         (&owner.registered_name, owner.trade_name.as_deref().unwrap_or("")),
-        profile_details::OWNERS_ALONE,
-        forms.as_ref(),
+        (profile_details::OWNERS_ALONE, forms.as_ref()),
     )
     .await
 }

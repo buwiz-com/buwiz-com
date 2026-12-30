@@ -166,8 +166,7 @@ pub(crate) async fn details_response(
     tin_root: &str,
     branch_code: &str,
     (registered_name, trade_name): (&str, &str),
-    without: &[&str],
-    owner_forms: Option<&ProfileForms>,
+    (without, owner_forms): (&[&str], Option<&ProfileForms>),
 ) -> Result<Response, ApiError> {
     let mut details = read_details(db, key, account_id, tin_root, branch_code).await?;
     details.fields.retain(|key, _| !without.contains(&key.as_str()));
@@ -261,8 +260,7 @@ pub async fn get_details(
         &row.tin_root,
         &row.branch_code,
         (&row.registered_name, row.trade_name.as_deref().unwrap_or("")),
-        &[],
-        None,
+        (&[], None),
     )
     .await
 }

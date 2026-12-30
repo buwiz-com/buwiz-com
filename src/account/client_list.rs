@@ -37,7 +37,7 @@ const MAX_ROWS: usize = 200;
 /// The clients a firm has before staff look at it once.
 const FIRST_CLIENTS: i64 = 20;
 /// The different TINs a firm looks at in a day (Manila).
-const LOOKS_PER_DAY: i64 = 200;
+const LOOKS_PER_DAY: i64 = 40;
 const MAX_REF: usize = 64;
 
 /// What a firm declares for each client, by version. A text once given is never

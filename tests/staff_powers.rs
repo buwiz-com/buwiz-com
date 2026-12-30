@@ -194,6 +194,7 @@ const MATRIX: &[&str] = &[
     "/staff/users/{account_id}/firm",
     "/staff/users/{account_id}/firm/clients/{letter_id}",
     "/staff/users/{account_id}/firm/delete",
+    "/staff/users/{account_id}/reports/{report_id}",
     "/staff/users/{account_id}/test",
     "/staff/users/{account_id}/test-tin",
     "/staff/users/{account_id}/fixed-code",
@@ -547,6 +548,19 @@ async fn roles_on_the_account_decide_staff_powers(db: PgPool) {
         let path = format!("{user}/firm/clients/{letter}");
         let done = format!("{user}?notice=client_lifted");
         expect_post(site, (who, &cookie), &path, "decision=lift&reason=Checked", false, &user, &done).await;
+
+        // Look at a report of the account: both roles.
+        let report: Uuid = sqlx::query_scalar(
+            "INSERT INTO account_reports (id, reported_id, kind, thing_id, why)
+             VALUES (gen_random_uuid(), $1, 'grant', gen_random_uuid(), 'other') RETURNING id",
+        )
+        .bind(user.rsplit('/').next().unwrap().parse::<Uuid>().unwrap())
+        .fetch_one(&site.db)
+        .await
+        .unwrap();
+        let path = format!("{user}/reports/{report}");
+        let done = format!("{user}?notice=report_done");
+        expect_post(site, (who, &cookie), &path, "reason=Checked", false, &user, &done).await;
 
         // Delete the account of a stopped firm: Admins only.
         let (stopped, _) = site.person(&format!("stopped{n}@example.test")).await;
@@ -1263,6 +1277,7 @@ fn staff_posts(t: &Target, user: &str) -> Vec<(String, String)> {
         (format!("{user}/unban"), "reason=Sorted".into()),
         (format!("{user}/firm"), "decision=freeze&reason=Complaint".into()),
         (format!("{user}/firm/clients/{}", Uuid::from_u128(1)), "decision=keep&reason=Checked".into()),
+        (format!("{user}/reports/{}", Uuid::from_u128(1)), "reason=Checked".into()),
         (format!("{user}/test"), "test=on&reason=Trial".into()),
         (format!("{user}/test-tin"), "tin=000-000-000&kind=personal&registered_name=Test&reason=Trial".into()),
         (format!("{user}/fixed-code"), "code=730215&reason=Store+review".into()),

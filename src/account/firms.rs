@@ -323,6 +323,22 @@ pub(super) async fn remember_stopped(tx: &mut PgConnection, key: &[u8; 32], emai
     Ok(())
 }
 
+/// Why the history says a returned firm was stopped.
+const RETURNED: &str = "The account that this address had before was deleted while its firm was stopped.";
+
+/// Whether the account is stopped only because its address came back
+/// ([`stop_returned`]). Such a person may delete it: the memory is not on its rows.
+pub async fn is_returned(db: impl PgExecutor<'_>, account_id: Uuid) -> sqlx::Result<bool> {
+    let last: Option<Option<String>> = sqlx::query_scalar(
+        "SELECT reason FROM account_audit WHERE account_id = $1 AND action IN ('firm_frozen', 'firm_lifted')
+         ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(account_id)
+    .fetch_optional(db)
+    .await?;
+    Ok(last.flatten().as_deref() == Some(RETURNED))
+}
+
 /// Stops an account whose address had a firm that was deleted while stopped, until staff
 /// looked: at each sign-in, so before it can send for a client or a shared TIN, and when
 /// it adds clients. True when this did it. Staff who decided about the firm before did so
@@ -342,8 +358,7 @@ pub(super) async fn stop_returned(tx: &mut PgConnection, key: &[u8; 32], account
     if stopped.rows_affected() == 0 {
         return Ok(false);
     }
-    audit_stop(tx, account_id, "The account that this address had before was deleted while its firm was stopped.")
-        .await?;
+    audit_stop(tx, account_id, RETURNED).await?;
     Ok(true)
 }
 

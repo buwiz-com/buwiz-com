@@ -169,7 +169,7 @@ async fn a_stopped_firm_sends_for_its_own_tins_only(db: PgPool) {
     assert_eq!(status, 201, "{given}");
 
     firm.decide("freeze").await;
-    let paused = json!("Sending for your clients is paused. Write to support@buwiz.com.");
+    let paused = json!("Sending for clients and for TINs shared with you is paused. Write to support@buwiz.com.");
     assert_eq!(firm.sends("000445000").await, (false, paused.clone()));
     assert_eq!(firm.sends(SHARED).await, (false, paused));
     assert!(firm.sends(FIRM_ROOT).await.0);
@@ -434,4 +434,12 @@ async fn a_deleted_firm_comes_back_stopped(db: PgPool) {
     .await
     .unwrap();
     assert_eq!(stops, (true, 1));
+
+    // Its person may delete it, and the stop is still remembered.
+    let new: Uuid =
+        sqlx::query_scalar("SELECT id FROM accounts WHERE email = 'ben@example.test'").fetch_one(&db).await.unwrap();
+    let mut connection = db.acquire().await.unwrap();
+    let refused = buwiz_cloud::account::deletion::refusal(&mut connection, &[], new, "ben@example.test").await.unwrap();
+    assert!(refused.is_none());
+    assert_eq!(kept().await, 1);
 }

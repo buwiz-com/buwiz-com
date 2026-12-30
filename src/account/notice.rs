@@ -137,7 +137,7 @@ notices! {
     FirmLifted = "firm_lifted" => info "Lifted. This firm can send for its clients again.",
     ClientKept = "client_kept" => info "Kept. This firm sends nothing for that client.",
     ClientLifted = "client_lifted" => info "Lifted. This firm can send for that client again.",
-    AccountDeletedStaff = "account_deleted_staff" => info "Deleted. The account and what goes with it are gone. A new firm from its address stays stopped until you lift it, for 12 months.",
+    AccountDeletedStaff = "account_deleted_staff" => info "Deleted. The account and what goes with it are gone. For 12 months, a new account from its address sends nothing for clients or shared TINs until you lift that.",
     DeleteNotStopped = "delete_not_stopped" => error "Not deleted: this firm's sending is not stopped, so the person can delete the account on their own.",
     DeleteOtherAddress = "delete_other_address" => error "Not deleted: type the account's own email address.",
     DeleteHeld = "delete_held" => error "Not deleted: a return is being sent, the account is banned or has a staff role, or staff records about other accounts name it.",

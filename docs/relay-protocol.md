@@ -2303,7 +2303,7 @@ client.
 |---|---|---|
 | 403 | `clients_off` | `MANAGED_TINS` does not offer it to this account |
 | 403 | `firm_not_checked` | The account has no business TIN that is active, not paused and proven with its certificate |
-| 403 | `firm_frozen` | Buwiz paused sending for the firm's clients |
+| 403 | `firm_frozen` | Buwiz paused sending for the firm's clients and for TINs shared with it |
 | 400 | `too_many_rows` | Over 200 rows |
 | 400 | `no_word` | The declaration is missing or not given |
 | 409 | `word_changed` | The text is a newer one; top-level `version` and `text` |

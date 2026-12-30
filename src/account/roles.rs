@@ -94,6 +94,9 @@ pub enum Power {
     /// Look at a firm that files for clients: open it for more, stop its
     /// sending and lift that ([`crate::account::firms`]).
     ManageFirms,
+    /// Delete the account of a firm whose sending is stopped, when its person asked for
+    /// it ([`crate::account::deletion`]).
+    DeleteAccount,
 }
 
 /// A signed-in staff member.

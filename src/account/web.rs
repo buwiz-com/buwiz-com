@@ -410,6 +410,7 @@ pub fn router(state: AppState, pages: topcoat::router::Router) -> Router {
         .route("/staff/users/{account_id}/unban", post(unban_user))
         .route("/staff/users/{account_id}/firm", post(decide_firm))
         .route("/staff/users/{account_id}/firm/clients/{letter_id}", post(look_at_firm_client))
+        .route("/staff/users/{account_id}/firm/delete", post(delete_stopped_firm))
         .route("/staff/users/{account_id}/test", post(mark_test))
         .route("/staff/users/{account_id}/test-tin", post(add_test_tin))
         .route("/staff/users/{account_id}/fixed-code", post(set_fixed_code))
@@ -2775,6 +2776,38 @@ async fn decide_firm(
     let outcome = firms::decide(&state.db, &state.config, &staff, account_id, decision, &form.reason).await;
     crate::account::client_notes::soon(&state);
     staff_outcome(&back_to, outcome)
+}
+
+#[derive(Deserialize)]
+struct DeleteFirmForm {
+    #[serde(default)]
+    email: String,
+    #[serde(default)]
+    reason: String,
+    #[serde(default)]
+    tab: String,
+}
+
+/// An Admin deletes the account of a firm whose sending is stopped, with its address
+/// typed and a reason.
+async fn delete_stopped_firm(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(account_id): Path<Uuid>,
+    Form(form): Form<DeleteFirmForm>,
+) -> Response {
+    if let Err(refused) = same_origin(&state, &headers) {
+        return refused;
+    }
+    let back_to = user_page(account_id, &form.tab);
+    let staff = match require_staff(&state, &headers, &back_to, Power::DeleteAccount).await {
+        Ok(staff) => staff,
+        Err(response) => return response,
+    };
+    let (db, store, config) = (&state.db, &state.documents, &state.config);
+    let outcome = deletion::delete_stopped_firm(db, store, config, &staff, account_id, &form.email, &form.reason).await;
+    let back_to = if outcome.is_ok() { "/staff/users" } else { &back_to };
+    staff_outcome(back_to, outcome)
 }
 
 /// Staff looked at a client that said a firm is not theirs (`decision`: lift or keep).

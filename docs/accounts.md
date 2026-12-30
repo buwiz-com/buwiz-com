@@ -436,7 +436,12 @@ and when it is typed:
   gets a session that only `/delete` takes (every other page still treats
   it as signed out), so the page can say this.
 - A firm whose sending for clients is stopped: write to support@buwiz.com,
-  for the same reason. It lasts until staff lift the stop.
+  for the same reason. It lasts until staff lift the stop, or an Admin deletes the
+  account: "Delete the account" beside the stop on its TINs tab, with its address typed
+  and a reason. It is for a request that came from the account's address. The same goes
+  and stays as above, the `deleted` line names the Admin and the reason, and the other
+  refusals of this list hold. The stop goes with the account: only the history, by the
+  account's id, says that there was one.
 
 **Sign-in records** are deleted by the hourly upkeep
 (`accounts::upkeep`): codes 30 days after they were made, and device and

@@ -17,10 +17,12 @@ use uuid::Uuid;
 
 use crate::account::accounts::{self, CodeError, Purpose};
 use crate::account::admin::{self, Line, Source};
+use crate::account::claims::DecideError;
 use crate::account::clients::FILING_ROW;
 use crate::account::firms;
 use crate::account::notice::Notice;
-use crate::account::roles;
+use crate::account::roles::{self, Power, Staff};
+use crate::base::config::Config;
 use crate::base::storage::DocumentStore;
 
 /// The SQL for "rows the deletion cannot take along name `$1` as who did
@@ -57,6 +59,17 @@ pub async fn refusal(
     account_id: Uuid,
     email: &str,
 ) -> sqlx::Result<Option<Notice>> {
+    refusal_for(db, admin_emails, account_id, email, false).await
+}
+
+/// [`refusal`]; for `staff` the stop of a firm is none, since they decide about it.
+async fn refusal_for(
+    db: &mut PgConnection,
+    admin_emails: &[String],
+    account_id: Uuid,
+    email: &str,
+    staff: bool,
+) -> sqlx::Result<Option<Notice>> {
     let (role, banned): (Option<String>, bool) =
         sqlx::query_as("SELECT role, banned_at IS NOT NULL FROM accounts WHERE id = $1")
             .bind(account_id)
@@ -72,7 +85,7 @@ pub async fn refusal(
         return Ok(Some(Notice::DeleteBanned));
     }
     // As the ban: the stop is on a row that goes with the account.
-    if firms::is_frozen(&mut *db, account_id).await? {
+    if !staff && firms::is_frozen(&mut *db, account_id).await? {
         return Ok(Some(Notice::DeleteFirmFrozen));
     }
     let named: bool = sqlx::query_scalar(NAMED_ELSEWHERE).bind(account_id).fetch_one(&mut *db).await?;
@@ -154,6 +167,62 @@ pub async fn delete(
         tx.commit().await?;
         return Err(DeleteError::Code(CodeError::Invalid));
     }
+    let me = accounts::Account { id: account_id, email: String::new() };
+    let objects = take_away(&mut tx, account_id, &email, &me, None).await?;
+    tx.commit().await?;
+    crate::account::claims::delete_objects(db, store, &objects).await;
+    tracing::info!(account = %account_id, files = objects.len(), "account deleted by its owner");
+    Ok(())
+}
+
+/// An Admin deletes the account of a firm whose sending is stopped, when the person
+/// asked support for it: they cannot do it themselves ([`refusal`]). `typed` is the
+/// account's address, so that no other one goes by mistake. The rest is as in [`delete`].
+pub async fn delete_stopped_firm(
+    db: &PgPool,
+    store: &DocumentStore,
+    config: &Config,
+    actor: &Staff,
+    account_id: Uuid,
+    typed: &str,
+    reason: &str,
+) -> Result<Notice, DecideError> {
+    let reason = admin::required_reason(reason)?;
+    let mut tx = db.begin().await?;
+    roles::lock(&mut tx).await?;
+    if !roles::may(&mut tx, config, actor.account.id, Power::DeleteAccount).await? {
+        return Err(DecideError::Refused(Notice::AdminOnly));
+    }
+    let email = admin::lock_account(&mut tx, account_id).await?.email;
+    sqlx::query("SELECT 1 FROM submissions WHERE account_id = $1 FOR UPDATE")
+        .bind(account_id)
+        .execute(&mut *tx)
+        .await?;
+    if !firms::is_frozen(&mut *tx, account_id).await? {
+        return Err(DecideError::Refused(Notice::DeleteNotStopped));
+    }
+    if typed.trim().to_lowercase() != email.to_lowercase() {
+        return Err(DecideError::Refused(Notice::DeleteOtherAddress));
+    }
+    if refusal_for(&mut tx, &config.admin_emails, account_id, &email, true).await?.is_some() {
+        return Err(DecideError::Refused(Notice::DeleteHeld));
+    }
+    let objects = take_away(&mut tx, account_id, &email, &actor.account, Some(&reason)).await?;
+    tx.commit().await?;
+    crate::account::claims::delete_objects(db, store, &objects).await;
+    tracing::info!(account = %account_id, actor = %actor.account.id, files = objects.len(), "stopped firm's account deleted");
+    Ok(Notice::AccountDeletedStaff)
+}
+
+/// Takes the locked account and all that goes with it away, and writes that `actor`
+/// did it. Answers the stored objects to delete once this is committed.
+async fn take_away(
+    tx: &mut PgConnection,
+    account_id: Uuid,
+    email: &str,
+    actor: &accounts::Account,
+    reason: Option<&str>,
+) -> sqlx::Result<Vec<String>> {
     // Files whose bytes are still in the store: claims still open (a
     // decided claim's files were purged already).
     let objects: Vec<String> = sqlx::query_scalar(
@@ -184,8 +253,8 @@ pub async fn delete(
     .bind(account_id)
     .execute(&mut *tx)
     .await?;
-    sqlx::query("DELETE FROM email_codes WHERE email = $1").bind(&email).execute(&mut *tx).await?;
-    sqlx::query("DELETE FROM app_sign_ins WHERE email = $1").bind(&email).execute(&mut *tx).await?;
+    sqlx::query("DELETE FROM email_codes WHERE email = $1").bind(email).execute(&mut *tx).await?;
+    sqlx::query("DELETE FROM app_sign_ins WHERE email = $1").bind(email).execute(&mut *tx).await?;
     // Every row of the account ends with it: the live grants on them
     // write `ended` here, in the deletion's transaction (D34).
     let rows: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM tin_claims WHERE account_id = $1")
@@ -193,7 +262,7 @@ pub async fn delete(
         .fetch_all(&mut *tx)
         .await?;
     for claim_id in rows {
-        crate::account::sharing::audit_grants_ended(&mut tx, claim_id).await?;
+        crate::account::sharing::audit_grants_ended(tx, claim_id).await?;
     }
     // What it filed for a client stays on record for the owner of the TIN, if
     // there is one; else it goes with the account.
@@ -205,12 +274,7 @@ pub async fn delete(
     .execute(&mut *tx)
     .await?;
     sqlx::query("DELETE FROM accounts WHERE id = $1").bind(account_id).execute(&mut *tx).await?;
-    let me = accounts::Account { id: account_id, email: String::new() };
-    let line =
-        Line { account_id, action: "deleted", old_value: None, new_value: None, source: Source::Web, reason: None };
-    admin::audit(&mut tx, &me, line).await?;
-    tx.commit().await?;
-    crate::account::claims::delete_objects(db, store, &objects).await;
-    tracing::info!(account = %account_id, files = objects.len(), "account deleted by its owner");
-    Ok(())
+    let line = Line { account_id, action: "deleted", old_value: None, new_value: None, source: Source::Web, reason };
+    admin::audit(tx, actor, line).await?;
+    Ok(objects)
 }

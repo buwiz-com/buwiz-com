@@ -481,7 +481,7 @@ pub async fn privacy_page(cx: &Cx) -> Result<impl View> {
                     <p><strong>"When deletion is refused:"</strong></p>
                     <ul>
                         <li>"while a return is being sent: try again a few minutes later;"</li>
-                        <li>"while our staff have stopped your sending for your clients: write to support@buwiz.com;"</li>
+                        <li>"while our staff have stopped your sending for your clients: write to support@buwiz.com from the account's address; an administrator can then delete it, and the reason they note stays in the history;"</li>
                         <li>"if you have a staff role at Buwiz: ask an administrator to remove it first;"</li>
                         <li>
                             "if our staff records about other accounts name your account: write to "

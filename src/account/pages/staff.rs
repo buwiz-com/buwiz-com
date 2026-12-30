@@ -2212,7 +2212,7 @@ pub mod account_id {
                                     </div>
                                 }
                                 if let Some(firm) = firm {
-                                    firm_card(account_id: account_id, firm: firm, reported: reported, may: may_firm)
+                                    firm_card(account_id: account_id, firm: firm, reported: reported, may: may_firm, may_delete: may_firm && viewer.can(Power::DeleteAccount))
                                 }
                                 <section class="sx-sub">
                                     <div class="sx-subh">
@@ -2419,7 +2419,13 @@ async fn test_tin_form(account_id: Uuid) -> Result<impl View> {
 /// One file in a user's identity documents, linking to its claim's review.
 /// The clients of a firm in numbers, and what staff decide about it.
 #[component]
-async fn firm_card(account_id: Uuid, firm: firms::Firm, reported: Vec<Reported>, may: bool) -> Result<impl View> {
+async fn firm_card(
+    account_id: Uuid,
+    firm: firms::Firm,
+    reported: Vec<Reported>,
+    may: bool,
+    may_delete: bool,
+) -> Result<impl View> {
     let action = format!("/staff/users/{account_id}/firm");
     let mut acts: Vec<(&'static str, &'static str, &'static str, &'static str)> = Vec::new();
     if firm.opened_at.is_none() {
@@ -2520,6 +2526,19 @@ async fn firm_card(account_id: Uuid, firm: firms::Firm, reported: Vec<Reported>,
                                 tab_field(tab: "tins")
                                 reason_field()
                                 act_buttons(label: label, danger: decision == "freeze")
+                            </form>
+                        )
+                    }
+                    if may_delete && firm.frozen_at.is_some() {
+                        act(id: "act-firm-delete".to_owned(), label: "Delete the account", small: true, question: "Delete this account for good?".to_owned(), detail: "Only when the person asked support for it from the account's address. The account, its TINs, clients and returns go, and it can't be undone. Your reason stays in the history: leave names out of it.".to_owned(),
+                            <form class="sx-form" method="post" action=(format!("{action}/delete"))>
+                                tab_field(tab: "tins")
+                                <label class="sx-field">
+                                    <span>"The account's email address"</span>
+                                    <input type="email" name="email" required=(true) maxlength="254" autocomplete="off">
+                                </label>
+                                reason_field()
+                                act_buttons(label: "Delete the account", danger: true)
                             </form>
                         )
                     }

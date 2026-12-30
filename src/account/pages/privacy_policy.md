@@ -643,7 +643,8 @@ The history and the records of sharing have no end date: we keep them so that we
 **When deletion is refused:**
 
 - while a return is being sent: try again a few minutes later;
-- while our staff have stopped your sending for your clients: write to support@buwiz.com;
+- while our staff have stopped your sending for your clients: write to support@buwiz.com from the account's address; an
+  administrator can then delete it, and the reason they note stays in the history;
 - if you have a staff role at Buwiz: ask an administrator to remove it first;
 - if our staff records about other accounts name your account: write to support@buwiz.com;
 - if the account has been banned: write to support@buwiz.com from its address; we then delete its data by hand and

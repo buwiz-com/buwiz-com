@@ -298,3 +298,52 @@ async fn a_stopped_firm_can_not_delete_its_account(db: PgPool) {
     firm.decide("lift").await;
     assert_ne!(ask().await, "/delete?notice=delete_firm_frozen");
 }
+
+/// An Admin does it for the person who asked, only while the firm is stopped, with its
+/// own address, and not while a return is being sent.
+#[sqlx::test(migrations = "./migrations")]
+async fn an_admin_deletes_a_stopped_firms_account(db: PgPool) {
+    let firm = Firm::new(&db).await;
+    firm.add(0..2).await;
+    let (admin_id, admin) = firm.site.staff_with_role("boss@example.test", "admin").await;
+    let user = format!("/staff/users/{}", firm.account);
+    let delete = async |form: &str| {
+        location(&firm.site.post(&format!("{user}/firm/delete"), &admin, &format!("tab=tins&{form}")).await)
+    };
+    let own = "email=Ben%40example.test&reason=Asked";
+    assert_eq!(delete(own).await, format!("{user}?tab=tins&notice=delete_not_stopped"));
+    let shown = async |cookie: &str| {
+        text(firm.site.get(&format!("{user}?tab=tins"), cookie).await).await.contains("act-firm-delete")
+    };
+    assert!(!shown(&admin).await);
+    firm.decide("freeze").await;
+    assert!(shown(&admin).await && !shown(&firm.staff).await);
+
+    assert_eq!(delete("email=ben%40example.test&reason=+").await, format!("{user}?tab=tins&notice=reason_missing"));
+    let other = delete("email=carla%40example.test&reason=Asked").await;
+    assert_eq!(other, format!("{user}?tab=tins&notice=delete_other_address"));
+    sqlx::query("UPDATE accounts SET role = 'support' WHERE id = $1").bind(firm.account).execute(&db).await.unwrap();
+    assert_eq!(delete(own).await, format!("{user}?tab=tins&notice=delete_held"));
+    sqlx::query("UPDATE accounts SET role = NULL WHERE id = $1").bind(firm.account).execute(&db).await.unwrap();
+
+    assert_eq!(delete(own).await, "/staff/users?notice=account_deleted_staff");
+    let left: i64 = sqlx::query_scalar(
+        "SELECT (SELECT count(*) FROM accounts WHERE id = $1) + (SELECT count(*) FROM tin_claims WHERE account_id = $1)
+              + (SELECT count(*) FROM managed_tins)",
+    )
+    .bind(firm.account)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert_eq!(left, 0);
+    let line: (Uuid, String, Option<String>) = sqlx::query_as(
+        "SELECT actor_id, actor_email, reason FROM account_audit WHERE account_id = $1 AND action = 'deleted'",
+    )
+    .bind(firm.account)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert_eq!(line, (admin_id, "boss@example.test".to_owned(), Some("Asked".to_owned())));
+    let overview = text(firm.site.get("/staff", &admin).await).await;
+    assert!(overview.contains("deleted the account of a stopped firm:"), "{overview}");
+}

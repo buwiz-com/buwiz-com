@@ -414,6 +414,8 @@ and when it is typed:
   unbanned; support decides what to keep. Its sign-in with `next=/delete`
   gets a session that only `/delete` takes (every other page still treats
   it as signed out), so the page can say this.
+- A firm whose sending for clients is stopped: write to support@buwiz.com,
+  for the same reason. It lasts until staff lift the stop.
 
 **Sign-in records** are deleted by the hourly upkeep
 (`accounts::upkeep`): codes 30 days after they were made, and device and

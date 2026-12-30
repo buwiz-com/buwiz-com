@@ -202,11 +202,12 @@ async fn first_left(tx: &mut PgConnection, account_id: Uuid) -> sqlx::Result<i64
 
 /// Whether the firm waits for staff's look already, or staff said not now.
 async fn staff_know(tx: &mut PgConnection, account_id: Uuid) -> sqlx::Result<bool> {
-    sqlx::query_scalar(
+    sqlx::query_scalar(&format!(
         "SELECT EXISTS (SELECT 1 FROM managed_tins m JOIN tin_claims c ON c.id = m.claim_id
-                        WHERE c.account_id = $1 AND m.ended_at IS NULL AND m.opened_at IS NULL)
+                        WHERE c.account_id = $1 AND m.ended_at IS NULL AND m.opened_at IS NULL AND {})
              OR EXISTS (SELECT 1 FROM managing_firms f WHERE f.account_id = $1 AND f.refused_at IS NOT NULL)",
-    )
+        clients::ROW
+    ))
     .bind(account_id)
     .fetch_one(tx)
     .await

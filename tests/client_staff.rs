@@ -63,7 +63,7 @@ impl Firm {
     async fn decide(&self, decision: &str) -> String {
         let path = format!("/staff/users/{}/firm", self.account);
         let response = self.site.post(&path, &self.staff, &format!("decision={decision}&reason=Looked&tab=tins")).await;
-        location(&response).to_owned()
+        location(&response)
     }
 
     /// Whether the list says that this TIN can be sent for, and the reason if not.
@@ -89,7 +89,13 @@ impl Firm {
     }
 
     fn look_mails(&self) -> usize {
-        self.site.state.mailer.notices().iter().filter(|mail| mail.subject == "A firm waits for a look").count()
+        self.site
+            .state
+            .mailer
+            .notices()
+            .iter()
+            .filter(|mail| mail.to == STAFF && mail.subject == "A firm waits for a look")
+            .count()
     }
 }
 
@@ -195,4 +201,36 @@ async fn a_decision_needs_a_reason_and_is_never_about_oneself(db: PgPool) {
     let response = firm.site.post(&path, &own, "decision=open&reason=Mine").await;
     assert_eq!(location(&response), format!("{user}?notice=own_account"));
     assert!(!text(firm.site.get(&format!("{user}?tab=tins"), &own).await).await.contains("act-firm-"));
+}
+
+/// A client whose TIN the firm proved itself waits for nothing, and a "not now" that
+/// comes after the opening changes nothing.
+#[sqlx::test(migrations = "./migrations")]
+async fn only_what_waits_is_listed_and_an_opened_firm_stays_open(db: PgPool) {
+    let firm = Firm::new(&db).await;
+    firm.add(0..21).await;
+    assert!(firm.overview().await.contains("Firms to look at"));
+    sqlx::query("UPDATE tin_claims SET status = 'approved', decided_at = now() WHERE tin_root = '000445020'")
+        .execute(&db)
+        .await
+        .unwrap();
+    assert!(!firm.overview().await.contains("Firms to look at"));
+    assert!(firm.page().await.contains("20 (0 waiting for a look)"));
+
+    firm.decide("open").await;
+    assert!(firm.decide("refuse").await.ends_with("notice=firm_opened"));
+    assert!(firm.page().await.contains("Open for more"));
+}
+
+/// The stop is on a row of the account, so the account stays while it lasts.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_stopped_firm_can_not_delete_its_account(db: PgPool) {
+    let firm = Firm::new(&db).await;
+    firm.add(0..1).await;
+    firm.decide("freeze").await;
+    let own = firm.site.person_session(firm.account).await;
+    let ask = async || location(&firm.site.post("/delete/code", &own, "").await);
+    assert_eq!(ask().await, "/delete?notice=delete_firm_frozen");
+    firm.decide("lift").await;
+    assert_ne!(ask().await, "/delete?notice=delete_firm_frozen");
 }

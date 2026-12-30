@@ -17,6 +17,7 @@ use uuid::Uuid;
 
 use crate::account::accounts::{self, CodeError, Purpose};
 use crate::account::admin::{self, Line, Source};
+use crate::account::firms;
 use crate::account::notice::Notice;
 use crate::account::roles;
 use crate::base::storage::DocumentStore;
@@ -68,6 +69,10 @@ pub async fn refusal(
     }
     if banned {
         return Ok(Some(Notice::DeleteBanned));
+    }
+    // As the ban: the stop is on a row that goes with the account.
+    if firms::is_frozen(&mut *db, account_id).await? {
+        return Ok(Some(Notice::DeleteFirmFrozen));
     }
     let named: bool = sqlx::query_scalar(NAMED_ELSEWHERE).bind(account_id).fetch_one(&mut *db).await?;
     if named {

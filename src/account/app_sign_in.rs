@@ -48,6 +48,7 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::account::accounts::{self, CODE_ATTEMPTS, CodeError, IssuedCode, NewAddressBudget, Purpose, Tried};
+use crate::account::firms;
 use crate::account::guard::{Capped, SignInLimits};
 use crate::account::mail::AppCodeWords;
 use crate::account::oauth::{self, SCOPE_APP};
@@ -1283,7 +1284,7 @@ async fn verify_inner(state: &AppState, request: Request) -> Result<Response, Re
             ..Refusal::bad("invalid_code", "That code is wrong. Check it and try again.")
         });
     }
-    let account = accounts::account_for(&mut tx, &email).await?;
+    let (account, stopped) = accounts::account_for(&mut tx, &state.config.document_key, &email).await?;
     sqlx::query("UPDATE app_sign_ins SET used_at = now() WHERE id = $1")
         .bind(asked.request_id)
         .execute(&mut *tx)
@@ -1296,6 +1297,9 @@ async fn verify_inner(state: &AppState, request: Request) -> Result<Response, Re
     let from = oauth::GrantFrom { install_id: stored.install_id.as_deref(), platform: stored.platform.as_deref() };
     let tokens = oauth::issue_grant_from(&mut tx, account.id, &stored.client_id, SCOPE_APP, from).await?;
     tx.commit().await?;
+    if stopped {
+        firms::mail_returned(state, account.id);
+    }
     Ok(answer(tokens))
 }
 

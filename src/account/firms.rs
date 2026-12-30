@@ -323,9 +323,10 @@ pub(super) async fn remember_stopped(tx: &mut PgConnection, key: &[u8; 32], emai
     Ok(())
 }
 
-/// Stops an account that comes to be a firm when one of its address was deleted while
-/// stopped, until staff looked. True when this did it. The caller holds the account's
-/// lock. Staff who decided about the firm before did so knowing it.
+/// Stops an account whose address had a firm that was deleted while stopped, until staff
+/// looked: at each sign-in, so before it can send for a client or a shared TIN, and when
+/// it adds clients. True when this did it. Staff who decided about the firm before did so
+/// knowing it.
 pub(super) async fn stop_returned(tx: &mut PgConnection, key: &[u8; 32], account_id: Uuid) -> sqlx::Result<bool> {
     let email: String =
         sqlx::query_scalar("SELECT email FROM accounts WHERE id = $1").bind(account_id).fetch_one(&mut *tx).await?;
@@ -346,14 +347,15 @@ pub(super) async fn stop_returned(tx: &mut PgConnection, key: &[u8; 32], account
     Ok(true)
 }
 
-/// Mails staff that a stopped firm came back. A failure is logged.
-pub async fn mail_returned(state: &AppState, account_id: Uuid) {
+/// Mails staff that a stopped firm came back, on its own task. A failure is logged.
+pub fn mail_returned(state: &AppState, account_id: Uuid) {
     let text = format!(
-        "A firm wants to add clients from an address whose earlier account was deleted while its firm was stopped. \
-         It is stopped too, until a person looked and lifted it.\n\n{}/staff/users/{account_id}?tab=tins",
+        "Somebody signed in with an address whose earlier account was deleted while its firm was stopped. The new \
+         account sends nothing for clients or shared TINs until a person looked and lifted it.\n\n{}/staff/users/{account_id}?tab=tins",
         state.config.account_origin
     );
-    mail_staff(state, "A stopped firm came back", &text).await;
+    let state = state.clone();
+    tokio::spawn(async move { mail_staff(&state, "A stopped firm came back", &text).await });
 }
 
 /// The hourly upkeep: a stopped firm is forgotten in the end.

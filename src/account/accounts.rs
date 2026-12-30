@@ -5,6 +5,7 @@ use sqlx::PgPool;
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
+use crate::account::firms;
 use crate::account::notice::Notice;
 use crate::account::roles;
 use crate::base::crypto;
@@ -476,28 +477,38 @@ async fn try_open(
 }
 
 /// The account of `email`, made now if there is none: what a right
-/// sign-in code leads to.
-pub(crate) async fn account_for(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, email: &str) -> sqlx::Result<Account> {
+/// sign-in code leads to. True beside it when the firm this address had before was
+/// deleted while stopped, and this sign-in stopped the new account too
+/// ([`firms::stop_returned`]): the caller mails staff once it committed.
+pub(crate) async fn account_for(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    key: &[u8; 32],
+    email: &str,
+) -> sqlx::Result<(Account, bool)> {
     sqlx::query("INSERT INTO accounts (email) VALUES ($1) ON CONFLICT (email) DO NOTHING")
         .bind(email)
         .execute(&mut **tx)
         .await?;
-    sqlx::query_as("SELECT id, email FROM accounts WHERE email = $1").bind(email).fetch_one(&mut **tx).await
+    let account: Account =
+        sqlx::query_as("SELECT id, email FROM accounts WHERE email = $1").bind(email).fetch_one(&mut **tx).await?;
+    let stopped = firms::stop_returned(tx, key, account.id).await?;
+    Ok((account, stopped))
 }
 
 /// Checks the newest open sign-in code for `email`, in `tx` (the caller
 /// sets its lock timeout). A match signs the person in, creating the
-/// account the first time.
+/// account the first time; the answer is [`account_for`]'s.
 pub async fn redeem_code(
     mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
+    key: &[u8; 32],
     email: &str,
     code: &str,
-) -> Result<Account, CodeError> {
+) -> Result<(Account, bool), CodeError> {
     if !take_code(&mut tx, email, Purpose::SignIn, code).await? {
         tx.commit().await?;
         return Err(CodeError::Invalid);
     }
-    let account = account_for(&mut tx, email).await?;
+    let account = account_for(&mut tx, key, email).await?;
     tx.commit().await?;
     Ok(account)
 }

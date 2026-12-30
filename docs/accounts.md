@@ -442,9 +442,9 @@ and when it is typed:
   and stays as above, the `deleted` line names the Admin and the reason, and the other
   refusals of this list hold. For 12
   months `stopped_firms` keeps a keyed hash of the address and the day, nothing else of
-  the account. When a new account of that address first looks up or adds clients, its firm
-  is stopped (nothing is added), its history says why and staff get a mail. Lifting that
-  stop ends the memory too.
+  the account. A new account of that address is stopped when it signs in (one that did not
+  yet, when it adds clients), so it sends for no client and no TIN shared with it; its
+  history says why and staff get a mail. Lifting that stop ends the memory too.
 
 **Sign-in records** are deleted by the hourly upkeep
 (`accounts::upkeep`): codes 30 days after they were made, and device and

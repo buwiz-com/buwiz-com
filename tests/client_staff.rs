@@ -414,4 +414,24 @@ async fn a_deleted_firm_comes_back_stopped(db: PgPool) {
     assert_eq!((ask(&firm).await.0, kept().await), (200, 1));
     buwiz_cloud::account::firms::upkeep(&db).await.unwrap();
     assert_eq!(kept().await, 0);
+
+    // Signing in is enough: the new account is stopped before it asks for anything, so
+    // it sends for no TIN shared with it either. A second sign-in stops nothing anew.
+    delete(&firm).await;
+    for _ in 0..2 {
+        sqlx::query("UPDATE email_codes SET created_at = now() - interval '2 hours'").execute(&db).await.unwrap();
+        firm.site.post("/auth/email/start", "", "email=ben%40example.test").await;
+        let (_, code) = firm.site.state.mailer.sign_in_codes().last().unwrap().clone();
+        let form = format!("email=ben%40example.test&code={code}");
+        assert_eq!(firm.site.post("/auth/email/verify", "", &form).await.status().as_u16(), 303);
+    }
+    let stops: (bool, i64) = sqlx::query_as(
+        "SELECT EXISTS (SELECT 1 FROM managing_firms f WHERE f.account_id = a.id AND f.frozen_at IS NOT NULL),
+                (SELECT count(*) FROM account_audit h WHERE h.account_id = a.id AND h.action = 'firm_frozen')
+         FROM accounts a WHERE a.email = 'ben@example.test'",
+    )
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert_eq!(stops, (true, 1));
 }

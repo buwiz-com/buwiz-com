@@ -7,6 +7,7 @@
 use super::*;
 use crate::account::access::Access;
 use crate::account::person::{self, GENDERS, Person, SUFFIXES};
+use crate::account::profile_news;
 use crate::account::sharing;
 
 #[page("/tins")]
@@ -15,6 +16,13 @@ pub async fn tins_page(cx: &Cx) -> Result<impl View> {
     let mut claims = claims::for_account(&state(cx).db, account.id).await?;
     let share_requests = sharing::web_requests(&state(cx).db, account.id).await?;
     let share_grants = sharing::web_grants(&state(cx).db, account.id).await?;
+    let mut accesses = crate::account::access::of_grants(
+        &state(cx).db,
+        &share_grants.iter().map(|grant| grant.id).collect::<Vec<_>>(),
+    )
+    .await?;
+    let profile_news::News { suggested, changed } = profile_news::of(state(cx), account.id).await.map_err(fail)?;
+    let shown: Vec<Uuid> = changed.iter().map(|line| line.id).collect();
     let mail_on = crate::filing::mail_box::is_on(&state(cx).db, &state(cx).config, account.id).await?;
     let with_a_box = mail::rows_with_a_box(cx).await?;
     let devices = devices::for_account(&state(cx).db, account.id).await?;
@@ -100,6 +108,37 @@ pub async fn tins_page(cx: &Cx) -> Result<impl View> {
                         </ul>
                     </section>
                 }
+                if !suggested.is_empty() {
+                    <section class="devices share-suggested" aria-labelledby="suggested-h">
+                        <h2 id="suggested-h">"Suggested for your tax profile"</h2>
+                        <p class="page-lead">"Nothing changes until you approve it."</p>
+                        <ul class="device-list">
+                            #[key(line.id.as_u128())]
+                            for line in suggested {
+                                suggested_row(line: line)
+                            }
+                        </ul>
+                    </section>
+                }
+                if !changed.is_empty() {
+                    <section class="devices share-changed" aria-labelledby="changed-h">
+                        <h2 id="changed-h">"Changed in your tax profile"</h2>
+                        <p class="page-lead">"By accounts that manage a TIN for you. To put a value back, change it in the Buwiz app. To stop this, revoke the access below."</p>
+                        <ul class="device-list">
+                            #[key(line.id.as_u128())]
+                            for line in changed {
+                                changed_row(line: line)
+                            }
+                        </ul>
+                        <form method="post" action="/tins/changes/read">
+                            #[key(id.as_u128())]
+                            for id in shown {
+                                <input type="hidden" name="change" value=(id.to_string()) />
+                            }
+                            <button class="btn btn-ghost" type="submit">"Mark these as read"</button>
+                        </form>
+                    </section>
+                }
                 if !share_grants.is_empty() {
                     <section class="devices share-people" aria-labelledby="share-people-h">
                         <h2 id="share-people-h">"People"</h2>
@@ -107,7 +146,7 @@ pub async fn tins_page(cx: &Cx) -> Result<impl View> {
                         <ul class="device-list">
                             #[key(grant.id.as_u128())]
                             for grant in share_grants {
-                                share_grant_row(grant: grant, mail_on: mail_on)
+                                share_grant_row(access: accesses.remove(&grant.id), grant: grant, mail_on: mail_on)
                             }
                         </ul>
                     </section>
@@ -1339,22 +1378,81 @@ async fn share_request_row(request: sharing::WebRequest) -> Result<impl View> {
     })
 }
 
+/// One suggestion for a tax profile, with the owner's two answers.
+#[component]
+async fn suggested_row(line: profile_news::Line) -> Result<impl View> {
+    let answer = format!("/tins/claims/{}/suggestions/{}/answer", line.claim_id, line.id);
+    let declining = answer.clone();
+    Ok(view! {
+        <li class="device-row share-row">
+            <span class="device-icon">icon(name: "person_add")</span>
+            <span class="device-text">
+                <strong>(line.what.clone())</strong>
+                if let Some(hint) = line.hint.clone() {
+                    <span>(hint)</span>
+                }
+                if let Some(note) = line.note.clone() {
+                    <span>(format!("Their note: \"{note}\""))</span>
+                }
+                news_by(line: line.clone())
+            </span>
+            <span class="share-actions">
+                if line.approves {
+                    <form method="post" action=(answer)>
+                        <input type="hidden" name="answer" value="approve" />
+                        <button class="btn btn-solid device-remove" type="submit">"Approve"</button>
+                    </form>
+                }
+                <form method="post" action=(declining)>
+                    <input type="hidden" name="answer" value="decline" />
+                    <button class="btn btn-ghost device-remove" type="submit">"Decline"</button>
+                </form>
+            </span>
+        </li>
+    })
+}
+
+/// One change by an account that manages the TIN.
+#[component]
+async fn changed_row(line: profile_news::Line) -> Result<impl View> {
+    Ok(view! {
+        <li class="device-row share-row">
+            <span class="device-icon">icon(name: "group")</span>
+            <span class="device-text">
+                <strong>(line.what.clone())</strong>
+                news_by(line: line)
+            </span>
+        </li>
+    })
+}
+
+/// Who suggested or changed it, and in which TIN.
+#[component]
+async fn news_by(line: profile_news::Line) -> Result<impl View> {
+    let by = line.by.unwrap_or_else(|| "An account that is gone".to_owned());
+    Ok(view! {
+        <span>(by) " · " (line.tin)</span>
+        if let Some(name) = line.by_name {
+            <span>(calls_itself(&name))</span>
+        }
+    })
+}
+
 /// One access in the People section: who, what they may do, since when,
 /// with the role change and the revoke, and whether they read the TIN's
 /// letters: a switch, there while the owner has Mail.
 #[component]
-async fn share_grant_row(grant: sharing::WebGrant, mail_on: bool) -> Result<impl View> {
+async fn share_grant_row(access: Option<Access>, grant: sharing::WebGrant, mail_on: bool) -> Result<impl View> {
     let tin = crate::account::tin::Tin::parse_any(&grant.tin_root, &grant.branch_code)
         .expect("stored TINs have the shape of one");
     let role = format!("/tins/claims/{}/grants/{}/role", grant.owner_claim_id, grant.id);
     let revoke = format!("/tins/claims/{}/grants/{}/revoke", grant.owner_claim_id, grant.id);
     let other = if grant.role == "file" { "view" } else { "file" };
     let other_label = if grant.role == "file" { "Change to view only" } else { "Change to filing" };
-    let role_label = match (grant.access.as_str(), grant.role.as_str()) {
-        ("managed", _) => "every form and the tax profile",
-        ("forms", _) => "the forms you chose, see them in the app",
-        (_, "file") => "view and file",
-        _ => "view only",
+    let role_label = match (access, grant.role.as_str()) {
+        (Some(access), _) if !access.is_legacy() => access.words(),
+        (_, "file") => "view and file".to_owned(),
+        _ => "view only".to_owned(),
     };
     // One word cannot change what a share by form allows.
     let one_word = grant.access == "legacy";

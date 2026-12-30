@@ -346,6 +346,28 @@ pub async fn changes(
     bearer.require_app()?;
     state.profile_limits.reads.check(bearer.grant_id, OffsetDateTime::now_utc()).map_err(ApiError::rate_limited)?;
     let row = owned(&state, &bearer, profile_id).await?;
+    let (changes, more) = told(
+        &state.db,
+        &state.config.document_key,
+        bearer.account.id,
+        (&row.tin_root, &row.branch_code),
+        query.before,
+        false,
+    )
+    .await?;
+    Ok(no_store(json!({ "changes": changes, "more": more })))
+}
+
+/// A page of what others changed in this profile, the newest first, and whether
+/// there are older ones.
+pub(crate) async fn told(
+    db: &PgPool,
+    key: &[u8; 32],
+    account_id: Uuid,
+    (tin_root, branch_code): (&str, &str),
+    before: Option<Uuid>,
+    unread_only: bool,
+) -> Result<(Vec<Value>, bool), ApiError> {
     let mut told: Vec<Told> = sqlx::query_as(
         "SELECT p.id, p.grant_id, p.field, p.form_family, p.year, p.nonce, p.ciphertext, p.changed_at,
                 p.read_at IS NOT NULL AS read, fa.email, fa.firm_name
@@ -353,20 +375,20 @@ pub async fn changes(
          LEFT JOIN accounts fa ON fa.id = p.firm_id
          WHERE p.account_id = $1 AND p.tin_root = $2 AND p.branch_code = $3
            AND ($4::uuid IS NULL OR p.seq < (SELECT b.seq FROM profile_changes b WHERE b.id = $4 AND b.account_id = $1))
+           AND (NOT $6 OR p.read_at IS NULL)
          ORDER BY p.seq DESC LIMIT $5",
     )
-    .bind(bearer.account.id)
-    .bind(&row.tin_root)
-    .bind(&row.branch_code)
-    .bind(query.before)
+    .bind(account_id)
+    .bind(tin_root)
+    .bind(branch_code)
+    .bind(before)
     .bind(PAGE + 1)
-    .fetch_all(&state.db)
+    .bind(unread_only)
+    .fetch_all(db)
     .await?;
     let more = told.len() as i64 > PAGE;
     told.truncate(PAGE as usize);
-    let changes: Vec<Value> =
-        told.iter().map(|told| told.json(&state.config.document_key)).collect::<anyhow::Result<_>>()?;
-    Ok(no_store(json!({ "changes": changes, "more": more })))
+    Ok((told.iter().map(|told| told.json(key)).collect::<anyhow::Result<_>>()?, more))
 }
 
 #[derive(Deserialize)]
@@ -408,6 +430,18 @@ pub async fn read(
     .execute(&state.db)
     .await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// The owner has read these changes, on My TINs.
+pub(crate) async fn mark_read(db: &PgPool, account_id: Uuid, changes: &[Uuid]) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE profile_changes SET read_at = now() WHERE account_id = $1 AND id = ANY($2) AND read_at IS NULL",
+    )
+    .bind(account_id)
+    .bind(changes)
+    .execute(db)
+    .await?;
+    Ok(())
 }
 
 /// How many changes of each of these rows of the account it has not read.

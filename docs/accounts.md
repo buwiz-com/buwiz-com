@@ -331,7 +331,7 @@ DELETE CASCADE`) its browser sessions, devices and app and agent sign-ins
 with their tokens, device and agent sign-in requests, PIN reset requests,
 phone handoffs, its new-device mails (`new_device_mails`), every TIN with
 its files and their readings, its synced profile details
-(`claim_details`) and forms (`claim_forms`), the drafts others keep for it (`firm_drafts`), since when it is covered (`covers`), what others suggested for its tax profiles and what it suggested (`profile_suggestions`), what others changed in its tax profiles (`profile_changes`), its certificates of registration (`cor_certificates`, whose files the hourly upkeep then deletes from the store), the grants, asks and invites on it (`claim_grants`,
+(`claim_details`) and forms (`claim_forms`), the drafts others keep for it (`firm_drafts`), since when it is covered (`covers`), what others suggested for its tax profiles and what it suggested (`profile_suggestions`), what others changed in its tax profiles (`profile_changes`; the owner answers and reads both on My TINs too), its certificates of registration (`cor_certificates`, whose files the hourly upkeep then deletes from the store), the grants, asks and invites on it (`claim_grants`,
 `claim_access_requests`, `claim_invites`), its BIR confirmations with
 their signatures, its read marks (`tin_mail_reads`), its copy settings and
 queued copies, its returns with their receipts, and its tickets. The

@@ -33,7 +33,7 @@ pub async fn tins_page(cx: &Cx) -> Result<impl View> {
             firms.push((claim.id, claim.tin(), question, forms));
         }
     }
-    let mut clients: std::collections::HashMap<Uuid, &'static str> = clients::live_of(&state(cx).db, &rows, switch)
+    let clients: std::collections::HashMap<Uuid, &'static str> = clients::live_of(&state(cx).db, &rows, switch)
         .await?
         .into_iter()
         .map(|line| (line.claim_id, line.message()))
@@ -111,7 +111,7 @@ pub async fn tins_page(cx: &Cx) -> Result<impl View> {
                 <div class="tin-grid">
                     #[key(claim.id.as_u128())]
                     for (claim, copy) in claims.into_iter().map(|claim| { let copy = copies.remove(&claim.id).map(|copy| (copy, codes.remove(&claim.id))); (claim, copy) }).collect::<Vec<_>>() {
-                        tin_card(mail: with_a_box.contains(&claim.id), client: clients.remove(&claim.id), claim: claim, copy: copy)
+                        tin_card(mail: with_a_box.contains(&claim.id), client: clients.get(&claim.id).copied(), claim: claim, copy: copy)
                     }
                     <a class="tin-add" href="/tins/new">
                         <span class="tin-add-icon">icon(name: "add")</span>

@@ -48,10 +48,10 @@ pub struct Firm {
 /// about.
 pub async fn of(db: &PgPool, account_id: Uuid) -> sqlx::Result<Option<Firm>> {
     sqlx::query_as(&format!(
-        "SELECT count(m.id) FILTER (WHERE m.ended_at IS NULL) AS clients,
-                count(m.id) FILTER (WHERE m.ended_at IS NULL AND m.opened_at IS NULL) AS waiting,
-                count(m.id) FILTER (WHERE m.ended_at IS NULL AND m.paper) AS papers,
-                count(m.id) FILTER (WHERE m.ended_at IS NULL AND NOT m.paper AND m.cor_due_at <= now()) AS late,
+        "SELECT count(m.id) FILTER (WHERE m.ended_at IS NULL AND m.speaks) AS clients,
+                count(m.id) FILTER (WHERE m.ended_at IS NULL AND m.opened_at IS NULL AND m.speaks) AS waiting,
+                count(m.id) FILTER (WHERE m.ended_at IS NULL AND m.speaks AND m.paper) AS papers,
+                count(m.id) FILTER (WHERE m.ended_at IS NULL AND m.speaks AND NOT m.paper AND m.cor_due_at <= now()) AS late,
                 count(m.id) FILTER (WHERE m.ended_as = 'not_hired') AS not_hired,
                 (SELECT count(DISTINCT (l.tin_root, l.branch_code)) FROM client_looks l
                  WHERE l.account_id = a.id AND l.day > current_date - 30) AS looks,
@@ -61,12 +61,13 @@ pub async fn of(db: &PgPool, account_id: Uuid) -> sqlx::Result<Option<Firm>> {
          FROM accounts a
          LEFT JOIN managing_firms f ON f.account_id = a.id
          LEFT JOIN LATERAL (
-             SELECT m.*, {} AS paper
+             SELECT m.*, {} AS paper, {} AS speaks
              FROM managed_tins m JOIN tin_claims c ON c.id = m.claim_id WHERE c.account_id = a.id) m ON true
          WHERE a.id = $1
          GROUP BY a.id, f.account_id
          HAVING count(m.id) > 0 OR f.account_id IS NOT NULL",
-        clients::PAPER
+        clients::PAPER,
+        clients::ROW
     ))
     .bind(account_id)
     .fetch_optional(db)
@@ -83,14 +84,15 @@ pub struct Waiting {
 
 /// The firms with clients that wait and no answer yet, the longest first.
 pub async fn waiting(db: &PgPool) -> sqlx::Result<Vec<Waiting>> {
-    sqlx::query_as(
+    sqlx::query_as(&format!(
         "SELECT a.id AS account_id, a.email, count(*) AS clients
          FROM managed_tins m JOIN tin_claims c ON c.id = m.claim_id JOIN accounts a ON a.id = c.account_id
-         WHERE m.ended_at IS NULL AND m.opened_at IS NULL AND a.banned_at IS NULL
+         WHERE m.ended_at IS NULL AND m.opened_at IS NULL AND {} AND a.banned_at IS NULL
            AND NOT EXISTS (SELECT 1 FROM managing_firms f WHERE f.account_id = a.id
                              AND (f.refused_at IS NOT NULL OR f.frozen_at IS NOT NULL))
          GROUP BY a.id ORDER BY min(m.started_at), a.id LIMIT 20",
-    )
+        clients::ROW
+    ))
     .fetch_all(db)
     .await
 }
@@ -125,7 +127,7 @@ impl Decision {
                 ("opened_at = now(), refused_at = NULL", "opened_at IS NULL", "firm_opened", Notice::FirmOpened)
             }
             Self::Refuse => {
-                ("refused_at = now(), opened_at = NULL", "refused_at IS NULL", "firm_refused", Notice::FirmRefused)
+                ("refused_at = now()", "refused_at IS NULL AND opened_at IS NULL", "firm_refused", Notice::FirmRefused)
             }
             Self::Freeze => ("frozen_at = now()", "frozen_at IS NULL", "firm_frozen", Notice::FirmFrozen),
             Self::Lift => ("frozen_at = NULL", "frozen_at IS NOT NULL", "firm_lifted", Notice::FirmLifted),
@@ -163,9 +165,14 @@ pub async fn decide(
         .bind(target.id)
         .execute(&mut *tx)
         .await?;
-    // Somebody was first: nothing to do, and no line of its own.
+    // Somebody was first: nothing to do, and no line of its own. A firm that was
+    // opened meanwhile stays open.
     if changed.rows_affected() == 0 {
-        return Ok(notice);
+        let opened: bool = sqlx::query_scalar("SELECT opened_at IS NOT NULL FROM managing_firms WHERE account_id = $1")
+            .bind(target.id)
+            .fetch_one(&mut *tx)
+            .await?;
+        return Ok(if decision == Decision::Refuse && opened { Notice::FirmOpened } else { notice });
     }
     if decision == Decision::Open {
         sqlx::query(

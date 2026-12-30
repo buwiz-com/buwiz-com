@@ -2226,7 +2226,7 @@ version of its text, the account and the time. `GET /api/clients/word` answers
 hour after it is open: the firm's name as Buwiz checked it, the firm's address
 and the TIN's last three digits, and that nothing is needed. An address gets it
 once for a TIN, whichever firm adds it, and Buwiz deletes the address once it is
-mailed, or after the eighth try that failed. Its links are to claim the TIN, which gives no right of its own, and to a page
+mailed, or after the twentieth try that failed, nine days on. Its links are to claim the TIN, which gives no right of its own, and to a page
 where the reader can say that the firm is not theirs. Opening a link changes
 nothing; that page's button holds the sending for this one client
 (`state` `reported`), also when the firm adds it anew, until Buwiz looked at it.

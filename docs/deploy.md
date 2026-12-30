@@ -2327,9 +2327,14 @@ migration 38 go. It refuses, and the release does not start, where a live share
 has a choice in them. Read-only, before the deploy, on a database at 38 or
 later:
 ```sql
-SELECT count(*) FROM claim_grants
-WHERE returns_view <> 'none' AND revoked_at IS NULL AND left_at IS NULL;   -- 0
+SELECT count(*) FROM claim_grants g
+JOIN tin_claims oc ON oc.id = g.owner_claim_id AND oc.status = 'approved'
+JOIN tin_claims gc ON gc.id = g.grantee_claim_id AND gc.status IN ('unverified', 'pending', 'needs_fix', 'approved')
+WHERE g.returns_view <> 'none' AND g.revoked_at IS NULL AND g.left_at IS NULL;   -- 0
 ```
+On a database at 40 to 42, count `SELECT count(*) FROM claim_grants WHERE access
+<> 'legacy'` too: those shares show returns and filings of their forms from this
+release on. If it is not 0, tell their owners first.
 A release from 38 to 42 does not work beside it: stop it first. The privacy
 policy must say what another account of a share views before `SHARING_FORMS`
 is on for anybody.

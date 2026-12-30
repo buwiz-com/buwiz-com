@@ -198,7 +198,8 @@ pub(super) const STATE_NOW: &str = "CASE WHEN f.state = 'sending' AND EXISTS (
 /// The returns on record that are the asked one or replace it, and still
 /// count: a hold only while its ticket works and its sender and device may
 /// send, a failed send never, an amended return once it was sent. An account the TIN is
-/// shared with is shown what it sent itself and what the share lets it view.
+/// shared with is shown what it sent itself and, where the share lets it view
+/// the asked form, also the other form that was filed in its place.
 async fn known(
     tx: &mut sqlx::PgConnection,
     config: &Config,
@@ -231,7 +232,7 @@ async fn known(
          ORDER BY f.created_at DESC",
         live = gate::LIVE_SQL,
         may_file = access::may_file_sql("f.form_family"),
-        may_view = access::may_view_sql("f.form_family", "$8")
+        may_view = access::may_view_sql("$4", "$8")
     ))
     .bind(owner)
     .bind(asked.tin.root())

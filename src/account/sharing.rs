@@ -1250,7 +1250,8 @@ pub struct AccessBody {
 /// `PUT /api/tax-profiles/{id}/grants/{grant_id}/access`: the owner says what
 /// a live grant of its own row allows, all of it: the way to raise, lower or
 /// end one form, to and from managed, and from a share of the whole TIN to one
-/// by form. `200 {"grant": …}`.
+/// by form. `200 {"grant": …}`. Taking something away works in every setting,
+/// and for a practice account.
 pub async fn change_access(
     State(state): State<AppState>,
     bearer: Bearer,
@@ -1258,8 +1259,10 @@ pub async fn change_access(
     body: Bytes,
 ) -> Result<Response, ApiError> {
     bearer.require_app()?;
-    practice_check(&state.db, bearer.account.id).await?;
-    access::check_offered(&state, bearer.account.id).await?;
+    let may_give = match practice_check(&state.db, bearer.account.id).await {
+        Ok(()) => access::check_offered(&state, bearer.account.id).await,
+        refused => refused,
+    };
     let body: AccessBody = serde_json::from_slice(&body)
         .map_err(|_| ApiError::bad_request("bad_request", "Send a JSON object with kind, profile and forms."))?;
     let allowed = match body.kind.as_str() {
@@ -1286,6 +1289,9 @@ pub async fn change_access(
     .await?;
     let grantee_account_id = found.ok_or_else(ApiError::not_found)?;
     let has = access::of_grants(&mut *tx, &[grant_id]).await?.remove(&grant_id);
+    if has.as_ref().is_none_or(|has| allowed.beyond(has).is_some()) {
+        may_give?;
+    }
     allowed.check_listed(has.as_ref(), profile_forms::listed(&mut *tx, claim_id).await?.as_ref())?;
     if has.as_ref() != Some(&allowed) {
         access::store(&mut tx, grant_id, &allowed).await?;

@@ -302,7 +302,11 @@ async fn my_tins_offers_no_role_for_a_share_by_form(db: PgPool) {
     assert!(page().await.contains("Change to view only"));
     allow(&db, people.grant, &[("1701Q", "file")]).await;
     let by_form = page().await;
-    assert!(by_form.contains("the forms you chose, see them in the app") && !by_form.contains("Change to view only"));
+    assert!(
+        by_form.contains("returns of these forms that you keep online")
+            && by_form.contains("the forms you chose, see them in the app")
+            && !by_form.contains("Change to view only")
+    );
 }
 
 /// Ana holds the TIN active, ben has it on his list: nothing is shared yet.
@@ -523,6 +527,13 @@ async fn without_the_setting_no_call_names_forms(db: PgPool) {
     let off = (403, "sharing_forms_off");
     assert_eq!(code(&call(&site, &people.owner_token, "PUT", &grants, Some(managed.clone())).await), off);
     assert_eq!(code(&call(&site, &people.owner_token, "POST", &invites, Some(managed.clone())).await), off);
+    // Taking away works in every setting, giving does not.
+    allow(&db, people.grant, &[("1701Q", "file"), ("2550Q", "file")]).await;
+    let less = forms_of(one("1701Q", "view"), false);
+    let (status, lower) = call(&site, &people.owner_token, "PUT", &grants, Some(less.clone())).await;
+    assert_eq!((status, &lower["grant"]["access"]), (200, &less), "{lower}");
+    let more = forms_of(one("1701Q", "file"), false);
+    assert_eq!(code(&call(&site, &people.owner_token, "PUT", &grants, Some(more)).await), off);
     sqlx::query("DELETE FROM claim_grants").execute(&db).await.unwrap();
     assert_eq!(code(&ask(&site, &people, managed).await), off);
     let (status, asked) = ask(&site, &people, json!({})).await;

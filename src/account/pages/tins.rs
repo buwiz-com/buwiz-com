@@ -1257,6 +1257,10 @@ pub mod claim_id {
     }
 }
 
+/// What a form at any level opens besides, on an ask and on a share by form.
+const FORMS_ARE_VIEWED: &str =
+    "They can also see your returns of these forms that you keep online, drafts too, and what was filed.";
+
 /// One ask to file on My TINs: the asker's email, the TIN, when it was
 /// asked, and the three answers (docs/relay-protocol.md section 10).
 #[component]
@@ -1272,6 +1276,11 @@ async fn share_request_row(request: sharing::WebRequest) -> Result<impl View> {
         Some(Access::Managed) => (None, "Allow view of the whole TIN"),
         Some(_) => (Some("Allow what is asked"), "Allow the same to view only"),
     };
+    let names_forms = match &asked {
+        Some(Access::Forms { forms, .. }) => !forms.is_empty(),
+        Some(Access::Managed) => true,
+        _ => false,
+    };
     let asks = if asked.is_some() { "asks for access to " } else { "asks to file for " };
     let what = asked.as_ref().map(|asked| format!("for {}", asked.words()));
     Ok(view! {
@@ -1282,6 +1291,9 @@ async fn share_request_row(request: sharing::WebRequest) -> Result<impl View> {
                 <span>(asks) (tin.masked()) " · " (request.registered_name.clone())</span>
                 if let Some(what) = what {
                     <span>(what)</span>
+                }
+                if names_forms {
+                    <span>(FORMS_ARE_VIEWED)</span>
                 }
                 <span>(format!("asked {}", short_date(request.asked_at)))</span>
             </span>
@@ -1342,6 +1354,9 @@ async fn share_grant_row(grant: sharing::WebGrant, mail_on: bool) -> Result<impl
                 <strong>(grant.grantee_email.clone())</strong>
                 <span>(role_label) " · " (tin.masked()) " · " (grant.registered_name.clone())</span>
                 <span>(format!("since {}", short_date(grant.created_at)))</span>
+                if !one_word {
+                    <span>(FORMS_ARE_VIEWED)</span>
+                }
             </span>
             <span class="share-actions">
                 if one_word {

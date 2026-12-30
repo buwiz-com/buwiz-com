@@ -800,7 +800,8 @@ GET /api/filings?since=<next of the last read>
   with, to view or to file, reads what it sent itself and those of the forms the
   share allows it, on a `managed` share all. A share of the whole TIN names no
   forms: there it reads the others' only with `FILING_RECORD_FIRMS=on`. When
-  the share ends it reads none.
+  the share ends it reads none. At a ticket it is also told of another yearly
+  form filed in place of the one it asks for.
   A share counts while both accounts have the TIN live and the owner's
   account is not banned. The filings of a TIN that left the owner's account are kept unseen until the account is
   deleted, and count again when the TIN is added again.
@@ -990,7 +991,9 @@ or deletes them. `404` when nothing is shown, the share ended, or the form is
 not shown: a return that is not shown reads as one that does not exist. When
 `access` on its row changes or goes, the app drops the copies it no longer
 may view. The list starts over by itself when what is shown changed. A mark
-in it, `stopped` or not, takes the copy away here.
+in it, `stopped` or not, takes the copy away here. A `404` ends the place in the list too: the app
+drops the copies and its `since`, and reads from the start when the list is
+there again.
 
 ## 6. The Sender
 
@@ -1803,7 +1806,8 @@ share_has_forms`: one word cannot say what it allows.
 profile (`400 nothing_allowed`). What it leaves out ends. It is the way to
 lower a form, and to turn a share of the whole TIN into one by form. A form
 taken away is refused at the next ticket, and at the send of a ticket already
-given. `200 {"grant": …}`; `403 sharing_forms_off` where it is not offered.
+given. `200 {"grant": …}`; `403 sharing_forms_off` where it is not offered,
+but a change that only takes something away works in every setting.
 
 ```
 GET /api/tax-profiles/{id}/owner-details

@@ -692,9 +692,17 @@ async fn a_share_by_form_tells_of_its_forms(db: PgPool) {
     assert_eq!((&page["filings"][0]["by"], &page["from_start"]), (&json!("owner"), &json!(true)), "{page}");
     allow(&[("1701Q", "file")]).await;
     assert_eq!(given(&site, &firm_device, quarter(Some(false))).await.1["code"], "already_filed");
+
+    // One yearly return on either form: the one filed in its place is told.
+    allow(&[("1701A", "file")]).await;
+    let yearly = |form| Ask { form, period: "122026", ..quarter(Some(false)) };
+    let (jti, _) = given(&site, &laptop, yearly("1701v2018")).await;
+    sent(&db, jti).await;
+    assert_eq!(given(&site, &firm_device, yearly("1701A")).await.1["code"], "other_form_filed");
+
     sqlx::query("DELETE FROM grant_forms").execute(&db).await.unwrap();
     sqlx::query("UPDATE claim_grants SET access = 'managed', profile = true").execute(&db).await.unwrap();
-    assert_eq!(listed("/api/filings").await, 2, "the owner's and its own ticket");
+    assert_eq!(listed("/api/filings").await, 4, "the owner's two and its own tickets");
 }
 
 /// A filing that comes into sight did not change: the list starts over, and

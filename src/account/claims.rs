@@ -2976,6 +2976,8 @@ struct Sharing {
     by_form: bool,
     /// On an owner's row: suggestions that wait and changes not read yet.
     waiting: (i64, i64),
+    /// Whether the server keeps certificates of registration.
+    cor: bool,
 }
 
 impl Sharing {
@@ -2987,6 +2989,9 @@ impl Sharing {
         let tin = Tin::parse_any(&row.tin_root, &row.branch_code);
         if self.by_form && tin.is_ok_and(|tin| !tin.is_test()) {
             profile["sharing"] = json!(2);
+            if self.cor {
+                profile["cor"] = json!(true);
+            }
             if row.status == "approved" {
                 profile["open_suggestions"] = json!(self.waiting.0);
                 profile["unread_changes"] = json!(self.waiting.1);
@@ -3083,6 +3088,7 @@ async fn sharing_of(
             standing: None,
             by_form,
             waiting: (of(&open, *id), of(&unread, *id)),
+            cor: state.cor.is_some(),
         };
         if let Some((_, state, asked_at, answered_at, asked, allowed)) =
             requests.iter().find(|request| request.0 == *id)

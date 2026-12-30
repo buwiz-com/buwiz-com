@@ -10,6 +10,8 @@ use rusty_s3::{Bucket, Credentials, S3Action, UrlStyle};
 
 const SIGNATURE_TTL: Duration = Duration::from_secs(60);
 
+/// Its errors never name the object: the address is taken off them, since the
+/// name of a certificate's page has a TIN in it.
 pub struct ObjectStore {
     bucket: Bucket,
     credentials: Credentials,
@@ -27,27 +29,30 @@ impl ObjectStore {
 
     pub async fn put(&self, key: &str, bytes: Vec<u8>) -> anyhow::Result<()> {
         let url = self.bucket.put_object(Some(&self.credentials), key).sign(SIGNATURE_TTL);
-        self.http.put(url).body(bytes).send().await?.error_for_status().context("object upload failed")?;
+        let sent = self.http.put(url).body(bytes).send().await.and_then(reqwest::Response::error_for_status);
+        sent.map_err(reqwest::Error::without_url).context("object upload failed")?;
         Ok(())
     }
 
     /// The object's bytes, or `None` if it does not exist.
     pub async fn get(&self, key: &str) -> anyhow::Result<Option<Vec<u8>>> {
         let url = self.bucket.get_object(Some(&self.credentials), key).sign(SIGNATURE_TTL);
-        let response = self.http.get(url).send().await?;
+        let response = self.http.get(url).send().await.map_err(reqwest::Error::without_url)?;
         if response.status() == reqwest::StatusCode::NOT_FOUND {
             return Ok(None);
         }
-        let bytes = response.error_for_status().context("object download failed")?.bytes().await?;
+        let response =
+            response.error_for_status().map_err(reqwest::Error::without_url).context("object download failed")?;
+        let bytes = response.bytes().await.map_err(reqwest::Error::without_url)?;
         Ok(Some(bytes.to_vec()))
     }
 
     /// Deleting a missing object succeeds.
     pub async fn delete(&self, key: &str) -> anyhow::Result<()> {
         let url = self.bucket.delete_object(Some(&self.credentials), key).sign(SIGNATURE_TTL);
-        let response = self.http.delete(url).send().await?;
+        let response = self.http.delete(url).send().await.map_err(reqwest::Error::without_url)?;
         if response.status() != reqwest::StatusCode::NOT_FOUND {
-            response.error_for_status().context("object delete failed")?;
+            response.error_for_status().map_err(reqwest::Error::without_url).context("object delete failed")?;
         }
         Ok(())
     }

@@ -4077,3 +4077,35 @@ async fn migration_48_up_and_down(db: PgPool) {
     MIGRATOR.run(&db).await.unwrap();
     assert_eq!(versions(&db).await, embedded());
 }
+
+/// Migration 49 (certificates of registration): the down file refuses while
+/// one is kept or a file is left to delete; else it restores migration 48's
+/// schema exactly.
+#[sqlx::test(migrations = false)]
+async fn migration_49_up_and_down(db: PgPool) {
+    let release_before = || Migrator {
+        migrations: Cow::Owned(MIGRATOR.iter().filter(|migration| migration.version <= 48).cloned().collect()),
+        ..Migrator::DEFAULT
+    };
+    let down = include_str!("../migrations/0049_cor.down.sql");
+    release_before().run(&db).await.unwrap();
+    let schema_before = schema(&db).await;
+    MIGRATOR.run(&db).await.unwrap();
+    MIGRATOR.undo(&db, 49).await.unwrap();
+    assert_eq!(versions(&db).await, embedded_through(49));
+    exec(&db, "INSERT INTO cor_object_deletes (object_key) VALUES ('a')").await;
+    let mut tx = db.begin().await.unwrap();
+    let refused = sqlx::raw_sql(down).execute(&mut *tx).await.unwrap_err();
+    assert!(refused.to_string().contains("refusing to roll back"), "{refused}");
+    tx.rollback().await.unwrap();
+    exec(&db, "DELETE FROM cor_object_deletes").await;
+
+    let mut tx = db.begin().await.unwrap();
+    sqlx::raw_sql(down).execute(&mut *tx).await.unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(versions(&db).await, embedded_through(48));
+    assert_eq!(schema(&db).await, schema_before, "the schema before 49 is restored exactly");
+    release_before().run(&db).await.unwrap();
+    MIGRATOR.run(&db).await.unwrap();
+    assert_eq!(versions(&db).await, embedded());
+}

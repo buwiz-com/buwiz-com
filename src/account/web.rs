@@ -264,6 +264,20 @@ pub fn router(state: AppState, pages: topcoat::router::Router) -> Router {
             get(sharing::owner_details).merge(signed(&state, put(crate::account::managed::put_details))),
         )
         .route("/api/tax-profiles/{id}/owner-forms", signed(&state, put(crate::account::managed::put_forms)))
+        .route(
+            "/api/tax-profiles/{id}/cor",
+            signed(&state, get(crate::account::cor::list).post(crate::account::cor::add))
+                .layer(DefaultBodyLimit::max(CLAIM_BODY_LIMIT)),
+        )
+        .route("/api/tax-profiles/{id}/cor/years/{year}", signed(&state, put(crate::account::cor::put_year)))
+        .route(
+            "/api/tax-profiles/{id}/cor/{certificate_id}",
+            signed(&state, axum::routing::delete(crate::account::cor::delete)),
+        )
+        .route(
+            "/api/tax-profiles/{id}/cor/{certificate_id}/pages/{page}",
+            signed(&state, get(crate::account::cor::page)),
+        )
         .route("/api/tax-profiles/{id}/changes", signed(&state, get(crate::account::managed::changes)))
         .route("/api/tax-profiles/{id}/changes/read", signed(&state, post(crate::account::managed::read)))
         // Submission relay.

@@ -57,6 +57,9 @@ pub struct Inner {
     /// sign-in.
     pub request_limits: RequestLimits,
     pub documents: DocumentStore,
+    /// Where certificates of registration are kept ([`crate::account::cor`]),
+    /// a store of their own; none where they are not kept.
+    pub cor: Option<DocumentStore>,
     /// Signs tickets.
     pub ticket_key: SigningKey,
     pub sender: SenderLink,
@@ -128,6 +131,7 @@ impl AppState {
             pin_reset_limits: PinResetLimits::default(),
             request_limits: RequestLimits::default(),
             documents,
+            cor: None,
             ticket_key,
             sender,
             ocr: Reader::from_env(),
@@ -154,6 +158,13 @@ impl AppState {
     /// Only before the state is shared (cloned).
     pub fn with_mailer(mut self, mailer: Mailer) -> Self {
         Arc::get_mut(&mut self.0).expect("set before the state is shared").mailer = mailer;
+        self
+    }
+
+    /// The same state with the store for certificates of registration set.
+    /// Only before the state is shared (cloned).
+    pub fn with_cor(mut self, store: Option<DocumentStore>) -> Self {
+        Arc::get_mut(&mut self.0).expect("set before the state is shared").cor = store;
         self
     }
 

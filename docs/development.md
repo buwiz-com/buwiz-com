@@ -16,6 +16,7 @@ and `src/base/config.rs`.
 | `APP_STORE_*`, `MAC_APP_STORE_*`, `MICROSOFT_STORE_*`, `GOOGLE_PLAY_*` | Each official store listing's URL and whether it is live; a store that is not live is not shown |
 | `GITHUB_API_URL` | Where Buwiz Bot's GitHub star count is read (default `https://api.github.com`; [bot-site.md](bot-site.md)) |
 | `S3_ENDPOINT`, `S3_REGION`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | The claim file store. Without them, files go to Postgres |
+| `COR_S3_BUCKET`, `COR_S3_ACCESS_KEY_ID`, `COR_S3_SECRET_ACCESS_KEY` | The store of certificates of registration, a bucket of its own at the same endpoint. Without them they go to Postgres, and a public deployment keeps none |
 | `TICKET_SIGNING_KEY`, `RECEIPT_SIGNING_KEY`, `SENDER_URL`, `SENDER_SECRET`, `BIR_*` | The relay ([relay.md](relay.md)) |
 | `TIN_PUSH_SECRET` | The BIR-confirmation push's shared secret; unset keeps the push dark (relay-protocol.md §11) |
 | `TIN_MAIL` | Who has Mail: `off` (default), `test` (practice accounts, with their test TIN's box), `staff` (accounts with a staff role too) or `on` (everybody). Any other value stops the start. Read once at start (relay-protocol.md §14) |

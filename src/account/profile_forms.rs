@@ -140,6 +140,13 @@ struct FormsBody {
     years: Vec<Year>,
 }
 
+pub(crate) fn check_year(year: i32) -> Result<(), ApiError> {
+    if YEARS.contains(&year) {
+        return Ok(());
+    }
+    Err(bad_field("year", "A year is a whole number from 1990 to 2100."))
+}
+
 /// The list as it is stored: years and forms in order, neither twice.
 fn checked(years: Vec<Year>) -> Result<Value, ApiError> {
     if years.len() > MAX_YEARS {
@@ -147,9 +154,7 @@ fn checked(years: Vec<Year>) -> Result<Value, ApiError> {
     }
     let mut list = BTreeMap::new();
     for Year { year, forms } in years {
-        if !YEARS.contains(&year) {
-            return Err(bad_field("year", "A year is a whole number from 1990 to 2100."));
-        }
+        check_year(year)?;
         let mut named = BTreeSet::new();
         for form in forms {
             if !ReturnKey::is_family(&form) {

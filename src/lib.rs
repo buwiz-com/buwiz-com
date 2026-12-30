@@ -86,6 +86,7 @@ pub async fn run() -> anyhow::Result<()> {
     migrate(&db).await.context("migrations failed")?;
 
     let documents = config::document_store(config.public_deployment())?;
+    let cor = config::cor_store(config.public_deployment())?;
     let ticket_key = config::ticket_key(config.secure_cookies)?;
     let sender = match config::sender_url(config.secure_cookies)? {
         Some((url, secret)) => SenderLink::new(&url, secret),
@@ -93,7 +94,7 @@ pub async fn run() -> anyhow::Result<()> {
     };
 
     let address = format!("{}:{}", config.host, config.port);
-    let state = AppState::new(config, db, documents, ticket_key, sender);
+    let state = AppState::new(config, db, documents, ticket_key, sender).with_cor(cor);
     // When the push's secret is set, the checker is built with system DNS;
     // without the secret the endpoint stays dark.
     let state = if state.config.tin_push_secret.is_some() {
@@ -132,6 +133,9 @@ pub async fn run() -> anyhow::Result<()> {
                 }
                 if let Err(error) = filing::returns::upkeep(&state.db).await {
                     tracing::error!(error = ?error, "returns kept online upkeep failed");
+                }
+                if let Err(error) = account::cor::upkeep(&state).await {
+                    tracing::error!(error = ?error, "certificates upkeep failed");
                 }
                 if let Err(error) = account::managed::upkeep(&state.db).await {
                     tracing::error!(error = ?error, "changes upkeep failed");

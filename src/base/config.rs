@@ -684,6 +684,26 @@ fn lab_server(raw: &str) -> anyhow::Result<bir::LabServer> {
     })
 }
 
+/// Where certificates of registration go: a bucket of their own beside the
+/// claim documents', with a key pair that opens no other. Unset, a public
+/// deployment keeps none, and any other keeps them in Postgres.
+pub fn cor_store(public: bool) -> anyhow::Result<Option<DocumentStore>> {
+    let Some(bucket) = std::env::var("COR_S3_BUCKET").ok().filter(|value| !value.is_empty()) else {
+        return Ok((!public).then_some(DocumentStore::Database));
+    };
+    if std::env::var("S3_BUCKET").is_ok_and(|papers| papers == bucket) {
+        bail!("COR_S3_BUCKET must be another bucket than S3_BUCKET");
+    }
+    let store = ObjectStore::new(
+        &required("S3_ENDPOINT")?,
+        &var_or("S3_REGION", "auto"),
+        &bucket,
+        &required("COR_S3_ACCESS_KEY_ID")?,
+        &required("COR_S3_SECRET_ACCESS_KEY")?,
+    )?;
+    Ok(Some(DocumentStore::Objects(Box::new(store))))
+}
+
 /// Where claim documents go: object storage when `S3_ENDPOINT` is set
 /// (required on a public deployment), otherwise Postgres.
 pub fn document_store(public: bool) -> anyhow::Result<DocumentStore> {

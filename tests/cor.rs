@@ -52,6 +52,10 @@ impl Owner {
     }
 
     async fn add(&self, site: &Site, year: i32, pages: &[&[u8]]) -> (u16, Value) {
+        self.upload(site, "cor", year, pages).await
+    }
+
+    async fn upload(&self, site: &Site, path: &str, year: i32, pages: &[&[u8]]) -> (u16, Value) {
         let mut body = format!("--x\r\ncontent-disposition: form-data; name=\"year\"\r\n\r\n{year}\r\n").into_bytes();
         for page in pages {
             body.extend(b"--x\r\ncontent-disposition: form-data; name=\"page\"; filename=\"a\"\r\n\r\n");
@@ -59,7 +63,7 @@ impl Owner {
             body.extend(b"\r\n");
         }
         body.extend(b"--x--\r\n");
-        let response = self.send(site, "POST", "cor", "multipart/form-data; boundary=x", body).await;
+        let response = self.send(site, "POST", path, "multipart/form-data; boundary=x", body).await;
         (response.status().as_u16(), serde_json::from_str(&text(response).await).unwrap_or_default())
     }
 }
@@ -218,4 +222,106 @@ async fn an_error_of_the_store_names_no_object() {
     for error in errors {
         assert!(!format!("{error:?} {error:#}").contains(ROOT), "{error:?}");
     }
+}
+
+/// Ana's TIN shared with Ben by form with its tax profile, or managed.
+async fn shared(site: &Site, access: &str) -> (Owner, Owner) {
+    let ana = owner(site, "ana@example.test").await;
+    let (ben, _) = site.person("ben@example.test").await;
+    let row = add_claim(&site.db, ben, ROOT, "unverified").await;
+    sqlx::query(
+        "INSERT INTO claim_grants (owner_claim_id, grantee_claim_id, role, access, profile)
+         VALUES ($1, $2, CASE $3 WHEN 'managed' THEN 'file' ELSE 'view' END, $3, true)",
+    )
+    .bind(ana.row)
+    .bind(row)
+    .bind(access)
+    .execute(&site.db)
+    .await
+    .unwrap();
+    (ana, Owner { token: app_token(&site.db, ben).await, row })
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_share_suggests_a_certificate(db: PgPool) {
+    let site = site(&db, DocumentStore::Database);
+    let (ana, ben) = shared(&site, "forms").await;
+    let kept = ana.add(&site, 2025, &[PDF]).await.1["certificate"].clone();
+    let read = ben.call(&site, "GET", "owner-cor", Value::Null).await;
+    assert_eq!((read.0, &read.1["years"]), (200, &json!([{ "year": 2025, "certificate": kept }])));
+    let paper = format!("owner-cor/{}/pages/1", kept.as_str().unwrap());
+    assert_eq!(ben.send(&site, "GET", &paper, "text/plain", Vec::new()).await.status(), 200);
+
+    let (status, sent) = ben.upload(&site, "owner-cor", 2026, &[JPEG]).await;
+    assert_eq!(status, 201, "{sent}");
+    let new = sent["certificate"].as_str().unwrap().to_owned();
+    // It waits: not in the list, and no year can use it but by the answer.
+    assert_eq!(ana.call(&site, "GET", "cor", Value::Null).await.1["certificates"].as_array().unwrap().len(), 1);
+    assert_eq!(ana.call(&site, "PUT", "cor/years/2026", json!({ "certificate": new })).await.0, 404);
+    let list = ana.call(&site, "GET", "suggestions", Value::Null).await.1["suggestions"].clone();
+    let asked = &list[0];
+    assert_eq!((&asked["field"], &asked["year"], &asked["value"]), (&json!("cor"), &json!(2026), &json!(new)));
+    assert_eq!((&asked["now"], &asked["pages"][0]["content_type"]), (&Value::Null, &json!("image/jpeg")));
+    for (who, path) in [(&ana, format!("cor/{new}/pages/1")), (&ben, format!("owner-cor/{new}/pages/1"))] {
+        assert_eq!(who.send(&site, "GET", &path, "text/plain", Vec::new()).await.status(), 200, "{path}");
+    }
+    let path = format!("suggestions/{}/answer", asked["id"].as_str().unwrap());
+    let (status, answer) = ana.call(&site, "POST", &path, json!({ "answer": "approve" })).await;
+    assert_eq!((status, answer["cor"]["years"].as_array().map(Vec::len)), (200, Some(2)), "{answer}");
+    assert_eq!(code(&ben.upload(&site, "owner-cor", 2026, &[JPEG]).await), (400, "no_change"));
+
+    // Declined, taken back, or left for 30 days, the paper goes.
+    let count =
+        async || -> i64 { sqlx::query_scalar("SELECT count(*) FROM cor_certificates").fetch_one(&db).await.unwrap() };
+    for way in ["declined", "taken back", "left"] {
+        let (_, sent) = ben.upload(&site, "owner-cor", 2027, &[PDF, JPEG]).await;
+        assert_eq!(count().await, 3, "{way}");
+        let id = sent["suggestions"][0]["id"].as_str().unwrap();
+        match way {
+            "declined" => {
+                let path = format!("suggestions/{id}/answer");
+                assert_eq!(ana.call(&site, "POST", &path, json!({ "answer": "decline" })).await.0, 200);
+            }
+            "taken back" => {
+                assert_eq!(ben.call(&site, "DELETE", &format!("suggestions/{id}"), Value::Null).await.0, 204);
+            }
+            _ => {
+                sqlx::query(
+                    "UPDATE profile_suggestions SET created_at = now() - interval '31 days' WHERE state = 'open'",
+                )
+                .execute(&db)
+                .await
+                .unwrap();
+                cor::upkeep(&site.state).await.unwrap();
+            }
+        }
+        assert_eq!(count().await, 2, "{way}");
+    }
+    // At most five wait.
+    for year in 2030..2035 {
+        assert_eq!(ben.upload(&site, "owner-cor", year, &[PDF]).await.0, 201);
+    }
+    assert_eq!(code(&ben.upload(&site, "owner-cor", 2035, &[PDF]).await), (409, "too_many_suggestions"));
+
+    // Not without the tax profile, and not on a share from before.
+    for change in ["access = 'forms', profile = false", "access = 'legacy', profile = false"] {
+        sqlx::query(&format!("UPDATE claim_grants SET {change}")).execute(&db).await.unwrap();
+        assert_eq!(code(&ben.call(&site, "GET", "owner-cor", Value::Null).await), (403, "profile_not_shared"));
+        assert_eq!(ben.upload(&site, "owner-cor", 2028, &[PDF]).await.0, 403);
+        assert_eq!(ben.send(&site, "GET", &paper, "text/plain", Vec::new()).await.status(), 403);
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_managed_share_adds_a_certificate_and_the_owner_is_told(db: PgPool) {
+    let site = site(&db, DocumentStore::Database);
+    let (ana, ben) = shared(&site, "managed").await;
+    let before = ana.add(&site, 2026, &[PDF]).await.1["certificate"].clone();
+    let (status, answer) = ben.upload(&site, "owner-cor", 2026, &[JPEG]).await;
+    assert_eq!(status, 201, "{answer}");
+    assert_eq!(answer["years"], json!([{ "year": 2026, "certificate": answer["certificate"] }]));
+    let told = ana.call(&site, "GET", "changes", Value::Null).await.1["changes"][0].clone();
+    assert_eq!((&told["field"], &told["year"]), (&json!("cor"), &json!(2026)));
+    assert_eq!((&told["was"], &told["now"]), (&before, &answer["certificate"]));
+    assert_eq!(ana.call(&site, "GET", "cor", Value::Null).await.1["certificates"].as_array().unwrap().len(), 2);
 }

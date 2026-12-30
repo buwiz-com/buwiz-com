@@ -1993,6 +1993,22 @@ pages and 40 MB a certificate, 30 certificates a TIN: `400 bad_file`,
 not kept; an account that is no longer offered this still reads and deletes what
 it has.
 
+**On a share** that shows the tax profile, by form or managed, never on one from
+before (`shared.cor` is true in the list; else `403 profile_not_shared`):
+
+- `GET /api/tax-profiles/{id}/owner-cor` and `…/owner-cor/{certificate_id}/pages/{page}`
+  on the caller's own row: what the owner keeps.
+- `POST …/owner-cor`, as the owner's `POST`: `201`. By form it is a suggestion,
+  `{"suggestions":[{"id"}],"certificate"}`: the owner finds it among the others
+  with `"field": "cor"`, its `year`, the certificate's id as `value`, the one the
+  year uses now as `now`, and its `pages`, which it reads under `…/cor/`. Approving
+  it answers the owner's list as `cor`. It waits 30 days, and at most five of a
+  share wait (`409 too_many_suggestions`). The paper goes when it is declined,
+  taken back or left.
+- On a managed share it is kept at once: the answer is the owner's list with
+  `certificate`, and the owner finds a change with `"field": "cor"`, its `year` and
+  the ids before and after.
+
 ### Sending through a grant
 
 The gate (`own`, `of_claim`, every user of the sendable rule) is

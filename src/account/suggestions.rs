@@ -15,6 +15,7 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::account::access;
+use crate::account::cor::{self, Certificates};
 use crate::account::oauth::Bearer;
 use crate::account::profile_details::{OwnerDetails, bad_field, check_suggested};
 use crate::account::profile_forms::{self, ProfileForms};
@@ -28,6 +29,8 @@ use crate::sender::identity::ReturnKey;
 /// The open suggestions of one share.
 const MAX_OPEN: usize = 50;
 const MAX_NOTE_CHARS: usize = 200;
+/// The `field` of a certificate of registration, which has a year too.
+const COR: &str = "cor";
 /// What the other account reads of its own: every open one, then the newest.
 const MAX_LISTED: i64 = 200;
 const BAD_POST: &str =
@@ -55,6 +58,8 @@ const SHARES: &str = "claim_grants g JOIN tin_claims oc ON oc.id = g.owner_claim
 enum About {
     Detail(String),
     Form(String, i32),
+    /// The certificate of registration a year uses, by its id.
+    Cor(i32),
 }
 
 /// What is sealed of one.
@@ -100,6 +105,7 @@ impl Row {
     fn about(&self) -> About {
         match (&self.field, &self.form_family, self.year) {
             (None, Some(form), Some(year)) => About::Form(form.clone(), year),
+            (Some(_), None, Some(year)) => About::Cor(year),
             (field, ..) => About::Detail(field.clone().unwrap_or_default()),
         }
     }
@@ -113,23 +119,25 @@ impl Row {
 struct Profile {
     details: OwnerDetails,
     forms: Option<ProfileForms>,
+    certificates: Certificates,
 }
 
 impl Profile {
     async fn read(tx: &mut PgConnection, key: &[u8; 32], claim_id: Uuid) -> Result<Self, ApiError> {
         let details = OwnerDetails::read(&mut *tx, key, claim_id).await?;
-        Self::with_forms(tx, details).await
+        Self::with_lists(tx, details, claim_id).await
     }
 
     async fn hold(tx: &mut PgConnection, key: &[u8; 32], claim_id: Uuid) -> Result<Self, ApiError> {
         let details = OwnerDetails::hold(&mut *tx, key, claim_id).await?;
-        Self::with_forms(tx, details).await
+        Self::with_lists(tx, details, claim_id).await
     }
 
-    async fn with_forms(tx: &mut PgConnection, details: OwnerDetails) -> Result<Self, ApiError> {
+    async fn with_lists(tx: &mut PgConnection, details: OwnerDetails, claim_id: Uuid) -> Result<Self, ApiError> {
         let (account_id, tin_root, branch_code) = details.key();
-        let forms = profile_forms::read(tx, account_id, tin_root, branch_code).await?;
-        Ok(Self { details, forms })
+        let forms = profile_forms::read(&mut *tx, account_id, tin_root, branch_code).await?;
+        let certificates = Certificates::read(tx, claim_id).await?;
+        Ok(Self { details, forms, certificates })
     }
 
     fn now(&self, about: &About) -> Value {
@@ -138,6 +146,7 @@ impl Profile {
             About::Form(form, year) => {
                 json!(self.forms.as_ref().is_some_and(|forms| profile_forms::names(&forms.years, *year, form)))
             }
+            About::Cor(year) => self.certificates.of(*year),
         }
     }
 
@@ -168,6 +177,14 @@ impl Profile {
                 answer["form"] = json!(form);
                 answer["year"] = json!(year);
                 answer["on"] = content.value;
+            }
+            About::Cor(year) => {
+                answer["field"] = json!(COR);
+                answer["year"] = json!(year);
+                if let Some(pages) = self.certificates.pages(&content.value) {
+                    answer["pages"] = pages.clone();
+                }
+                answer["value"] = content.value;
             }
         }
         if let Some(note) = content.note {
@@ -244,7 +261,7 @@ fn note(note: Option<String>) -> Result<Option<String>, ApiError> {
 /// The share of the caller's own row `profile_id`, and the owner's row, while
 /// it lets the caller suggest. Held until the transaction ends, so that two
 /// posts of one share follow each other.
-async fn share(tx: &mut PgConnection, firm: Uuid, profile_id: Uuid) -> Result<(Uuid, Uuid), ApiError> {
+pub(crate) async fn share(tx: &mut PgConnection, firm: Uuid, profile_id: Uuid) -> Result<(Uuid, Uuid), ApiError> {
     let found: Option<(Uuid, Uuid)> = sqlx::query_as(&format!(
         "SELECT g.id, oc.id FROM {SHARES} WHERE gc.id = $1 AND gc.account_id = $2 AND {} FOR NO KEY UPDATE OF g",
         suggests_sql()
@@ -301,7 +318,7 @@ pub async fn post(
         .iter()
         .filter_map(|(about, value)| match about {
             About::Detail(field) => Some((field.as_str(), value)),
-            About::Form(..) => None,
+            About::Form(..) | About::Cor(_) => None,
         })
         .collect();
     if !details.is_empty() && post.details_version.ok_or_else(bad_post)? != profile.details.version() {
@@ -324,7 +341,7 @@ pub async fn post(
         // As it would be stored: trimmed, and null for what clears it.
         let value = match about {
             About::Detail(field) => written.get(field).cloned().unwrap_or(Value::Null),
-            About::Form(..) => value.clone(),
+            About::Form(..) | About::Cor(_) => value.clone(),
         };
         let was = profile.now(about);
         if value == was {
@@ -361,8 +378,13 @@ async fn save(
     content: &Content,
 ) -> Result<Uuid, ApiError> {
     let (field, form, year) = match about {
-        About::Detail(field) => (Some(field), None, None),
-        About::Form(form, year) => (None, Some(form), Some(*year)),
+        About::Detail(field) => (Some(field.as_str()), None, None),
+        About::Form(form, year) => (None, Some(form.as_str()), Some(*year)),
+        About::Cor(year) => (Some(COR), None, Some(*year)),
+    };
+    let certificate_id: Option<Uuid> = match about {
+        About::Cor(_) => serde_json::from_value(content.value.clone()).map_err(anyhow::Error::from)?,
+        _ => None,
     };
     sqlx::query(
         "DELETE FROM profile_suggestions WHERE grant_id = $1 AND state = 'open' AND field IS NOT DISTINCT FROM $2
@@ -378,8 +400,8 @@ async fn save(
     let content = serde_json::to_vec(content).map_err(anyhow::Error::from)?;
     let (nonce, ciphertext) = crypto::seal(key, &context(id), &content)?;
     sqlx::query(
-        "INSERT INTO profile_suggestions (id, grant_id, field, form_family, year, nonce, ciphertext)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)",
+        "INSERT INTO profile_suggestions (id, grant_id, field, form_family, year, nonce, ciphertext, certificate_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
     )
     .bind(id)
     .bind(grant_id)
@@ -388,9 +410,22 @@ async fn save(
     .bind(year)
     .bind(&nonce)
     .bind(&ciphertext)
+    .bind(certificate_id)
     .execute(tx)
     .await?;
     Ok(id)
+}
+
+/// Stores the suggestion that `year` uses this certificate.
+pub(crate) async fn suggest_cor(
+    tx: &mut PgConnection,
+    key: &[u8; 32],
+    grant_id: Uuid,
+    year: i32,
+    certificate_id: Uuid,
+    was: Value,
+) -> Result<Uuid, ApiError> {
+    save(tx, key, grant_id, &About::Cor(year), &Content { value: json!(certificate_id), was, note: None }).await
 }
 
 /// `GET /api/tax-profiles/{id}/suggestions`: on an owner's row the open ones
@@ -443,18 +478,20 @@ pub async fn take_back(
 ) -> Result<StatusCode, ApiError> {
     bearer.require_app()?;
     state.profile_limits.writes.check(bearer.grant_id, OffsetDateTime::now_utc()).map_err(ApiError::rate_limited)?;
-    let gone = sqlx::query(
+    let mut tx = state.db.begin().await?;
+    let owner_claim_id: Option<Uuid> = sqlx::query_scalar(
         "DELETE FROM profile_suggestions s USING claim_grants g, tin_claims gc
          WHERE s.id = $1 AND s.state = 'open' AND g.id = s.grant_id AND gc.id = g.grantee_claim_id
-           AND gc.id = $2 AND gc.account_id = $3",
+           AND gc.id = $2 AND gc.account_id = $3 RETURNING g.owner_claim_id",
     )
     .bind(id)
     .bind(profile_id)
     .bind(bearer.account.id)
-    .execute(&state.db)
-    .await?
-    .rows_affected();
-    if gone == 0 { Err(ApiError::not_found()) } else { Ok(StatusCode::NO_CONTENT) }
+    .fetch_optional(&mut *tx)
+    .await?;
+    cor::drop_unkept(&mut tx, Some(owner_claim_id.ok_or_else(ApiError::not_found)?)).await?;
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Deserialize)]
@@ -530,6 +567,14 @@ pub async fn answer(
                 profile.forms = written;
                 answer["forms"] = profile_forms::answer(profile.forms.as_ref());
             }
+            About::Cor(year) => {
+                if !done {
+                    let certificate = serde_json::from_value(content.value).map_err(anyhow::Error::from)?;
+                    cor::use_for(&mut tx, profile_id, *year, certificate).await?;
+                    profile.certificates = Certificates::read(&mut tx, profile_id).await?;
+                }
+                answer["cor"] = profile.certificates.json();
+            }
         }
     }
     let state_now = if approve { "approved" } else { "declined" };
@@ -542,6 +587,7 @@ pub async fn answer(
     .await?;
     state_now.clone_into(&mut row.state);
     answer["suggestion"] = profile.json(&row, key, true)?;
+    cor::drop_unkept(&mut tx, Some(profile_id)).await?;
     tx.commit().await?;
     tracing::info!(suggestion = %id, grant = %row.grant_id, state = state_now, "a suggestion for a tax profile was answered");
     Ok(no_store(StatusCode::OK, answer))

@@ -185,6 +185,19 @@ async fn tell(
     Ok(())
 }
 
+/// Tells the owner of a year that uses another certificate of registration.
+pub(crate) async fn tell_cor(
+    tx: &mut PgConnection,
+    key: &[u8; 32],
+    by: (Uuid, Uuid),
+    profile: (Uuid, &str, &str),
+    year: i32,
+    (was, now): (Value, Value),
+) -> Result<(), ApiError> {
+    let about = About { field: Some("cor".to_owned()), form_family: None, year: Some(year) };
+    tell(tx, key, by, profile, vec![Change { about, values: Values { was, now } }]).await
+}
+
 fn no_store(answer: Value) -> Response {
     ([(CACHE_CONTROL, "no-store")], Json(answer)).into_response()
 }
@@ -312,11 +325,11 @@ impl Told {
         if let Some(field) = &self.field {
             answer["field"] = json!(field);
         }
-        if let (Some(form), Some(year)) = (&self.form_family, self.year) {
+        if let Some(year) = self.year {
             answer["year"] = json!(year);
-            if !form.is_empty() {
-                answer["form"] = json!(form);
-            }
+        }
+        if let Some(form) = self.form_family.as_ref().filter(|form| !form.is_empty()) {
+            answer["form"] = json!(form);
         }
         Ok(answer)
     }

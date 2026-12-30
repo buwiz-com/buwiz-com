@@ -278,6 +278,15 @@ pub fn router(state: AppState, pages: topcoat::router::Router) -> Router {
             "/api/tax-profiles/{id}/cor/{certificate_id}/pages/{page}",
             signed(&state, get(crate::account::cor::page)),
         )
+        .route(
+            "/api/tax-profiles/{id}/owner-cor",
+            signed(&state, get(crate::account::cor::list_owners).post(crate::account::cor::suggest))
+                .layer(DefaultBodyLimit::max(CLAIM_BODY_LIMIT)),
+        )
+        .route(
+            "/api/tax-profiles/{id}/owner-cor/{certificate_id}/pages/{page}",
+            signed(&state, get(crate::account::cor::owners_page)),
+        )
         .route("/api/tax-profiles/{id}/changes", signed(&state, get(crate::account::managed::changes)))
         .route("/api/tax-profiles/{id}/changes/read", signed(&state, post(crate::account::managed::read)))
         // Submission relay.

@@ -19,13 +19,16 @@ use uuid::Uuid;
 
 use crate::account::access;
 use crate::account::claims::{MAX_FILE_BYTES, sniff};
+use crate::account::managed;
 use crate::account::oauth::Bearer;
 use crate::account::profile_forms::check_year;
 use crate::account::sharing::{OwnRow, own_row};
+use crate::account::suggestions;
 use crate::base::crypto;
 use crate::base::error::ApiError;
 use crate::base::state::AppState;
 use crate::base::storage::{DocumentStore, ObjectStore};
+use crate::filing::firm_drafts::hold_accounts;
 use crate::uptime::keys::RateLimiter;
 
 const MAX_PAGES: usize = 10;
@@ -73,6 +76,10 @@ fn off() -> ApiError {
     ApiError::forbidden("cor_off", "Certificates of registration are not kept for this account.")
 }
 
+fn try_again() -> ApiError {
+    ApiError::conflict("try_again", "This certificate was just deleted. Send it again.")
+}
+
 fn too_large() -> ApiError {
     ApiError::Client {
         status: StatusCode::PAYLOAD_TOO_LARGE,
@@ -110,43 +117,79 @@ async fn hold(tx: &mut PgConnection, claim_id: Uuid) -> sqlx::Result<bool> {
     Ok(held.is_some())
 }
 
-async fn listed(db: &PgPool, claim_id: Uuid) -> sqlx::Result<Value> {
-    #[derive(sqlx::FromRow)]
-    struct Row {
-        id: Uuid,
-        added_at: OffsetDateTime,
-        page: i32,
-        content_type: String,
-        size_bytes: i32,
-    }
-    let rows: Vec<Row> = sqlx::query_as(
-        "SELECT c.id, c.added_at, p.page, p.content_type, p.size_bytes
-         FROM cor_certificates c JOIN cor_pages p ON p.certificate_id = c.id
-         WHERE c.claim_id = $1 ORDER BY c.added_at, c.id, p.page",
-    )
-    .bind(claim_id)
-    .fetch_all(db)
-    .await?;
-    let certificates: Vec<Value> = rows
-        .chunk_by(|a, b| a.id == b.id)
-        .map(|pages| {
-            json!({
-                "id": pages[0].id,
-                "added_at": pages[0].added_at.unix_timestamp(),
-                "pages": pages.iter().map(|page| json!({
-                    "page": page.page, "content_type": page.content_type, "size": page.size_bytes,
-                })).collect::<Vec<_>>(),
+/// The certificates of a TIN, those that wait for an answer too, and which
+/// year uses which.
+pub(crate) struct Certificates {
+    all: Vec<Certificate>,
+    years: Vec<(i32, Uuid)>,
+}
+
+struct Certificate {
+    id: Uuid,
+    kept: bool,
+    added_at: OffsetDateTime,
+    pages: Value,
+}
+
+impl Certificates {
+    pub(crate) async fn read(tx: &mut PgConnection, claim_id: Uuid) -> sqlx::Result<Self> {
+        #[derive(sqlx::FromRow)]
+        struct Row {
+            id: Uuid,
+            kept: bool,
+            added_at: OffsetDateTime,
+            page: i32,
+            content_type: String,
+            size_bytes: i32,
+        }
+        let rows: Vec<Row> = sqlx::query_as(
+            "SELECT c.id, c.kept, c.added_at, p.page, p.content_type, p.size_bytes
+             FROM cor_certificates c JOIN cor_pages p ON p.certificate_id = c.id
+             WHERE c.claim_id = $1 ORDER BY c.added_at, c.id, p.page",
+        )
+        .bind(claim_id)
+        .fetch_all(&mut *tx)
+        .await?;
+        let page = |row: &Row| json!({ "page": row.page, "content_type": row.content_type, "size": row.size_bytes });
+        let all = rows
+            .chunk_by(|a, b| a.id == b.id)
+            .map(|pages| Certificate {
+                id: pages[0].id,
+                kept: pages[0].kept,
+                added_at: pages[0].added_at,
+                pages: pages.iter().map(page).collect(),
             })
-        })
-        .collect();
-    let years: Vec<(i32, Uuid)> =
-        sqlx::query_as("SELECT year, certificate_id FROM cor_years WHERE claim_id = $1 ORDER BY year")
+            .collect();
+        let years = sqlx::query_as("SELECT year, certificate_id FROM cor_years WHERE claim_id = $1 ORDER BY year")
             .bind(claim_id)
-            .fetch_all(db)
+            .fetch_all(tx)
             .await?;
-    let years: Vec<Value> =
-        years.iter().map(|(year, certificate)| json!({ "year": year, "certificate": certificate })).collect();
-    Ok(json!({ "certificates": certificates, "years": years }))
+        Ok(Self { all, years })
+    }
+
+    /// Those that are kept, as the owner and a share read them.
+    pub(crate) fn json(&self) -> Value {
+        let certificate =
+            |c: &Certificate| json!({ "id": c.id, "added_at": c.added_at.unix_timestamp(), "pages": c.pages });
+        let year = |(year, certificate): &(i32, Uuid)| json!({ "year": year, "certificate": certificate });
+        json!({
+            "certificates": self.all.iter().filter(|c| c.kept).map(certificate).collect::<Vec<_>>(),
+            "years": self.years.iter().map(year).collect::<Vec<_>>(),
+        })
+    }
+
+    /// The id of the one a year uses, or null.
+    pub(crate) fn of(&self, year: i32) -> Value {
+        json!(self.years.iter().find(|(used, _)| *used == year).map(|(_, certificate)| certificate))
+    }
+
+    pub(crate) fn pages(&self, certificate: &Value) -> Option<&Value> {
+        self.all.iter().find(|c| json!(c.id) == *certificate).map(|c| &c.pages)
+    }
+}
+
+async fn listed(db: &PgPool, claim_id: Uuid) -> sqlx::Result<Value> {
+    Ok(Certificates::read(&mut *db.acquire().await?, claim_id).await?.json())
 }
 
 fn no_store(status: StatusCode, answer: Value) -> Response {
@@ -213,19 +256,60 @@ async fn read_upload(mut multipart: Multipart) -> Result<(i32, Vec<Page>), ApiEr
 async fn known(db: impl sqlx::PgExecutor<'_>, claim_id: Uuid, digest: &[u8]) -> Result<Option<Uuid>, ApiError> {
     let (known, count): (Option<Uuid>, i64) = sqlx::query_as(
         "SELECT (SELECT id FROM cor_certificates WHERE claim_id = $1 AND digest = $2),
-                (SELECT count(*) FROM cor_certificates WHERE claim_id = $1)",
+                (SELECT count(*) FROM cor_certificates WHERE claim_id = $1 AND kept)",
     )
     .bind(claim_id)
     .bind(digest)
     .fetch_one(db)
     .await?;
     if known.is_none() && count >= MAX_CERTIFICATES {
-        return Err(ApiError::conflict(
-            "too_many_certificates",
-            "A TIN keeps at most 30 certificates. Delete one first.",
-        ));
+        return Err(too_many());
     }
     Ok(known)
+}
+
+fn too_many() -> ApiError {
+    ApiError::conflict("too_many_certificates", "A TIN keeps at most 30 certificates. Delete one first.")
+}
+
+/// Makes a certificate of the TIN one that is kept, and the one `year` uses.
+/// The TIN's row is held.
+pub(crate) async fn use_for(
+    tx: &mut PgConnection,
+    claim_id: Uuid,
+    year: i32,
+    certificate_id: Uuid,
+) -> Result<(), ApiError> {
+    let kept = sqlx::query("UPDATE cor_certificates SET kept = true WHERE id = $1 AND claim_id = $2")
+        .bind(certificate_id)
+        .bind(claim_id)
+        .execute(&mut *tx)
+        .await?;
+    if kept.rows_affected() == 0 {
+        return Err(ApiError::not_found());
+    }
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM cor_certificates WHERE claim_id = $1 AND kept")
+        .bind(claim_id)
+        .fetch_one(&mut *tx)
+        .await?;
+    if count > MAX_CERTIFICATES {
+        return Err(too_many());
+    }
+    set_year(tx, claim_id, year, certificate_id).await?;
+    Ok(())
+}
+
+/// Deletes what no open suggestion offers any more and the owner did not take:
+/// of one TIN, or of every one.
+pub(crate) async fn drop_unkept(tx: &mut PgConnection, claim_id: Option<Uuid>) -> sqlx::Result<()> {
+    sqlx::query(
+        "DELETE FROM cor_certificates c WHERE NOT c.kept AND ($1::uuid IS NULL OR c.claim_id = $1)
+           AND NOT EXISTS (SELECT 1 FROM profile_suggestions s WHERE s.certificate_id = c.id AND s.state = 'open')",
+    )
+    .bind(claim_id)
+    .execute(tx)
+    .await?;
+    Ok(())
 }
 
 /// Seals the pages and, with an object store, puts them there. Their names are
@@ -299,14 +383,12 @@ pub async fn add(
     let (certificate_id, status) = match (known(&mut *tx, row.id, &digest).await?, sealed) {
         (Some(there), _) => (there, StatusCode::OK),
         (None, Some(sealed)) => {
-            insert(&mut tx, row.id, new_id, &digest, sealed).await?;
+            insert(&mut tx, row.id, (new_id, true), &digest, sealed).await?;
             (new_id, StatusCode::CREATED)
         }
-        (None, None) => {
-            return Err(ApiError::conflict("try_again", "This certificate was just deleted. Send it again."));
-        }
+        (None, None) => return Err(try_again()),
     };
-    set_year(&mut tx, row.id, year, certificate_id).await?;
+    use_for(&mut tx, row.id, year, certificate_id).await?;
     tx.commit().await?;
     let mut answer = listed(&state.db, row.id).await?;
     answer["certificate"] = json!(certificate_id);
@@ -316,14 +398,15 @@ pub async fn add(
 async fn insert(
     tx: &mut PgConnection,
     claim_id: Uuid,
-    certificate_id: Uuid,
+    (certificate_id, kept): (Uuid, bool),
     digest: &[u8],
     pages: Vec<Sealed>,
 ) -> sqlx::Result<()> {
-    sqlx::query("INSERT INTO cor_certificates (id, claim_id, digest) VALUES ($1, $2, $3)")
+    sqlx::query("INSERT INTO cor_certificates (id, claim_id, digest, kept) VALUES ($1, $2, $3, $4)")
         .bind(certificate_id)
         .bind(claim_id)
         .bind(digest)
+        .bind(kept)
         .execute(&mut *tx)
         .await?;
     for page in pages {
@@ -376,11 +459,12 @@ pub async fn put_year(
         return Err(ApiError::not_found());
     }
     if let Some(certificate) = certificate {
-        let there: Option<Uuid> = sqlx::query_scalar("SELECT id FROM cor_certificates WHERE id = $1 AND claim_id = $2")
-            .bind(certificate)
-            .bind(row.id)
-            .fetch_optional(&mut *tx)
-            .await?;
+        let there: Option<Uuid> =
+            sqlx::query_scalar("SELECT id FROM cor_certificates WHERE id = $1 AND claim_id = $2 AND kept")
+                .bind(certificate)
+                .bind(row.id)
+                .fetch_optional(&mut *tx)
+                .await?;
         set_year(&mut tx, row.id, year, there.ok_or_else(ApiError::not_found)?).await?;
     } else {
         sqlx::query("DELETE FROM cor_years WHERE claim_id = $1 AND year = $2")
@@ -418,7 +502,7 @@ pub async fn delete(
         .bind(certificate_id)
         .fetch_all(&mut *tx)
         .await?;
-    let gone = sqlx::query("DELETE FROM cor_certificates WHERE id = $1 AND claim_id = $2")
+    let gone = sqlx::query("DELETE FROM cor_certificates WHERE id = $1 AND claim_id = $2 AND kept")
         .bind(certificate_id)
         .bind(row.id)
         .execute(&mut *tx)
@@ -446,14 +530,153 @@ pub async fn page(
     bearer: Bearer,
 ) -> Result<Response, ApiError> {
     let (store, row) = owned(&state, &bearer, profile_id, &state.profile_limits.cor_pages).await?;
+    paper(&state, store, row.id, certificate_id, page).await
+}
+
+async fn paper(
+    state: &AppState,
+    store: &DocumentStore,
+    claim_id: Uuid,
+    certificate_id: Uuid,
+    page: i32,
+) -> Result<Response, ApiError> {
     let (content_type, bytes) =
-        open(&state, store, row.id, certificate_id, page).await?.ok_or_else(ApiError::not_found)?;
+        open(state, store, claim_id, certificate_id, page).await?.ok_or_else(ApiError::not_found)?;
     let headers = [
         (header::CONTENT_TYPE, content_type.as_str()),
         (header::CACHE_CONTROL, "no-store"),
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
     ];
     Ok((headers, bytes).into_response())
+}
+
+/// The most of one share that wait for the owner.
+const MAX_SUGGESTED: i64 = 5;
+
+/// The share of the caller's row that shows the owner's tax profile, and the
+/// owner's row.
+async fn shared<'a>(
+    state: &'a AppState,
+    bearer: &Bearer,
+    profile_id: Uuid,
+    limit: &RateLimiter<Uuid>,
+) -> Result<(&'a DocumentStore, Uuid, Uuid), ApiError> {
+    bearer.require_app()?;
+    limit.check(bearer.grant_id, OffsetDateTime::now_utc()).map_err(ApiError::rate_limited)?;
+    let store = state.cor.as_ref().ok_or_else(off)?;
+    check_offered(state, bearer.account.id).await?;
+    let (grant_id, owner) = suggestions::share(&mut *state.db.acquire().await?, bearer.account.id, profile_id).await?;
+    Ok((store, grant_id, owner))
+}
+
+/// `GET /api/tax-profiles/{id}/owner-cor`: the owner's, read by an account the
+/// tax profile is shared with.
+pub async fn list_owners(
+    State(state): State<AppState>,
+    Path(profile_id): Path<Uuid>,
+    bearer: Bearer,
+) -> Result<Response, ApiError> {
+    let (_, _, owner) = shared(&state, &bearer, profile_id, &state.profile_limits.reads).await?;
+    Ok(no_store(StatusCode::OK, listed(&state.db, owner).await?))
+}
+
+/// `GET /api/tax-profiles/{id}/owner-cor/{certificate_id}/pages/{page}`: of one
+/// that is kept, or that this share suggested.
+pub async fn owners_page(
+    State(state): State<AppState>,
+    Path((profile_id, certificate_id, page)): Path<(Uuid, Uuid, i32)>,
+    bearer: Bearer,
+) -> Result<Response, ApiError> {
+    let (store, grant_id, owner) = shared(&state, &bearer, profile_id, &state.profile_limits.cor_pages).await?;
+    let shown: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM cor_certificates c WHERE c.id = $1 AND (c.kept OR EXISTS (
+             SELECT 1 FROM profile_suggestions s WHERE s.certificate_id = c.id AND s.grant_id = $2 AND s.state = 'open')))",
+    )
+    .bind(certificate_id)
+    .bind(grant_id)
+    .fetch_one(&state.db)
+    .await?;
+    if !shown {
+        return Err(ApiError::not_found());
+    }
+    paper(&state, store, owner, certificate_id, page).await
+}
+
+/// `POST /api/tax-profiles/{id}/owner-cor`: a certificate for a year of the
+/// owner's TIN. On a managed share it is kept at once and the owner is told;
+/// else it is a suggestion, which the owner answers.
+pub async fn suggest(
+    State(state): State<AppState>,
+    Path(profile_id): Path<Uuid>,
+    bearer: Bearer,
+    multipart: Multipart,
+) -> Result<Response, ApiError> {
+    let (store, _, owner) = shared(&state, &bearer, profile_id, &state.profile_limits.writes).await?;
+    let owner_id: Uuid =
+        sqlx::query_scalar("SELECT account_id FROM tin_claims WHERE id = $1").bind(owner).fetch_one(&state.db).await?;
+    check_offered(&state, owner_id).await?;
+    let row = own_row(&state.db, owner_id, owner).await?;
+    let (year, pages) = read_upload(multipart).await?;
+    let digest: Vec<u8> = pages.iter().flat_map(|page| crypto::sha256(&page.bytes)).collect();
+    let digest = crypto::sha256(&digest);
+    let new_id = Uuid::new_v4();
+    let sealed = match known(&state.db, owner, &digest).await? {
+        Some(_) => None,
+        None => Some(put_pages(&state, store, &row, (new_id, year), pages).await?),
+    };
+
+    let key = &state.config.document_key;
+    let firm = bearer.account.id;
+    let mut tx = state.db.begin().await?;
+    hold_accounts(&mut tx, owner_id, firm).await?;
+    if !hold(&mut tx, owner).await? {
+        return Err(ApiError::not_found());
+    }
+    let (grant_id, still) = suggestions::share(&mut tx, firm, profile_id).await?;
+    if still != owner {
+        return Err(ApiError::not_found());
+    }
+    let managed: bool = sqlx::query_scalar("SELECT access = 'managed' FROM claim_grants WHERE id = $1")
+        .bind(grant_id)
+        .fetch_one(&mut *tx)
+        .await?;
+    let certificate_id = match (known(&mut *tx, owner, &digest).await?, sealed) {
+        (Some(there), _) => there,
+        (None, Some(sealed)) => {
+            insert(&mut tx, owner, (new_id, managed), &digest, sealed).await?;
+            new_id
+        }
+        (None, None) => return Err(try_again()),
+    };
+    let was = Certificates::read(&mut tx, owner).await?.of(year);
+    if was == json!(certificate_id) {
+        return Err(ApiError::bad_request("no_change", "The year uses this certificate already."));
+    }
+    if managed {
+        use_for(&mut tx, owner, year, certificate_id).await?;
+        let profile = (owner_id, row.tin_root.as_str(), row.branch_code.as_str());
+        managed::tell_cor(&mut tx, key, (firm, grant_id), profile, year, (was, json!(certificate_id))).await?;
+        let mut answer = Certificates::read(&mut tx, owner).await?.json();
+        answer["certificate"] = json!(certificate_id);
+        tx.commit().await?;
+        return Ok(no_store(StatusCode::CREATED, answer));
+    }
+    let id = suggestions::suggest_cor(&mut tx, key, grant_id, year, certificate_id, was).await?;
+    let open: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM profile_suggestions WHERE grant_id = $1 AND state = 'open' AND field = 'cor'",
+    )
+    .bind(grant_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if open > MAX_SUGGESTED {
+        return Err(ApiError::conflict(
+            "too_many_suggestions",
+            "5 certificates for this TIN wait for the owner. Take one back first.",
+        ));
+    }
+    drop_unkept(&mut tx, Some(owner)).await?;
+    tx.commit().await?;
+    Ok(no_store(StatusCode::CREATED, json!({ "suggestions": [{ "id": id }], "certificate": certificate_id })))
 }
 
 async fn open(
@@ -521,6 +744,13 @@ async fn delete_objects(state: &AppState, keys: Vec<Option<String>>) -> sqlx::Re
 /// objects that are left to delete.
 pub async fn upkeep(state: &AppState) -> sqlx::Result<()> {
     let db = &state.db;
+    // A certificate waits 30 days for the owner's answer.
+    sqlx::query(
+        "DELETE FROM profile_suggestions WHERE field = 'cor' AND state = 'open' AND created_at < now() - interval '30 days'",
+    )
+    .execute(db)
+    .await?;
+    drop_unkept(&mut *db.acquire().await?, None).await?;
     sqlx::query(
         "DELETE FROM cor_certificates c
          WHERE NOT EXISTS (SELECT 1 FROM tin_claims t WHERE t.id = c.claim_id AND t.status = 'approved')",

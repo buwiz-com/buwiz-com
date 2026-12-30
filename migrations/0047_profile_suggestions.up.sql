@@ -15,7 +15,8 @@ CREATE TABLE profile_suggestions (
     nonce       bytea NOT NULL CHECK (length(nonce) = 12),
     ciphertext  bytea NOT NULL,
     state       text NOT NULL DEFAULT 'open' CHECK (state IN ('open', 'approved', 'declined')),
-    created_at  timestamptz NOT NULL DEFAULT now(),
+    -- The clock's, so that those of one post keep their order.
+    created_at  timestamptz NOT NULL DEFAULT clock_timestamp(),
     answered_at timestamptz,
     CHECK ((field IS NULL) = (form_family IS NOT NULL)),
     CHECK ((form_family IS NULL) = (year IS NULL)),

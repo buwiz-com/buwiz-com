@@ -813,6 +813,17 @@ impl OwnerDetails {
         Ok(fields)
     }
 
+    /// The other details that go when `field` gets this value, by the rules of
+    /// [`OwnerDetails::with`]; the owner's alone are named only to the owner.
+    pub(crate) fn cleared_by(&self, field: &str, value: &Value, owner_reads: bool) -> Vec<&'static str> {
+        let Ok(after) = self.with(&[(field, value)]) else { return Vec::new() };
+        FIELDS
+            .into_iter()
+            .filter(|kept| *kept != field && self.details.fields.contains_key(*kept) && !after.contains_key(*kept))
+            .filter(|kept| owner_reads || !OWNERS_ALONE.contains(kept))
+            .collect()
+    }
+
     /// Stores `fields` as the next version, by the sign-in `written_by`.
     pub(crate) async fn write(
         &mut self,

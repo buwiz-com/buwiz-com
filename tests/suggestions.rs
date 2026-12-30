@@ -189,8 +189,28 @@ async fn a_name_in_parts_follows_its_rules(db: PgPool) {
     let path = format!("/api/tax-profiles/{}/suggestions", people.ben_row);
     let (_, posted) = call(&site, &people.ben, "POST", &path, Some(post)).await;
     let id = posted["suggestions"][0]["id"].as_str().unwrap();
+    let listed = people.listed(&site, &people.ana, people.ana_row).await;
+    assert_eq!(listed[0]["also_clears"], json!(["first_name", "middle_name"]), "{listed}");
     let details = people.answer(&site, id, "approve").await.1["details"]["details"].clone();
     assert!(details["taxpayer_type"] == "corporation" && details.get("first_name").is_none(), "{details}");
+}
+
+/// One approval can bring what another suggests: that one is approved too, and
+/// the profile gets no new version for it.
+#[sqlx::test(migrations = "./migrations")]
+async fn what_the_profile_says_already_can_be_approved(db: PgPool) {
+    let site = site(&db);
+    let people = people(&site).await;
+    let items = json!([{ "field": "middle_name", "value": "Reyes" }, { "field": "no_middle_name", "value": null }]);
+    let (_, posted) = people.suggest(&site, items).await;
+    let id = |at: usize| posted["suggestions"][at]["id"].as_str().unwrap().to_owned();
+    assert_eq!(people.answer(&site, &id(0), "approve").await.1["details"]["version"], 2);
+    assert_eq!(people.listed(&site, &people.ana, people.ana_row).await[0]["state"], "open");
+    let (status, second) = people.answer(&site, &id(1), "approve").await;
+    assert_eq!(
+        (status, &second["suggestion"]["state"], &second["details"]["version"]),
+        (200, &json!("approved"), &json!(2))
+    );
 }
 
 #[sqlx::test(migrations = "./migrations")]

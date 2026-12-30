@@ -1913,7 +1913,7 @@ POST /api/tax-profiles/{id}/suggestions
   of the items; one bad item refuses them all. `details_version` is needed with a
   field and `forms_version` with a form, as read in `owner-details`; `409
   version_conflict` for another. `note` is one line of at most 200 characters.
-- The fields and their rules are those of [section 9](#9-tax-profile-details-sync),
+- The fields and their rules are those of [section 9](#9-tax-profile-details),
   `null` or `""` clears one. `400 name_locked` for `registered_name` and
   `trade_name`, which are locked for the owner too, `400 unknown_field` for
   `gender`, `400 no_change` for what the profile says already. `409
@@ -1922,16 +1922,19 @@ POST /api/tax-profiles/{id}/suggestions
   the share's open one. `409 too_many_suggestions` over 50 open ones.
 - `GET` reads `{"suggestions":[{"id","state","at","answered_at","now","note"}]}`,
   each with `field` and `value` or with `form`, `year` and `on`; `now` is what the
-  profile says today. On the owner's row: the open ones of every share, with
+  profile says today, and `also_clears` names the other details that go with an
+  approval, such as the birth date and the name in parts of a taxpayer that is no
+  longer an individual: show them before the owner approves. On the owner's row: the open ones of every share, with
   `"by": {"grant_id","email","name"}`. On a shared row: the caller's own, the
-  newest 200, answered ones for 90 days. `state` is `open`, `stale` (open, and the
-  value changed since), `approved` or `declined`.
+  open ones first, then the newest, 200 in all; answered ones for 90 days. `state` is `open`, `stale` (open, and the
+  value changed since to something else), `approved` or `declined`.
 - `DELETE …/suggestions/{suggestion_id}` takes an open one back: `204`.
 - `POST …/suggestions/{suggestion_id}/answer` `{"answer":"approve"}` or
   `"decline"`, the owner alone. Approving writes the profile as the owner's own
   write does; the answer is `{"suggestion", "details"}` or `{"suggestion",
   "forms"}` with the new version. `409 suggestion_stale` with `suggestion` where
-  the value changed since: it stays, to be declined. `409 already_answered` for
+  the value changed since: it stays, to be declined. One that the profile says
+  already is approved without a new version. `409 already_answered` for
   the second answer. `400 bad_field` where the value does not fit the profile
   without another suggestion, such as a first name before the taxpayer type.
 - `403 profile_not_shared` where the share does not show the profile. When the

@@ -28,7 +28,7 @@ use crate::sender::identity::ReturnKey;
 /// The open suggestions of one share.
 const MAX_OPEN: usize = 50;
 const MAX_NOTE_CHARS: usize = 200;
-/// What the other account reads of its own, the newest.
+/// What the other account reads of its own: every open one, then the newest.
 const MAX_LISTED: i64 = 200;
 const BAD_POST: &str =
     "Send items, each a field and its value or a form, its year and on, with the versions they were made from.";
@@ -141,12 +141,13 @@ impl Profile {
         }
     }
 
-    /// One suggestion as both sides read it.
-    fn json(&self, row: &Row, key: &[u8; 32]) -> anyhow::Result<Value> {
+    /// One suggestion as both sides read it; what stays the owner's alone is
+    /// named to the owner only.
+    fn json(&self, row: &Row, key: &[u8; 32], owner_reads: bool) -> anyhow::Result<Value> {
         let content = row.content(key)?;
         let about = row.about();
         let now = self.now(&about);
-        let stale = row.state == "open" && now != content.was;
+        let stale = row.state == "open" && now != content.was && now != content.value;
         let mut answer = json!({
             "id": row.id,
             "state": if stale { "stale" } else { row.state.as_str() },
@@ -156,6 +157,10 @@ impl Profile {
         });
         match about {
             About::Detail(field) => {
+                let clears = self.details.cleared_by(&field, &content.value, owner_reads);
+                if row.state == "open" && !clears.is_empty() {
+                    answer["also_clears"] = json!(clears);
+                }
                 answer["field"] = json!(field);
                 answer["value"] = content.value;
             }
@@ -408,13 +413,16 @@ pub async fn list(
         (sqlx::query_as(&sql).bind(profile_id).fetch_all(&mut *tx).await?, profile_id)
     } else {
         let (grant_id, owner_claim_id) = share(&mut tx, bearer.account.id, profile_id).await?;
-        let sql = format!("{} AND g.id = $1 ORDER BY s.created_at DESC, s.id LIMIT {MAX_LISTED}", rows_sql());
+        let sql = format!(
+            "{} AND g.id = $1 ORDER BY s.state = 'open' DESC, s.created_at DESC, s.id LIMIT {MAX_LISTED}",
+            rows_sql()
+        );
         (sqlx::query_as(&sql).bind(grant_id).fetch_all(&mut *tx).await?, owner_claim_id)
     };
     let profile = Profile::read(&mut tx, key, owner_claim_id).await?;
     let mut listed = Vec::new();
     for row in &rows {
-        let mut answer = profile.json(row, key)?;
+        let mut answer = profile.json(row, key, owners)?;
         if owners {
             answer["by"] = json!({ "grant_id": row.grant_id, "email": row.email });
             if let Some(name) = &row.firm_name {
@@ -488,20 +496,27 @@ pub async fn answer(
     if approve {
         let content = row.content(key)?;
         let about = row.about();
-        if profile.now(&about) != content.was {
+        let now = profile.now(&about);
+        // What the profile says already, by another one or by the owner's own
+        // write, is approved without a new version.
+        let done = now == content.value;
+        if !done && now != content.was {
             return Err(ApiError::WithFields {
                 status: StatusCode::CONFLICT,
                 code: "suggestion_stale",
                 message: "Your tax profile changed since this was suggested. It can only be declined.".to_owned(),
-                fields: Map::from_iter([("suggestion".to_owned(), profile.json(&row, key)?)]),
+                fields: Map::from_iter([("suggestion".to_owned(), profile.json(&row, key, true)?)]),
             });
         }
         match &about {
             About::Detail(field) => {
-                let fields = profile.details.with(&[(field, &content.value)])?;
-                profile.details.write(&mut tx, key, fields, bearer.grant_id).await?;
+                if !done {
+                    let fields = profile.details.with(&[(field, &content.value)])?;
+                    profile.details.write(&mut tx, key, fields, bearer.grant_id).await?;
+                }
                 answer["details"] = profile.details.json();
             }
+            About::Form(..) if done => answer["forms"] = profile_forms::answer(profile.forms.as_ref()),
             About::Form(form, year) => {
                 let forms = profile.forms.as_ref().ok_or_else(ApiError::not_found)?;
                 let years = profile_forms::with(&forms.years, *year, form, content.value == true)?;
@@ -524,7 +539,7 @@ pub async fn answer(
     .fetch_one(&mut *tx)
     .await?;
     state_now.clone_into(&mut row.state);
-    answer["suggestion"] = profile.json(&row, key)?;
+    answer["suggestion"] = profile.json(&row, key, true)?;
     tx.commit().await?;
     tracing::info!(suggestion = %id, grant = %row.grant_id, state = state_now, "a suggestion for a tax profile was answered");
     Ok(no_store(StatusCode::OK, answer))

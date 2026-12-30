@@ -2656,7 +2656,7 @@ const RETURN_SAVES_PER_ACCOUNT: u32 = 2_000;
 /// The app asks every 10 minutes and after a letter was opened.
 
 /// Looks at and adds of a firm's clients per sign-in, in [`PROFILE_READS_WINDOW`].
-const CLIENT_CALLS_PER_SIGN_IN: usize = 60;
+const CLIENT_CALLS_PER_SIGN_IN: u32 = 60;
 const MAIL_CALLS_PER_SIGN_IN: u32 = 60;
 
 /// Once a limiter's map of sign-ins is full (100,000 in one window), the

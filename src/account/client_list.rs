@@ -42,7 +42,8 @@ const MAX_REF: usize = 64;
 
 /// What a firm declares for each client, by version. A text once given is never
 /// changed: a new one is added at the end.
-const WORDS: &[&str] = &["I confirm that this taxpayer authorized my firm to prepare and file its returns with the BIR \
+const WORDS: &[&str] =
+    &["I confirm that this taxpayer authorized my firm to prepare and file its returns with the BIR \
     through Buwiz, and that what I give about it here is true."];
 
 /// The version that is asked for now, and its text.
@@ -194,7 +195,8 @@ fn read_tins(rows: &[Row]) -> (Vec<Result<usize, &'static str>>, Vec<Tin>) {
     let read = rows
         .iter()
         .map(|row| {
-            let tin = Tin::parse_fields_any(&row.tin, &row.branch).ok().filter(|tin| !tin.is_test()).ok_or("bad_tin")?;
+            let tin =
+                Tin::parse_fields_any(&row.tin, &row.branch).ok().filter(|tin| !tin.is_test()).ok_or("bad_tin")?;
             if !seen.insert((tin.root().to_owned(), tin.branch().to_owned())) {
                 return Err("twice");
             }

@@ -2133,6 +2133,63 @@ not count towards the 20 TINs not verified. Its returns are kept online as
 those of an active TIN are, and the firm reads the filings it sent for it.
 A test TIN is never a client.
 
+**Adding clients.** All of these are for the BIR app (scope `app`), and the
+first two together take 60 calls in 10 minutes.
+
+`POST /api/clients/check` says what adding would do, and adds nothing:
+
+```json
+{ "rows": [ { "ref": "a1", "tin": "123-456-789", "branch": "00000" } ] }
+```
+
+`200 {"rows": [{"ref": "a1", "state": "ready"}]}`, a line for each row in order:
+
+| `state` | |
+|---|---|
+| `ready` | Can be added and filed for at once |
+| `waits` | Can be added; it is open after Buwiz looked at the firm. The first 20 are open at once |
+| `yours` | This account has the TIN already: active, in review, shared with it or a client. A TIN it only added without papers is `ready`, and that row becomes the client's |
+| `owner_uses_buwiz` | The TIN is active on another account: ask its owner ([Ask to file](#ask-to-file)) |
+| `bad_tin` | The TIN does not read, or is reserved for tests |
+| `twice` | An earlier row has the same TIN |
+
+An app reads any other state as "cannot be added". Nothing says who an owner is,
+that papers of somebody wait, that another firm has the TIN as a client or that
+the name is wrong.
+
+`POST /api/clients` adds:
+
+```json
+{ "word": { "version": 1, "given": true },
+  "rows": [ { "ref": "a1", "tin": "123-456-789", "branch": "00000", "name": "Juana Santos",
+              "taxpayer": "person", "email": "juana@example.test" } ] }
+```
+
+`taxpayer` is `person` or `company`; `email` may be left out. `200` with a line
+for each row: `state` is `added` or `waits` with `tax_profile_id`, or one of the
+states above, `bad_name` or `bad_email`. A row that cannot be added never stops
+the others. The same `ref` with the same TIN again answers the same and adds
+nothing, so a call whose answer was lost can be sent again whole.
+
+`word` is the firm's declaration for each of these clients, kept with the
+version of its text, the account and the time. `GET /api/clients/word` answers
+`{"version", "text"}`: the app shows the text and sends its version.
+
+`DELETE /api/clients/{tax_profile_id}` stops working for a client: `204`, or
+`404` where the row has none. The row stays not verified, with what was filed;
+`DELETE /api/tax-profiles/{id}` takes away one nothing was sent for.
+
+| HTTP | `code` | When |
+|---|---|---|
+| 403 | `clients_off` | `MANAGED_TINS` does not offer it to this account |
+| 403 | `firm_not_checked` | The account has no business TIN that is active, not paused and proven with its certificate |
+| 403 | `firm_frozen` | Buwiz paused sending for the firm's clients |
+| 400 | `too_many_rows` | Over 200 rows |
+| 400 | `no_word` | The declaration is missing or not given |
+| 409 | `word_changed` | The text is a newer one; top-level `version` and `text` |
+| 400 | `bad_request` | Not the JSON above, or a `ref` that is empty, over 64 bytes or there twice |
+| 429 | `rate_limited` | Too many calls, or over 200 different TINs looked at in a day (Manila), with `Retry-After` |
+
 ## 11. BIR confirmations from the mail server (S4)
 
 The mail server that receives `<root>@buwiz.com` is the receiver in

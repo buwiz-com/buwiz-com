@@ -91,8 +91,18 @@ async fn each_row_has_its_own_answer(db: PgPool) {
     bad_email["email"] = json!("not an address");
     rows.push(bad_email);
     let added = call(&site, &token, "POST", "/api/clients", list(rows.clone())).await;
-    let expected =
-        ["added", "owner_uses_buwiz", "added", "added", "twice", "yours", "bad_tin", "bad_tin", "bad_name", "bad_email"];
+    let expected = [
+        "added",
+        "owner_uses_buwiz",
+        "added",
+        "added",
+        "twice",
+        "yours",
+        "bad_tin",
+        "bad_tin",
+        "bad_name",
+        "bad_email",
+    ];
     assert_eq!(states(&added), expected);
     assert_eq!(added.1["rows"][3]["tax_profile_id"], json!(mine), "the row there was is the client's");
 
@@ -101,7 +111,10 @@ async fn each_row_has_its_own_answer(db: PgPool) {
     assert_eq!(again.1, added.1);
     assert_eq!(count(&db, "SELECT count(*) FROM managed_tins").await, 3);
     assert_eq!(count(&db, "SELECT count(*) FROM managed_words WHERE version = 1").await, 3);
-    assert_eq!(states(&call(&site, &token, "POST", "/api/clients", list(vec![client("other", "000444300")])).await), ["yours"]);
+    assert_eq!(
+        states(&call(&site, &token, "POST", "/api/clients", list(vec![client("other", "000444300")])).await),
+        ["yours"]
+    );
 
     let listed = call(&site, &token, "GET", "/api/tax-profiles?include=all", None).await.1;
     let id = &added.1["rows"][0]["tax_profile_id"];
@@ -131,7 +144,11 @@ async fn only_a_checked_firm_with_its_word_adds(db: PgPool) {
     assert_eq!(code(&changed), (409, "word_changed"));
     assert_eq!((&changed.1["version"], &changed.1["text"]), (&word["version"], &word["text"]));
 
-    sqlx::query("INSERT INTO managing_firms (account_id, frozen_at) VALUES ($1, now())").bind(ben).execute(&db).await.unwrap();
+    sqlx::query("INSERT INTO managing_firms (account_id, frozen_at) VALUES ($1, now())")
+        .bind(ben)
+        .execute(&db)
+        .await
+        .unwrap();
     assert_eq!(code(&add(rows()).await), (403, "firm_frozen"));
     sqlx::query("DELETE FROM managing_firms").execute(&db).await.unwrap();
     assert_eq!(states(&add(rows()).await), ["added"]);

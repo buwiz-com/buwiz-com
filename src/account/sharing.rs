@@ -1939,10 +1939,6 @@ pub async fn decline_invite(
     Ok(Json(json!({ "invite": { "id": invite_id, "state": "declined" } })).into_response())
 }
 
-/// `POST /api/invites/{invite_id}/accept`: the invitee accepts. Uses the
-/// account's own live row for the TIN and branch, or makes one (not
-/// verified, with the owner's kind and registered name, D27), then makes
-/// the grant with the invite's role. `201 {"grant": …}`; `409
 /// Ends the open ask between the rows `line` names, which something else
 /// answered: `state` is `declined` or the role that was given, `allowed` what
 /// was given by form.
@@ -1969,6 +1965,10 @@ pub(super) async fn answer_ask(
     }
 }
 
+/// `POST /api/invites/{invite_id}/accept`: the invitee accepts. Uses the
+/// account's own live row for the TIN and branch, or makes one (not
+/// verified, with the owner's kind and registered name, D27), then makes
+/// the grant with the invite's role. `201 {"grant": …}`; `409
 /// share_exists` when a live grant already joins those rows.
 pub async fn accept_invite(
     State(state): State<AppState>,

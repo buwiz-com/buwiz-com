@@ -235,15 +235,20 @@ async fn a_draft_stays_with_the_owner_when_the_share_ends(db: PgPool) {
     let people = people(&site).await;
     let id = Uuid::new_v4();
     assert_eq!(people.save(&site, id, &a_draft(0, "1701Qv2018")).await.0, 200);
-    let since = people.listed(&site).await["next"].as_str().unwrap().to_owned();
-    let next = format!("/api/returns/from-firms?since={since}");
+    // Older than the seconds a list says twice.
+    run(&db, "UPDATE firm_drafts SET changed_at = now() - interval '1 hour' WHERE id = $1", id).await;
+    let after = |page: &Value| {
+        let since = page["next"].as_str().unwrap().replace('+', "%2B").replace('=', "%3D");
+        format!("/api/returns/from-firms?since={since}")
+    };
+    let next = after(&people.listed(&site).await);
     assert_eq!(call(&site, &people.ana_token, "GET", &next, None).await.1["returns"], json!([]));
 
     // Another name of the firm is news too.
     run(&db, "UPDATE accounts SET firm_name = 'Cruz & Reyes' WHERE id = $1", people.ben).await;
     let page = call(&site, &people.ana_token, "GET", &next, None).await.1;
     assert_eq!(page["returns"][0]["by"]["name"], "Cruz & Reyes", "{page}");
-    let next = format!("/api/returns/from-firms?since={}", page["next"].as_str().unwrap());
+    let next = after(&page);
 
     // To view alone: the firm reads it no more, and the owner is told.
     run(&db, "UPDATE grant_forms SET level = 'view' WHERE grant_id = $1", people.grant).await;

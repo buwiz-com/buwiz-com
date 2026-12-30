@@ -641,6 +641,8 @@ struct ClaimView {
     auto_doubts: Vec<String>,
     can_pause: bool,
     fix_reasons: Vec<&'static str>,
+    /// Those staff may send it back for: the code, the label and what the person reads.
+    offered_reasons: Vec<&'static (&'static str, &'static str, &'static str)>,
     show_delete: bool,
     show_revoke: bool,
     ended: bool,
@@ -719,7 +721,9 @@ async fn load_claim(cx: &Cx, reviewer: &Staff, claim_id: Uuid) -> Result<Option<
     let reading = ocr::for_claim(db, claim_id).await?;
     let person = person::of_claim(db, &state(cx).config.document_key, claim_id).await.map_err(fail)?;
     let compare = comparison(&claim, kind, reading.as_ref(), person.as_ref());
-    let bir_check = if claim.is_open() {
+    let claim_person = state(cx).config.claim_person;
+    let offered_reasons = fix_reasons_for(&claim.kind, claim_person).collect();
+    let bir_check = if claim.is_open() && claim_person {
         Some(bir_check_view(&claim, kind, person.as_ref(), claims::bir_checks(db, claim_id).await?))
     } else {
         None
@@ -795,6 +799,7 @@ async fn load_claim(cx: &Cx, reviewer: &Staff, claim_id: Uuid) -> Result<Option<
         auto_doubts,
         can_pause,
         fix_reasons,
+        offered_reasons,
         show_delete,
         show_revoke,
         ended,
@@ -841,6 +846,7 @@ async fn claim_body(view: ClaimView, wide: bool, #[default] review: Option<Strin
         auto_doubts,
         can_pause,
         fix_reasons,
+        offered_reasons,
         show_delete,
         show_revoke,
         ended,
@@ -855,7 +861,6 @@ async fn claim_body(view: ClaimView, wide: bool, #[default] review: Option<Strin
     let confirm = format!("/staff/claims/{claim_id}/confirm");
     let files = viewer_files(documents);
     let kind = claim.kind.clone();
-    let offered_reasons: Vec<_> = fix_reasons_for(&kind).collect();
     let (email, account_id) = (claim.email.clone(), claim.account_id);
     let preview = review.is_some();
     let review = review.unwrap_or_default();

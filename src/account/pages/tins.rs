@@ -742,7 +742,9 @@ pub async fn new_tin_page(cx: &Cx) -> Result<impl View> {
                                     <span class="field-help for-personal">"Your name as printed on your TIN ID."</span>
                                     <span class="field-help for-business">"The taxpayer name on the 2303, usually last name first."</span>
                                 </div>
-                                <div class="for-personal">person_boxes(stepped: true)</div>
+                                if state(cx).config.claim_person {
+                                    <div class="for-personal">person_boxes(stepped: true)</div>
+                                }
                                 <div class="field for-business">
                                     <label for="trade_name">"Trade name " <span class="optional">"(optional)"</span></label>
                                     <input id="trade_name" type="text" name="trade_name" maxlength="200" autocomplete="organization">
@@ -1202,7 +1204,9 @@ pub mod claim_id {
                                 <input id="registered_name" type="text" name="registered_name" maxlength="200" value=(claim.registered_name.clone()) required=(true)>
                             </div>
                             if personal {
-                                person_boxes(person: person.clone(), required: true)
+                                if state(cx).config.claim_person {
+                                    person_boxes(person: person.clone(), required: true)
+                                }
                             } else {
                                 <div class="field">
                                     <label for="trade_name">"Trade name " <span class="optional">"(optional)"</span></label>
@@ -1274,6 +1278,7 @@ pub mod claim_id {
         let person = person::of_claim(db, &state(cx).config.document_key, claim_id).await.map_err(fail)?;
         // Asked for by the reviewer, or already given: a part of it is no fix.
         let need_person = person.is_some() || claim.fix_reasons.iter().any(|code| code == "person_details_missing");
+        let takes_person = claims::takes_person(state(cx).config.claim_person, &claim.fix_reasons);
         let action = format!("/tins/claims/{claim_id}/resend");
         Ok(view! {
             <main class="home page">
@@ -1304,7 +1309,9 @@ pub mod claim_id {
                                 <input id="registered_name" type="text" name="registered_name" maxlength="200" value=(claim.registered_name.clone()) required=(true)>
                             </div>
                             if personal {
-                                person_boxes(person: person.clone(), required: need_person)
+                                if takes_person {
+                                    person_boxes(person: person.clone(), required: need_person)
+                                }
                             } else {
                                 <div class="field">
                                     <label for="trade_name">"Trade name " <span class="optional">"(optional)"</span></label>

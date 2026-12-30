@@ -153,6 +153,7 @@ fn config() -> Config {
         sharing_forms: Default::default(),
         managed_tins: Default::default(),
         year_facts: Default::default(),
+        claim_person: true,
         changes_mail: Default::default(),
         trust_list: None,
         downloads_url: "http://127.0.0.1:9".into(),

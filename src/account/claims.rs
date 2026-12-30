@@ -242,10 +242,19 @@ pub const FIX_REASONS: &[(&str, &str, &str)] = &[
 ];
 
 /// The [`FIX_REASONS`] staff may give for a claim of `kind` (as stored):
-/// only a personal TIN is asked for a [`Person`].
-pub fn fix_reasons_for(kind: &str) -> impl Iterator<Item = &'static (&'static str, &'static str, &'static str)> {
-    let personal = kind == ClaimKind::Personal.as_str();
+/// only a personal TIN is asked for a [`Person`], and only by `CLAIM_PERSON`.
+pub fn fix_reasons_for(
+    kind: &str,
+    claim_person: bool,
+) -> impl Iterator<Item = &'static (&'static str, &'static str, &'static str)> {
+    let personal = claim_person && kind == ClaimKind::Personal.as_str();
     FIX_REASONS.iter().filter(move |(code, ..)| personal || *code != PERSON_DETAILS_MISSING)
+}
+
+/// Whether a claim sent back for `reasons` takes the details of its person: by
+/// `CLAIM_PERSON`, or because they were asked for while it was on.
+pub fn takes_person(claim_person: bool, reasons: &[String]) -> bool {
+    claim_person || reasons.iter().any(|reason| reason == PERSON_DETAILS_MISSING)
 }
 
 /// The reasons that flag a paper itself. A fix sent back for one must carry
@@ -584,7 +593,8 @@ pub struct Papers {
 }
 
 /// The person sends the papers for their own TIN saved as not verified. It
-/// is the same claim, now waiting for review from this moment.
+/// is the same claim, now waiting for review from this moment. Without
+/// `claim_person` the details of the person are passed over.
 pub async fn send_papers(
     db: &PgPool,
     store: &DocumentStore,
@@ -592,6 +602,7 @@ pub async fn send_papers(
     account_id: Uuid,
     claim_id: Uuid,
     papers: Papers,
+    claim_person: bool,
 ) -> Result<(), SubmitError> {
     let mut tx = db.begin().await?;
     let row: Option<(String, String)> =
@@ -610,8 +621,10 @@ pub async fn send_papers(
     let (registered_name, trade_name) =
         check_names(&papers.registered_name, &papers.trade_name).map_err(SubmitError::Invalid)?;
     let person = match kind {
-        ClaimKind::Personal => Some(papers.person.check().map_err(|_| SubmitError::Invalid(Notice::PersonMissing))?),
-        ClaimKind::Business => None,
+        ClaimKind::Personal if claim_person => {
+            Some(papers.person.check().map_err(|_| SubmitError::Invalid(Notice::PersonMissing))?)
+        }
+        _ => None,
     };
     let checked = check_uploads(kind, papers.uploads).map_err(SubmitError::Invalid)?;
     check_required(kind, &checked.iter().map(|(upload, _)| upload.kind).collect::<Vec<_>>())
@@ -662,7 +675,8 @@ pub struct Resend {
 }
 
 /// The claimant fixes a claim staff sent back, and it waits for review
-/// again. Replaced files are deleted like those of a decided claim.
+/// again. Replaced files are deleted like those of a decided claim. The details of
+/// the person count by [`takes_person`].
 pub async fn resend(
     db: &PgPool,
     store: &DocumentStore,
@@ -670,6 +684,7 @@ pub async fn resend(
     account_id: Uuid,
     claim_id: Uuid,
     fix: Resend,
+    claim_person: bool,
 ) -> Result<(), SubmitError> {
     let mut tx = db.begin().await?;
     // Files replaced on the claim's files page since it was sent back count
@@ -693,7 +708,8 @@ pub async fn resend(
     let kind = ClaimKind::parse(&kind).expect("stored kinds are valid");
     let (registered_name, trade_name) =
         check_names(&fix.registered_name, &fix.trade_name).map_err(SubmitError::Invalid)?;
-    let person = if kind == ClaimKind::Personal && !fix.person.is_empty() {
+    let takes_person = kind == ClaimKind::Personal && takes_person(claim_person, &reasons);
+    let person = if takes_person && !fix.person.is_empty() {
         Some(fix.person.check().map_err(|_| SubmitError::Invalid(Notice::PersonMissing))?)
     } else {
         None
@@ -1118,7 +1134,10 @@ pub async fn decide(
         if reasons.iter().any(|reason| fix_reason(reason).is_none()) {
             return Err(DecideError::Refused(Notice::FixNeedsReason));
         }
-        if reasons.iter().any(|reason| !fix_reasons_for(&claim.kind).any(|(code, ..)| code == reason)) {
+        if reasons
+            .iter()
+            .any(|reason| !fix_reasons_for(&claim.kind, config.claim_person).any(|(code, ..)| code == reason))
+        {
             return Err(DecideError::Refused(Notice::PersonNotAsked));
         }
         if reasons.is_empty() && note.is_empty() {
@@ -2053,7 +2072,8 @@ pub async fn submit_stored(
     key: &[u8; 32],
     account_id: Uuid,
     claim_id: Uuid,
-    names: SubmitNames,
+    mut names: SubmitNames,
+    claim_person: bool,
 ) -> Result<(), SubmitError> {
     let mut tx = db.begin().await?;
     let row: Option<ResendRow> = sqlx::query_as(
@@ -2087,6 +2107,9 @@ pub async fn submit_stored(
     let (registered_name, trade_name) =
         check_names(&registered_name, trade_name.as_deref().unwrap_or_default()).map_err(SubmitError::Invalid)?;
     check_person_kind(kind, names.person.is_some()).map_err(SubmitError::Invalid)?;
+    if !takes_person(claim_person, &reasons) {
+        names.person = None;
+    }
     let present = present_kinds(&mut tx, claim_id).await?;
     check_required_present(kind, &present).map_err(SubmitError::Invalid)?;
     let asked = if status == "needs_fix" { reasons.as_slice() } else { &[] };
@@ -2822,7 +2845,7 @@ pub async fn add_tax_profile(State(state): State<AppState>, bearer: Bearer, body
         tin,
         registered_name: request.registered_name,
         trade_name: request.trade_name.unwrap_or_default(),
-        person: request.person.map(checked_person).transpose()?,
+        person: request.person.map(checked_person).transpose()?.filter(|_| state.config.claim_person),
         uploads: Vec::new(),
         papers_later: true,
     };

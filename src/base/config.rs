@@ -129,6 +129,9 @@ pub struct Config {
     /// Whose app keeps the tax facts of each year on the account (`YEAR_FACTS`):
     /// `off` the default, `test` or `on`. Where `SHARING_FORMS` is, it does too.
     pub year_facts: YearFacts,
+    /// Whether a personal TIN's claim takes the details of its person, and staff check
+    /// claims with the BIR (`CLAIM_PERSON`): off by default.
+    pub claim_person: bool,
     /// Whom the daily mail about changes on a managed share goes to
     /// (`CHANGES_MAIL`): `off` the default, `test` or `on`.
     pub changes_mail: ChangesMail,
@@ -300,6 +303,7 @@ impl std::fmt::Debug for Config {
             .field("sharing_forms", &self.sharing_forms)
             .field("managed_tins", &self.managed_tins)
             .field("year_facts", &self.year_facts)
+            .field("claim_person", &self.claim_person)
             .field("changes_mail", &self.changes_mail)
             .finish()
     }
@@ -413,6 +417,7 @@ impl Config {
             sharing_forms,
             managed_tins: managed_tins(optional("MANAGED_TINS").as_deref(), sharing_forms)?,
             year_facts: year_facts(optional("YEAR_FACTS").as_deref())?,
+            claim_person: on_or_off("CLAIM_PERSON", optional("CLAIM_PERSON").as_deref())?,
             changes_mail: changes_mail(optional("CHANGES_MAIL").as_deref())?,
         })
     }
@@ -994,6 +999,7 @@ mod tests {
             sharing_forms: SharingForms::Off,
             managed_tins: ManagedTins::Off,
             year_facts: YearFacts::Off,
+            claim_person: false,
             changes_mail: ChangesMail::Off,
         };
         let printed = format!("{config:?}");

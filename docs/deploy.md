@@ -2126,11 +2126,17 @@ widens the check of `tin_claims.fix_reasons` by `person_details_missing`
 transaction under the 10-second lock timeout. The release before keeps
 working beside it, and does not start again on a database at 34.
 
-**Before you deploy.** The boxes ask for gender and birth date from the
-minute they show, so this release never goes live without two others in the
-same deploy: the privacy policy that names these details (`/privacy`,
-`/delete-account`), and the staff claim page that shows them. Set the date of
+**Before you deploy.** The privacy policy that names these details
+(`/privacy`, `/delete-account`) goes live in the same deploy. Set the date of
 both pages, and of the sitemap, to that day.
+
+**Switching it on.** `CLAIM_PERSON` is off until set to `on`
+(`/buwiz/CLAIM_PERSON`, then a restart). While it is off no claim asks for the
+details or keeps them, and staff record no check with the BIR, so neither this down
+file nor 35's refuses. Turn it on once the release has run for a day and nobody wants
+the one before back: from the first person who fills the boxes in, the way back is
+closed. Off again, what is kept stays, and a claim that was sent back for the details
+still takes them.
 
 **Rolling back.** The down file refuses, changing nothing, while a claim's
 details are kept or a claim was sent back for them. Read-only, the count:

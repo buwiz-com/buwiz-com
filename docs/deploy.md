@@ -2383,6 +2383,17 @@ stop the service, run the down file as for
 [migration 33](#migration-33-mail-boxes) (the version must then be 44) and
 put the previous binaries back.
 
+## Migration 46 (a firm's name)
+
+The release where an account can name itself for the owners it shares a TIN with
+runs migration 46 when it starts: the column `accounts.firm_name`, empty. The
+release before keeps working beside it, and does not start again on a database
+at 46.
+
+**Rolling back.** Stop the service, run the down file as for
+[migration 33](#migration-33-mail-boxes) (the version must then be 45) and
+put the previous binaries back. The names people gave are lost with the column.
+
 ## Cloudflare rules for sign-in
 
 Set in the Cloudflare dashboard on the buwiz.com zone, not by this

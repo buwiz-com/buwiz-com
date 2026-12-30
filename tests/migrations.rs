@@ -3991,3 +3991,28 @@ async fn migration_45_up_and_down(db: PgPool) {
     MIGRATOR.run(&db).await.unwrap();
     assert_eq!(versions(&db).await, embedded());
 }
+
+/// Migration 46 (a firm's name): the down file restores migration 45's schema
+/// exactly.
+#[sqlx::test(migrations = false)]
+async fn migration_46_up_and_down(db: PgPool) {
+    let release_before = || Migrator {
+        migrations: Cow::Owned(MIGRATOR.iter().filter(|migration| migration.version <= 45).cloned().collect()),
+        ..Migrator::DEFAULT
+    };
+    release_before().run(&db).await.unwrap();
+    let schema_before = schema(&db).await;
+    MIGRATOR.run(&db).await.unwrap();
+    MIGRATOR.undo(&db, 46).await.unwrap();
+    assert_eq!(versions(&db).await, embedded_through(46));
+    exec(&db, "INSERT INTO accounts (email, firm_name) VALUES ('ana@example.test', 'Cruz & Reyes')").await;
+
+    let mut tx = db.begin().await.unwrap();
+    sqlx::raw_sql(include_str!("../migrations/0046_firm_name.down.sql")).execute(&mut *tx).await.unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(versions(&db).await, embedded_through(45));
+    assert_eq!(schema(&db).await, schema_before, "the schema before 46 is restored exactly");
+    release_before().run(&db).await.unwrap();
+    MIGRATOR.run(&db).await.unwrap();
+    assert_eq!(versions(&db).await, embedded());
+}

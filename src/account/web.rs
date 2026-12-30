@@ -143,6 +143,7 @@ pub fn router(state: AppState, pages: topcoat::router::Router) -> Router {
         .route("/auth/device/poll", post(oauth::device_poll))
         .route("/oauth/token", post(oauth::token))
         .route("/me", get(oauth::me))
+        .route("/api/account/firm-name", signed(&state, put(crate::account::firm_name::put)))
         .route("/api/auth/logout", post(oauth::logout))
         // The TIN list, and the BIR app's add of a TIN as not verified
         // (only from its "Activate this TIN to send" button).

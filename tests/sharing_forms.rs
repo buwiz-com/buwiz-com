@@ -746,3 +746,66 @@ async fn only_forms_of_the_tax_profile_are_allowed(db: PgPool) {
         .unwrap();
     assert_eq!(set(one("2550Q", "file")).await.0, 200);
 }
+
+/// The name an account gave itself reads beside its email, never without it.
+#[sqlx::test(migrations = "./migrations")]
+async fn an_owner_reads_a_firms_name_beside_its_email(db: PgPool) {
+    let site = site(&db, SharingForms::On);
+    let shared = shared(&site).await;
+    let put = async |name: Value| {
+        call(&site, &shared.firm_token, "PUT", "/api/account/firm-name", Some(json!({ "name": name }))).await
+    };
+    let grants = format!("/api/tax-profiles/{}/grants", shared.owner_row);
+    let (_, list) = call(&site, &shared.owner_token, "GET", &grants, None).await;
+    assert!(list["grants"][0].get("grantee_name").is_none(), "{list}");
+    assert_eq!(put(json!("  Cruz &  Reyes ")).await, (200, json!({ "firm_name": "Cruz & Reyes" })));
+    assert_eq!(call(&site, &shared.firm_token, "GET", "/me", None).await.1["firm_name"], "Cruz & Reyes");
+    assert!(call(&site, &shared.owner_token, "GET", "/me", None).await.1.get("firm_name").is_none());
+
+    let (_, list) = call(&site, &shared.owner_token, "GET", &grants, None).await;
+    let grant = &list["grants"][0];
+    assert_eq!((&grant["grantee_email"], &grant["grantee_name"]), (&json!("ben@example.test"), &json!("Cruz & Reyes")));
+    // An ask of another account that gave itself a name.
+    let (carl, _) = site.person("carl@example.test").await;
+    let carl_row = add_claim(&db, carl, ROOT, "unverified").await;
+    sqlx::query("UPDATE accounts SET firm_name = '<b>Carl</b> Books' WHERE id = $1")
+        .bind(carl)
+        .execute(&db)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO claim_access_requests (claim_id, owner_claim_id) VALUES ($1, $2)")
+        .bind(carl_row)
+        .bind(shared.owner_row)
+        .execute(&db)
+        .await
+        .unwrap();
+    let (_, asks) = call(&site, &shared.owner_token, "GET", "/api/access-requests", None).await;
+    let ask = &asks["requests"][0];
+    assert_eq!(
+        (&ask["requester_email"], &ask["requester_name"]),
+        (&json!("carl@example.test"), &json!("<b>Carl</b> Books"))
+    );
+
+    let cookie = site.person_session(shared.owner).await;
+    let page = text(site.get("/tins", &cookie).await).await;
+    assert!(page.contains("ben@example.test") && page.contains("Cruz &amp; Reyes"), "{page}");
+    assert!(page.contains("Buwiz has not checked this name.") && !page.contains("<b>Carl</b>"), "{page}");
+
+    for bad in [json!("A"), json!("ana@example.test"), json!("Cruz\u{202e}")] {
+        let (status, answer) = put(bad).await;
+        assert_eq!((status, &answer["error"]["code"]), (400, &json!("bad_name")), "{answer}");
+    }
+    assert_eq!(call(&site, &shared.firm_token, "PUT", "/api/account/firm-name", Some(json!({}))).await.0, 400);
+    assert_eq!(put(Value::Null).await, (200, json!({ "firm_name": null })));
+    let (_, list) = call(&site, &shared.owner_token, "GET", &grants, None).await;
+    assert!(list["grants"][0].get("grantee_name").is_none(), "{list}");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_firms_name_is_offered_where_sharing_by_form_is(db: PgPool) {
+    let site = site(&db, SharingForms::Off);
+    let shared = shared(&site).await;
+    let name = Some(json!({ "name": "Cruz & Reyes" }));
+    let (status, answer) = call(&site, &shared.firm_token, "PUT", "/api/account/firm-name", name).await;
+    assert_eq!((status, &answer["error"]["code"]), (403, &json!("sharing_forms_off")));
+}

@@ -123,6 +123,7 @@ async fn the_owner_reads_what_the_firm_prepares(db: PgPool) {
     assert_eq!((status, &saved["draft"]["version"]), (200, &json!(1)), "{saved}");
     assert_eq!(saved["draft"]["tax_profile_id"], json!(people.ben_row), "the firm's own row");
 
+    run(&db, "UPDATE accounts SET firm_name = 'Cruz & Reyes' WHERE id = $1", people.ben).await;
     let page = people.listed(&site).await;
     let listed = &page["returns"][0];
     assert_eq!(
@@ -130,7 +131,7 @@ async fn the_owner_reads_what_the_firm_prepares(db: PgPool) {
         (
             &json!(id),
             &json!(people.ana_claim),
-            &json!({ "grant_id": people.grant, "email": "ben@example.test" }),
+            &json!({ "grant_id": people.grant, "email": "ben@example.test", "name": "Cruz & Reyes" }),
             &json!(false)
         ),
         "{page}"

@@ -11,6 +11,7 @@ pub mod assets;
 pub mod claims;
 pub mod covers;
 pub mod deletion;
+pub mod firm_name;
 pub mod guard;
 pub mod handoff;
 pub mod letter_words;

@@ -139,6 +139,13 @@ no longer on your account, and at once when you delete the account. When you sig
 profiles the Buwiz confirmation addresses and copy settings that came from your account; your profile details and
 returns stay on the device.
 
+**Tax facts synced to your account.** Where we turned this on, the app also keeps on your account, for each taxable
+year of a tax profile, its tax facts: the kind of taxpayer, the income tax choice, the size and the start of the
+business, the line of business, whether it withholds for the government, and its tax codes (ATC). It sends them
+when you set or change one, and reads them back as it does the profile details, so that a return is computed in the
+same way on each of your devices. They are encrypted like the synced details and are deleted with them. Another
+account sees them only where you share the tax profile by form, or share the TIN fully managed (below).
+
 **Returns kept online.** From version 1.0.5 the app can keep your returns on your account, drafts and filed ones, so
 that each of your devices has the same ones and a lost device does not lose them. It does so only after you turn it on,
 and only for a TIN that is verified on your account or shared with it, or a client of your firm. There are two exceptions, both only if the owner
@@ -194,11 +201,7 @@ users cannot send each other messages.
 **Sharing by form.** Where we turned this on, the owner decides for each BIR form what another account may do. An
 account that asks names the forms it needs, what it wants to do with each, and whether it needs the tax profile; the
 owner can allow all of it, less of it, or nothing. We do not tell the account that asks which forms the owner's tax
-profile holds. A share made before stays a view or a file share, as described above, until the owner changes it. Where
-this is on, the app also keeps on your account, for each taxable year of a tax profile, the BIR forms it files and its
-tax facts: the kind of taxpayer, the income tax choice, the size and the start of the business, the line of business,
-whether it withholds for the government, and its tax codes (ATC). The tax facts are encrypted like the synced details;
-the list of forms is not. Both go with the synced details.
+profile holds. A share made before stays a view or a file share, as described above, until the owner changes it. Where this is on, the app also keeps on your account, for each taxable year of a tax profile, its tax facts (above) and the BIR forms it files. The list of forms is not encrypted as the tax facts are; it is deleted with the synced details.
 
 - **View** lets the other account read the returns of that form that the owner keeps online, drafts included, and see
   the filing record of that form. It cannot change or delete the owner's returns.

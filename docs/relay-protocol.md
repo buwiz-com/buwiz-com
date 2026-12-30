@@ -1128,6 +1128,7 @@ Gatekeeper (`buwiz-cloud`):
 | `TIN_MAIL` | Who has Mail, the TIN's Buwiz address and copies (design D47, [section 14](#14-mail)): `off` (default), nobody; `test`, practice accounts have Mail with their test TIN's box, and nobody's TIN list has an address (`confirmation_email`) or a copy; `staff`, also accounts with a staff role, `ADMIN_EMAILS` included, with their address and copies; `on`, everybody. In all three a practice account has its test TIN's box alone, which names that TIN's address, and its TIN list has none. Another value stops the start. Receiving never depends on it |
 | `FILING_RECORD` | What a return that is on record already does to a ticket ([section 5.2](#52-ticket)): `off` (default), `warn` or `refuse`. Another value stops the start |
 | `FILING_RECORD_FIRMS` | `on`: an account a whole TIN is shared with is told of the owner's and others' filings too. `off` (default): only of its own. A share by form tells of its forms in either |
+| `YEAR_FACTS` | Whose app keeps the tax facts of each year on the account ([section 9](#the-facts-of-a-year)): `off` (default), nobody's but where sharing by form is on; `test`, accounts with the test label but for practice accounts; `on`, everybody's but theirs. Another value stops the start |
 | `RETURNS_ONLINE` | Whose returns are kept online ([section 5.6](#56-returns-kept-online)): `off` (default), nobody's; `test`, accounts with the test label but for practice accounts; `on`, everybody's. Another value stops the start |
 | `RETURNS_ONLINE_START` | `on`: an account keeps returns online until its person stops it. `off` (default): only once its person turned it on |
 | `COVERS_END` | `on`: an account whose cover ended keeps no new returns online ([section 5.6](#56-returns-kept-online)). `off` (default): no cover ends |
@@ -1638,10 +1639,15 @@ GET /api/tax-profiles/{id}/year-facts
 PUT /api/tax-profiles/{id}/year-facts   {"version": 1, "years": [ {"year": 2026, "facts": {"eopt_tier": "small"}} ]}
 ```
 
-The tax facts of each year, for the same accounts, with the same rules, limits
-and refusals as the forms above. Both answer `{"version", "updated_at",
+The tax facts of each year, so that each of the account's devices has them. For
+accounts whose rows have `"year_facts": true`: where `YEAR_FACTS` is on for the
+account, and where sharing by form is; else `403 year_facts_off`. The other rules,
+limits and refusals are those of the forms above. Both answer `{"version", "updated_at",
 "years"}`; the PUT replaces them all. A fact that is absent, `null` or empty is
-not set, and a year without one is left out. Sealed as the details are, and gone
+not set, and a year without one is left out. One version stands for all the years,
+and each write raises it: a fact that is absent at a newer version than the app
+last read was taken out on another device. Another account reads them only through
+a share ([section 10](#10-sharing-a-tin-ask-to-file-invites-and-grants)). Sealed as the details are, and gone
 with them.
 
 | fact | value |

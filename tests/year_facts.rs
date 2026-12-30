@@ -7,7 +7,7 @@ mod common;
 use axum::body::Body;
 use axum::http::Request;
 use buwiz_cloud::account::year_facts;
-use buwiz_cloud::base::config::SharingForms;
+use buwiz_cloud::base::config::{SharingForms, YearFacts};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -145,7 +145,7 @@ async fn the_owner_keeps_facts_by_year(db: PgPool) {
     sqlx::query("UPDATE tin_claims SET status = 'removed' WHERE id = $1").bind(people.head).execute(&db).await.unwrap();
     assert_eq!(year_facts::upkeep(&db).await.unwrap(), 1);
     let off = Site::with_config(db.clone(), |_| {});
-    assert_eq!(code(&call(&off, &people.ana, "GET", &of_branch, None).await), (403, "sharing_forms_off"));
+    assert_eq!(code(&call(&off, &people.ana, "GET", &of_branch, None).await), (403, "year_facts_off"));
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -227,4 +227,41 @@ async fn a_managed_share_writes_facts_and_the_owner_is_told(db: PgPool) {
     let body = json!({ "version": 0, "years": [] });
     let refused = call(&site, &people.ben, "PUT", &at(other, "owner-year-facts"), Some(body)).await;
     assert_eq!(code(&refused), (403, "not_managed"));
+}
+
+/// By their own switch the owner's devices keep them, and a share from before shows
+/// none.
+#[sqlx::test(migrations = "./migrations")]
+async fn the_owners_devices_keep_them_without_sharing(db: PgPool) {
+    let switched = |switch: YearFacts| Site::with_config(db.clone(), move |config| config.year_facts = switch);
+    let site = switched(YearFacts::On);
+    let people = people(&site).await;
+    let path = at(people.head, "year-facts");
+    let body = json!({ "version": 0, "years": [{ "year": 2026, "facts": { "eopt_tier": "micro" } }] });
+    let kept = call(&site, &people.ana, "PUT", &path, Some(body)).await;
+    assert_eq!((kept.0, &kept.1["version"]), (200, &json!(1)), "{}", kept.1);
+    let row = async |site: &Site| {
+        let list = call(site, &people.ana, "GET", "/api/tax-profiles?include=all", None).await.1;
+        list["profiles"].as_array().unwrap().iter().find(|row| row["id"] == json!(people.head)).unwrap().clone()
+    };
+    let listed = row(&site).await;
+    assert_eq!((&listed["year_facts"], &listed["sharing"]), (&json!(true), &Value::Null), "{listed}");
+
+    let shared = share(&site, people.head, "legacy").await;
+    assert_eq!(
+        code(&call(&site, &people.ana, "GET", &at(people.head, "forms"), None).await),
+        (403, "sharing_forms_off")
+    );
+    let read = call(&site, &people.ben, "GET", &at(shared, "owner-details"), None).await.1;
+    assert!(!read.to_string().contains("micro"), "{read}");
+    let put = json!({ "version": 1, "years": [] });
+    assert_ne!(call(&site, &people.ben, "PUT", &at(shared, "owner-year-facts"), Some(put)).await.0, 200);
+
+    // On test only with the label, and off for everybody.
+    let test = switched(YearFacts::Test);
+    assert_eq!(code(&call(&test, &people.ana, "GET", &path, None).await), (403, "year_facts_off"));
+    assert_eq!(row(&test).await["year_facts"], Value::Null);
+    sqlx::query("UPDATE accounts SET test_account = true WHERE email = 'ana@example.test'").execute(&db).await.unwrap();
+    assert_eq!(call(&test, &people.ana, "GET", &path, None).await.1, kept.1);
+    assert_eq!(code(&call(&switched(YearFacts::Off), &people.ana, "GET", &path, None).await), (403, "year_facts_off"));
 }

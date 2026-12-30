@@ -1,7 +1,9 @@
 //! The tax facts of a tax profile, year by year (docs/relay-protocol.md,
 //! section 9): the kind of taxpayer, the income tax choice, the size and so on.
 //! Written by the owner's app, or by an account with a managed share; sealed as
-//! the profile's details are. A fact that is absent is not set.
+//! the profile's details are. A fact that is absent is not set. Offered by
+//! `YEAR_FACTS`, and where sharing by form is; what a share reads or suggests of
+//! them goes by the share alone.
 
 use std::collections::BTreeMap;
 
@@ -19,6 +21,8 @@ use uuid::Uuid;
 use crate::account::oauth::Bearer;
 use crate::account::profile_details::{HEAD_OFFICE, bad_field, text, unknown_field, valid_date};
 use crate::account::profile_forms::{self, MAX_YEARS, check_year};
+use crate::account::sharing::{OwnRow, practice_check};
+use crate::base::config::{SharingForms, YearFacts as Switch};
 use crate::base::crypto;
 use crate::base::error::ApiError;
 use crate::base::state::AppState;
@@ -299,6 +303,30 @@ pub(crate) fn no_store(answer: Value) -> Response {
     ([(CACHE_CONTROL, "no-store")], Json(answer)).into_response()
 }
 
+/// Whether the account's app keeps them here: by `YEAR_FACTS`, or because sharing by
+/// form is offered to it. Never a practice account's.
+pub(crate) async fn offered(state: &AppState, account_id: Uuid) -> sqlx::Result<bool> {
+    let tests_only = match (state.config.year_facts, state.config.sharing_forms) {
+        (Switch::On, _) | (_, SharingForms::On) => false,
+        (Switch::Test, _) | (_, SharingForms::Test) => true,
+        (Switch::Off, SharingForms::Off) => return Ok(false),
+    };
+    sqlx::query_scalar("SELECT fixed_code_hash IS NULL AND (test_account OR NOT $2) FROM accounts WHERE id = $1")
+        .bind(account_id)
+        .bind(tests_only)
+        .fetch_one(&state.db)
+        .await
+}
+
+/// The caller's own live row, of an account that is offered this.
+async fn profile(state: &AppState, bearer: &Bearer, claim_id: Uuid) -> Result<OwnRow, ApiError> {
+    practice_check(&state.db, bearer.account.id).await?;
+    if !offered(state, bearer.account.id).await? {
+        return Err(ApiError::forbidden("year_facts_off", "The tax facts of a year are not kept for this account."));
+    }
+    profile_forms::live_row(state, bearer, claim_id).await
+}
+
 /// `GET /api/tax-profiles/{id}/year-facts`.
 pub async fn get_facts(
     State(state): State<AppState>,
@@ -307,7 +335,7 @@ pub async fn get_facts(
 ) -> Result<Response, ApiError> {
     bearer.require_app()?;
     state.profile_limits.reads.check(bearer.grant_id, OffsetDateTime::now_utc()).map_err(ApiError::rate_limited)?;
-    let row = profile_forms::profile(&state, &bearer, claim_id).await?;
+    let row = profile(&state, &bearer, claim_id).await?;
     let of = (bearer.account.id, row.tin_root.as_str(), row.branch_code.as_str());
     Ok(no_store(YearFacts::read(&state.db, &state.config.document_key, of).await?.json()))
 }
@@ -322,7 +350,7 @@ pub async fn put_facts(
 ) -> Result<Response, ApiError> {
     bearer.require_app()?;
     state.profile_limits.writes.check(bearer.grant_id, OffsetDateTime::now_utc()).map_err(ApiError::rate_limited)?;
-    let row = profile_forms::profile(&state, &bearer, claim_id).await?;
+    let row = profile(&state, &bearer, claim_id).await?;
     let (version, years) = put_body(&body, &row.branch_code)?;
     let of = (bearer.account.id, row.tin_root.as_str(), row.branch_code.as_str());
     let key = &state.config.document_key;

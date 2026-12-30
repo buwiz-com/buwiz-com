@@ -55,6 +55,7 @@ use crate::account::roles::{self, Power, Role};
 use crate::account::sharing;
 use crate::account::suggestions;
 use crate::account::tin::Tin;
+use crate::account::year_facts;
 use crate::base::config::Config;
 use crate::base::crypto;
 use crate::base::error::ApiError;
@@ -2997,6 +2998,8 @@ struct Sharing {
     standing: Option<gate::Standing>,
     /// Whether the account is offered sharing by form.
     by_form: bool,
+    /// Whether the account's app keeps the tax facts of each year here.
+    year_facts: bool,
     /// On an owner's row: suggestions that wait and changes not read yet.
     waiting: (i64, i64),
     /// Whether the server keeps certificates of registration.
@@ -3039,7 +3042,11 @@ impl Sharing {
             profile["firm_questions"] = json!(self.firm_questions);
         }
         let tin = Tin::parse_any(&row.tin_root, &row.branch_code);
-        if self.by_form && tin.is_ok_and(|tin| !tin.is_test()) {
+        let real = tin.is_ok_and(|tin| !tin.is_test());
+        if self.year_facts && real {
+            profile["year_facts"] = json!(true);
+        }
+        if self.by_form && real {
             profile["sharing"] = json!(2);
             if row.status == "approved" {
                 profile["open_suggestions"] = json!(self.waiting.0);
@@ -3119,6 +3126,7 @@ async fn sharing_of(
     .await?;
     let mut accesses = access::of_grants(db, &grants.iter().map(|grant| grant.id).collect::<Vec<_>>()).await?;
     let by_form = access::offered(state, account_id).await?;
+    let year_facts = year_facts::offered(state, account_id).await?;
     let prepared: Vec<Uuid> = grants
         .iter()
         .filter(|grant| by_form && accesses.get(&grant.id).is_some_and(Access::prepares))
@@ -3142,6 +3150,7 @@ async fn sharing_of(
             shared: Value::Null,
             standing: None,
             by_form,
+            year_facts,
             waiting: (of(&open, *id), of(&unread, *id)),
             cor: state.cor.is_some(),
             client: None,

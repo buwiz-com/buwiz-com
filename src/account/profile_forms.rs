@@ -108,9 +108,14 @@ pub async fn read(
 }
 
 /// The caller's own live row, of an account that is offered this.
-pub(crate) async fn profile(state: &AppState, bearer: &Bearer, claim_id: Uuid) -> Result<OwnRow, ApiError> {
+async fn profile(state: &AppState, bearer: &Bearer, claim_id: Uuid) -> Result<OwnRow, ApiError> {
     practice_check(&state.db, bearer.account.id).await?;
     access::check_offered(state, bearer.account.id).await?;
+    live_row(state, bearer, claim_id).await
+}
+
+/// The caller's own live row, but for a test TIN's.
+pub(crate) async fn live_row(state: &AppState, bearer: &Bearer, claim_id: Uuid) -> Result<OwnRow, ApiError> {
     let row = own_row(&state.db, bearer.account.id, claim_id).await?;
     if !gate::is_live(&row.status) {
         return Err(ApiError::not_found());

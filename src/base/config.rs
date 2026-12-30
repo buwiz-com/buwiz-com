@@ -126,6 +126,9 @@ pub struct Config {
     /// (`MANAGED_TINS`): `off` the default, `test` or `on`. Off also stops the
     /// sends for the clients there are.
     pub managed_tins: ManagedTins,
+    /// Whose app keeps the tax facts of each year on the account (`YEAR_FACTS`):
+    /// `off` the default, `test` or `on`. Where `SHARING_FORMS` is, it does too.
+    pub year_facts: YearFacts,
 }
 
 /// `RETURNS_ONLINE`: whole returns kept online ([`crate::filing::returns`]).
@@ -153,6 +156,18 @@ pub enum SharingForms {
 /// `MANAGED_TINS`: a firm files for clients ([`crate::account::clients`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ManagedTins {
+    #[default]
+    Off,
+    /// Accounts with the test label alone, but for practice accounts.
+    Test,
+    /// Every account but a practice one.
+    On,
+}
+
+/// `YEAR_FACTS`: the tax facts of each year on the account
+/// ([`crate::account::year_facts`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum YearFacts {
     #[default]
     Off,
     /// Accounts with the test label alone, but for practice accounts.
@@ -269,6 +284,7 @@ impl std::fmt::Debug for Config {
             .field("covers_end", &self.covers_end)
             .field("sharing_forms", &self.sharing_forms)
             .field("managed_tins", &self.managed_tins)
+            .field("year_facts", &self.year_facts)
             .finish()
     }
 }
@@ -380,6 +396,7 @@ impl Config {
             covers_end: on_or_off("COVERS_END", optional("COVERS_END").as_deref())?,
             sharing_forms,
             managed_tins: managed_tins(optional("MANAGED_TINS").as_deref(), sharing_forms)?,
+            year_facts: year_facts(optional("YEAR_FACTS").as_deref())?,
         })
     }
 
@@ -864,6 +881,16 @@ pub fn managed_tins(raw: Option<&str>, sharing: SharingForms) -> anyhow::Result<
     Ok(switch)
 }
 
+/// `YEAR_FACTS`: `off` (default), `test` or `on`.
+pub fn year_facts(raw: Option<&str>) -> anyhow::Result<YearFacts> {
+    Ok(match raw.unwrap_or("off") {
+        "off" => YearFacts::Off,
+        "test" => YearFacts::Test,
+        "on" => YearFacts::On,
+        other => bail!("YEAR_FACTS must be off, test or on, not `{other}`"),
+    })
+}
+
 /// A setting that is `on` or `off`, off when unset.
 fn on_or_off(name: &str, raw: Option<&str>) -> anyhow::Result<bool> {
     match raw.unwrap_or("off") {
@@ -939,6 +966,7 @@ mod tests {
             covers_end: false,
             sharing_forms: SharingForms::Off,
             managed_tins: ManagedTins::Off,
+            year_facts: YearFacts::Off,
         };
         let printed = format!("{config:?}");
         assert!(!printed.contains("SECRET-"), "a secret printed: {printed}");
@@ -1214,6 +1242,14 @@ mod tests {
         assert!(!secure_cookies("http://localhost:3008", None).unwrap());
         assert!(!secure_cookies("http://localhost:3008", Some("false")).unwrap());
         assert!(secure_cookies("http://localhost:3008", Some("true")).unwrap());
+    }
+
+    #[test]
+    fn year_facts_are_off_until_set() {
+        assert_eq!(year_facts(None).unwrap(), YearFacts::Off);
+        assert_eq!(year_facts(Some("test")).unwrap(), YearFacts::Test);
+        assert_eq!(year_facts(Some("on")).unwrap(), YearFacts::On);
+        assert!(year_facts(Some("yes")).is_err());
     }
 
     #[test]

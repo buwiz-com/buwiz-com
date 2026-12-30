@@ -2490,6 +2490,13 @@ stop the service, run the down file as for
 [migration 33](#migration-33-mail-boxes) (the version must then be 50) and
 put the previous binaries back.
 
+**Switching it on.** `YEAR_FACTS` is off until set (`/buwiz/YEAR_FACTS`, then a
+restart). `test` is for accounts with the test label, `on` for everybody; neither
+for practice accounts. It needs no sharing: where `SHARING_FORMS` is on for an
+account, its app keeps the facts in any case. The privacy policy must name the facts
+before it is on for anybody. Back on `off`, the facts that are kept stay, sealed,
+and are read again once it is on.
+
 ## Migration 52 (the clients of a firm)
 
 The release that lets a firm file for clients runs migration 52 when it starts:

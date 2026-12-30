@@ -1612,7 +1612,8 @@ PUT /api/tax-profiles/{id}/forms   {"version": 1, "years": [ {"year": 2026, "for
 ```
 
 The forms the owner files, year by year, for accounts whose rows have
-`"sharing": 2` ([section 10](#10-sharing-a-tin-ask-to-file-invites-and-grants)):
+`"sharing": 2` ([section 10](#10-sharing-a-tin-ask-to-file-invites-and-grants)) or
+`"year_facts": true` (below), so that each of its devices knows the years:
 an owner allows another account only forms that are among them. BIR app scope,
 the account's own live row, no practice account and no test TIN. Both answer
 `{"version", "updated_at", "years"}`, years and forms in order; `version` 0

@@ -248,14 +248,14 @@ async fn the_owners_devices_keep_them_without_sharing(db: PgPool) {
     assert_eq!((&listed["year_facts"], &listed["sharing"]), (&json!(true), &Value::Null), "{listed}");
 
     let shared = share(&site, people.head, "legacy").await;
-    assert_eq!(
-        code(&call(&site, &people.ana, "GET", &at(people.head, "forms"), None).await),
-        (403, "sharing_forms_off")
-    );
+    let list = json!({ "version": 0, "years": [{ "year": 2026, "forms": ["2551Q"] }] });
+    assert_eq!(call(&site, &people.ana, "PUT", &at(people.head, "forms"), Some(list)).await.0, 200);
     let read = call(&site, &people.ben, "GET", &at(shared, "owner-details"), None).await.1;
     assert!(!read.to_string().contains("micro"), "{read}");
     let put = json!({ "version": 1, "years": [] });
     assert_ne!(call(&site, &people.ben, "PUT", &at(shared, "owner-year-facts"), Some(put)).await.0, 200);
+
+    assert!(!read.to_string().contains("2551Q"), "{read}");
 
     // On test only with the label, and off for everybody.
     let test = switched(YearFacts::Test);

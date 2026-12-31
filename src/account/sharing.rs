@@ -2250,7 +2250,8 @@ pub async fn owner_details(
     };
     // The years are not among what a share from before shows.
     let forms = if grant.chosen {
-        profile_forms::read(&state.db, owner.account_id, &owner.tin_root, &owner.branch_code).await?
+        let forms = profile_forms::read(&state.db, owner.account_id, &owner.tin_root, &owner.branch_code).await?;
+        forms.filter(|forms| !forms.stopped)
     } else {
         None
     };

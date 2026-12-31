@@ -377,6 +377,7 @@ pub async fn post(
         if version != forms.version {
             return Err(moved_on());
         }
+        forms.check_written()?;
     }
     let written = if details.is_empty() { Map::new() } else { profile.details.with(&details)? };
     let mut saved = Vec::new();
@@ -651,6 +652,7 @@ pub(crate) async fn decide(
             About::Form(..) if done => answer["forms"] = profile_forms::answer(profile.forms.as_ref()),
             About::Form(form, year) => {
                 let forms = profile.forms.as_ref().ok_or_else(ApiError::not_found)?;
+                forms.check_written()?;
                 let years = profile_forms::with(&forms.years, *year, form, content.value == true)?;
                 let written = profile_forms::write(&mut *tx, profile.details.key(), forms.version, &years).await?;
                 if written.is_none() {

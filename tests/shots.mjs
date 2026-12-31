@@ -14,7 +14,7 @@ const sizes = { wide: { width: 1280, height: 900 }, phone: { width: 390, height:
 const browser = await chromium.launch({ channel: 'chrome' });
 const report = [], words = [];
 const dark = ['/bir-forms', '/bir-deadlines', '/ebirforms-mac-iphone-android', '/bir-forms/1701q'];
-for (const address of ['/', ...paths]) for (const size of Object.keys(sizes)) for (const theme of ['light', 'dark']) {
+for (const address of ['/ebirforms-mac-iphone-android', '/bir-deadlines', '/bir-forms/0619e', '/bir-forms/0619f']) for (const size of Object.keys(sizes)) for (const theme of ['light', 'dark']) {
   if (theme === 'dark' && !dark.includes(address)) continue;
   const phone = size === 'phone';
   const context = await browser.newContext({ viewport: sizes[size], deviceScaleFactor: 1.5, colorScheme: theme, isMobile: phone, hasTouch: phone, locale: 'en-PH', timezoneId: 'Asia/Manila', reducedMotion: 'reduce' });

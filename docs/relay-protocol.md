@@ -1678,7 +1678,10 @@ yes the answer, and the `current` of a conflict, has `"stopped": true` with no y
 the next write. That is not another device's taking out: the app keeps its own and writes
 them again, an empty list too if it has none. Until then another account's write or
 suggestion of a fact is `409 facts_waiting`. The list of forms goes by the same yes,
-with the same mark and the same `409`, where sharing by form is not offered to the account. The other rules,
+with the same mark and the same `409`, where sharing by form is not offered to the account.
+Both lists also have `"began"`, in the answers and in `current`: the version of the last such
+deletion, `0` where there was none. It stays with later writes. What a device last read at or
+below it is from before the new yes, so the app keeps its own and sends them. The other rules,
 limits and refusals are those of the forms above. Both answer `{"version", "updated_at",
 "years"}`; the PUT replaces them all. A fact that is absent, `null` or empty is
 not set, and a year without one is left out. One version stands for all the years,

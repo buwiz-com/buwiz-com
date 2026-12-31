@@ -645,7 +645,7 @@ async fn the_forms_of_a_tax_profile(db: PgPool) {
     let people = shared(&site).await;
     let path = format!("/api/tax-profiles/{}/forms", people.owner_row);
     let theirs = format!("/api/tax-profiles/{}/owner-details", people.firm_row);
-    let empty = json!({ "version": 0, "updated_at": null, "years": [] });
+    let empty = json!({ "version": 0, "updated_at": null, "years": [], "began": 0 });
     assert_eq!(call(&site, &people.owner_token, "GET", &path, None).await, (200, empty.clone()));
     assert_eq!(call(&site, &people.firm_token, "GET", &theirs, None).await.1["owner_forms"], Value::Null);
 

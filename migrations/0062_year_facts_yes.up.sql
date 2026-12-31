@@ -16,3 +16,6 @@ ALTER TABLE claim_year_facts
     ADD CONSTRAINT claim_year_facts_content_check CHECK ((nonce IS NULL) = (ciphertext IS NULL));
 -- And so does a list of forms that went with them.
 ALTER TABLE claim_forms ALTER COLUMN years DROP NOT NULL;
+-- The version of the last time that happened stays with later writes.
+ALTER TABLE claim_year_facts ADD COLUMN began int NOT NULL DEFAULT 0;
+ALTER TABLE claim_forms ADD COLUMN began int NOT NULL DEFAULT 0;

@@ -288,10 +288,12 @@ async fn the_owners_devices_keep_them_without_sharing(db: PgPool) {
     // They go with the returns when the person deletes what is kept online; the list of
     // forms stays where sharing by form keeps it.
     let kept = async || -> (i64, i64) {
-        sqlx::query_as("SELECT (SELECT count(ciphertext) FROM claim_year_facts), (SELECT count(*) FROM claim_forms)")
-            .fetch_one(&db)
-            .await
-            .unwrap()
+        sqlx::query_as(
+            "SELECT (SELECT count(ciphertext) FROM claim_year_facts), (SELECT count(years) FROM claim_forms)",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap()
     };
     assert_eq!(kept().await, (1, 1));
     let by_form = Site::with_config(db.clone(), |config| config.sharing_forms = SharingForms::On);
@@ -411,6 +413,71 @@ async fn the_facts_have_a_word_of_their_own(db: PgPool) {
     });
     let list = call(&off, &people.ana, "GET", "/api/returns", None).await.1;
     assert!(list.get("facts").is_none(), "not asked where it is not offered: {list}");
+}
+
+/// Stopping, and taking back the word on the facts alone, both delete the facts and the
+/// lists of forms of every tax profile at once; the lists stay where sharing by form keeps
+/// them, and whatever is said while the word holds.
+#[sqlx::test(migrations = "./migrations")]
+async fn the_forms_go_with_the_word_on_the_facts(db: PgPool) {
+    let with = |sharing: SharingForms| {
+        Site::with_config(db.clone(), move |config| {
+            config.year_facts = YearFacts::On;
+            config.returns_online = ReturnsOnline::On;
+            config.sharing_forms = sharing;
+        })
+    };
+    let (site, by_form) = (with(SharingForms::Off), with(SharingForms::On));
+    let people = people(&site).await;
+    let kept = async || -> (i64, i64) {
+        sqlx::query_as(
+            "SELECT (SELECT count(ciphertext) FROM claim_year_facts), (SELECT count(years) FROM claim_forms)",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap()
+    };
+    let choose = async |site: &Site, body: &Value| {
+        assert_eq!(call(site, &people.ana, "PUT", "/api/returns", Some(body.clone())).await.0, 200, "{body}");
+    };
+    for body in [json!({ "on": false }), json!({ "on": true, "facts": false })] {
+        choose(&site, &json!({ "on": true, "facts": true })).await;
+        for row in [people.head, people.branch] {
+            for (path, years) in [
+                ("forms", json!([{ "year": 2026, "forms": ["2551Q"] }])),
+                ("year-facts", json!([{ "year": 2026, "facts": { "government_withholding": true } }])),
+            ] {
+                let path = at(row, path);
+                let version = call(&site, &people.ana, "GET", &path, None).await.1["version"].clone();
+                let put = json!({ "version": version, "years": years });
+                assert_eq!(call(&site, &people.ana, "PUT", &path, Some(put)).await.0, 200, "{path}");
+            }
+        }
+        choose(&site, &json!({ "on": true })).await;
+        assert_eq!(kept().await, (2, 2), "the word holds");
+        choose(&by_form, &body).await;
+        assert_eq!(kept().await, (0, 2), "sharing by form keeps the lists: {body}");
+        choose(&site, &body).await;
+        assert_eq!(kept().await, (0, 0), "{body}");
+    }
+
+    // The version moved on and says why, so that a device that was away keeps its own
+    // forms and writes them again.
+    choose(&site, &json!({ "on": true, "facts": true })).await;
+    let path = at(people.head, "forms");
+    let read = call(&site, &people.ana, "GET", &path, None).await.1;
+    assert_eq!((&read["version"], &read["years"], &read["stopped"]), (&json!(4), &json!([]), &json!(true)), "{read}");
+    let list = |version: i32| Some(json!({ "version": version, "years": [{ "year": 2026, "forms": ["1701Q"] }] }));
+    let late = call(&site, &people.ana, "PUT", &path, list(3)).await;
+    assert_eq!((code(&late), &late.1["current"]["stopped"]), ((409, "version_conflict"), &json!(true)));
+    // Another account waits for it, and is shown no list.
+    let row = share(&by_form, people.head, "managed").await;
+    let firm = call(&by_form, &people.ben, "PUT", &at(row, "owner-forms"), list(4)).await;
+    assert_eq!(code(&firm), (409, "facts_waiting"), "{}", firm.1);
+    let shown = call(&by_form, &people.ben, "GET", &at(row, "owner-details"), None).await.1;
+    assert!(shown.get("version").is_some() && shown.get("owner_forms").is_none(), "{shown}");
+    let written = call(&site, &people.ana, "PUT", &path, list(4)).await.1;
+    assert_eq!((&written["version"], written.get("stopped")), (&json!(5), None), "{written}");
 }
 
 /// An invite's yes comes with the share it makes, and belongs to the offer it came with.

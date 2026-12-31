@@ -261,7 +261,8 @@ pub struct Choice {
 
 /// `PUT /api/returns`: the person starts keeping returns online, or stops
 /// and leaves what is stored. No device saves one before this said so. Who
-/// stops shows them to nobody either until a new start.
+/// stops shows them to nobody either until a new start. The forms and tax facts of the
+/// years are not left without the word on them, unless sharing by form keeps them.
 pub async fn choose(State(state): State<AppState>, bearer: Bearer, body: Bytes) -> Result<Response, ApiError> {
     let asked: Choice = serde_json::from_slice(&body)
         .map_err(|_| ApiError::bad_request("bad_request", "Send a JSON object with on, true or false."))?;
@@ -271,6 +272,7 @@ pub async fn choose(State(state): State<AppState>, bearer: Bearer, body: Bytes) 
         // Stopping works while returns are off too.
         bearer.require_app()?;
     }
+    let by_form = access::offered(&state, bearer.account.id).await?;
     let mut tx = turn(&state.db, bearer.account.id).await?;
     // Who stops takes that word back too.
     sqlx::query(
@@ -281,6 +283,9 @@ pub async fn choose(State(state): State<AppState>, bearer: Bearer, body: Bytes) 
     .bind(asked.facts)
     .execute(&mut *tx)
     .await?;
+    if !by_form {
+        profile_forms::drop_unkept(&mut *tx, bearer.account.id).await?;
+    }
     year_facts::drop_unkept(&mut *tx, Some(bearer.account.id)).await?;
     tx.commit().await?;
     Ok(no_store_json(json!({ "on": asked.on })))
@@ -969,7 +974,7 @@ pub async fn drop_all(state: &AppState, account_id: Uuid, by: Uuid) -> Result<u6
     .rows_affected();
     firm_drafts::remove_all(&mut tx, account_id).await?;
     if !by_form {
-        sqlx::query("DELETE FROM claim_forms WHERE account_id = $1").bind(account_id).execute(&mut *tx).await?;
+        profile_forms::drop_unkept(&mut *tx, account_id).await?;
     }
     year_facts::drop_unkept(&mut *tx, Some(account_id)).await?;
     tx.commit().await?;

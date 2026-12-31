@@ -28,6 +28,7 @@ use crate::filing::devices;
 
 mod app_check;
 mod app_sign_in;
+mod bir_forms;
 mod bir_status;
 mod delete;
 mod download;
@@ -51,6 +52,10 @@ pub fn router(state: AppState) -> Router {
         .page(privacy::privacy_page)
         .page(support::support_page)
         .page(support::delete_account_page)
+        .page(bir_forms::list_page)
+        .page(bir_forms::form_page)
+        .page(bir_forms::deadlines_page)
+        .page(bir_forms::ebirforms_page)
         .page(login_page)
         .page(signup_page)
         .page(verify_page)
@@ -281,8 +286,8 @@ async fn root_layout(cx: &Cx, slot: Slot<'_>) -> Result<impl View> {
 struct Head {
     title: &'static str,
     description: &'static str,
-    /// Only the public pages (home, download, privacy, support and account
-    /// deletion) are for search engines;
+    /// Only the public pages (home, download, privacy, support, account
+    /// deletion and those about the BIR's forms) are for search engines;
     /// every other page asks not to be indexed.
     index: bool,
 }
@@ -293,6 +298,9 @@ const ACCOUNT_DESCRIPTION: &str = "Your Buwiz account: sign in, add your TINs an
 /// The head of the page at `path`. The layout renders `<head>` before the
 /// page, so pages are told apart here by their path.
 fn head_for(path: &str) -> Head {
+    if let Some((title, description)) = bir_forms::head_of(path) {
+        return Head { title, description, index: true };
+    }
     let title = match path {
         "/" => return Head { title: home::TITLE, description: home::DESCRIPTION, index: true },
         "/download" => return Head { title: download::TITLE, description: download::DESCRIPTION, index: true },
@@ -1018,7 +1026,7 @@ mod tests {
     #[test]
     fn only_the_home_page_is_indexed() {
         assert!(head_for("/").index);
-        assert_eq!(head_for("/").title, "Buwiz: Philippine tax filing, made modern");
+        assert_eq!(head_for("/").title, "Buwiz Forms: fill in, check and file your BIR forms");
         for (path, title) in [
             ("/login", "Sign in · Buwiz"),
             ("/tins", "My TINs · Buwiz"),

@@ -25,7 +25,7 @@ const DELETE_PAGE: &str = "https://account.buwiz.com/delete";
 
 /// `Err(404)` unless the request is for the filing site: buwiz.com is the
 /// Bot site's, and the account and API hosts have no public pages.
-fn forms_only(cx: &Cx) -> Result<()> {
+pub(super) fn forms_only(cx: &Cx) -> Result<()> {
     let host = headers(cx).get(header::HOST).and_then(|value| value.to_str().ok()).unwrap_or_default();
     if Site::for_host(host) != Site::Forms {
         return Err(topcoat::router::error::not_found().into());

@@ -1016,7 +1016,7 @@ async fn the_filing_site_answers_on_its_own_host(db: PgPool) {
     for host in ["forms.buwiz.com", "ebirforms.buwiz.com"] {
         assert_eq!(answers(&site, host).await, expected, "{host}");
         let home = text(site.on_host(host, "/").await).await;
-        assert!(home.contains("<title>Buwiz: Philippine tax filing, made modern</title>"), "{host}");
+        assert!(home.contains("<title>Buwiz Forms: fill in, check and file your BIR forms</title>"), "{host}");
         assert!(!home.contains("Buwiz Bot"), "{host}");
         assert!(home.contains(r#"<link rel="canonical" href="https://forms.buwiz.com/">"#), "{host}");
         assert!(
@@ -1245,6 +1245,53 @@ async fn the_support_and_delete_account_pages_are_public(db: PgPool) {
         let page = text(site.on_host(FORMS_HOST, path).await).await;
         let footer = page.split("<footer").nth(1).unwrap();
         assert!(footer.contains(r#"<a href="/support">Support</a>"#), "{path}");
+    }
+}
+
+/// The pages about the BIR's forms are public, on the filing site only, for
+/// search engines and in the sitemap, and lead to each other.
+#[sqlx::test(migrations = "./migrations")]
+async fn the_pages_about_the_birs_forms_are_public(db: PgPool) {
+    let site = Site::new(db);
+    let sitemap = text(site.on_host(FORMS_HOST, "/sitemap.xml").await).await;
+    for path in buwiz_cloud::sites::bir_forms::paths() {
+        let response = site.on_host(FORMS_HOST, path).await;
+        assert_eq!(response.status(), StatusCode::OK, "{path}");
+        let page = text(response).await;
+        assert!(page.contains(&format!(r#"<link rel="canonical" href="https://forms.buwiz.com{path}">"#)), "{path}");
+        assert!(!page.contains("noindex") && !page.contains("<form"), "{path}");
+        assert_eq!(page.matches("<h1>").count(), 1, "{path}");
+        assert!(sitemap.contains(&format!("<loc>https://forms.buwiz.com{path}</loc>")), "{path}");
+    }
+    let list = text(site.on_host(FORMS_HOST, "/bir-forms").await).await;
+    let deadlines = text(site.on_host(FORMS_HOST, "/bir-deadlines").await).await;
+    for page in buwiz_cloud::sites::bir_forms::PAGES.iter() {
+        let link = format!(r#"<a href="{}">"#, page.path);
+        assert!(list.contains(&link), "{}", page.path);
+        assert_eq!(deadlines.contains(&link), !page.form.due.is_empty(), "{}", page.path);
+    }
+    let quarterly = text(site.on_host(FORMS_HOST, "/bir-forms/1701q").await).await;
+    for said in [
+        "<title>BIR Form 1701Q: Quarterly Income Tax Return for Individuals, Estates and Trusts · Buwiz Forms</title>",
+        "<h1>BIR Form 1701Q</h1>",
+        "May 15 for the first quarter, August 15 for the second and November 15 for the third.",
+        r#"<a href="/bir-forms/1701a">"#,
+    ] {
+        assert!(quarterly.contains(said), "{said}");
+    }
+    let alcohol = text(site.on_host(FORMS_HOST, "/bir-forms/2200a").await).await;
+    assert!(alcohol.contains("This form cannot be filed from the app."));
+    let home = text(site.on_host(FORMS_HOST, "/").await).await;
+    let footer = home.split("<footer").nth(1).unwrap();
+    assert!(footer.contains(r#"<a href="/bir-forms">BIR forms</a>"#), "{footer}");
+    assert!(footer.contains(r#"<a href="/bir-deadlines">BIR deadlines</a>"#), "{footer}");
+    for (host, path) in [
+        (FORMS_HOST, "/bir-forms/9999"),
+        ("buwiz.com", "/bir-forms"),
+        ("account.buwiz.com", "/bir-forms/1701q"),
+        ("api.buwiz.com", "/bir-deadlines"),
+    ] {
+        assert_eq!(site.on_host(host, path).await.status(), StatusCode::NOT_FOUND, "{host}{path}");
     }
 }
 

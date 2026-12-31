@@ -9,6 +9,7 @@ use serde_json::json;
 
 use crate::base::config::Config;
 use crate::base::state::AppState;
+use crate::sites::bir_forms;
 use crate::sites::canonical::{Site, is_app_host};
 use crate::sites::downloads::Release;
 
@@ -42,7 +43,9 @@ pub async fn sitemap(State(state): State<AppState>, headers: HeaderMap) -> Respo
         Site::Bot => sitemap_xml(&public_origin(&state.config, host), BOT_PAGES, None, false),
         _ => {
             let release = state.downloads.latest().await;
-            sitemap_xml(&state.config.forms_origin, PAGES, release.as_deref(), state.config.stores.any_live())
+            let forms = bir_forms::paths().map(|path| (path, bir_forms::CHANGED));
+            let pages: Vec<(&str, &str)> = PAGES.iter().copied().chain(forms).collect();
+            sitemap_xml(&state.config.forms_origin, &pages, release.as_deref(), state.config.stores.any_live())
         }
     };
     text(body, "application/xml; charset=utf-8")

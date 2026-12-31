@@ -11,6 +11,9 @@ on the host in `FORMS_ORIGIN`.
 | `/privacy` | The privacy policy of Buwiz Forms, the address the app stores list; linked from the footer | `src/account/pages/privacy.rs`, `src/account/pages/privacy_policy.md` |
 | `/support` | How to reach support; the support address the app stores list; linked from the footer | `src/account/pages/support.rs` |
 | `/delete-account` | How to delete a Buwiz account, what is removed and what is kept; the account-deletion address the app stores list. The deletion itself is on `account.buwiz.com/delete`, signed in | `src/account/pages/support.rs` |
+| `/bir-forms`, `/bir-forms/{code}` | The BIR forms the app has, and a page for each: what it is for, when it is due, and whether the app files it | `src/account/pages/bir_forms.rs`, `src/sites/bir_forms.rs` |
+| `/bir-deadlines` | When each form is due | the same |
+| `/ebirforms-mac-iphone-android` | What the app offers a person who looks for eBIRForms on another device | the same |
 | `/download/{platform}` | A counted redirect to the platform's live store, or to a direct installer file in R2 when the store is not live | `src/sites/downloads.rs`, `src/account/web.rs` |
 | `/install-linux.sh` | The Linux install script, once a version is released | `src/sites/downloads.rs` |
 | `/assets/screens/*`, `/assets/demo/*` | The tour screenshots and the demo assets | `src/assets/` |
@@ -74,7 +77,7 @@ refresh keeps the last good one.
 ## SEO
 
 `robots.txt` and the sitemap come from `src/sites/seo.rs`. The sitemap lists `/`,
-`/privacy`, `/support` and `/delete-account`. `/download` is indexable and
+`/privacy`, `/support`, `/delete-account` and the pages about the BIR's forms. `/download` is indexable and
 listed once any store link is live or an installer release exists, with the
 release date when one is known; only when neither is true is it `noindex`
 and out of the sitemap. The account and API hosts send `X-Robots-Tag: noindex`.

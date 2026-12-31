@@ -254,7 +254,7 @@ const HERO_STATS: [(&str, &str, &str); 3] = [
     ("smart_toy", "AI native", "An AI co-worker drafts and checks your returns. You approve every filing."),
 ];
 
-pub(super) const TITLE: &str = "Buwiz: Philippine tax filing, made modern";
+pub(super) const TITLE: &str = "Buwiz Forms: fill in, check and file your BIR forms";
 pub(super) const DESCRIPTION: &str = "Prepare and file your BIR returns from your computer, with your own data. Buwiz handles 1701Q, 2550Q and more, and lets you check every return before it's sent.";
 
 /// Who runs the site at `origin` and what it is, for search engines
@@ -805,6 +805,8 @@ pub(super) async fn footer(cx: &Cx) -> Result<impl View> {
                     if bir_status {
                         <a href="/bir-status">"BIR status"</a>
                     }
+                    <a href="/bir-forms">"BIR forms"</a>
+                    <a href="/bir-deadlines">"BIR deadlines"</a>
                     <a href="/privacy">"Privacy"</a>
                     <a href="/support">"Support"</a>
                     <a href="mailto:support@buwiz.com">"support@buwiz.com"</a>

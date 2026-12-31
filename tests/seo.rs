@@ -52,7 +52,7 @@ async fn the_home_page_alone_is_described_for_search_and_sharing(db: PgPool) {
     let site = Site::new(db);
     let home = text(site.on_host(FORMS_HOST, "/").await).await;
     for tag in [
-        "<title>Buwiz: Philippine tax filing, made modern</title>",
+        "<title>Buwiz Forms: fill in, check and file your BIR forms</title>",
         r#"<link rel="canonical" href="https://forms.buwiz.com/">"#,
         r#"<meta property="og:url" content="https://forms.buwiz.com/">"#,
         r#"<meta property="og:image" content="https://forms.buwiz.com/assets/brand/og-image.png">"#,

@@ -227,7 +227,17 @@ async fn main_pages(site: &Site) -> Vec<(&'static str, &'static str, Option<Stri
     for path in ["/login", "/signup", "/login/verify?email=ana%40example.test"] {
         pages.push((ACCOUNT_HOST, path, None));
     }
-    for path in ["/", "/download", "/privacy", "/support", "/delete-account"] {
+    for path in [
+        "/",
+        "/download",
+        "/privacy",
+        "/support",
+        "/delete-account",
+        "/bir-forms",
+        "/bir-forms/1701q",
+        "/bir-deadlines",
+        "/ebirforms-mac-iphone-android",
+    ] {
         pages.push((FORMS_HOST, path, None));
     }
     for path in ["/", "/mini-apps"] {

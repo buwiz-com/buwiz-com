@@ -17,6 +17,8 @@ BEGIN
 END
 $$;
 
+ALTER TABLE claim_forms DROP COLUMN began;
+ALTER TABLE claim_year_facts DROP COLUMN began;
 DELETE FROM claim_forms WHERE years IS NULL;
 ALTER TABLE claim_forms ALTER COLUMN years SET NOT NULL;
 DELETE FROM claim_year_facts WHERE ciphertext IS NULL;

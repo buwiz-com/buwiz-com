@@ -38,15 +38,17 @@ pub struct ProfileForms {
     pub years: Value,
     /// It went with the yes to the tax facts, and nothing is written since.
     pub stopped: bool,
+    /// The version it had when it went last, 0 when it never did: see the facts'.
+    began: i32,
     updated_at: OffsetDateTime,
 }
 
-const COLUMNS: &str = "version, coalesce(years, '[]'::jsonb) AS years, years IS NULL AS stopped, updated_at";
+const COLUMNS: &str = "version, coalesce(years, '[]'::jsonb) AS years, years IS NULL AS stopped, began, updated_at";
 
 impl ProfileForms {
     pub fn json(&self) -> Value {
-        let mut said =
-            json!({ "version": self.version, "updated_at": self.updated_at.unix_timestamp(), "years": self.years });
+        let mut said = json!({ "version": self.version, "updated_at": self.updated_at.unix_timestamp(), "years": self.years,
+                "began": self.began });
         if self.stopped {
             said["stopped"] = json!(true);
         }
@@ -65,7 +67,7 @@ impl ProfileForms {
 
 /// The answer for a profile, `version` 0 before the first write.
 pub fn answer(forms: Option<&ProfileForms>) -> Value {
-    forms.map_or_else(|| json!({ "version": 0, "updated_at": null, "years": [] }), ProfileForms::json)
+    forms.map_or_else(|| json!({ "version": 0, "updated_at": null, "years": [], "began": 0 }), ProfileForms::json)
 }
 
 /// The forms a profile's list names, in any of its years.
@@ -310,7 +312,7 @@ pub async fn write(
 /// on, as that of the facts does.
 pub(crate) async fn drop_unkept(db: impl PgExecutor<'_>, account_id: Uuid) -> sqlx::Result<()> {
     sqlx::query(
-        "UPDATE claim_forms SET version = version + 1, years = NULL, updated_at = now()
+        "UPDATE claim_forms SET version = version + 1, began = version + 1, years = NULL, updated_at = now()
          WHERE account_id = $1 AND years IS NOT NULL
            AND NOT EXISTS (SELECT 1 FROM accounts WHERE id = $1 AND year_facts_online)",
     )

@@ -59,10 +59,13 @@ pub(crate) struct YearFacts {
     years: Years,
     /// The yes to them was taken back, and nothing is written since.
     stopped: bool,
+    /// The version they had when they went with the yes last, 0 when they never did: what
+    /// a device read before it says nothing about what was taken out since.
+    began: i32,
 }
 
-/// Its version, nonce and ciphertext, and when it was written.
-type Stored = (i32, Option<Vec<u8>>, Option<Vec<u8>>, OffsetDateTime);
+/// Its version, nonce and ciphertext, when it was written, and `began`.
+type Stored = (i32, Option<Vec<u8>>, Option<Vec<u8>>, OffsetDateTime, i32);
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -82,7 +85,7 @@ fn list(years: &Years) -> Vec<Year> {
 impl YearFacts {
     pub(crate) async fn read(db: impl PgExecutor<'_>, key: &[u8; 32], of: Key<'_>) -> Result<Self, ApiError> {
         let row: Option<Stored> = sqlx::query_as(
-            "SELECT version, nonce, ciphertext, updated_at FROM claim_year_facts
+            "SELECT version, nonce, ciphertext, updated_at, began FROM claim_year_facts
              WHERE account_id = $1 AND tin_root = $2 AND branch_code = $3",
         )
         .bind(of.0)
@@ -90,15 +93,15 @@ impl YearFacts {
         .bind(of.2)
         .fetch_optional(db)
         .await?;
-        let Some((version, nonce, ciphertext, updated_at)) = row else { return Ok(Self::default()) };
+        let Some((version, nonce, ciphertext, updated_at, began)) = row else { return Ok(Self::default()) };
         // Taken back: the version alone is left.
         let (Some(nonce), Some(ciphertext)) = (nonce, ciphertext) else {
-            return Ok(Self { version, updated_at: Some(updated_at), years: Years::new(), stopped: true });
+            return Ok(Self { version, updated_at: Some(updated_at), years: Years::new(), stopped: true, began });
         };
         let opened = crypto::open(key, &context(of), &nonce, &ciphertext)?;
         let years: Vec<Year> = serde_json::from_slice(&opened).map_err(anyhow::Error::from)?;
         let years = years.into_iter().map(|Year { year, facts }| (year, facts)).collect();
-        Ok(Self { version, updated_at: Some(updated_at), years, stopped: false })
+        Ok(Self { version, updated_at: Some(updated_at), years, stopped: false, began })
     }
 
     /// Replaces them at the version they were read at; false where another
@@ -130,7 +133,7 @@ impl YearFacts {
             .fetch_optional(db)
             .await?;
         let Some((version, updated_at)) = written else { return Ok(false) };
-        *self = Self { version, updated_at: Some(updated_at), years, stopped: false };
+        *self = Self { version, updated_at: Some(updated_at), years, stopped: false, began: self.began };
         Ok(true)
     }
 
@@ -139,6 +142,7 @@ impl YearFacts {
             "version": self.version,
             "updated_at": self.updated_at.map(OffsetDateTime::unix_timestamp),
             "years": list(&self.years),
+            "began": self.began,
         });
         if self.stopped {
             said["stopped"] = json!(true);
@@ -458,7 +462,7 @@ pub async fn upkeep(db: &PgPool) -> anyhow::Result<u64> {
 pub(crate) async fn drop_unkept(db: impl PgExecutor<'_>, account_id: Option<Uuid>) -> sqlx::Result<u64> {
     let dropped: i64 = sqlx::query_scalar(&format!(
         "WITH dropped AS (
-             UPDATE claim_year_facts f SET version = version + 1, nonce = NULL, ciphertext = NULL, updated_at = now()
+             UPDATE claim_year_facts f SET version = version + 1, began = version + 1, nonce = NULL, ciphertext = NULL, updated_at = now()
              WHERE ($1::uuid IS NULL OR f.account_id = $1) AND f.ciphertext IS NOT NULL
                AND NOT EXISTS (SELECT 1 FROM accounts a
                                WHERE a.id = f.account_id AND a.returns_online IS TRUE AND a.year_facts_online)

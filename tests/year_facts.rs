@@ -107,7 +107,7 @@ async fn the_owner_keeps_facts_by_year(db: PgPool) {
         call(&site, &people.ana, "PUT", &path, Some(json!({ "version": version, "years": years }))).await
     };
     let empty = call(&site, &people.ana, "GET", &path, None).await.1;
-    assert_eq!(empty, json!({ "version": 0, "updated_at": null, "years": [] }));
+    assert_eq!(empty, json!({ "version": 0, "updated_at": null, "years": [], "began": 0 }));
     let facts = json!({
         "tax_classification": "mixed_income", "income_tax_election": "eight_percent", "eopt_tier": "micro",
         "business_start_date": "2026-02-28", "line_of_business": " Sari-sari store ", "government_withholding": false,
@@ -478,6 +478,13 @@ async fn the_forms_go_with_the_word_on_the_facts(db: PgPool) {
     assert!(shown.get("version").is_some() && shown.get("owner_forms").is_none(), "{shown}");
     let written = call(&site, &people.ana, "PUT", &path, list(4)).await.1;
     assert_eq!((&written["version"], written.get("stopped")), (&json!(5), None), "{written}");
+    // What was read at or below `began` is from before the new yes, also after later writes.
+    let put = json!({ "version": 4, "years": [{ "year": 2026, "facts": { "eopt_tier": "small" } }] });
+    assert_eq!(call(&site, &people.ana, "PUT", &at(people.head, "year-facts"), Some(put)).await.0, 200);
+    for path in ["forms", "year-facts"] {
+        let read = call(&site, &people.ana, "GET", &at(people.head, path), None).await.1;
+        assert_eq!((&read["version"], &read["began"]), (&json!(5), &json!(4)), "{path}: {read}");
+    }
 }
 
 /// An invite's yes comes with the share it makes, and belongs to the offer it came with.

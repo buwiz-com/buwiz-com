@@ -27,6 +27,7 @@ use uuid::Uuid;
 use crate::account::access;
 use crate::account::covers;
 use crate::account::oauth::Bearer;
+use crate::account::profile_forms;
 use crate::account::year_facts;
 use crate::base::config::{Config, ReturnsOnline};
 use crate::base::crypto;

@@ -1073,10 +1073,9 @@ async fn add_owner_details(db: &PgPool, key: &[u8; 32], profiles: &mut [ProfileL
         profile.json["owner_details"] =
             answer_json(&owner.registered_name, owner.trade_name.as_deref().unwrap_or(""), &details);
         if owner.chosen {
-            if let Some(forms) = profile_forms::read(db, owner.account_id, &owner.tin_root, &owner.branch_code).await? {
-                if !forms.stopped {
-                    profile.json["owner_details"]["owner_forms"] = forms.json();
-                }
+            let forms = profile_forms::read(db, owner.account_id, &owner.tin_root, &owner.branch_code).await?;
+            if let Some(forms) = forms.filter(|forms| !forms.stopped) {
+                profile.json["owner_details"]["owner_forms"] = forms.json();
             }
             let of = (owner.account_id, owner.tin_root.as_str(), owner.branch_code.as_str());
             if owner.year_facts

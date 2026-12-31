@@ -267,6 +267,9 @@ pub async fn put_forms(
     if stored.as_ref().map_or(0, |stored| stored.version) != version {
         return Err(profile_forms::version_conflict(stored.as_ref()));
     }
+    if let Some(stored) = &stored {
+        stored.check_written()?;
+    }
     // A first list says that there are no other forms, also an empty one.
     if stored.as_ref().is_some_and(|stored| stored.years == years) {
         return Ok(no_store(profile_forms::answer(stored.as_ref())));

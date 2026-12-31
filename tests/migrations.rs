@@ -4567,6 +4567,12 @@ async fn migration_62_up_and_down(db: PgPool) {
     assert!(refused.to_string().contains("refusing to roll back"), "{refused}");
     tx.rollback().await.unwrap();
     exec(&db, "UPDATE accounts SET year_facts_online = false").await;
+    exec(
+        &db,
+        "INSERT INTO claim_forms (account_id, tin_root, branch_code, version, years)
+         SELECT id, '000777001', '00000', 2, NULL FROM accounts",
+    )
+    .await;
     let mut tx = db.begin().await.unwrap();
     sqlx::raw_sql(down).execute(&mut *tx).await.unwrap();
     tx.commit().await.unwrap();

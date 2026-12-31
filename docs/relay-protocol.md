@@ -852,7 +852,8 @@ Where the list also has `"facts"`, true or false, the tax facts of each year
 ([section 9](#the-facts-of-a-year)) can be kept too: an app that names them beside the
 question sends `{"on":true,"facts":true}`, and an app that finds `"on": true` and
 `"facts": false` may ask once for them alone. Left out, `facts` changes nothing; stopping
-takes it back.
+takes it back. Taken back, the facts are deleted at once, and the list of forms of each
+tax profile too where sharing by form is not offered to the account.
 `{"on":false}` stops and leaves what is stored, to be read and deleted;
 `DELETE /api/returns` stops and deletes all of it here, and nothing on a
 device: its marks say `"stopped": true`, and an app that reads one keeps its
@@ -1676,7 +1677,8 @@ deleted here with the changes a firm made to them, and the version moves on: aft
 yes the answer, and the `current` of a conflict, has `"stopped": true` with no years until
 the next write. That is not another device's taking out: the app keeps its own and writes
 them again, an empty list too if it has none. Until then another account's write or
-suggestion of a fact is `409 facts_waiting`. The list of forms goes by the same yes where no share by form keeps it. The other rules,
+suggestion of a fact is `409 facts_waiting`. The list of forms goes by the same yes,
+with the same mark and the same `409`, where sharing by form is not offered to the account. The other rules,
 limits and refusals are those of the forms above. Both answer `{"version", "updated_at",
 "years"}`; the PUT replaces them all. A fact that is absent, `null` or empty is
 not set, and a year without one is left out. One version stands for all the years,

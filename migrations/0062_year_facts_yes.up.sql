@@ -14,3 +14,5 @@ ALTER TABLE claim_year_facts
     ALTER COLUMN nonce DROP NOT NULL,
     ALTER COLUMN ciphertext DROP NOT NULL,
     ADD CONSTRAINT claim_year_facts_content_check CHECK ((nonce IS NULL) = (ciphertext IS NULL));
+-- And so does a list of forms that went with them.
+ALTER TABLE claim_forms ALTER COLUMN years DROP NOT NULL;

@@ -184,7 +184,7 @@ pub async fn ebirforms_page(cx: &Cx) -> Result<impl View> {
                     <h1>"eBIRForms for Mac, iPhone and Android"</h1>
                     <p>"eBIRForms is the BIR's own program, for Windows computers. Buwiz Forms is a different app for the same BIR forms. It works on a Mac, an iPhone, an iPad and an Android phone or tablet, and on Windows and Linux too."</p>
                     <div class="row-actions">
-                        <a class="btn btn-solid" href="/download">icon(name: "download") "Download Buwiz Forms"</a>
+                        <a class="btn btn-ghost" href="/download">"Download Buwiz Forms"</a>
                     </div>
 
                     <h2>"What you can do"</h2>

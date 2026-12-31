@@ -45,6 +45,8 @@ const FOURTH_MONTH: &str =
     "On or before the 15th day of the fourth month after the taxable year closes: April 15 for a calendar year.";
 const QUARTER_25: &str = "Within 25 days after the close of the quarter.";
 const MONTH_10: &str = "On or before the 10th day of the following month.";
+const FIRST_MONTHS_10: &str =
+    "For each of the first two months of a quarter, on or before the 10th day of the following month.";
 const QUARTER_END: &str = "On or before the last day of the month after the quarter closes.";
 const MONTH_5: &str = "Within five days after the close of the month of the taxable document.";
 
@@ -164,14 +166,14 @@ pub const GROUPS: &[Group] = &[
                 code: "0619E",
                 name: "Monthly Remittance Form of Creditable Income Taxes Withheld (Expanded)",
                 purpose: "For a withholding agent, to remit the expanded withholding tax of the first two months of a quarter. The quarter itself is on BIR Form 1601EQ.",
-                due: MONTH_10,
+                due: FIRST_MONTHS_10,
                 ends: Ends::Filed,
             },
             Form {
                 code: "0619F",
                 name: "Monthly Remittance Form of Final Income Taxes Withheld",
                 purpose: "For a withholding agent, to remit the final withholding tax of the first two months of a quarter. The quarter itself is on BIR Form 1601FQ.",
-                due: MONTH_10,
+                due: FIRST_MONTHS_10,
                 ends: Ends::Filed,
             },
             Form {

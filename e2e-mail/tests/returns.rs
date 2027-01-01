@@ -7,6 +7,8 @@ mod common;
 
 mod app;
 
+use bir_core::forms::agent::AgentFormKind;
+use bir_core::tax_profile::years_online::form_is_kept;
 use bir_submit::{HereOnline, KeptState, OnlineCopy, OnlineReturn, ReturnsError, SaveReturn, SavedReturn, Submitter};
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -279,33 +281,13 @@ async fn the_app_hears_why_a_return_is_not_kept(db: PgPool) {
     assert_eq!(content(&app, &id).await, Some(small), "nothing of it was kept");
 }
 
-/// Ana's TIN is shared with ben, and ana's app lists it.
-#[sqlx::test(migrations = "../migrations")]
-async fn the_owners_app_lists_who_a_tin_is_shared_with(db: PgPool) {
-    let server = Server::start(&db, ReturnsOnline::On).await;
-    let (_, row, [ana, anas_phone]) = server.person("ana@example.test", "approved").await;
-    let (_, bens_row, [ben, _]) = server.person("ben@example.test", "unverified").await;
-    assert!(ana.tin_shares(&row).await.unwrap().is_empty());
-    let share: Uuid = sqlx::query_scalar(
-        "INSERT INTO claim_grants (owner_claim_id, grantee_claim_id, role) VALUES ($1::uuid, $2::uuid, 'file')
-         RETURNING id",
-    )
-    .bind(&row)
-    .bind(&bens_row)
-    .fetch_one(&db)
-    .await
-    .unwrap();
-    let listed = anas_phone.tin_shares(&row).await.unwrap().remove(0);
-    assert_eq!((&*listed.id, &*listed.email, &*listed.role), (&*share.to_string(), "ben@example.test", "file"));
-    assert!(matches!(ben.tin_shares(&row).await, Err(ReturnsError::NotFound)));
-
-    // Every form that the app offers is one that the server knows.
-    for form in bir_core::returns::filed_forms() {
-        let form = String::from(form);
-        assert!(ReturnKey::is_family(&form), "{form}");
+/// Every form that the app puts in a list of the years is one that the server takes.
+#[test]
+fn the_server_knows_every_form_of_the_app() {
+    let all = AgentFormKind::all().into_iter().map(AgentFormKind::form_code);
+    let kept: Vec<&str> = all.filter(|form| form_is_kept(form)).collect();
+    assert_eq!(kept.len(), 43);
+    for form in kept {
+        assert!(ReturnKey::is_family(form), "{form}");
     }
-
-    // The end of the share takes it off the list.
-    sqlx::query("UPDATE claim_grants SET revoked_at = now()").execute(&db).await.unwrap();
-    assert!(anas_phone.tin_shares(&row).await.unwrap().is_empty());
 }

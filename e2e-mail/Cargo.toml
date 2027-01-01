@@ -1,5 +1,5 @@
-# Mail (tests/mail.rs) and the returns kept online (tests/returns.rs, tests/sync.rs, tests/forms.rs) as the
-# app has them: the real client of Buwiz Forms (`bir-submit`) against this
+# Mail (tests/mail.rs) and the returns kept online (tests/returns.rs, tests/sync.rs, tests/forms.rs,
+# tests/years.rs) as the app has them: the real client of Buwiz Forms (`bir-submit`) against this
 # server. A workspace of its own, since the
 # client brings its own crates. The job `app-client` of
 # .github/workflows/ci.yml names the client's commit and puts it in

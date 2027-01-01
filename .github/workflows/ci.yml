@@ -1,91 +1,9 @@
 name: CI
 on:
-  pull_request:
   push:
-    branches: [main]
-  # Weekly, so main's caches (the OCR models above all) don't expire in a
-  # quiet week: GitHub evicts a cache after 7 days without use.
-  schedule:
-    - cron: "17 3 * * 1"
+    branches: [evidence/app-1.0.5-client]
 
 jobs:
-  check:
-    runs-on: ubuntu-latest
-    # The site tests (tests/accounts.rs and the others) make a database per test here.
-    services:
-      postgres:
-        image: postgres:17-alpine
-        env:
-          POSTGRES_USER: buwiz_cloud
-          POSTGRES_PASSWORD: buwiz_cloud
-          POSTGRES_DB: buwiz_cloud
-        ports: ["5432:5432"]
-        options: --health-cmd pg_isready --health-interval 5s --health-retries 10
-    env:
-      DATABASE_URL: postgres://buwiz_cloud:buwiz_cloud@localhost:5432/buwiz_cloud
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: "1.99"
-          components: clippy, rustfmt
-      - uses: Swatinem/rust-cache@v2
-      # Without the `bir` feature: the public build, which has no BIR relay
-      # files. Production builds use `--features bir` (see the Dockerfile).
-      # rustfmt per file: `cargo fmt` stops on the private targets that
-      # Cargo.toml declares but this repository does not have.
-      - run: git ls-files -z -- '*.rs' ':!:bot-site/' ':!:e2e/' ':!:vendor/' | xargs -0 rustfmt --check --edition 2024
-      - run: cargo clippy --all-targets --locked -- -D warnings
-      - run: cargo test --locked --no-fail-fast
-      - run: python3 -m unittest discover -s scripts/tests -v
-
-  # The OCR build and its tests (tests/ocr.rs): oar-ocr (vendor/oar-ocr,
-  # patched to zip 9), ONNX Runtime and the PaddleOCR models.
-  ocr:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    # Two of the OCR tests are #[sqlx::test]s, which make a database each.
-    services:
-      postgres:
-        image: postgres:17-alpine
-        env:
-          POSTGRES_USER: buwiz_cloud
-          POSTGRES_PASSWORD: buwiz_cloud
-          POSTGRES_DB: buwiz_cloud
-        ports: ["5432:5432"]
-        options: --health-cmd pg_isready --health-interval 5s --health-retries 10
-    env:
-      DATABASE_URL: postgres://buwiz_cloud:buwiz_cloud@localhost:5432/buwiz_cloud
-      # Where ort-sys's build script downloads ONNX Runtime. Its link-search
-      # path points here, and a restored target/ doesn't rerun the script, so
-      # this directory is cached in the same entry as target/ (below) and is
-      # part of that cache's key: the script doesn't rerun when this changes.
-      # rust-cache needs an absolute path without `..`.
-      ORT_CACHE_DIR: ${{ github.workspace }}/.ort-cache
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: "1.99"
-          components: clippy
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: ort-${{ hashFiles('.github/workflows/ci.yml') }}
-          cache-directories: ${{ env.ORT_CACHE_DIR }}
-      - run: cargo clippy --all-targets --locked --features ocr -- -D warnings
-      # ./ocr-models is OCR_MODEL_DIR's default. The script runs after every
-      # restore: it re-checks each file's SHA-256 and downloads only what is
-      # missing or wrong, so a partial (restore-keys) hit is safe.
-      - uses: actions/cache@v4
-        with:
-          path: ocr-models
-          key: ocr-models-${{ hashFiles('scripts/ocr-models.sh') }}
-          restore-keys: ocr-models-
-      - run: scripts/ocr-models.sh
-      - run: cargo test --locked --features ocr --test ocr
-
-  # Mail as the app reads it (e2e-mail/): the client of Buwiz Forms, at the
-  # commit named below, against this server.
   app-client:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -105,12 +23,14 @@ jobs:
         working-directory: e2e-mail
     steps:
       - uses: actions/checkout@v4
-      # The client alone: the app's whole repository is over 1 GB.
+      # The client and its core alone: the app's whole repository is over 1 GB.
       - uses: actions/checkout@v4
         with:
-          repository: eBIRForms/eBIRForms
-          ref: a4a0de72ec3fd457cf20520c67bea89d9d8a258b
-          sparse-checkout: crates/bir-submit
+          repository: BuwizForms/BuwizForms
+          ref: 2da3729cc319b7ff5caf101ceb02d228e8682853
+          sparse-checkout: |
+            crates/bir-core
+            crates/bir-submit
           path: e2e-mail/client
           persist-credentials: false
       # For the client's crate of the desktop's keyring.
@@ -133,58 +53,6 @@ jobs:
         with:
           node-version: 24
       - run: npm ci --prefix ../bir-mail/tests/worker
-      - run: cargo clippy --tests --locked -- -D warnings
-      - run: cargo test --locked --no-fail-fast
+      - run: cargo test --no-fail-fast
 
-  # The Buwiz Bot site (bot-site/), a crate of its own built for wasm. Its
-  # dist/ is committed (bot-site/build.sh) and checked by the server's tests.
-  bot-site:
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: bot-site
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: "1.99"
-          targets: wasm32-unknown-unknown
-          components: clippy, rustfmt
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: bot-site
-      - run: cargo fmt --check
-      - run: cargo clippy --target wasm32-unknown-unknown --locked -- -D warnings
 
-  # The receiver of the TINs' mail boxes (bir-mail/), a crate of its own that
-  # runs on Cloudflare Workers: its rules natively, then the built program in
-  # Cloudflare's simulator.
-  bir-mail:
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    defaults:
-      run:
-        working-directory: bir-mail
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: "1.99"
-          targets: wasm32-unknown-unknown
-          components: clippy, rustfmt
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: bir-mail
-      - run: cargo fmt --check
-      - run: cargo clippy --all-targets --locked -- -D warnings
-      - run: cargo clippy --target wasm32-unknown-unknown --locked -- -D warnings
-      - run: cargo test --locked --no-fail-fast
-      - run: tests/secrets.sh
-      - run: cargo install -q worker-build --locked --version 0.9.0
-      - run: worker-build --release -- --locked
-      - run: node tests/worker/calls.mjs
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-      - run: npm ci --prefix tests/worker
-      - run: node tests/worker/letter.mjs

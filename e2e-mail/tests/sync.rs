@@ -302,7 +302,8 @@ async fn of_two_returns_of_one_period_the_picked_one_stays_everywhere(db: PgPool
         phone.check().await;
         let differ = phone.with(|db| db.returns_that_differ(SCOPE));
         assert_eq!((differ.len(), differ[0].why), (1, Waiting::SamePeriod));
-        let settled = phone.with(|db| db.settle_difference(SCOPE, &differ[0].return_id, keep_here, &|_| false));
+        let (id, version) = (&differ[0].return_id, differ[0].version);
+        let settled = phone.with(|db| db.settle_difference(SCOPE, id, version, keep_here, &|_| false));
         assert_eq!(settled, None);
         for device in [&phone, &laptop, &phone] {
             device.check().await;

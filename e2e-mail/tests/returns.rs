@@ -7,6 +7,8 @@ mod common;
 
 mod app;
 
+use bir_core::forms::agent::AgentFormKind;
+use bir_core::tax_profile::years_online::form_is_kept;
 use bir_submit::{HereOnline, KeptState, OnlineCopy, OnlineReturn, ReturnsError, SaveReturn, SavedReturn, Submitter};
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -279,11 +281,13 @@ async fn the_app_hears_why_a_return_is_not_kept(db: PgPool) {
     assert_eq!(content(&app, &id).await, Some(small), "nothing of it was kept");
 }
 
-/// Every form that the app keeps online is one that the server knows.
+/// Every form that the app puts in a list of the years is one that the server takes.
 #[test]
 fn the_server_knows_every_form_of_the_app() {
-    for form in bir_core::returns::filed_forms() {
-        let form = String::from(form);
-        assert!(ReturnKey::is_family(&form), "{form}");
+    let all = AgentFormKind::all().into_iter().map(AgentFormKind::form_code);
+    let kept: Vec<&str> = all.filter(|form| form_is_kept(form)).collect();
+    assert_eq!(kept.len(), 43);
+    for form in kept {
+        assert!(ReturnKey::is_family(form), "{form}");
     }
 }

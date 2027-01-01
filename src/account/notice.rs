@@ -135,6 +135,7 @@ notices! {
     FirmRefused = "firm_refused" => info "Kept as it is. Its first clients go on, the others wait.",
     FirmFrozen = "firm_frozen" => info "Stopped. This firm sends for its own TINs only until you lift it.",
     FirmLifted = "firm_lifted" => info "Lifted. This firm can send for its clients again.",
+    ReportDone = "report_done" => info "Saved. The report leaves the list.",
     ClientKept = "client_kept" => info "Kept. This firm sends nothing for that client.",
     ClientLifted = "client_lifted" => info "Lifted. This firm can send for that client again.",
     AccountDeletedStaff = "account_deleted_staff" => info "Deleted. The account and what goes with it are gone. For 12 months, a new account from its address sends nothing for clients or shared TINs until you lift that.",

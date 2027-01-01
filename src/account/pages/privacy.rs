@@ -169,7 +169,7 @@ pub async fn privacy_page(cx: &Cx) -> Result<impl View> {
                         <strong>"Rules and blocking."</strong>
                         " Where we turned this on, you accept our rules for sharing ("
                         <a href="https://forms.buwiz.com/rules">"https://forms.buwiz.com/rules"</a>
-                        ") before you first share a TIN by form, ask for one or send a suggestion. We keep which version you accepted and when. You can block another account: that ends the shares, requests and invitations between the two of you, and the other account can ask you for nothing new. We do not tell it. We keep the block until you lift it or one of the two accounts is deleted."
+                        ") before you first share a TIN by form, ask for one, send a suggestion, keep a draft in another account or agree to give an owner a return. We keep which version you accepted and when. You can block another account: that ends the shares, requests and invitations between the two of you, and the other account can ask you for nothing new. We do not tell it. We keep the block until you lift it or one of the two accounts is deleted. You can also report an account to us from the app. We keep the report, with the reason you chose, for 12 months or until the reported account is deleted. It names what you reported and holds no copy of it. If you delete your own account, the report stays without your address. Our staff read it and see how many accounts blocked that account, not which. We do not tell the other account who reported it."
                     </p>
                     <p>
                         <strong>"What the app keeps on your device:"</strong>
@@ -452,6 +452,7 @@ pub async fn privacy_page(cx: &Cx) -> Result<impl View> {
                     <ul>
                         <li>"the history of the account and its TINs (section 1), with a line that the account was deleted: what was done and when, with a TIN in masked form and the account by its id; a line can also hold the reason our staff wrote and, for a PIN reset, the name and id of the device;"</li>
                         <li>"a record of each sharing step, returns sent under a share included, and of each change of a confirmation copy: it names accounts by ids only, and for a share by form also the BIR forms and what each allowed;"</li>
+                        <li>"reports you made about another account, without saying who made them, until their 12 months are over or the reported account is deleted;"</li>
                         <li>"if our staff made or changed your login, or added or moved a TIN on it, with their setup tool, the records of that, with your email address and the TIN in masked form;"</li>
                         <li>"the record of a code sent to a confirmation-copy address, with that address, for up to about 30 days;"</li>
                         <li>"if another account invited you to a TIN, its record of that invitation, with your address in scrambled form and a hint of it;"</li>

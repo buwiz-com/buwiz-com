@@ -11,6 +11,7 @@ use crate::account::claims::fix_reasons_for;
 use crate::account::client_letter::{self, Reported};
 use crate::account::firms;
 use crate::account::person::{self, Person};
+use crate::account::reports;
 use crate::account::roles::Role;
 use crate::account::staff::{
     self as queries, AccountAuditRow, AppRow, AuditRow, IdStatus, QueueFilter, QueueRow, UserFilter,
@@ -1905,6 +1906,8 @@ pub mod account_id {
         let account_audit = queries::account_audit(db, account_id).await?;
         let firm = firms::of(db, account_id).await?;
         let reported = client_letter::reported(db, account_id).await?;
+        // Nobody reads there who reported them.
+        let standing = if own_page { reports::Standing::default() } else { reports::of(db, account_id).await? };
         let may_firm = viewer.can(Power::ManageFirms) && !own_page;
         let role = user_role(config, &user);
         // A test TIN proves no identity.
@@ -2174,6 +2177,7 @@ pub mod account_id {
                                         <span></span>
                                     </div>
                                 </div>
+                                reports_card(account_id: account_id, standing: standing, may: may_firm)
                             </div>
                         </section>
                         <section class="sx-card sx-tabbody" role="tabpanel" id="tab-tins" aria-labelledby="tab-tins-tab" hidden=(hidden[1])>
@@ -2417,6 +2421,57 @@ async fn test_tin_form(account_id: Uuid) -> Result<impl View> {
 }
 
 /// One file in a user's identity documents, linking to its claim's review.
+/// What people reported about an account and how many blocked it, once there is any.
+#[component]
+async fn reports_card(account_id: Uuid, standing: reports::Standing, may: bool) -> Result<impl View> {
+    let shown = !standing.reports.is_empty() || standing.blocks > 0;
+    Ok(view! {
+        if shown {
+            <section class="sx-sub" id="reports">
+                <div class="sx-subh"><h3>"Reported by others"</h3></div>
+                <div class="sx-facts">
+                    <div class="sx-fact">
+                        <span class="k">"Accounts that blocked it"</span>
+                        <span class="v">(standing.blocks)</span>
+                        <span></span>
+                    </div>
+                </div>
+                #[key(report.id.as_u128())]
+                for report in standing.reports {
+                    <div class="sx-facts">
+                        <div class="sx-fact">
+                            <span class="k">(date(report.created_at))</span>
+                            <span class="v">
+                                (format!("{}, about {}, by ", report.why, report.about))
+                                if let Some((account, email)) = report.by.clone() {
+                                    <a class="w" href=(format!("/staff/users/{account}"))>(email)</a>
+                                } else {
+                                    "a deleted account"
+                                }
+                                if let Some(done) = &report.done {
+                                    <span class="sx-text">(format!(" Looked at by {} on {}: {}", done.by.as_deref().unwrap_or("a deleted account"), date(done.at), done.note))</span>
+                                }
+                            </span>
+                            <span></span>
+                        </div>
+                    </div>
+                    if may && report.done.is_none() {
+                        <div class="sx-uacts">
+                            act(id: format!("act-report-{}", report.id), label: "Looked at", small: true, question: "Take this report off the list?".to_owned(), detail: "Note what you found. To stop the account, use Ban, or Stop sending for a firm.".to_owned(),
+                                <form class="sx-form" method="post" action=(format!("/staff/users/{account_id}/reports/{}", report.id))>
+                                    tab_field(tab: "account")
+                                    reason_field()
+                                    act_buttons(label: "Looked at", danger: false)
+                                </form>
+                            )
+                        </div>
+                    }
+                }
+            </section>
+        }
+    })
+}
+
 /// The clients of a firm in numbers, and what staff decide about it.
 #[component]
 async fn firm_card(

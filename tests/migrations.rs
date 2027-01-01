@@ -4615,3 +4615,37 @@ async fn migration_63_up_and_down(db: PgPool) {
     MIGRATOR.run(&db).await.unwrap();
     assert_eq!(versions(&db).await, embedded());
 }
+
+/// Migration 64 (reports of accounts): the down file restores the schema exactly, and
+/// refuses while a report waits.
+#[sqlx::test(migrations = false)]
+async fn migration_64_up_and_down(db: PgPool) {
+    let release_before = || Migrator {
+        migrations: Cow::Owned(MIGRATOR.iter().filter(|migration| migration.version <= 63).cloned().collect()),
+        ..Migrator::DEFAULT
+    };
+    release_before().run(&db).await.unwrap();
+    let schema_before = schema(&db).await;
+    MIGRATOR.run(&db).await.unwrap();
+    MIGRATOR.undo(&db, 64).await.unwrap();
+    let down = include_str!("../migrations/0064_reports.down.sql");
+    exec(&db, "INSERT INTO accounts (email) VALUES ('ana@example.test')").await;
+    exec(
+        &db,
+        "INSERT INTO account_reports (id, reported_id, kind, thing_id, why)
+         SELECT gen_random_uuid(), id, 'grant', gen_random_uuid(), 'other' FROM accounts",
+    )
+    .await;
+    let mut tx = db.begin().await.unwrap();
+    let refused = sqlx::raw_sql(down).execute(&mut *tx).await.unwrap_err();
+    assert!(refused.to_string().contains("refusing to roll back"), "{refused}");
+    tx.rollback().await.unwrap();
+    exec(&db, "UPDATE account_reports SET done_at = now(), done_note = 'Looked'").await;
+    let mut tx = db.begin().await.unwrap();
+    sqlx::raw_sql(down).execute(&mut *tx).await.unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(versions(&db).await, embedded_through(63));
+    assert_eq!(schema(&db).await, schema_before, "the schema before 64 is restored exactly");
+    MIGRATOR.run(&db).await.unwrap();
+    assert_eq!(versions(&db).await, embedded());
+}

@@ -33,28 +33,40 @@ pub(crate) enum Of {
     Grant(Uuid),
     FirmQuestion(Uuid),
     Filing(Uuid),
+    Suggestion(Uuid),
+    Change(Uuid),
+    Certificate(Uuid),
+    Draft(Uuid),
 }
 
 impl Of {
     /// `{"grant": "…"}`: one kind and its id.
-    fn read(body: &[u8]) -> Result<Self, ApiError> {
-        let bad = || {
-            ApiError::bad_request(
-                "bad_request",
-                "Send one of access_request, invite, grant, firm_question or filing, with its id.",
-            )
-        };
-        let named: HashMap<String, Uuid> = serde_json::from_slice(body).map_err(|_| bad())?;
-        let mut named = named.into_iter();
-        let (Some((kind, id)), None) = (named.next(), named.next()) else { return Err(bad()) };
-        match kind.as_str() {
-            "access_request" => Ok(Self::AccessRequest(id)),
-            "invite" => Ok(Self::Invite(id)),
-            "grant" => Ok(Self::Grant(id)),
-            "firm_question" => Ok(Self::FirmQuestion(id)),
-            "filing" => Ok(Self::Filing(id)),
-            _ => Err(bad()),
+    pub(crate) fn one(thing: HashMap<String, Uuid>) -> Result<(String, Uuid, Self), ApiError> {
+        let mut thing = thing.into_iter();
+        if let (Some((kind, id)), None) = (thing.next(), thing.next())
+            && let Some(of) = Self::named(&kind, id)
+        {
+            return Ok((kind, id, of));
         }
+        Err(ApiError::bad_request(
+            "bad_request",
+            "Send one thing of the other account, such as grant or filing, with its id.",
+        ))
+    }
+
+    fn named(kind: &str, id: Uuid) -> Option<Self> {
+        Some(match kind {
+            "access_request" => Self::AccessRequest(id),
+            "invite" => Self::Invite(id),
+            "grant" => Self::Grant(id),
+            "firm_question" => Self::FirmQuestion(id),
+            "filing" => Self::Filing(id),
+            "suggestion" => Self::Suggestion(id),
+            "change" => Self::Change(id),
+            "certificate" => Self::Certificate(id),
+            "draft" => Self::Draft(id),
+            _ => return None,
+        })
     }
 
     /// The other account of it, for `account`, and whether `account` is shown its
@@ -104,6 +116,29 @@ impl Of {
                  WHERE f.id = $1 AND f.filer_account_id <> $2",
                 id,
             ),
+            Self::Suggestion(id) => (
+                "SELECT CASE WHEN oc.account_id = $2 THEN gc.account_id ELSE oc.account_id END, oc.account_id = $2
+                 FROM profile_suggestions s JOIN claim_grants g ON g.id = s.grant_id
+                 JOIN tin_claims oc ON oc.id = g.owner_claim_id JOIN tin_claims gc ON gc.id = g.grantee_claim_id
+                 WHERE s.id = $1 AND $2 IN (oc.account_id, gc.account_id)",
+                id,
+            ),
+            Self::Change(id) => (
+                "SELECT firm_id, true FROM profile_changes WHERE id = $1 AND account_id = $2 AND firm_id IS NOT NULL",
+                id,
+            ),
+            // The owner's, read on a share. One that another account sent is its suggestion
+            // or change.
+            Self::Certificate(id) => (
+                "SELECT oc.account_id, false FROM cor_certificates p JOIN tin_claims oc ON oc.id = p.claim_id
+                 WHERE p.id = $1 AND EXISTS (
+                     SELECT 1 FROM claim_grants g JOIN tin_claims gc ON gc.id = g.grantee_claim_id
+                     WHERE g.owner_claim_id = oc.id AND g.profile AND g.access <> 'legacy' AND gc.account_id = $2)",
+                id,
+            ),
+            Self::Draft(id) => {
+                ("SELECT firm_id, true FROM firm_drafts WHERE id = $1 AND account_id = $2 AND firm_id IS NOT NULL", id)
+            }
         };
         sqlx::query_as(sql).bind(id).bind(account.id).fetch_optional(&state.db).await?.ok_or_else(ApiError::not_found)
     }
@@ -318,7 +353,10 @@ pub async fn add(State(state): State<AppState>, bearer: Bearer, body: Bytes) -> 
     state.profile_limits.writes.check(bearer.grant_id, OffsetDateTime::now_utc()).map_err(ApiError::rate_limited)?;
     let account = &bearer.account;
     rules::check_offered(&state, account.id).await?;
-    let (other, named) = Of::read(&body)?.other(&state, account).await?;
+    let thing = serde_json::from_slice(&body)
+        .map_err(|_| ApiError::bad_request("bad_request", "Send a JSON object with one id."))?;
+    let (_, _, of) = Of::one(thing)?;
+    let (other, named) = of.other(&state, account).await?;
     let mut tx = state.db.begin().await?;
     // Both accounts, so that nothing new starts between them meanwhile.
     let held: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM accounts WHERE id IN ($1, $2) ORDER BY id FOR UPDATE")

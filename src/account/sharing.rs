@@ -230,6 +230,8 @@ pub struct GrantRow {
     /// Whether the owner chose what this share allows, and did not only give
     /// the whole TIN before that could be chosen.
     pub chosen: bool,
+    /// Whether the owner agreed to keep the tax facts of each year online for it.
+    pub year_facts: bool,
     /// Staff stopped the other account's sending for any TIN but its own.
     pub frozen: bool,
 }
@@ -238,7 +240,7 @@ const GRANT_COLUMNS: &str = "g.id, g.role, g.owner_claim_id, g.grantee_claim_id,
      oc.status AS owner_status, oc.paused_at IS NOT NULL AS owner_paused,
      gc.status AS grantee_status, g.created_at,
      (SELECT oa.banned_at IS NOT NULL FROM accounts oa WHERE oa.id = oc.account_id) AS owner_banned, g.profile,
-     g.access <> 'legacy' AS chosen,
+     g.access <> 'legacy' AS chosen, g.year_facts,
      EXISTS (SELECT 1 FROM managing_firms mf WHERE mf.account_id = gc.account_id AND mf.frozen_at IS NOT NULL) AS frozen";
 
 /// Whether this grant row still works on the rows it joins: not revoked,
@@ -950,10 +952,20 @@ pub async fn answer(
 
     let asked = Access::stored(asked.as_ref())?;
     let listed = profile_forms::listed(&mut *tx, owner_claim_id).await?;
+    let year_facts = body.wish.year_facts;
     let allowed = access::answered(&body.answer, body.wish, asked.as_ref(), listed.as_ref())?;
     let ask = Asked { request_id, claim_id, owner_claim_id, owner_account_id, by_form: asked.is_some() };
     match settle(&mut tx, &ask, allowed.as_ref()).await? {
-        Settled::Done => {}
+        Settled::Done => {
+            let made: Option<Uuid> = sqlx::query_scalar("SELECT grant_id FROM claim_access_requests WHERE id = $1")
+                .bind(request_id)
+                .fetch_one(&mut *tx)
+                .await?;
+            // An answer adds to a share there was; only `PUT …/access` takes away.
+            if let Some(grant_id) = made {
+                access::store_facts(&mut tx, grant_id, year_facts.filter(|yes| *yes)).await?;
+            }
+        }
         Settled::SharedAlready => {
             tx.commit().await?;
             return Err(ApiError::conflict("share_exists", "These rows are already shared."));
@@ -1140,10 +1152,11 @@ async fn grant_json(state: &AppState, owner: Uuid, grant_id: Uuid, mail_on: bool
         tin_root: String,
         branch_code: String,
         can_read_mail: bool,
+        year_facts: bool,
     }
     let grant: Option<Grant> = sqlx::query_as(
         "SELECT g.id, g.role, g.created_at, g.grantee_claim_id, a.email, a.firm_name, gc.tin_root, gc.branch_code,
-                g.mail_since IS NOT NULL AS can_read_mail
+                g.mail_since IS NOT NULL AS can_read_mail, g.year_facts
          FROM claim_grants g
          JOIN tin_claims gc ON gc.id = g.grantee_claim_id
          JOIN accounts a ON a.id = gc.account_id
@@ -1172,6 +1185,7 @@ async fn grant_json(state: &AppState, owner: Uuid, grant_id: Uuid, mail_on: bool
         }
         if let Some(access) = access.filter(|access| by_form || !access.is_legacy()) {
             json["access"] = access.json();
+            json["year_facts"] = json!(grant.year_facts);
         }
         json
     }))
@@ -1314,6 +1328,7 @@ pub async fn change_access(
     };
     let body: AccessBody = serde_json::from_slice(&body)
         .map_err(|_| ApiError::bad_request("bad_request", "Send a JSON object with kind, profile and forms."))?;
+    let year_facts = body.wish.year_facts;
     let allowed = match body.kind.as_str() {
         "managed" => Access::Managed,
         "forms" => match body.wish.access("nothing_allowed")? {
@@ -1338,7 +1353,11 @@ pub async fn change_access(
     .await?;
     let grantee_account_id = found.ok_or_else(ApiError::not_found)?;
     let has = access::of_grants(&mut *tx, &[grant_id]).await?.remove(&grant_id);
-    if has.as_ref().is_none_or(|has| allowed.beyond(has).is_some()) {
+    let had_facts: bool = sqlx::query_scalar("SELECT year_facts FROM claim_grants WHERE id = $1")
+        .bind(grant_id)
+        .fetch_one(&mut *tx)
+        .await?;
+    if (year_facts == Some(true) && !had_facts) || has.as_ref().is_none_or(|has| allowed.beyond(has).is_some()) {
         may_give?;
     }
     allowed.check_listed(has.as_ref(), profile_forms::listed(&mut *tx, claim_id).await?.as_ref())?;
@@ -1358,6 +1377,7 @@ pub async fn change_access(
         )
         .await?;
     }
+    access::store_facts(&mut tx, grant_id, year_facts).await?;
     tx.commit().await?;
     let mail_on = mail_box::is_on(&state.db, &state.config, bearer.account.id).await?;
     let grant = grant_json(&state, bearer.account.id, grant_id, mail_on).await?.ok_or_else(ApiError::not_found)?;
@@ -1593,6 +1613,7 @@ pub async fn create_invite(
         .map_err(|_| ApiError::bad_request("bad_request", "Send a JSON object with email and forms or role."))?;
     let email = normalize_email(&body.email)
         .map_err(|_| ApiError::bad_request("bad_request", "That is not an email address."))?;
+    let year_facts = body.wish.year_facts;
     let offered = body.wish.access("nothing_offered")?;
     let offer = match (&offered, body.role) {
         (Some(offered), None) => {
@@ -1620,7 +1641,8 @@ pub async fn create_invite(
     // learns nothing new: they typed the address), and offers from now on
     // what this call says.
     if let Some(mut invite) = open_invite(&mut *tx, claim_id, &hash).await? {
-        if (invite.role.as_str(), &invite.offered) != (offer.role(), &offered) {
+        let same_offer = (invite.role.as_str(), &invite.offered) == (offer.role(), &offered);
+        if !same_offer {
             let changed =
                 sqlx::query("UPDATE claim_invites SET role = $2, offered = $3 WHERE id = $1 AND state = 'open'")
                     .bind(invite.id)
@@ -1646,6 +1668,26 @@ pub async fn create_invite(
                 },
             )
             .await?;
+        }
+        // The yes belongs to the offer it came with.
+        if let Some(yes) = year_facts.or((!same_offer).then_some(false)) {
+            let changed = sqlx::query("UPDATE claim_invites SET year_facts = $2 WHERE id = $1 AND state = 'open'")
+                .bind(invite.id)
+                .bind(yes)
+                .execute(&mut *tx)
+                .await?
+                .rows_affected();
+            if changed != 1 {
+                return Err(ApiError::conflict("invite_answered", "This invitation was answered just now."));
+            }
+            let line = Audit {
+                owner_account_id: Some(bearer.account.id),
+                owner_claim_id: Some(claim_id),
+                invite_id: Some(invite.id),
+                detail: if yes { "tax facts on" } else { "tax facts off" }.to_owned(),
+                ..Audit::default()
+            };
+            audit(&mut *tx, "invited", line).await?;
         }
         tx.commit().await?;
         return Ok((StatusCode::CREATED, Json(json!({ "invite": invite.json() }))).into_response());
@@ -1673,14 +1715,15 @@ pub async fn create_invite(
         return Err(ApiError::rate_limited(Duration::days(1)));
     }
     let inserted = sqlx::query_as(
-        "INSERT INTO claim_invites (owner_claim_id, email_hash, email_hint, role, offered)
-         VALUES ($1, $2, $3, $4, $5) RETURNING id, created_at",
+        "INSERT INTO claim_invites (owner_claim_id, email_hash, email_hint, role, offered, year_facts)
+         VALUES ($1, $2, $3, $4, $5, $6) RETURNING id, created_at",
     )
     .bind(claim_id)
     .bind(&hash)
     .bind(&hint)
     .bind(offer.role())
     .bind(&offered)
+    .bind(year_facts == Some(true))
     .fetch_one(&mut *tx)
     .await;
     // Two identical invites made at once both pass the existing check
@@ -2074,6 +2117,11 @@ pub async fn accept_invite(
         return Err(ApiError::conflict("too_many_shares", "This TIN is shared with too many accounts already."));
     }
     let grant_id = make_grant(&mut tx, owner_claim_id, grantee_claim_id, &offer).await?;
+    let year_facts: bool = sqlx::query_scalar("SELECT year_facts FROM claim_invites WHERE id = $1")
+        .bind(invite_id)
+        .fetch_one(&mut *tx)
+        .await?;
+    access::store_facts(&mut tx, grant_id, Some(year_facts)).await?;
     let changed =
         sqlx::query("UPDATE claim_invites SET state = 'accepted', answered_at = now(), grant_id = $2 WHERE id = $1 AND state = 'open'")
             .bind(invite_id)
@@ -2172,7 +2220,8 @@ pub async fn owner_details(
     };
     // The years are not among what a share from before shows.
     let forms = if grant.chosen {
-        profile_forms::read(&state.db, owner.account_id, &owner.tin_root, &owner.branch_code).await?
+        let forms = profile_forms::read(&state.db, owner.account_id, &owner.tin_root, &owner.branch_code).await?;
+        forms.filter(|forms| !forms.stopped)
     } else {
         None
     };
@@ -2183,7 +2232,7 @@ pub async fn owner_details(
         &owner.tin_root,
         &owner.branch_code,
         (&owner.registered_name, owner.trade_name.as_deref().unwrap_or("")),
-        (profile_details::OWNERS_ALONE, forms.as_ref(), grant.chosen),
+        (profile_details::OWNERS_ALONE, forms.as_ref(), grant.year_facts),
     )
     .await
 }

@@ -36,18 +36,38 @@ const BAD_PUT: &str = "Send a JSON object with version and years, each a year an
 pub struct ProfileForms {
     pub version: i32,
     pub years: Value,
+    /// It went with the yes to the tax facts, and nothing is written since.
+    pub stopped: bool,
+    /// The version it had when it went last, 0 when it never did: see the facts'.
+    began: i32,
     updated_at: OffsetDateTime,
 }
 
+const COLUMNS: &str = "version, coalesce(years, '[]'::jsonb) AS years, years IS NULL AS stopped, began, updated_at";
+
 impl ProfileForms {
     pub fn json(&self) -> Value {
-        json!({ "version": self.version, "updated_at": self.updated_at.unix_timestamp(), "years": self.years })
+        let mut said = json!({ "version": self.version, "updated_at": self.updated_at.unix_timestamp(), "years": self.years,
+                "began": self.began });
+        if self.stopped {
+            said["stopped"] = json!(true);
+        }
+        said
+    }
+
+    /// The `409` of a change to one form, or of another account's list, while the owner's
+    /// app has not written its own again: it would look as if the others were taken out.
+    pub(crate) fn check_written(&self) -> Result<(), ApiError> {
+        if self.stopped {
+            return Err(ApiError::conflict("facts_waiting", "The owner's app has not sent its forms again yet."));
+        }
+        Ok(())
     }
 }
 
 /// The answer for a profile, `version` 0 before the first write.
 pub fn answer(forms: Option<&ProfileForms>) -> Value {
-    forms.map_or_else(|| json!({ "version": 0, "updated_at": null, "years": [] }), ProfileForms::json)
+    forms.map_or_else(|| json!({ "version": 0, "updated_at": null, "years": [], "began": 0 }), ProfileForms::json)
 }
 
 /// The forms a profile's list names, in any of its years.
@@ -83,7 +103,7 @@ pub async fn listed(db: impl PgExecutor<'_>, claim_id: Uuid) -> sqlx::Result<Opt
     let years: Option<Value> = sqlx::query_scalar(
         "SELECT f.years FROM claim_forms f
          JOIN tin_claims c ON c.account_id = f.account_id AND c.tin_root = f.tin_root AND c.branch_code = f.branch_code
-         WHERE c.id = $1",
+         WHERE c.id = $1 AND f.years IS NOT NULL",
     )
     .bind(claim_id)
     .fetch_optional(db)
@@ -97,10 +117,10 @@ pub async fn read(
     tin_root: &str,
     branch_code: &str,
 ) -> sqlx::Result<Option<ProfileForms>> {
-    sqlx::query_as(
-        "SELECT version, years, updated_at FROM claim_forms
-         WHERE account_id = $1 AND tin_root = $2 AND branch_code = $3",
-    )
+    sqlx::query_as(&format!(
+        "SELECT {COLUMNS} FROM claim_forms
+         WHERE account_id = $1 AND tin_root = $2 AND branch_code = $3"
+    ))
     .bind(account_id)
     .bind(tin_root)
     .bind(branch_code)
@@ -111,7 +131,7 @@ pub async fn read(
 /// The caller's own live row, of an account that is offered this.
 async fn profile(state: &AppState, bearer: &Bearer, claim_id: Uuid) -> Result<OwnRow, ApiError> {
     practice_check(&state.db, bearer.account.id).await?;
-    if !year_facts::offered(state, bearer.account.id).await? {
+    if year_facts::kept(state, bearer.account.id, &[claim_id]).await?.is_empty() {
         access::check_offered(state, bearer.account.id).await?;
     }
     live_row(state, bearer, claim_id).await
@@ -272,13 +292,12 @@ pub async fn write(
 ) -> sqlx::Result<Option<ProfileForms>> {
     let statement = if version == 0 {
         "INSERT INTO claim_forms (account_id, tin_root, branch_code, version, years) VALUES ($1, $2, $3, $4 + 1, $5)
-         ON CONFLICT DO NOTHING RETURNING version, years, updated_at"
+         ON CONFLICT DO NOTHING"
     } else {
         "UPDATE claim_forms SET version = version + 1, years = $5, updated_at = now()
-         WHERE account_id = $1 AND tin_root = $2 AND branch_code = $3 AND version = $4
-         RETURNING version, years, updated_at"
+         WHERE account_id = $1 AND tin_root = $2 AND branch_code = $3 AND version = $4"
     };
-    sqlx::query_as(statement)
+    sqlx::query_as(&format!("{statement} RETURNING {COLUMNS}"))
         .bind(account_id)
         .bind(tin_root)
         .bind(branch_code)
@@ -286,6 +305,21 @@ pub async fn write(
         .bind(years)
         .fetch_optional(db)
         .await
+}
+
+/// The lists of an account that sharing by form is not offered go with the yes to the
+/// tax facts of the years: none stays once it is taken back. The version stays and moves
+/// on, as that of the facts does.
+pub(crate) async fn drop_unkept(db: impl PgExecutor<'_>, account_id: Uuid) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE claim_forms SET version = version + 1, began = version + 1, years = NULL, updated_at = now()
+         WHERE account_id = $1 AND years IS NOT NULL
+           AND NOT EXISTS (SELECT 1 FROM accounts WHERE id = $1 AND year_facts_online)",
+    )
+    .bind(account_id)
+    .execute(db)
+    .await?;
+    Ok(())
 }
 
 /// The hourly upkeep: a list goes once the account has no live row for its TIN

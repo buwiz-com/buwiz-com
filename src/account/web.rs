@@ -2194,7 +2194,7 @@ async fn answer_firm_web(
         Err(ApiError::Internal(error)) => return internal(error),
         Err(_) => return see_other(link("/tins", Some(Notice::FirmNothing), &[])),
     };
-    let notice = match firm_questions::answer(&state, &account, claim_id, question, &answer).await {
+    let notice = match firm_questions::answer(&state, &account, claim_id, question, &answer, None).await {
         Ok(Answered::Done(_)) if answer == Answer::NotHired => Notice::FirmNotHired,
         Ok(Answered::Done(_)) => Notice::FirmAnswered,
         Ok(Answered::Before(_) | Answered::Gone) => Notice::ShareGone,

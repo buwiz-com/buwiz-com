@@ -2673,6 +2673,17 @@ gives every return that waits. The down file refuses while somebody agreed. Else
 service, run the down file as for [migration 33](#migration-33-mail-boxes) (the version must then be 60)
 and put the previous binaries back.
 
+## Migration 62 (the yes to the years' tax facts)
+
+The release that keeps the tax facts of each year only after a person's yes runs migration
+62 when it starts: a column on `accounts`, on `claim_grants` and on `claim_invites`, false
+for everybody; a list of forms may be empty of content, as the facts may, once the yes was
+taken back. The release before does not start again on a database at 62.
+
+**Rolling back.** The down file refuses while somebody said yes. Else stop the service, run
+the down file as for [migration 33](#migration-33-mail-boxes) (the version must then be 61)
+and put the previous binaries back.
+
 ## Cloudflare rules for sign-in
 
 Set in the Cloudflare dashboard on the buwiz.com zone, not by this

@@ -267,6 +267,9 @@ pub async fn put_forms(
     if stored.as_ref().map_or(0, |stored| stored.version) != version {
         return Err(profile_forms::version_conflict(stored.as_ref()));
     }
+    if let Some(stored) = &stored {
+        stored.check_written()?;
+    }
     // A first list says that there are no other forms, also an empty one.
     if stored.as_ref().is_some_and(|stored| stored.years == years) {
         return Ok(no_store(profile_forms::answer(stored.as_ref())));
@@ -308,11 +311,13 @@ pub async fn put_facts(
     let mut tx = state.db.begin().await?;
     let details = hold(&mut tx, key, (firm, profile_id), &share).await?;
     let owner = details.key();
+    year_facts::check_shared(&mut tx, share.grant_id).await?;
     let (version, years) = year_facts::put_body(&body, owner.2)?;
     let mut facts = YearFacts::read(&mut *tx, key, owner).await?;
     if facts.version != version {
         return Err(facts.conflict());
     }
+    facts.check_written()?;
     let changes: Vec<Change> = facts
         .changes(&years)
         .into_iter()

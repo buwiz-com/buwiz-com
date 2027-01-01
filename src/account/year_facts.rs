@@ -14,7 +14,7 @@ use axum::response::{IntoResponse, Response};
 use http::{StatusCode, header::CACHE_CONTROL};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use sqlx::{PgExecutor, PgPool};
+use sqlx::{PgConnection, PgExecutor, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
@@ -57,7 +57,15 @@ pub(crate) struct YearFacts {
     pub(crate) version: i32,
     updated_at: Option<OffsetDateTime>,
     years: Years,
+    /// The yes to them was taken back, and nothing is written since.
+    stopped: bool,
+    /// The version they had when they went with the yes last, 0 when they never did: what
+    /// a device read before it says nothing about what was taken out since.
+    began: i32,
 }
+
+/// Its version, nonce and ciphertext, when it was written, and `began`.
+type Stored = (i32, Option<Vec<u8>>, Option<Vec<u8>>, OffsetDateTime, i32);
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -76,8 +84,8 @@ fn list(years: &Years) -> Vec<Year> {
 
 impl YearFacts {
     pub(crate) async fn read(db: impl PgExecutor<'_>, key: &[u8; 32], of: Key<'_>) -> Result<Self, ApiError> {
-        let row: Option<(i32, Vec<u8>, Vec<u8>, OffsetDateTime)> = sqlx::query_as(
-            "SELECT version, nonce, ciphertext, updated_at FROM claim_year_facts
+        let row: Option<Stored> = sqlx::query_as(
+            "SELECT version, nonce, ciphertext, updated_at, began FROM claim_year_facts
              WHERE account_id = $1 AND tin_root = $2 AND branch_code = $3",
         )
         .bind(of.0)
@@ -85,11 +93,15 @@ impl YearFacts {
         .bind(of.2)
         .fetch_optional(db)
         .await?;
-        let Some((version, nonce, ciphertext, updated_at)) = row else { return Ok(Self::default()) };
+        let Some((version, nonce, ciphertext, updated_at, began)) = row else { return Ok(Self::default()) };
+        // Taken back: the version alone is left.
+        let (Some(nonce), Some(ciphertext)) = (nonce, ciphertext) else {
+            return Ok(Self { version, updated_at: Some(updated_at), years: Years::new(), stopped: true, began });
+        };
         let opened = crypto::open(key, &context(of), &nonce, &ciphertext)?;
         let years: Vec<Year> = serde_json::from_slice(&opened).map_err(anyhow::Error::from)?;
         let years = years.into_iter().map(|Year { year, facts }| (year, facts)).collect();
-        Ok(Self { version, updated_at: Some(updated_at), years })
+        Ok(Self { version, updated_at: Some(updated_at), years, stopped: false, began })
     }
 
     /// Replaces them at the version they were read at; false where another
@@ -121,16 +133,21 @@ impl YearFacts {
             .fetch_optional(db)
             .await?;
         let Some((version, updated_at)) = written else { return Ok(false) };
-        *self = Self { version, updated_at: Some(updated_at), years };
+        *self = Self { version, updated_at: Some(updated_at), years, stopped: false, began: self.began };
         Ok(true)
     }
 
     pub(crate) fn json(&self) -> Value {
-        json!({
+        let mut said = json!({
             "version": self.version,
             "updated_at": self.updated_at.map(OffsetDateTime::unix_timestamp),
             "years": list(&self.years),
-        })
+            "began": self.began,
+        });
+        if self.stopped {
+            said["stopped"] = json!(true);
+        }
+        said
     }
 
     /// A fact of a year, null where it is not set.
@@ -165,6 +182,15 @@ impl YearFacts {
             .map(|(year, fact)| (year, fact.clone(), self.value(year, fact), there.value(year, fact)))
             .filter(|(_, _, was, now)| was != now)
             .collect()
+    }
+
+    /// The `409` of another account while the owner's app has not written them again after
+    /// a new yes: a write before it would look as if the owner's own were taken out.
+    pub(crate) fn check_written(&self) -> Result<(), ApiError> {
+        if self.stopped {
+            return Err(ApiError::conflict("facts_waiting", "The owner's app has not sent its tax facts again yet."));
+        }
+        Ok(())
     }
 
     pub(crate) fn conflict(&self) -> ApiError {
@@ -303,29 +329,72 @@ pub(crate) fn no_store(answer: Value) -> Response {
     ([(CACHE_CONTROL, "no-store")], Json(answer)).into_response()
 }
 
-/// Whether the account's app keeps them here: by `YEAR_FACTS` once the person said yes
-/// to returns kept online, or because sharing by form is offered to it. Never a practice
-/// account's.
-pub(crate) async fn offered(state: &AppState, account_id: Uuid) -> sqlx::Result<bool> {
-    let (own, forms) = (state.config.year_facts, state.config.sharing_forms);
-    sqlx::query_scalar(
-        "SELECT fixed_code_hash IS NULL
-            AND ((returns_online IS TRUE AND ($2 OR ($3 AND test_account))) OR $4 OR ($5 AND test_account))
-         FROM accounts WHERE id = $1",
+/// The live shares `g` of the owner's rows `oc` whose facts are kept by the owner's yes.
+fn shared_sql() -> String {
+    format!(
+        "SELECT 1 FROM claim_grants g JOIN tin_claims oc ON oc.id = g.owner_claim_id AND oc.{live}
+         JOIN tin_claims gc ON gc.id = g.grantee_claim_id AND gc.{live}
+         WHERE g.year_facts AND g.revoked_at IS NULL AND g.left_at IS NULL",
+        live = gate::LIVE_SQL
     )
+}
+
+/// Of the account's rows, those whose facts its app keeps here: by `YEAR_FACTS` all of
+/// them once the person said yes with returns kept online, and by sharing by form those
+/// shared with the owner's yes to it, with the head office of a shared branch. Never a
+/// practice account's.
+pub(crate) async fn kept(state: &AppState, account_id: Uuid, rows: &[Uuid]) -> sqlx::Result<Vec<Uuid>> {
+    let (own, forms) = (state.config.year_facts, state.config.sharing_forms);
+    sqlx::query_scalar(&format!(
+        "SELECT c.id FROM tin_claims c JOIN accounts a ON a.id = c.account_id
+         WHERE c.id = ANY($2) AND a.id = $1 AND a.fixed_code_hash IS NULL
+           AND ((a.returns_online IS TRUE AND a.year_facts_online AND ($3 OR ($4 AND a.test_account)))
+                OR (($5 OR ($6 AND a.test_account))
+                    AND EXISTS ({} AND oc.account_id = a.id AND oc.tin_root = c.tin_root
+                                  AND (oc.id = c.id OR c.branch_code = '{HEAD_OFFICE}'))))",
+        shared_sql()
+    ))
     .bind(account_id)
+    .bind(rows)
     .bind(own == Switch::On)
     .bind(own == Switch::Test)
     .bind(forms == SharingForms::On)
     .bind(forms == SharingForms::Test)
+    .fetch_all(&state.db)
+    .await
+}
+
+/// What the person said of them with returns kept online, None where `YEAR_FACTS` does
+/// not offer it and the app asks nothing.
+pub(crate) async fn said(state: &AppState, account_id: Uuid) -> sqlx::Result<Option<bool>> {
+    sqlx::query_scalar(
+        "SELECT CASE WHEN fixed_code_hash IS NULL AND ($2 OR ($3 AND test_account)) THEN year_facts_online END
+         FROM accounts WHERE id = $1",
+    )
+    .bind(account_id)
+    .bind(state.config.year_facts == Switch::On)
+    .bind(state.config.year_facts == Switch::Test)
     .fetch_one(&state.db)
     .await
+}
+
+/// The `403` of a share whose owner did not agree to keep them online for it.
+pub(crate) async fn check_shared(tx: &mut PgConnection, grant_id: Uuid) -> Result<(), ApiError> {
+    let shared: bool =
+        sqlx::query_scalar("SELECT coalesce((SELECT year_facts FROM claim_grants WHERE id = $1), false)")
+            .bind(grant_id)
+            .fetch_one(tx)
+            .await?;
+    if shared {
+        return Ok(());
+    }
+    Err(ApiError::forbidden("facts_not_shared", "The owner of this TIN has not shared the tax facts of its years."))
 }
 
 /// The caller's own live row, of an account that is offered this.
 async fn profile(state: &AppState, bearer: &Bearer, claim_id: Uuid) -> Result<OwnRow, ApiError> {
     practice_check(&state.db, bearer.account.id).await?;
-    if !offered(state, bearer.account.id).await? {
+    if kept(state, bearer.account.id, &[claim_id]).await?.is_empty() {
         return Err(ApiError::forbidden("year_facts_off", "The tax facts of a year are not kept for this account."));
     }
     profile_forms::live_row(state, bearer, claim_id).await
@@ -368,10 +437,11 @@ pub async fn put_facts(
     Ok(no_store(facts.json()))
 }
 
-/// The hourly upkeep: they go once the account has no live row for its TIN root
-/// and branch, as the details do.
+/// The hourly upkeep: they go once the account has no live row for its TIN root and
+/// branch, as the details do, and once nothing says yes to them any more: neither the
+/// person with returns kept online nor a live share.
 pub async fn upkeep(db: &PgPool) -> anyhow::Result<u64> {
-    let done = sqlx::query(&format!(
+    let gone = sqlx::query(&format!(
         "DELETE FROM claim_year_facts f
          WHERE NOT EXISTS (
              SELECT 1 FROM tin_claims c
@@ -381,6 +451,34 @@ pub async fn upkeep(db: &PgPool) -> anyhow::Result<u64> {
         gate::LIVE_SQL
     ))
     .execute(db)
+    .await?
+    .rows_affected();
+    Ok(gone + drop_unkept(db, None).await?)
+}
+
+/// The part of [`upkeep`] that goes by the yes, or the same at once for one account. The
+/// changes made to them go too; the version stays and moves on, so that a device that was
+/// away is told of it.
+pub(crate) async fn drop_unkept(db: impl PgExecutor<'_>, account_id: Option<Uuid>) -> sqlx::Result<u64> {
+    let dropped: i64 = sqlx::query_scalar(&format!(
+        "WITH dropped AS (
+             UPDATE claim_year_facts f SET version = version + 1, began = version + 1, nonce = NULL, ciphertext = NULL, updated_at = now()
+             WHERE ($1::uuid IS NULL OR f.account_id = $1) AND f.ciphertext IS NOT NULL
+               AND NOT EXISTS (SELECT 1 FROM accounts a
+                               WHERE a.id = f.account_id AND a.returns_online IS TRUE AND a.year_facts_online)
+               AND NOT EXISTS ({} AND oc.account_id = f.account_id AND oc.tin_root = f.tin_root
+                                 AND (oc.branch_code = f.branch_code OR f.branch_code = '{HEAD_OFFICE}'))
+             RETURNING f.account_id, f.tin_root, f.branch_code
+         ), changes AS (
+             DELETE FROM profile_changes p USING dropped d
+             WHERE p.account_id = d.account_id AND p.tin_root = d.tin_root AND p.branch_code = d.branch_code
+               AND p.field IS NOT NULL AND p.field <> 'cor' AND p.year IS NOT NULL
+         )
+         SELECT count(*) FROM dropped",
+        shared_sql()
+    ))
+    .bind(account_id)
+    .fetch_one(db)
     .await?;
-    Ok(done.rows_affected())
+    Ok(dropped.unsigned_abs())
 }

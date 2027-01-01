@@ -262,6 +262,9 @@ pub struct Wish {
     forms: Option<Vec<WishedForm>>,
     profile: Option<bool>,
     managed: Option<bool>,
+    /// The owner's yes, where the tax profile is shared, to keeping the tax facts of
+    /// each year online for it. None of an app that did not ask.
+    pub year_facts: Option<bool>,
 }
 
 impl Wish {
@@ -381,13 +384,17 @@ pub async fn store(tx: &mut PgConnection, grant_id: Uuid, access: &Access) -> sq
         Access::Forms { profile, .. } => ("forms", *profile),
         Access::Managed => ("managed", true),
     };
-    sqlx::query("UPDATE claim_grants SET access = $2, profile = $3, role = $4 WHERE id = $1")
+    sqlx::query(
+        "UPDATE claim_grants SET access = $2, profile = $3, role = $4, year_facts = year_facts AND $3 AND $2 <> 'legacy'
+         WHERE id = $1",
+    )
         .bind(grant_id)
         .bind(kind)
         .bind(profile)
         .bind(access.role())
         .execute(&mut *tx)
         .await?;
+    drop_fact_suggestions(&mut *tx, grant_id).await?;
     sqlx::query("DELETE FROM grant_forms WHERE grant_id = $1").bind(grant_id).execute(&mut *tx).await?;
     if let Access::Forms { forms, .. } = access {
         sqlx::query(
@@ -399,6 +406,45 @@ pub async fn store(tx: &mut PgConnection, grant_id: Uuid, access: &Access) -> sq
         .execute(&mut *tx)
         .await?;
     }
+    Ok(())
+}
+
+/// Stores what the owner said of the year's tax facts with a share that shows the tax
+/// profile. An app that did not ask changes nothing.
+pub async fn store_facts(tx: &mut PgConnection, grant_id: Uuid, said: Option<bool>) -> sqlx::Result<()> {
+    if let Some(yes) = said {
+        // A word that changes something is on the record of the share.
+        sqlx::query(
+            "WITH changed AS (
+                 UPDATE claim_grants SET year_facts = NOT year_facts
+                 WHERE id = $1 AND year_facts <> ($2 AND profile AND access <> 'legacy')
+                 RETURNING id, owner_claim_id, grantee_claim_id, year_facts)
+             INSERT INTO grant_audit (action, owner_account_id, grantee_account_id, owner_claim_id, grantee_claim_id,
+                                      grant_id, detail)
+             SELECT 'role_changed', oc.account_id, gc.account_id, oc.id, gc.id, g.id,
+                    CASE WHEN g.year_facts THEN 'tax facts on' ELSE 'tax facts off' END
+             FROM changed g JOIN tin_claims oc ON oc.id = g.owner_claim_id JOIN tin_claims gc ON gc.id = g.grantee_claim_id",
+        )
+            .bind(grant_id)
+            .bind(yes)
+            .execute(&mut *tx)
+            .await?;
+        drop_fact_suggestions(tx, grant_id).await?;
+    }
+    Ok(())
+}
+
+/// Without the owner's yes to the years' facts the share's suggestions about them go: each
+/// reads what the owner has now, and an approved one would write it.
+async fn drop_fact_suggestions(tx: &mut PgConnection, grant_id: Uuid) -> sqlx::Result<()> {
+    sqlx::query(
+        "DELETE FROM profile_suggestions s USING claim_grants g
+         WHERE g.id = $1 AND s.grant_id = g.id AND NOT g.year_facts
+           AND s.field IS NOT NULL AND s.field <> 'cor' AND s.year IS NOT NULL",
+    )
+    .bind(grant_id)
+    .execute(tx)
+    .await?;
     Ok(())
 }
 

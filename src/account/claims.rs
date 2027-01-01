@@ -3168,7 +3168,7 @@ async fn sharing_of(
     .await?;
     let mut accesses = access::of_grants(db, &grants.iter().map(|grant| grant.id).collect::<Vec<_>>()).await?;
     let by_form = access::offered(state, account_id).await?;
-    let year_facts = year_facts::offered(state, account_id).await?;
+    let year_facts = year_facts::kept(state, account_id, ids).await?;
     let prepared: Vec<Uuid> = grants
         .iter()
         .filter(|grant| by_form && accesses.get(&grant.id).is_some_and(Access::prepares))
@@ -3198,7 +3198,7 @@ async fn sharing_of(
             standing: None,
             by_form,
             words: state.config.sharing_words,
-            year_facts,
+            year_facts: year_facts.contains(id),
             waiting: (of(&open, *id), of(&unread, *id)),
             cor: state.cor.is_some(),
             client: None,

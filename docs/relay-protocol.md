@@ -848,6 +848,12 @@ turned it on in the app, answers `{"on":true}`; it holds for the account, on
 every device. Before that, and after the person stopped, every save answers
 `403 returns_not_on`: a device that gets it shows the switch as off and does
 not turn it on by itself. `GET /api/returns` has `"on"` beside the list.
+Where the list also has `"facts"`, true or false, the tax facts of each year
+([section 9](#the-facts-of-a-year)) can be kept too: an app that names them beside the
+question sends `{"on":true,"facts":true}`, and an app that finds `"on": true` and
+`"facts": false` may ask once for them alone. Left out, `facts` changes nothing; stopping
+takes it back. Taken back, the facts are deleted at once, and the list of forms of each
+tax profile too where sharing by form is not offered to the account.
 `{"on":false}` stops and leaves what is stored, to be read and deleted;
 `DELETE /api/returns` stops and deletes all of it here, and nothing on a
 device: its marks say `"stopped": true`, and an app that reads one keeps its
@@ -1145,7 +1151,7 @@ Gatekeeper (`buwiz-cloud`):
 | `TIN_MAIL` | Who has Mail, the TIN's Buwiz address and copies (design D47, [section 14](#14-mail)): `off` (default), nobody; `test`, practice accounts have Mail with their test TIN's box, and nobody's TIN list has an address (`confirmation_email`) or a copy; `staff`, also accounts with a staff role, `ADMIN_EMAILS` included, with their address and copies; `on`, everybody. In all three a practice account has its test TIN's box alone, which names that TIN's address, and its TIN list has none. Another value stops the start. Receiving never depends on it |
 | `FILING_RECORD` | What a return that is on record already does to a ticket ([section 5.2](#52-ticket)): `off` (default), `warn` or `refuse`. Another value stops the start |
 | `FILING_RECORD_FIRMS` | `on`: an account a whole TIN is shared with is told of the owner's and others' filings too. `off` (default): only of its own. A share by form tells of its forms in either |
-| `YEAR_FACTS` | Whose app keeps the tax facts of each year on the account ([section 9](#the-facts-of-a-year)): `off` (default), nobody's but where sharing by form is on; `test`, accounts with the test label but for practice accounts; `on`, everybody's but theirs; in both only once the person said yes to returns kept online (`RETURNS_ONLINE_START` does not count), and deleted with them by `DELETE /api/returns` unless sharing by form is on. Another value stops the start |
+| `YEAR_FACTS` | Whose app keeps the tax facts of each year on the account ([section 9](#the-facts-of-a-year)): `off` (default), nobody's but for a share by form with the owner's yes; `test`, accounts with the test label but for practice accounts; `on`, everybody's but theirs; in both only once the person said yes to them with returns kept online (`RETURNS_ONLINE_START` does not count). Another value stops the start |
 | `CLAIM_PERSON` | `on`: a personal TIN's claim takes the details of its person ([section 8.1](#81-read-one-row)), and staff check claims with the BIR. `off` (default): the site does not ask for them, a `person` an app sends is checked and not kept, and `verification.person` stays null; a claim that has them, or was sent back for them, from while it was on still takes them. Another value stops the start |
 | `SHARING_WORDS` | Whether a suggestion may carry a note and an account may name itself for owners ([section 10](#10-sharing-a-tin-ask-to-file-invites-and-grants)): `off` (default), none is taken and an owner reads the email address alone, or `on`. Those taken before it went off again stay as they are. Another value stops the start |
 | `HAND_OVER` | Whether returns filed for a TIN's owner are given to the owner whole, once who filed them agreed ([section 5.6](#56-returns-kept-online)): `off` (default), nobody's; `test`, between accounts with the test label but for practice accounts; `on`, everybody's but theirs. Another value stops the start |
@@ -1662,8 +1668,20 @@ PUT /api/tax-profiles/{id}/year-facts   {"version": 1, "years": [ {"year": 2026,
 ```
 
 The tax facts of each year, so that each of the account's devices has them. For
-accounts whose rows have `"year_facts": true`: where `YEAR_FACTS` is on for the
-account, and where sharing by form is; else `403 year_facts_off`. The other rules,
+rows with `"year_facts": true`, which takes the person's yes: for every row where
+`YEAR_FACTS` is on for the account and the person said yes to them with returns kept
+online ([section 5.6](#56-returns-kept-online)), and for a row that is shared by form or
+managed with `"year_facts": true` on the share, with the head office of a shared branch;
+else `403 year_facts_off`. Within about an hour after neither says yes any more they are
+deleted here with the changes a firm made to them, and the version moves on: after a new
+yes the answer, and the `current` of a conflict, has `"stopped": true` with no years until
+the next write. That is not another device's taking out: the app keeps its own and writes
+them again, an empty list too if it has none. Until then another account's write or
+suggestion of a fact is `409 facts_waiting`. The list of forms goes by the same yes,
+with the same mark and the same `409`, where sharing by form is not offered to the account.
+Both lists also have `"began"`, in the answers and in `current`: the version of the last such
+deletion, `0` where there was none. It stays with later writes. What a device last read at or
+below it is from before the new yes, so the app keeps its own and sends them. The other rules,
 limits and refusals are those of the forms above. Both answer `{"version", "updated_at",
 "years"}`; the PUT replaces them all. A fact that is absent, `null` or empty is
 not set, and a year without one is left out. One version stands for all the years,
@@ -1935,6 +1953,15 @@ know as nothing allowed. `role` stays beside it, `file` while one form is at
 `file`. Changing the role of a share that is not `legacy` is `409
 share_has_forms`: one word cannot say what it allows.
 
+**The tax facts of the years take a yes of their own.** The page where the owner shares the
+tax profile says that the forms and tax facts of each year are kept online for it, and the
+app then sends `"year_facts": true` beside what it allows: in an answer to an ask, an
+invite, `PUT …/access` and an answer about a firm. An app that sends none shares the tax
+profile without them, and changes nothing on a share that has it. An answer to an ask only adds; `PUT …/access` with
+false takes the yes away, and the share's suggestions about facts go with it. On an open
+invite a new offer needs its own yes. A grant reads
+`"year_facts"` beside `access`; without the tax profile it is false.
+
 `PUT …/access` says all of what a share allows, as `access` is read, without
 `legacy`: `{"kind": "managed"}`, or `forms` with at least one form or the tax
 profile (`400 nothing_allowed`). What it leaves out ends. It is the way to
@@ -1963,7 +1990,8 @@ apart from details not filled in yet. A share by form without the tax
 profile is `403 profile_not_shared`, and the row has no `owner_details`.
 On a share by form or a managed one, never on one from before, `owner_forms` beside
 the details is the owner's list of forms, as `GET …/forms` answers it, absent while
-the owner's app sent none, `owner_year_facts` is what `GET
+the owner's app sent none, and where the share has the
+owner's yes to the facts `owner_year_facts` is what `GET
 …/year-facts` answers the owner, and on a branch `head_office_facts` is
 `{"years"}` with the head office's facts that count for it. A stored row that cannot be read is
 `500 internal`; none of it is shown.
@@ -2034,7 +2062,8 @@ where `SHARING_FORMS` is on, and the owner is told of every change.
   A write that changes nothing makes no new version. `403 not_managed` on any
   other share, `404` without one, `403 sharing_forms_off` where the owner is not
   offered this.
-- `PUT …/owner-year-facts` is the same for the facts of the years. A fact that a
+- `PUT …/owner-year-facts` is the same for the facts of the years, and `403
+  facts_not_shared` without the owner's yes to them, as a suggestion for a fact is. A fact that a
   filed return fixes is put back by the owner's app.
 - `GET /api/tax-profiles/{id}/changes` on the owner's row: `{"changes":[{"id",
   "by":{"grant_id","email","name"},"at","was","now","read"}],"more"}`, the newest

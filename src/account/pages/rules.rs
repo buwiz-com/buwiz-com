@@ -60,6 +60,7 @@ pub async fn rules_page(cx: &Cx) -> Result<impl View> {
                     <h2>"What you can do yourself, at once"</h2>
                     <ul>
                         <li>"Decline a request or an invitation."</li>
+                        <li>"Block the account in the app. That ends the shares, requests and invitations between the two of you, and it can ask you for nothing new. It is not told."</li>
                         <li>"End a share of your TIN. The other account then sees nothing new of it and files nothing more for it."</li>
                     </ul>
 

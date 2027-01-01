@@ -20,6 +20,7 @@ use crate::account::admin;
 use crate::account::agents;
 use crate::account::app_sign_in;
 use crate::account::assets;
+use crate::account::blocks;
 use crate::account::claims::{
     self, By, ClaimKind, DecideError, Decision, DocumentKind, NewClaim, Papers, Resend, SubmitError, Upload,
 };
@@ -37,6 +38,7 @@ use crate::account::pin_reset;
 use crate::account::profile_details;
 use crate::account::profile_forms;
 use crate::account::roles::{self, Power, Role, Staff};
+use crate::account::rules;
 use crate::account::sharing;
 use crate::account::suggestions::Verdict;
 use crate::account::tin::Tin;
@@ -233,6 +235,9 @@ pub fn router(state: AppState, pages: topcoat::router::Router) -> Router {
         // Sharing a TIN (docs/relay-protocol.md, section 10): asks to
         // file, grants and invites, all app scope only.
         .route("/api/tax-profiles/{id}/access-request", post(sharing::ask).delete(sharing::take_back))
+        .route("/api/rules", get(rules::read).put(rules::put))
+        .route("/api/blocks", get(blocks::list).post(blocks::add))
+        .route("/api/blocks/{id}", delete(blocks::remove))
         .route("/api/access-requests", get(sharing::list_requests))
         .route("/api/access-requests/{request_id}/answer", post(sharing::answer))
         .route("/api/tax-profiles/{id}/firm-questions", get(firm_questions::list))
@@ -2158,6 +2163,13 @@ async fn answer_request_web(
     if let Err(refused) = sharing::practice_check(&state.db, account.id).await {
         return refused.into_response();
     }
+    if form.answer != "decline" {
+        match accept_rules(&state, account.id, form.rules).await {
+            Ok(true) => {}
+            Ok(false) => return see_other(link("/tins", Some(Notice::RulesFirst), &[])),
+            Err(error) => return internal(error),
+        }
+    }
     let notice = match sharing::answer_web(&state.db, account.id, claim_id, request_id, &form.answer).await {
         Ok(sharing::WebAnswer::Done) => {
             crate::account::client_notes::soon(&state);
@@ -2189,11 +2201,19 @@ async fn answer_firm_web(
     if let Err(refused) = sharing::practice_check(&state.db, account.id).await {
         return refused.into_response();
     }
+    let shown = fields.iter().find(|(name, _)| name == "rules").and_then(|(_, version)| version.parse().ok());
     let answer = match firm_questions::read_web(fields) {
         Ok(answer) => answer,
         Err(ApiError::Internal(error)) => return internal(error),
         Err(_) => return see_other(link("/tins", Some(Notice::FirmNothing), &[])),
     };
+    if matches!(answer, Answer::Manage | Answer::Forms(_)) {
+        match accept_rules(&state, account.id, shown).await {
+            Ok(true) => {}
+            Ok(false) => return see_other(link("/tins", Some(Notice::RulesFirst), &[])),
+            Err(error) => return internal(error),
+        }
+    }
     let notice = match firm_questions::answer(&state, &account, claim_id, question, &answer, None).await {
         Ok(Answered::Done(_)) if answer == Answer::NotHired => Notice::FirmNotHired,
         Ok(Answered::Done(_)) => Notice::FirmAnswered,
@@ -2206,9 +2226,25 @@ async fn answer_firm_web(
     see_other(link("/tins", Some(notice), &[]))
 }
 
+/// Allowing on My TINs is the yes to the rules, which the page says beside it where they
+/// are for the account. False where they are and the page did not name those of today
+/// (`shown`), unless they were accepted before.
+async fn accept_rules(state: &AppState, account_id: Uuid, shown: Option<i32>) -> anyhow::Result<bool> {
+    if !rules::offered(state, account_id).await? || rules::accepted(&state.db, account_id).await? {
+        return Ok(true);
+    }
+    if shown != Some(rules::VERSION) {
+        return Ok(false);
+    }
+    rules::accept(&state.db, account_id).await?;
+    Ok(true)
+}
+
 #[derive(Deserialize)]
 pub struct AnswerRequestForm {
     answer: String,
+    /// The rules for sharing that the page named, by their version.
+    rules: Option<i32>,
 }
 
 /// My TINs: the owner answers a suggestion for the tax profile.

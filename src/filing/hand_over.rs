@@ -26,9 +26,11 @@ use sqlx::PgExecutor;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
+use crate::account::blocks;
 use crate::account::clients::FILING_ROW;
 use crate::account::covers;
 use crate::account::oauth::Bearer;
+use crate::account::rules;
 use crate::account::sharing::{self, Audit};
 use crate::base::config::{Config, FilingRecord, HandOver, ReturnsOnline};
 use crate::base::crypto;
@@ -57,11 +59,12 @@ fn for_an_owner() -> String {
          LEFT JOIN claim_grants g ON g.owner_claim_id = oc.id AND g.grantee_claim_id = r.id AND g.role = 'file'
                             AND g.revoked_at IS NULL AND g.left_at IS NULL
          LEFT JOIN submissions s ON s.id = f.submission_id
-         WHERE f.filer_account_id = $1 AND r.gives_owner_to = oc.account_id
+         WHERE f.filer_account_id = $1 AND r.gives_owner_to = oc.account_id AND {unblocked}
            AND (g.id IS NOT NULL OR EXISTS (
                  SELECT 1 FROM managed_tins m
                  WHERE m.id = f.managed_id AND m.ended_as IN ('managed', 'forms', 'ended') AND m.ended_by = oc.account_id))",
-        live = gate::LIVE_SQL
+        live = gate::LIVE_SQL,
+        unblocked = blocks::none_between("oc", "r")
     )
 }
 
@@ -84,13 +87,14 @@ pub async fn offered(db: impl PgExecutor<'_>, config: &Config, account_id: Uuid)
 fn files_for() -> String {
     format!(
         "oc.tin_root = r.tin_root AND oc.branch_code = r.branch_code AND oc.status = 'approved'
-         AND oc.account_id <> r.account_id AND r.{}
+         AND oc.account_id <> r.account_id AND r.{} AND {}
          AND (EXISTS (SELECT 1 FROM claim_grants g WHERE g.owner_claim_id = oc.id AND g.grantee_claim_id = r.id
                         AND g.role = 'file' AND g.revoked_at IS NULL AND g.left_at IS NULL)
               OR EXISTS (SELECT 1 FROM managed_tins m JOIN tin_claims mr ON mr.id = m.claim_id
                          WHERE mr.account_id = r.account_id AND mr.tin_root = r.tin_root AND mr.branch_code = r.branch_code
                            AND m.ended_as IN ('managed', 'forms', 'ended', 'not_hired') AND m.ended_by = oc.account_id))",
-        gate::LIVE_SQL
+        gate::LIVE_SQL,
+        blocks::none_between("oc", "r")
     )
 }
 
@@ -131,6 +135,9 @@ pub async fn agree(
             "hand_over_off",
             "Returns are not given to the owner of a TIN for this account.",
         ));
+    }
+    if on {
+        rules::check(&state.db, bearer.account.id).await?;
     }
     let sql = if on {
         format!(

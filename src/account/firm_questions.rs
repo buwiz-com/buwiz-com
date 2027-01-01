@@ -21,11 +21,13 @@ use uuid::Uuid;
 
 use crate::account::access::{self, Access, Level, Wish};
 use crate::account::accounts::Account;
+use crate::account::blocks;
 use crate::account::client_notes;
 use crate::account::clients::{self, ANSWER_DUE, Ended, OWNER, ROW};
 use crate::account::firms;
 use crate::account::oauth::Bearer;
 use crate::account::profile_forms::{self, Listed};
+use crate::account::rules;
 use crate::account::sharing::{self, Audit};
 use crate::base::config::ManagedTins;
 use crate::base::error::ApiError;
@@ -33,13 +35,15 @@ use crate::base::state::AppState;
 use crate::sender::identity::ReturnKey;
 
 /// The lines `m` of the firms' rows `c` (account `a`) that ask the owner's active
-/// row `o`.
+/// row `o`. Nothing is asked between two accounts of which one blocked the other, and the
+/// firm's sending waits as for a late answer.
 pub(super) fn asking_sql(switch: ManagedTins) -> String {
     format!(
         "managed_tins m JOIN tin_claims c ON c.id = m.claim_id AND m.ended_at IS NULL AND {ROW}
          JOIN accounts a ON a.id = c.account_id AND {}
-         JOIN tin_claims o ON {OWNER}",
-        clients::offered_sql(switch)
+         JOIN tin_claims o ON {OWNER} AND {}",
+        clients::offered_sql(switch),
+        blocks::none_between("o", "c")
     )
 }
 
@@ -186,11 +190,12 @@ pub async fn answer(
     let line: Option<(Uuid, Uuid, Option<String>)> = sqlx::query_as(&format!(
         "SELECT c.id, c.account_id, m.ended_as
          FROM managed_tins m JOIN tin_claims c ON c.id = m.claim_id JOIN accounts a ON a.id = c.account_id AND {}
-         JOIN tin_claims o ON {OWNER}
+         JOIN tin_claims o ON {OWNER} AND (m.ended_at IS NOT NULL OR {})
          WHERE m.id = $1 AND o.id = $2
            AND ((m.ended_at IS NULL AND {ROW}) OR m.ended_at >= o.decided_at)
          FOR UPDATE OF m",
-        clients::offered_sql(state.config.managed_tins)
+        clients::offered_sql(state.config.managed_tins),
+        blocks::none_between("o", "c")
     ))
     .bind(question)
     .bind(owner_claim_id)
@@ -364,6 +369,10 @@ pub async fn answer_app(
         .map_err(|_| ApiError::bad_request("bad_request", "Send a JSON object with answer."))?;
     let year_facts = body.wish.year_facts;
     let said = body.read()?;
+    if matches!(said, Answer::Manage | Answer::Forms(_)) {
+        access::check_offered(&state, bearer.account.id).await?;
+        rules::check(&state.db, bearer.account.id).await?;
+    }
     match answer(&state, &bearer.account, claim_id, question, &said, year_facts).await? {
         Answered::Done(None) => Ok(Json(json!({ "grant": null })).into_response()),
         Answered::Done(Some(grant_id)) => {

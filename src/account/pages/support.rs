@@ -132,6 +132,7 @@ pub async fn delete_account_page(cx: &Cx) -> Result<impl View> {
                         <li>"Every return kept online, drafts too. What is stored on your devices stays there."</li>
                         <li>"Your certificates of registration, the BIR forms and tax facts of your tax profiles, the suggestions and changes made to them, the drafts other accounts kept in your account, and the name you gave your account."</li>
                         <li>"Every share of a TIN: the invites you made, the requests to file you made or got, and the access you gave or were given."</li>
+                        <li>"The accounts you blocked, and your yes to the rules for sharing."</li>
                         <li>"The BIR confirmations received at your TINs' Buwiz addresses, and the settings for copies of them."</li>
                         <li>"Our records of the codes we emailed you."</li>
                     </ul>

@@ -4581,3 +4581,37 @@ async fn migration_62_up_and_down(db: PgPool) {
     MIGRATOR.run(&db).await.unwrap();
     assert_eq!(versions(&db).await, embedded());
 }
+
+/// Migration 63 (the yes to the rules, and blocks): the down file restores the schema
+/// exactly, and refuses while somebody blocked an account.
+#[sqlx::test(migrations = false)]
+async fn migration_63_up_and_down(db: PgPool) {
+    let release_before = || Migrator {
+        migrations: Cow::Owned(MIGRATOR.iter().filter(|migration| migration.version <= 62).cloned().collect()),
+        ..Migrator::DEFAULT
+    };
+    release_before().run(&db).await.unwrap();
+    let schema_before = schema(&db).await;
+    MIGRATOR.run(&db).await.unwrap();
+    MIGRATOR.undo(&db, 63).await.unwrap();
+    let down = include_str!("../migrations/0063_rules_and_blocks.down.sql");
+    exec(&db, "INSERT INTO accounts (email) VALUES ('ana@example.test'), ('ben@example.test')").await;
+    exec(
+        &db,
+        "INSERT INTO account_blocks (account_id, blocked_id, named)
+         SELECT a.id, b.id, true FROM accounts a, accounts b WHERE a.email LIKE 'ana%' AND b.email LIKE 'ben%'",
+    )
+    .await;
+    let mut tx = db.begin().await.unwrap();
+    let refused = sqlx::raw_sql(down).execute(&mut *tx).await.unwrap_err();
+    assert!(refused.to_string().contains("refusing to roll back"), "{refused}");
+    tx.rollback().await.unwrap();
+    exec(&db, "DELETE FROM account_blocks").await;
+    let mut tx = db.begin().await.unwrap();
+    sqlx::raw_sql(down).execute(&mut *tx).await.unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(versions(&db).await, embedded_through(62));
+    assert_eq!(schema(&db).await, schema_before, "the schema before 63 is restored exactly");
+    MIGRATOR.run(&db).await.unwrap();
+    assert_eq!(versions(&db).await, embedded());
+}

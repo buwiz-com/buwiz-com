@@ -166,6 +166,12 @@ pub async fn privacy_page(cx: &Cx) -> Result<impl View> {
                     </p>
                     <p>"Sharing can be ended by the owner or the receiving account. The other account can then no longer read the synced details, the TIN's letters or the filing record, or send for the TIN. Its own entry for the TIN, with the TIN and the registered name, stays on that account until it is removed there, and the profiles and returns already on its devices, and its own returns for the TIN that it keeps online, stay there. Our record that a share or a request existed stays as well; it names the accounts by an id, not by their email address, and for a share by form also the BIR forms and what each allowed."</p>
                     <p>
+                        <strong>"Rules and blocking."</strong>
+                        " Where we turned this on, you accept our rules for sharing ("
+                        <a href="https://forms.buwiz.com/rules">"https://forms.buwiz.com/rules"</a>
+                        ") before you first share a TIN by form, ask for one or send a suggestion. We keep which version you accepted and when. You can block another account: that ends the shares, requests and invitations between the two of you, and the other account can ask you for nothing new. We do not tell it. We keep the block until you lift it or one of the two accounts is deleted."
+                    </p>
+                    <p>
                         <strong>"What the app keeps on your device:"</strong>
                         " the saved sign-in (tokens, your email address and account id) and the device's key and id. On iPhone, iPad and Android they are in files in the app's own storage. On a computer they are in the operating system's credential store, or in files in the app's data folder where that store cannot be used; the saved sign-in is always in such a file as well. The app itself does not encrypt these files. While a sign-in waits for its code, the email address you typed and the secret of that request are kept in the same places."
                     </p>
@@ -433,6 +439,7 @@ pub async fn privacy_page(cx: &Cx) -> Result<impl View> {
                         <li>"your devices, sign-ins and tokens (the app is signed out);"</li>
                         <li>"the TINs on the account with their documents and the personal details sent with them, and the synced profile details;"</li>
                         <li>"the sharing invitations you made, the requests to file you made or got, and the access you gave or were given;"</li>
+                        <li>"the accounts you blocked, and your yes to the rules for sharing;"</li>
                         <li>"confirmation-copy settings and queued copies, the BIR's letters that came to those TINs' Buwiz addresses, and your marks for the letters you opened;"</li>
                         <li>"the records of the returns you sent, with their tickets and receipts, and the filing record of your TINs;"</li>
                         <li>"the returns kept online;"</li>

@@ -33,6 +33,8 @@ pub async fn tins_page(cx: &Cx) -> Result<impl View> {
             firms.push((claim.id, claim.tin(), question, forms));
         }
     }
+    let rules = (!firms.is_empty() || !share_requests.is_empty())
+        && crate::account::rules::offered(state(cx), account.id).await?;
     let clients: std::collections::HashMap<Uuid, &'static str> = clients::live_of(&state(cx).db, &rows, switch)
         .await?
         .into_iter()
@@ -125,9 +127,12 @@ pub async fn tins_page(cx: &Cx) -> Result<impl View> {
                         <ul class="device-list">
                             #[key(question.id.as_u128())]
                             for (claim_id, tin, question, forms) in firms {
-                                firm_row(claim_id: claim_id, tin: tin, question: question, forms: forms, choosing: choosing)
+                                firm_row(claim_id: claim_id, tin: tin, question: question, forms: forms, choosing: choosing, rules: rules)
                             }
                         </ul>
+                        if rules {
+                            rules_line()
+                        }
                     </section>
                 }
                 if !share_requests.is_empty() {
@@ -137,9 +142,12 @@ pub async fn tins_page(cx: &Cx) -> Result<impl View> {
                         <ul class="device-list">
                             #[key(request.id.as_u128())]
                             for request in share_requests {
-                                share_request_row(request: request)
+                                share_request_row(request: request, rules: rules)
                             }
                         </ul>
+                        if rules {
+                            rules_line()
+                        }
                     </section>
                 }
                 if !suggested.is_empty() {
@@ -1364,6 +1372,29 @@ pub mod claim_id {
 const FORMS_ARE_VIEWED: &str =
     "They can also see your returns of these forms that you keep online, drafts too, and what was filed.";
 
+/// In a form that allows something: the rules that the page named beside it.
+#[component]
+async fn rules_shown(rules: bool) -> Result<impl View> {
+    Ok(view! {
+        if rules {
+            <input type="hidden" name="rules" value=(crate::account::rules::VERSION.to_string()) />
+        }
+    })
+}
+
+/// Beside the buttons that allow something: pressing one is the yes that
+/// `rules::accept` keeps.
+#[component]
+async fn rules_line() -> Result<impl View> {
+    Ok(view! {
+        <p class="fine">
+            "When you allow something here, you agree to the "
+            <a href=(crate::account::rules::URL)>"rules for sharing"</a>
+            "."
+        </p>
+    })
+}
+
 /// A firm that files for a TIN of this account, and the owner's answers: all of
 /// it, chosen forms, no more, or that the firm is not theirs.
 #[component]
@@ -1373,6 +1404,7 @@ async fn firm_row(
     question: Question,
     forms: Vec<(String, bool)>,
     choosing: bool,
+    rules: bool,
 ) -> Result<impl View> {
     let answer = format!("/tins/claims/{claim_id}/firms/{}/answer", question.id);
     let filed: Vec<String> = question.filed.iter().map(|filed| format!("{} ({})", filed.form, filed.count)).collect();
@@ -1401,6 +1433,7 @@ async fn firm_row(
                 if choosing {
                     <form method="post" action=(answer.clone())>
                         <input type="hidden" name="answer" value="manage" />
+                        rules_shown(rules: rules)
                         <button class="btn btn-solid device-remove" type="submit">"Let it do everything"</button>
                     </form>
                 }
@@ -1425,6 +1458,7 @@ async fn firm_row(
                     <summary>"Choose form by form"</summary>
                     <form method="post" action=(answer)>
                         <input type="hidden" name="answer" value="forms" />
+                        rules_shown(rules: rules)
                         #[key(form.clone())]
                         for (form, filed) in forms {
                             <label>
@@ -1455,7 +1489,7 @@ fn calls_itself(name: &str) -> String {
 /// One ask to file on My TINs: the asker's email, the TIN, when it was
 /// asked, and the three answers (docs/relay-protocol.md section 10).
 #[component]
-async fn share_request_row(request: sharing::WebRequest) -> Result<impl View> {
+async fn share_request_row(request: sharing::WebRequest, rules: bool) -> Result<impl View> {
     let tin = crate::account::tin::Tin::parse_any(&request.tin_root, &request.branch_code)
         .expect("stored TINs have the shape of one");
     let answer = format!("/tins/claims/{}/requests/{}/answer", request.owner_claim_id, request.id);
@@ -1495,11 +1529,13 @@ async fn share_request_row(request: sharing::WebRequest) -> Result<impl View> {
                 if let Some(allow) = allow {
                     <form method="post" action=(allowing)>
                         <input type="hidden" name="answer" value="file" />
+                        rules_shown(rules: rules)
                         <button class="btn btn-solid device-remove" type="submit">(allow)</button>
                     </form>
                 }
                 <form method="post" action=(answer.clone())>
                     <input type="hidden" name="answer" value="view" />
+                    rules_shown(rules: rules)
                     <button class="btn btn-ghost device-remove" type="submit">(view)</button>
                 </form>
                 <form method="post" action=(answer)>

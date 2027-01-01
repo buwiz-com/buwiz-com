@@ -27,6 +27,7 @@ use uuid::Uuid;
 use crate::account::access;
 use crate::account::covers;
 use crate::account::oauth::Bearer;
+use crate::account::rules;
 use crate::base::config::{Config, ReturnsOnline};
 use crate::base::crypto;
 use crate::base::error::ApiError;
@@ -232,6 +233,7 @@ pub async fn save(
     let limit = &state.profile_limits.return_saves;
     limit.check(firm, OffsetDateTime::now_utc()).map_err(ApiError::rate_limited)?;
     access::check_offered(&state, firm).await?;
+    rules::check(&state.db, firm).await?;
     let body = returns::body_of(body)?;
     let asked: Save = serde_json::from_slice(&body)
         .map_err(|_| ApiError::bad_request("bad_request", "Send version, form, period and content."))?;

@@ -14,6 +14,7 @@ use sqlx::PgExecutor;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
+use crate::account::blocks;
 use crate::account::client_letter::REPORTED;
 use crate::base::config::ManagedTins;
 use crate::filing::gate::{self, Standing};
@@ -52,11 +53,12 @@ pub(super) fn state_sql(switch: ManagedTins) -> String {
             WHEN m.cor_due_at <= now() AND NOT {PAPER} THEN 'cor_late'
             ELSE coalesce((
                 SELECT CASE WHEN o.paused_at IS NOT NULL THEN 'tin_paused'
-                            WHEN {ANSWER_DUE} > now() THEN 'owner_asked'
+                            WHEN {ANSWER_DUE} > now() AND {unblocked} THEN 'owner_asked'
                             ELSE 'answer_late' END
                 FROM tin_claims o WHERE {OWNER}), 'ok')
          END",
-        offered = offered_sql(switch)
+        offered = offered_sql(switch),
+        unblocked = blocks::none_between("o", "c")
     )
 }
 
@@ -202,9 +204,12 @@ impl Line {
 fn lines_sql(switch: ManagedTins) -> String {
     format!(
         "SELECT m.claim_id, m.taxpayer, m.started_at, CASE WHEN NOT {PAPER} THEN m.cor_due_at END AS cor_due_at, m.ended_as,
-                (SELECT {ANSWER_DUE} FROM tin_claims o WHERE {OWNER}) AS answer_due_at, {} AS state
+                (SELECT CASE WHEN {} THEN {ANSWER_DUE} ELSE o.decided_at END FROM tin_claims o WHERE {OWNER}) AS answer_due_at,
+                {} AS state
          FROM managed_tins m JOIN tin_claims c ON c.id = m.claim_id JOIN accounts a ON a.id = c.account_id
          WHERE {ROW}",
+        // A block is not told: the day agrees with the late answer that the state says.
+        blocks::none_between("o", "c"),
         state_sql(switch)
     )
 }
@@ -247,10 +252,12 @@ pub async fn end(db: impl PgExecutor<'_>, claim_id: Uuid, ended_as: Ended) -> sq
         Ended::Forms => "forms",
         Ended::Ended => "ended",
         Ended::NotHired => "not_hired",
+        Ended::ByFirm => "by_firm",
     };
     sqlx::query(&format!(
         "UPDATE managed_tins SET ended_at = now(), ended_as = $2, email_nonce = NULL, email_ciphertext = NULL,
-             ended_by = (SELECT o.account_id FROM tin_claims c JOIN tin_claims o ON {OWNER} WHERE c.id = $1)
+             ended_by = CASE WHEN $2 <> 'by_firm'
+                             THEN (SELECT o.account_id FROM tin_claims c JOIN tin_claims o ON {OWNER} WHERE c.id = $1) END
          WHERE claim_id = $1 AND ended_at IS NULL"
     ))
     .bind(claim_id)
@@ -260,7 +267,7 @@ pub async fn end(db: impl PgExecutor<'_>, claim_id: Uuid, ended_as: Ended) -> sq
     Ok(())
 }
 
-/// What the owner decided about a firm.
+/// How a line ended.
 #[derive(Clone, Copy, Debug)]
 pub enum Ended {
     Managed,
@@ -269,6 +276,8 @@ pub enum Ended {
     Ended,
     /// The firm is not theirs.
     NotHired,
+    /// The firm blocked the owner.
+    ByFirm,
 }
 
 /// The live lines of these rows.

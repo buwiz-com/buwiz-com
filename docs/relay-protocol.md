@@ -220,7 +220,8 @@ row also carries:
   a grant. `taken_back` is this account withdrawing its own ask; it reads
   as no open ask, and the row may ask again.
 - `shared`: `{"role", "since"}` with the grant's role (`view` or `file`)
-  and the Unix seconds it was made, or null. A row with a live `file`
+  and the Unix seconds it was made, or null; with `"grant_id"` where sharing by form
+  is offered. A row with a live `file`
   grant whose owner's row is approved and not paused reads `approved` and
   `can_send` true here ("`approved` exactly when `can_send`" still
   holds), whatever its own review state. While the owner's row is paused
@@ -2123,6 +2124,40 @@ before (`shared.cor` is true in the list; else `403 profile_not_shared`):
 - On a managed share it is kept at once: the answer is the owner's list with
   `certificate`, `200` for a repeat, and the owner finds a change with `"field": "cor"`, its `year` and
   the ids before and after.
+
+### The rules, and blocking an account
+
+Offered where `SHARING_FORMS` or `HAND_OVER` is on for the account, else `403 rules_off`.
+
+- `GET /api/rules`: `{"version", "url", "accepted": {"version", "at"} or null}`. The app shows
+  the page's rules and has the person accept them, once for each version.
+  `PUT /api/rules` `{"version": 1}` keeps that yes; `409 rules_changed` for a version that is
+  not today's.
+- `403 rules_not_accepted` before it, for every call that gives another account something by
+  form: an ask, an invite or an answer that names forms, the profile or managed, `PUT …/access`
+  that gives more, a firm question answered with `manage` or `forms`, a suggestion, a
+  certificate for an owner, a write on a managed share, a draft for an owner, and the yes to
+  `gives-owner`. A no, an end and a smaller share need none, and calls with `role` alone
+  go on as before.
+- `POST /api/blocks` with one of `access_request`, `invite`, `grant`, `firm_question` or
+  `filing` and its id: blocks the other account of it, also when it ended. `201
+  {"block": {"id", "email", "name", "created_at"}, "ended": {"requests", "invites",
+  "shares"}}`, the same block when there was one. `email` and `name` are null for an account
+  that the caller was not shown: one known by a filing alone, and the owner of a TIN that
+  the caller asked for. `ended` is null then too, and when the same account is later blocked
+  by something that names it, that is a second block with its own id. `404` for an id that is
+  gone or not the caller's. Shares end in both directions, and `gives-owner` between the two
+  is taken back.
+- `GET /api/blocks`: `{"blocks": […]}`. `DELETE /api/blocks/{id}`: `204`; what the block
+  ended does not come back. An account blocked twice, with its address and without, stays blocked
+  until both are lifted: the app says so where the list has one without an address. With one
+  of these the caller's own open invitations stay in its list, and open for nobody.
+- The blocked account is not told: its ask is answered as by a full queue (`429`), and its
+  invitation is made and not shown. Who blocked invites it again only after lifting the block
+  (`409 you_blocked`), and an ask for a TIN of an account that the caller blocked gets that
+  same `429`, which does not say whose the TIN is.
+- A firm that files for a TIN whose owner it blocked, or that blocked it, asks the owner
+  nothing when the TIN becomes active, and its sending for it waits as for a late answer.
 
 ### Sending through a grant
 

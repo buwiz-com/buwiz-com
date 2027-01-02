@@ -1,6 +1,6 @@
 //! The download page: official store badges first where a store is live,
-//! then a secondary installer link where a direct file exists. Android offers
-//! its APK until Google Play is live; iOS is store-only. Any other files for
+//! then a secondary installer link where a direct file exists. Android has
+//! its APK beside Google Play too; iOS is store-only. Any other files for
 //! a platform (the MSI, the rpm, ARM64 builds) are plain text links under
 //! it. The visitor's platform,
 //! guessed from `User-Agent`, is marked. Until a version is released (see
@@ -130,10 +130,10 @@ fn desktop(platform: Option<Platform>) -> bool {
     matches!(platform, Some(Platform::Mac | Platform::Windows | Platform::Linux))
 }
 
-/// Desktops offer their files beside a live `store`. Android offers its APK
-/// only until Google Play is live; iOS stays store-only.
-fn has_files(platform: Option<Platform>, store: Option<Store>) -> bool {
-    desktop(platform) || platform == Some(Platform::Android) && store.is_none()
+/// Desktops and Android offer their files, also beside a live store; iOS is
+/// store-only.
+fn has_files(platform: Option<Platform>) -> bool {
+    desktop(platform) || platform == Some(Platform::Android)
 }
 
 /// One platform: its official store badge first when live, then installer
@@ -150,7 +150,7 @@ async fn platform_card(
 ) -> Result<impl View> {
     let store = platform.and_then(downloads::store_for).filter(|store| store.link(&stores).live);
     let store_href = platform.map(|platform| format!("/download/{}", platform.slug()));
-    let installer = has_files(platform, store)
+    let installer = has_files(platform)
         .then(|| {
             release.as_deref().zip(platform).and_then(|(release, platform)| {
                 let (file, mut href) = main_file(release, platform)?;

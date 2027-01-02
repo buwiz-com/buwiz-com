@@ -442,7 +442,7 @@ async fn ebirforms_reads_its_own_latest_json_or_else_the_root_one_and_counts_bot
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn the_android_apk_is_a_direct_file_with_its_own_version_label_until_google_play_is_live(db: PgPool) {
+async fn the_android_apk_is_a_direct_file_with_its_own_version_label_also_beside_google_play(db: PgPool) {
     let (releases, url) = FakeReleases::start().await;
     releases.set_latest(&latest_json(&[apk_file()]));
     let site = Site::with_downloads(db.clone(), &url);
@@ -450,8 +450,8 @@ async fn the_android_apk_is_a_direct_file_with_its_own_version_label_until_googl
     let apk = file("eBIRForms-Android-1.0.0-33.apk");
 
     // While Google Play is not live, the bare route and an explicit ask both
-    // hand the file out. Once it is live the store has the app: the explicit
-    // ask goes to the card with its badge.
+    // hand the file out. Once it is live the bare route goes to the store,
+    // and an explicit ask still gets the file.
     assert_redirects(&site, &[("/download/android", apk.clone()), ("/download/android?kind=apk", apk.clone())]).await;
     let play = "https://play.google.com/store/apps/details?id=com.buwiz.forms";
     let play_on = Site::with_downloads_config(db.clone(), &url, |config| config.stores.google_play.live = true);
@@ -459,8 +459,8 @@ async fn the_android_apk_is_a_direct_file_with_its_own_version_label_until_googl
         &play_on,
         &[
             ("/download/android", play.into()),
-            ("/download/android?kind=apk", "/download#android".into()),
-            ("/download/android?arch=universal", play.into()),
+            ("/download/android?kind=apk", apk.clone()),
+            ("/download/android?arch=universal", apk.clone()),
             // iOS is unchanged: store-first, and no file exists for it.
             ("/download/ios", "https://apps.apple.com/ph/app/ebirforms/id6767850225".into()),
         ],
@@ -479,8 +479,8 @@ async fn the_android_apk_is_a_direct_file_with_its_own_version_label_until_googl
     assert!(android.contains("Version 1.0.0 (33) · .apk · 171.4 MB"), "{android}");
     assert!(android.contains(&format!("<code>{SHA_APK}</code>")), "{android}");
     assert!(!android.contains("1.2.0"), "never the release's version: {android}");
-    // On a live store the card is its badge, and how to move there from the
-    // file of 1.0.0: no file, no version of one.
+    // On a live store the card has its badge first, how to move there from
+    // the file of 1.0.0, and the file as a secondary link with its facts.
     let live_page = text(browse(&play_on, "/download", ANDROID).await).await;
     let live_android = card(&platform_cards(&live_page), "Android");
     assert!(
@@ -490,9 +490,13 @@ async fn the_android_apk_is_a_direct_file_with_its_own_version_label_until_googl
         "{live_android}"
     );
     assert!(!live_android.contains("Coming to Google Play"), "{live_android}");
-    assert_eq!(live_android.matches("<a ").count(), 1, "store only: {live_android}");
-    assert!(!live_android.contains("Version ") && !live_android.contains("SHA-256"), "{live_android}");
-    assert!(!live_page.contains("kind=apk") && !live_page.contains(SHA_APK), "{live_page}");
+    let secondary = r#"<a href="/download/android?kind=apk">Or download the Android installer</a>"#;
+    assert!(live_android.contains(secondary), "{live_android}");
+    assert!(live_android.find("store-badge") < live_android.find(secondary), "the badge first: {live_android}");
+    assert_eq!(live_android.matches("<a ").count(), 2, "the badge and the file: {live_android}");
+    assert!(!live_android.contains("btn-solid"), "store first, no installer button: {live_android}");
+    assert!(live_android.contains("Version 1.0.0 (33) · .apk · 171.4 MB"), "{live_android}");
+    assert!(live_android.contains(&format!("<code>{SHA_APK}</code>")), "{live_android}");
     let moving = "<p class=\"dl-facts\">Have version 1.0.0 from this page? The new app installs beside it and starts \
         without your returns. To move them, open each taxpayer and each branch in the old app and tap Export under \
         Settings, Import / Export. The files are saved in Downloads on your phone (Android 10 or later). Then sign in \
@@ -757,8 +761,8 @@ async fn the_download_page_lists_other_files_as_plain_links(db: PgPool) {
     assert!(android.contains("Coming to Google Play") && !android.contains("href="), "{android}");
     assert!(!page.contains(&url), "never straight to the bucket");
 
-    // Once Google Play is live its official badge appears, still without an
-    // installer.
+    // Once Google Play is live its official badge appears; this release has
+    // no APK, so there is no installer beside it.
     let play_on = Site::with_downloads_config(db.clone(), &url, |config| config.stores.google_play.live = true);
     let page = text(browse(&play_on, "/download", ANDROID).await).await;
     let android = card(&platform_cards(&page), "Android");

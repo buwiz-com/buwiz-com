@@ -2572,8 +2572,8 @@ iPad, the Microsoft Store for Windows, Google Play for Android, and the Mac
 App Store for macOS once live. Without a live store, desktop platforms use
 the installer: by default the Mac's universal DMG, the Windows x64 EXE and
 the Linux x64 DEB. iOS is store-only; Android uses its released APK while
-Google Play is not live. Once it is live, the APK stays in the manifest but
-is not offered, and `?kind=apk` goes to the Android card on `/download`.
+Google Play is not live. Once it is live, the APK is the secondary link under
+the badge, and `?kind=apk` hands it out.
 `?kind=deb` and so on ask for a particular installer file. A platform with
 no file says "Coming soon". Each download is counted per app, version, file
 and Manila day in `download_counts` (`app` is `ebirforms`), under the file's

@@ -819,18 +819,10 @@ async fn download(
     };
     let installer_asked = present(query.kind.as_ref()).is_some() || present(query.arch.as_ref()).is_some();
     let phone = matches!(platform, Platform::Android | Platform::Ios);
-    if (!installer_asked || phone)
+    if (!installer_asked || platform == Platform::Ios)
         && let Some(store) = downloads::store_for(platform)
         && store.link(&state.config.stores).live
     {
-        // A phone's live store has the app, and no file is handed out beside
-        // it. An explicit APK ask never becomes a store click: it goes to the
-        // card, which has the store's badge.
-        let asks_apk =
-            platform == Platform::Android && present(query.kind.as_ref()).and_then(Kind::from_name) == Some(Kind::Apk);
-        if asks_apk {
-            return found(&format!("/download#{}", platform.slug()));
-        }
         // A store redirect never waits for `latest.json`. Count it under
         // the version already in memory; before one is known the version
         // field is empty, which means exactly that.
@@ -838,8 +830,9 @@ async fn download(
         return hand_out_store(&state, &method, &headers, &version, platform, store).await;
     }
     if phone {
-        // iOS is store-only. Android hands out its APK while Google Play is
-        // not live, and redirects to the card while there is no file.
+        // iOS is store-only. Android hands out its APK when asked for it, or
+        // on the bare route while Google Play is not live, and redirects to
+        // the card while there is no file.
         if platform == Platform::Android
             && let Some(release) = state.downloads.latest().await
             && let Some(file) = asked_file(&release, platform, &query)
